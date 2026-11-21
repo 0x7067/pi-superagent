@@ -12,6 +12,7 @@ import {
 import {
   AgentDoc,
   type AgentChange,
+  type AgentState,
   configure,
   type Conversation,
   type ConversationId,
@@ -1115,6 +1116,10 @@ describe("chat application", () => {
               "nothing_to_report",
               "search_history",
               "fetch_url",
+              "remember",
+              "forget",
+              "bots",
+              "message_bot",
               "deployed_version",
               "gh",
               "ci_runs",
@@ -1127,6 +1132,14 @@ describe("chat application", () => {
               "subagent_stop",
               "subagent_result",
               "conversation_manage",
+              // A session with no repository runs its main conversation on the workspace's computer (ADR 0001).
+              "codemode",
+              "read",
+              "write",
+              "edit",
+              "bash",
+              "save_skill",
+              "remove_skill",
             ],
           },
         },
@@ -1175,6 +1188,70 @@ describe("chat application", () => {
       },
     });
     socket.close(1000, "test complete");
+  });
+
+  it("gives a chat an earlier deployment configured the tools, sections and computer it gained, on the same model", async () => {
+    const sessionId = uniqueName("chat-tools-change");
+    const { chat, before } = await seedSession(
+      sessionId,
+      // Without sandboxes, as a deployment before the workspace's computer configured a chat: no computer's tools,
+      // and no sandbox.
+      createChatHarnessOptions(),
+      async (harness) => {
+        await harness.root(BACKGROUND_CONTEXT);
+        const chat = await harness.commit(async (tx) => {
+          const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
+          (await tx.doc(PersonChat, chat.id)).chat = true;
+          // Before memory too, and on the model the session runs today, so only the tools and sections differ.
+          const main = JSON.parse(
+            JSON.stringify(await tx.doc(AgentDoc, ROOT_CONVERSATION_ID)),
+          ) as AgentState;
+          const agent = await tx.doc(AgentDoc, chat.id);
+          agent.model = main.model;
+          agent.thinkingLevel = main.thinkingLevel;
+          agent.tools = (agent.tools as string[]).filter(
+            (name) => name !== "remember" && name !== "forget",
+          );
+          agent.extensions = (agent.extensions as string[]).filter((name) => name !== "memory");
+          return chat.id;
+        }, BACKGROUND_CONTEXT);
+        return {
+          chat,
+          before: {
+            agent: await harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+            sandbox: await harness.snapshot(SandboxAssignment, chat, BACKGROUND_CONTEXT),
+          },
+        };
+      },
+    );
+    expect(before.agent?.model).toEqual(modelRef(env.MAIN_MODEL));
+    expect(before.agent?.tools).not.toContain("remember");
+    expect(before.agent?.tools).not.toContain("read");
+    expect(before.agent?.extensions).not.toContain("memory");
+    expect(before.sandbox?.id).toBeUndefined();
+
+    // The Session opens again, as it does after a deploy, before anything reads the chat.
+    const after = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => ({
+      agent: await harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+      main: await harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
+      sandbox: await harness.snapshot(SandboxAssignment, chat, BACKGROUND_CONTEXT),
+      mainSandbox: await harness.snapshot(
+        SandboxAssignment,
+        ROOT_CONVERSATION_ID,
+        BACKGROUND_CONTEXT,
+      ),
+    }));
+    expect(after.agent?.model).toEqual(modelRef(env.MAIN_MODEL));
+    // The chat runs what the main conversation runs: memory's tools and section, and the computer's tools...
+    expect(after.agent?.tools).toEqual(
+      expect.arrayContaining(["remember", "forget", "codemode", "read", "write", "edit", "bash"]),
+    );
+    expect(after.agent?.tools).toEqual(after.main?.tools);
+    expect(after.agent?.extensions).toContain("memory");
+    expect(after.agent?.extensions).toEqual(after.main?.extensions);
+    // ...on the one computer the session keeps, not a sandbox of its own.
+    expect(after.mainSandbox?.id).toBeDefined();
+    expect(after.sandbox).toMatchObject({ id: after.mainSandbox!.id, shared: true });
   });
 
   it("moves other conversations on another provider to the worker model when the session opens", async () => {

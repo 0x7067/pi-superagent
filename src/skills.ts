@@ -1,0 +1,237 @@
+import { obj, str } from "@earendil-works/pi-schema";
+import type { Context } from "@earendil-works/chord/context";
+import {
+  defineDoc,
+  defineDocFamily,
+  defineExtension,
+  type DocumentReader,
+  section,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+
+/**
+ * Skills (ADR 0001): a reusable set of instructions for a task, saved by a bot from the work it just did and rerun by
+ * name, as Grok Bot's are ("A skill is a reusable set of instructions for how to do a task",
+ * https://docs.x.ai/grok-bot/skills-routines-and-automations). The instructions are a file on the workspace's computer,
+ * `skills/<name>/SKILL.md`, which a person or a bot can read and edit like any file; the session keeps the library's
+ * index, the name and one line on when to use each, so the prompt lists every skill without reading the computer before
+ * each request. The library is the workspace's: every bot sees every skill.
+ *
+ * Bots save concurrently, and a save can rerun after an eviction, so a save is one commit of its text, its place in
+ * the library and its receipt. The file is written from the session's newest save afterwards, never from the call's
+ * own arguments, so a slow or rerun call cannot put an older save over a newer one; and the index lists what a file
+ * holds, so a write that fails leaves it listing the save the file still has.
+ */
+export const SAVE_SKILL_TOOL_NAME = "save_skill";
+export const REMOVE_SKILL_TOOL_NAME = "remove_skill";
+
+export const SKILLS_DIRECTORY = "skills";
+export const skillPath = (name: string): string => `${SKILLS_DIRECTORY}/${name}/SKILL.md`;
+
+export type SkillEntry = {
+  readonly name: string;
+  /** When to use it, in one line: what the prompt lists. */
+  readonly description: string;
+  /** When it was saved last, in Unix milliseconds. */
+  readonly at: number;
+  /** The save its file holds: 0 until a write of it succeeds, and the prompt lists it only then. */
+  readonly save: number;
+};
+
+export const SkillLibrary = defineDoc<{
+  skills: SkillEntry[];
+  /** How many saves the library has taken: each save's number, which orders saves of one name. */
+  saves: number;
+}>({
+  kind: "app.skills",
+  version: 1,
+  scope: "session",
+  initial: () => ({ skills: [], saves: 0 }),
+  checkpointWhen: () => false,
+});
+
+type SkillText = { description: string; instructions: string; at: number; save: number };
+
+/**
+ * A skill's newest save, which its file is written from; `save` is its number in the library. It stays when the skill
+ * is removed, as the file does, so a write still under way ends on the newest save.
+ */
+const SkillText = defineDocFamily<SkillText, null>({
+  kind: "app.skill",
+  family: true,
+  version: 1,
+  scope: "session",
+  initial: () => ({ description: "", instructions: "", at: 0, save: 0 }),
+  // A save replaces the whole text, so each one is stored whole.
+  checkpointWhen: () => true,
+});
+
+/** That a call committed its save: a rerun after an eviction finds it and saves nothing again. Ends with the call. */
+const SaveReceipt = defineDoc<{ saved: boolean }>({
+  kind: "app.skill-save",
+  version: 1,
+  scope: "task",
+  initial: () => ({ saved: false }),
+  checkpointWhen: () => false,
+});
+
+/** A name is a path segment and a word a person says: lowercase letters, digits and hyphens. */
+const NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
+export const MAX_SKILLS = 100;
+export const MAX_SKILL_CHARACTERS = 20_000;
+
+const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
+
+/** The file a skill is, with the description first, as the agent skills standard writes it. */
+export const skillFile = (name: string, description: string, instructions: string): string =>
+  `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${instructions.trim()}\n`;
+
+/**
+ * Writes the skill's file from its newest save, until no newer save landed during the write, and answers the save it
+ * wrote, or undefined when a write failed. Whichever call writes last has read the newest save after the save before
+ * it committed, so the file ends as the newest save, also when a slower call's write lands after a newer one.
+ */
+async function writeNewest(
+  env: ExecutionEnv,
+  read: DocumentReader,
+  name: string,
+  context: Context,
+): Promise<Readonly<SkillText> | undefined> {
+  const newestSave = async () => {
+    const newest = await read.snapshot(SkillText, name, context);
+    if (newest === undefined) throw new Error(`The skill ${name} has no saved text.`);
+    return newest;
+  };
+  for (;;) {
+    const newest = await newestSave();
+    const written = await env.writeFile(
+      skillPath(name),
+      skillFile(name, newest.description, newest.instructions),
+      context,
+    );
+    if (!written.ok) return undefined;
+    if ((await newestSave()).save === newest.save) return newest;
+  }
+}
+
+export const saveSkillTool: ToolRegistration = {
+  name: SAVE_SKILL_TOOL_NAME,
+  description:
+    "Save a skill: the steps, decision rules, output and safety boundaries of a task, so you or another bot of this " +
+    "workspace can do it again by name. Save one when a person asks you to, from the work you just did. Saving under " +
+    "a name that exists replaces that skill. A skill is the workspace's, and every bot follows it: write only the " +
+    "task's own steps, never your own rules, preferences or memory, which belong to you and not to the task.",
+  parameters: obj({
+    name: str({ description: "Lowercase words joined by hyphens, such as weekly-support-summary" }),
+    description: str({ minLength: 1, maxLength: 200, description: "One line: when to use it" }),
+    instructions: str({
+      minLength: 1,
+      maxLength: MAX_SKILL_CHARACTERS,
+      description:
+        "The skill itself, in Markdown: what to do, in order, and what to deliver. No rule of your own memory: " +
+        "another bot that follows it keeps its own",
+    }),
+  }),
+  // A rerun finds its receipt and saves nothing again, and writes the file only from the newest save.
+  replay: "safe",
+  execute: async (
+    args: { readonly name: string; readonly description: string; readonly instructions: string },
+    api,
+    context,
+  ) => {
+    if (!NAME.test(args.name)) {
+      return text(
+        "Not saved: a skill's name is lowercase letters, digits and hyphens, such as weekly-summary.",
+      );
+    }
+    if (api.env === undefined)
+      return text("Not saved: this conversation has no computer to keep the skill on.");
+    const description = args.description.replace(/\s+/gu, " ").trim();
+    const saved = await api.commit(async (tx) => {
+      const receipt = await tx.doc(SaveReceipt, api.taskId);
+      if (receipt.saved) return true;
+      const library = await tx.doc(SkillLibrary);
+      if (!library.skills.some(({ name }) => name === args.name)) {
+        if (library.skills.length >= MAX_SKILLS) return false;
+        // A new skill takes its place in this commit, and is listed once its file is written.
+        library.skills.push({ name: args.name, description, at: api.now(), save: 0 });
+      }
+      library.saves += 1;
+      const skill = await tx.doc(SkillText, args.name, null);
+      skill.description = description;
+      skill.instructions = args.instructions;
+      skill.at = api.now();
+      skill.save = library.saves;
+      receipt.saved = true;
+      return true;
+    }, context);
+    if (!saved) return text(`Not saved: the library holds ${MAX_SKILLS} skills. Remove one first.`);
+    const written = await writeNewest(api.env, api, args.name, context);
+    if (written === undefined) {
+      return text(
+        `Not saved: the computer could not write ${skillPath(args.name)}. Save it again once the computer answers.`,
+      );
+    }
+    // The index lists what the file now holds, unless a newer write listed its own or the skill was removed.
+    await api.commit(async (tx) => {
+      const library = await tx.doc(SkillLibrary);
+      const index = library.skills.findIndex(({ name }) => name === args.name);
+      if (index === -1 || library.skills[index]!.save >= written.save) return;
+      library.skills[index] = {
+        name: args.name,
+        description: written.description,
+        at: written.at,
+        save: written.save,
+      };
+    }, context);
+    return text(`Saved the skill ${args.name} at ${skillPath(args.name)}.`);
+  },
+};
+
+export const removeSkillTool: ToolRegistration = {
+  name: REMOVE_SKILL_TOOL_NAME,
+  description:
+    "Remove a skill from the workspace's library by name, when a person asks or it no longer holds.",
+  parameters: obj({ name: str({ description: "The skill's name" }) }),
+  replay: "safe",
+  execute: async ({ name }: { readonly name: string }, api, context) => {
+    const removed = await api.commit(async (tx) => {
+      const library = await tx.doc(SkillLibrary);
+      const index = library.skills.findIndex((skill) => skill.name === name);
+      if (index === -1) return false;
+      library.skills.splice(index, 1);
+      return true;
+    }, context);
+    if (!removed) return text(`No skill is named ${name}.`);
+    // The file stays on the computer, as a person's own file would; the library no longer lists it.
+    return text(`Removed ${name} from the library. Its file stays at ${skillPath(name)}.`);
+  },
+};
+
+export function renderSkills(skills: readonly SkillEntry[]): string {
+  const intro =
+    `Skills are this workspace's saved ways of doing a task, files on your computer under ${SKILLS_DIRECTORY}/. ` +
+    `When a request matches one, read its file with the read tool and follow it. ${SAVE_SKILL_TOOL_NAME} saves a new ` +
+    "one when a person asks you to keep how you did something.";
+  // A skill whose file was never written has nothing to read yet.
+  const written = skills.filter(({ save }) => save > 0);
+  if (written.length === 0) return `${intro}\n\nThe library is empty.`;
+  const lines = written
+    .toSorted((left, right) => left.name.localeCompare(right.name))
+    .map((skill) => `- ${skill.name} (${skillPath(skill.name)}): ${skill.description}`);
+  return `${intro}\n\n${lines.join("\n")}`;
+}
+
+export const skillTools = [saveSkillTool, removeSkillTool];
+
+/** Selected only where a conversation runs on the workspace's computer, which holds the files. */
+export const skillsExtension = defineExtension({
+  name: "skills",
+  tools: skillTools,
+  sections: [
+    section("skills", async ({ read }, context) =>
+      renderSkills((await read.snapshot(SkillLibrary, context))?.skills ?? []),
+    ),
+  ],
+});

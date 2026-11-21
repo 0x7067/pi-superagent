@@ -11,8 +11,8 @@ itself and rolls back when its version does not answer.
   change that departs from them needs the owner's approval and its reason in the pull request; when the request
   does not give that approval, ask for it.
 - Auto-merge may use the agent's existing GitHub account, an owner-approved departure from DeepSeek; no separate
-  merge token is required. Production runs `merge: auto`, which the owner asked for; the delivery policy still
-  bounds it.
+  merge token is required. Production runs `merge: person` and `triage: off` since the owner retired the coding
+  agent (ADR 0001): a person merges.
 - Follow [Pi-durable first](../AGENTS.md#pi-durable-first) before changing a conversation, transcript, storage,
   task, recovery, or tool mechanism. Use pi-durable's primitives or pursue a missing generic capability upstream;
   keep product policy, presentation, and platform integration here.

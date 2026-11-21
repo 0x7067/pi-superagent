@@ -59,6 +59,34 @@ request. Where requests come from, and the kinds without an issue, are under [St
   sentence. Before it says where work stands or what is waiting, it reads again — `work_items` for the items,
   `work_item_changes` for a pull request's state and checks — and rebuilds any list from that read instead of
   carrying an earlier one forward, so a stale claim is not made at all.
+- **Memory.** The main conversation and every chat keep a memory across conversations ([`src/memory.ts`](src/memory.ts),
+  [ADR 0001](docs/adr/0001-bots.md)): lasting rules a person gives ("from now on…"), preferences, facts about them, and
+  a dated log of the work. The agent saves with `remember` on its own and says nothing about it, removes a note with
+  `forget` when asked, and reads the memory in its prompt before every request. A few facts every conversation needs,
+  such as a person's name and time zone, are shared across the session. Memory is a document of the conversation, so
+  it survives an eviction and goes when the conversation is deleted; it never holds a password, token or card number.
+- **The workspace's computer.** The session keeps one Nimbus sandbox of its own, `<session>-computer`
+  ([`src/computer.ts`](src/computer.ts), [ADR 0001](docs/adr/0001-bots.md)): every chat a person starts, and the main
+  conversation of a session that serves no repository, runs the workers' coding tools there (Code Mode over `read`,
+  `write`, `edit` and `bash`, behind the same guard), and they share its files across conversations, restarts and
+  days. No task releases it, and a fork of a conversation that runs on it runs on it too. A repository's main
+  conversation keeps none: it routes the work to workers and changes nothing itself.
+- **Skills.** A skill is a saved way of doing a task ([`src/skills.ts`](src/skills.ts),
+  [ADR 0001](docs/adr/0001-bots.md)): a file on the workspace's computer, `skills/<name>/SKILL.md`, that a bot saves
+  with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a
+  request matches it. The session keeps the library's index, so every bot's prompt lists each skill's name and when to
+  use it without reading the computer first; `remove_skill` drops one from the list and leaves its file. A save is one
+  commit of its text, its place in the library and a receipt, which holds the library to its 100 skills when bots save
+  at once and which a call rerun after an eviction finds and does not repeat. The file is then written from the newest
+  save, so a slower or rerun call never puts an older save over a newer one, and the index lists what the file holds:
+  a write that fails leaves it listing the save the file still has.
+- **Handoffs between bots.** The main conversation and every chat a person keeps are the workspace's bots
+  ([`src/handoff.ts`](src/handoff.ts), [ADR 0001](docs/adr/0001-bots.md)). `bots` lists them, and `message_bot` hands
+  one a self-contained request: an input to its conversation, queued behind what it is doing, admitted once under the
+  sending call's request id, and headed `[from bot <name> · id <n> · hop <h>]`. The receiving bot does the work and
+  messages the result back when it was asked for one. A request passes through at most three bots, and one turn hands
+  work to at most three, so two bots never keep a request going between themselves; a bot's request carries no
+  authority of its own.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
@@ -245,7 +273,7 @@ delivery step that runs after the verified ready result reaches the person reads
 the item recorded for its head commit and the checks GitHub reports for that head, and asks GitHub to merge that head
 when they allow it. The worker never merges and never approves: `gh pr merge` and `gh pr review` are refused in its
 sandbox. The owner approved using the existing agent account; no separate merge token is needed. Production runs
-`merge: auto`, so a proven work item lands without a person, whatever the size of its change.
+`merge: person` since the owner retired the coding agent ([ADR 0001](docs/adr/0001-bots.md)): a person merges.
 
 Who merges is read when the item is ready to merge, not when it opened: the session reads the file as it opens and
 gives every ready pull request the delivery its rule calls for, once, so a rule the team changes on the base branch

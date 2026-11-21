@@ -611,10 +611,14 @@ export class Session extends DurableObject<SessionEnv> {
       for (const { id } of conversations) {
         if (id === ROOT_CONVERSATION_ID) continue;
         if (personChats.has(id)) {
-          const { model } = await tx.doc(AgentDoc, id);
+          const { model, tools } = await tx.doc(AgentDoc, id);
+          // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
+          // here, as it reaches the main conversation below.
           if (
             model?.provider !== agent.mainModel.provider ||
-            model?.modelId !== agent.mainModel.modelId
+            model?.modelId !== agent.mainModel.modelId ||
+            !Array.isArray(tools) ||
+            !agent.chatTools.every((name) => tools.includes(name))
           ) {
             await agent.configureMain(tx, id);
           }
