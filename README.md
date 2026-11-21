@@ -693,9 +693,12 @@ shown once, when the trigger is made; the bot's document stores only its SHA-256
 trigger and making another. A trigger lives in its bot's own document and goes with the bot.
 
 - **Make one** by asking the bot ("when Sentry reports a new issue, triage it here"): its `create_trigger` tool
-  answers the URL and the key, and `list_triggers` and `delete_trigger` manage the bot's own. The key is in that tool
-  result, so it stays in the conversation's transcript; a person who wants it nowhere but on their screen makes the
-  trigger through the API instead. A person signed in through Access manages a workspace's triggers at
+  answers the URL to the bot and puts the key only in the result's details, which the app shows the person on the
+  trigger's card with a Copy button. No model reads details (pi-ai's provider adapters and pi-durable's compaction
+  send a tool result's content alone), the transcript's search skips tool results, and other bots read only what a
+  bot writes, so the key reaches none of them; it does stay in the conversation's stored transcript, and a person who
+  wants it nowhere but on their screen makes the trigger through the API instead. `list_triggers` and
+  `delete_trigger` manage the bot's own. A person signed in through Access manages a workspace's triggers at
   `/api/triggers` (`/api/instances/<uuid>/triggers` on a shared instance, `/api/workspaces/<uuid>/triggers` on a
   workspace): `GET` lists them, `POST
   {"instruction": "...", "conversationId": 2}` makes one on that bot (the main conversation when none is named) and

@@ -1363,6 +1363,8 @@ const messagesOf = (
     const relayStrings: string[] = [];
     // The bot handed the person the browser's screen: the row offers Take over, with what to do there.
     let takeOver: string | undefined;
+    // A trigger the bot made: its URL and the key the result's details carry for the person alone.
+    let trigger: { readonly url: string; readonly key: string } | undefined;
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1380,6 +1382,11 @@ const messagesOf = (
       }
       if (execution.name === TAKE_OVER_TOOL && execution.status === "completed")
         takeOver ??= typeof args.reason === "string" ? args.reason : "";
+      if (execution.name === CREATE_TRIGGER_TOOL && execution.status === "completed") {
+        const made = recordOf(execution.details);
+        if (typeof made.url === "string" && typeof made.key === "string" && made.key !== "")
+          trigger ??= { url: made.url, key: made.key };
+      }
       const idx = tools.length;
       const summary = toolTarget(args);
       const reason = firstLine(outParagraphs[0] ?? execDiags[0]?.message ?? "");
@@ -1446,9 +1453,13 @@ const messagesOf = (
         turn === undefined || turn.tokens === 0
           ? ""
           : `${tokensFormatter.format(turn.tokens)} tokens`,
-      // Every reply stays readable when the turn folds, and so does a hand-over of the screen, which waits for the
-      // person; only a row that is nothing but work goes with it.
-      workOnly: !carriesWords(row) && row.turn === undefined && takeOver === undefined,
+      // Every reply stays readable when the turn folds, and so do a hand-over of the screen, which waits for the
+      // person, and a new trigger's key, which they copy; only a row that is nothing but work goes with it.
+      workOnly:
+        !carriesWords(row) &&
+        row.turn === undefined &&
+        takeOver === undefined &&
+        trigger === undefined,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -1465,6 +1476,8 @@ const messagesOf = (
       forkable,
       takeOver: takeOver !== undefined,
       takeOverReason: takeOver ?? "",
+      triggerUrl: trigger?.url ?? "",
+      triggerKey: trigger?.key ?? "",
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -1495,6 +1508,8 @@ const messagesOf = (
 
 /** The browser tool whose result hands the workspace's browser screen to the person (src/browser.ts). */
 const TAKE_OVER_TOOL = "browser_take_over";
+/** The trigger tool whose result's details hand the person a new trigger's key (src/triggers.ts). */
+const CREATE_TRIGGER_TOOL = "create_trigger";
 
 /**
  * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind

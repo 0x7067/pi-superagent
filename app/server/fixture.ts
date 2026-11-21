@@ -51,6 +51,7 @@
 // s-work-history adds the failed item's original request and setup failure to its durable conversation view.
 // s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-computer holds a turn in which the bot handed the person the browser's screen with browser_take_over.
+// s-trigger holds a turn in which the bot made an event trigger: its result's details carry the URL and the key.
 // s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
@@ -149,6 +150,8 @@ const mode = {
   served: true,
   voice: "ok",
 };
+/** The key s-trigger's create_trigger made, which its result's details carry for the person. */
+const TRIGGER_KEY = "pst_7f3a9c2e5b1d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d1f3a5c7e9b0d2f4a";
 /** What every voice note says, as the stand-in for Workers AI's transcriber hears it. */
 const VOICE_TRANSCRIPT = "Remind me to call Ana at five.";
 /** The last voice note the app sent: its media type, size and request id. */
@@ -721,6 +724,34 @@ const view = (socket: Socket, conversationId: number): unknown => {
       resulting(7, { id: "m2", name: "subagent_message" }, "No running subagent named gone", {
         isError: true,
       }),
+    ];
+  }
+  if (socket.data.id === "s-trigger" && conversationId === 1) {
+    // The bot made an event trigger: the model read the URL, and the key is in the result's details alone.
+    const url = "https://agent.example/api/hooks/1-0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+    entries = [
+      user(2, 1, "[kim]\nWhen Sentry reports a new issue, triage it here."),
+      requesting(3, "", [
+        {
+          id: "t1",
+          name: "create_trigger",
+          arguments: { instruction: "Triage the new Sentry issue" },
+        },
+      ]),
+      resulting(
+        4,
+        { id: "t1", name: "create_trigger" },
+        `Made trigger 1-0a1b. A sender POSTs to ${url} with the header "Authorization: Bearer <key>".`,
+        {
+          details: {
+            id: "1-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+            url,
+            key: TRIGGER_KEY,
+            instruction: "Triage the new Sentry issue",
+          },
+        },
+      ),
+      assistant(5, 1, "Point Sentry's webhook at the URL, and copy the key from the card."),
     ];
   }
   if (socket.data.id === "s-computer" && conversationId === 1) {

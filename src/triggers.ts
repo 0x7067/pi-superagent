@@ -13,7 +13,9 @@ import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 /**
  * Event triggers: a URL and a bearer key that start a bot's work when something outside calls it. A trigger belongs to
  * one conversation — a bot, the main conversation or a chat a person keeps — and lives in that conversation's own
- * document, so it goes when the bot goes. Only the key's SHA-256 is stored: the key is shown once, when it is made.
+ * document, so it goes when the bot goes. Only the key's SHA-256 is stored with the trigger: the key is shown to the
+ * person when it is made, and never to a model (`create_trigger` puts it in its result's details, which only the app
+ * reads).
  *
  * A call's body reaches the bot as a follow-up input with the trigger's instruction, framed as untrusted data, under a
  * request id derived from the sender's delivery id (or the body's hash), so a sender's retry lands once.
@@ -387,8 +389,9 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
     description:
       "Make an event trigger for this conversation: a URL and a bearer key that another service (Linear, Sentry, " +
       "PagerDuty, a script, any webhook) calls with an HTTP POST to start your work. Each call delivers its body to " +
-      "this conversation with the instruction you give here. The key is shown only in this result, so give the person " +
-      "the URL and the key now. Use it only when someone asks for work to start from an outside event.",
+      "this conversation with the instruction you give here. The key goes to the person in the app, never to you: give " +
+      "them the URL and tell them to copy the key from the trigger's card in the app. Use it only when someone asks " +
+      "for work to start from an outside event.",
     parameters: obj({
       instruction: str({
         minLength: 1,
@@ -418,14 +421,17 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
         return made;
       }, context);
       const url = config.url(trigger.id);
+      // The key is a credential: it goes in the details, which the app shows the person and no model reads, and never
+      // in the output, which is the model's context, the transcript's search and what other bots are told.
       return {
         output: [
           {
             type: "text" as const,
             text:
-              `Made trigger ${trigger.id}. POST to ${url} with the header "Authorization: Bearer ${key}"; a sender ` +
-              `that cannot set headers may add key=${key} to the URL's query instead. This key is not stored and is ` +
-              "not shown again: a lost key means deleting the trigger and making another.",
+              `Made trigger ${trigger.id}. A sender POSTs to ${url} with the header "Authorization: Bearer <key>", or ` +
+              "adds key=<key> to the URL's query when it cannot set headers. The key is shown to the person once, on " +
+              "this trigger's card in the app, and never to you: tell them to copy it from there. A lost key means " +
+              "deleting the trigger and making another.",
           },
         ],
         details: { id: trigger.id, url, key, instruction: trigger.instruction },

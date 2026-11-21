@@ -1,4 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Api, Context as ModelContext, Model, StreamOptions } from "@earendil-works/pi-ai";
+import { stream as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-messages";
+import { stream as openAIStream } from "@earendil-works/pi-ai/api/openai-completions";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
@@ -26,6 +29,7 @@ import {
   TriggerRefusal,
   triggerPath,
 } from "../src/triggers.ts";
+import { searchConversations } from "../src/search.ts";
 import { crashable } from "./crash.ts";
 import { drain } from "./drain.ts";
 
@@ -115,6 +119,44 @@ async function openWorkspace(storage: Storage = new MemoryStorage()) {
   return { faux, harness, root, other, isBot, inputs, results, ask };
 }
 
+/** A provider's model, pointed at an address no request may reach: the payload is read before anything is sent. */
+const offline = <A extends Api>(api: A, provider: string): Model<A> => ({
+  id: "model-1",
+  name: "Model 1",
+  api,
+  provider,
+  baseUrl: "https://provider.invalid/v1",
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 128_000,
+  maxTokens: 4_096,
+});
+
+/**
+ * The request body a real provider adapter builds from a model's context: pi-ai's own conversion, stopped in
+ * `onPayload` before its client sends anything, so no network is reached.
+ */
+async function wirePayload(
+  send: (model: never, context: ModelContext, options: StreamOptions) => AsyncIterable<unknown>,
+  model: Model<Api>,
+  context: ModelContext,
+): Promise<string> {
+  let payload: string | undefined;
+  const events = send(model as never, context, {
+    apiKey: "test-key",
+    onPayload: (params: unknown) => {
+      payload = JSON.stringify(params);
+      throw new Error("stopped before sending");
+    },
+  } as StreamOptions);
+  for await (const _event of events) {
+    // The stream ends with the error the stop raised; the payload was taken before it.
+  }
+  if (payload === undefined) throw new Error("the adapter built no payload");
+  return payload;
+}
+
 describe("event triggers", () => {
   it("lets a bot make, list and delete its own triggers, storing only the key's hash", async () => {
     const world = await openWorkspace();
@@ -184,6 +226,53 @@ describe("event triggers", () => {
           context,
         ),
       ).toEqual({ kind: "unknown" });
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("shows a new trigger's key to the person only: no model, search or other bot reads it", async () => {
+    const world = await openWorkspace();
+    let seen: ModelContext | undefined;
+    world.faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("create_trigger", { instruction: "Triage the new Sentry issue" })],
+        { stopReason: "toolUse" },
+      ),
+      (context: ModelContext) => {
+        seen = context;
+        return fauxAssistantMessage([fauxText("Made it: copy the key from the app.")]);
+      },
+    ]);
+    try {
+      await world.ask("Make a trigger for Sentry");
+      const made = (await world.results(world.root.id)).at(-1)!;
+      const { key, url } = made.details as { key: string; url: string };
+      expect(key).toMatch(/^pst_[0-9a-f]{64}$/u);
+      // The model is told the URL and where the person finds the key, and the key is in the details alone.
+      expect(made.text).toContain(url);
+      expect(made.text).not.toContain(key);
+      expect(JSON.stringify(made.details)).toContain(key);
+
+      // The context the next turn's model got holds the result; what a real provider adapter sends of it does not
+      // hold the key. Its details travel in the message object, and every adapter sends a tool result's content alone.
+      expect(seen).toBeDefined();
+      const modelContext = seen!;
+      expect(JSON.stringify(modelContext.messages)).toContain(url);
+      for (const [send, model] of [
+        [openAIStream, offline("openai-completions", "openrouter")],
+        [anthropicStream, offline("anthropic-messages", "anthropic")],
+      ] as const) {
+        const payload = await wirePayload(send as never, model, modelContext);
+        expect(payload).toContain(url);
+        expect(payload).not.toContain(key);
+      }
+
+      // A person's search of the transcripts does not find it.
+      expect((await searchConversations(world.harness, key, context)).matches).toEqual([]);
+      expect(
+        (await searchConversations(world.harness, "copy the key", context)).matches,
+      ).not.toEqual([]);
     } finally {
       await world.harness.close(context);
     }
