@@ -160,6 +160,20 @@ export class DeviceDirectory {
       issued_at INTEGER,
       key_id TEXT NOT NULL DEFAULT ''
     )`);
+    // A directory an earlier build of this table made (a staging deploy) lacks the columns that came after it: each
+    // is added empty, so its rows read as from no known secret and are listed no more, as a rotation leaves them.
+    for (const [table, column, definition] of [
+      ["devices", "key_id", "TEXT NOT NULL DEFAULT ''"],
+      ["older_devices", "key_id", "TEXT NOT NULL DEFAULT ''"],
+      ["older_devices", "issued_at", "INTEGER"],
+    ] as const) {
+      const columns = sql
+        .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+        .toArray()
+        .map(({ name }) => name);
+      if (!columns.includes(column))
+        sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
   }
 
   /** Records a token about to be handed out. Rows of tokens that have expired go, as nothing admits them. */

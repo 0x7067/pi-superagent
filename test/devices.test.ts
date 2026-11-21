@@ -1,10 +1,11 @@
-import { env as bindings } from "cloudflare:test";
+import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { PERSON_TOKEN_TTL_SECONDS } from "../src/auth.ts";
 import { accessIssuer, encode } from "./access.ts";
 import { uniqueName } from "./names.ts";
 import { DEVICE_HEADER, DEVICE_ISSUED_HEADER } from "../src/auth.ts";
+import { DeviceDirectory } from "../src/devices.ts";
 import { type WorkspaceId, workspaceSessionName } from "../src/workspaces.ts";
 
 // A person's devices (src/device-routes.ts, src/devices.ts): each device token issued is listed for its person, and
@@ -489,5 +490,42 @@ describe("a person's devices", () => {
     expect((await revoke(alsoAlice, "older")).status).toBe(200);
     expect(await signsIn(after)).toBe(false);
     expect(await list(alsoAlice)).toEqual([]);
+  });
+});
+
+describe("a device directory an earlier build made", () => {
+  it("gains the columns that came later, and admits and lists as a new one does", async () => {
+    const stub = bindings.SESSION_INDEX.getByName(uniqueName("early-directory"));
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+      // The tables as the branch's first build made them, with a row in each.
+      sql.exec(`CREATE TABLE devices (id TEXT PRIMARY KEY, person TEXT NOT NULL, label TEXT NOT NULL DEFAULT '',
+        issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER)`);
+      sql.exec(`CREATE TABLE older_devices (person TEXT PRIMARY KEY, cutoff INTEGER, last_used_at INTEGER,
+        expires_at INTEGER)`);
+      sql.exec(
+        "INSERT INTO devices (id, person, issued_at, expires_at) VALUES ('early', 'ana@x', 1, ?)",
+        NOW * 2,
+      );
+      sql.exec(
+        "INSERT INTO older_devices (person, last_used_at, expires_at) VALUES ('ana@x', 1, ?)",
+        NOW * 2,
+      );
+
+      const directory = new DeviceDirectory(sql);
+      const older = {
+        person: "ana@x",
+        expiresAt: NOW + DAY * 1000,
+        issuedAt: NOW - DAY * 1000,
+        key: "k",
+      };
+      expect(directory.admit(older, NOW)).toBe(true);
+      directory.record("ana@x", "late", "", NOW, NOW + DAY * 1000, "k");
+      // The early row names no secret and is listed no more; the late one and the older devices are.
+      expect(directory.list("ana@x", NOW, { key: "k" }).map(({ id }) => id)).toEqual([
+        "late",
+        "older",
+      ]);
+    });
   });
 });
