@@ -948,6 +948,13 @@ component App
     after(1, enterMachine)
   task machineWaiting when routeView(top(nav).name) == "machine" and machineRunning != "" key=`machine-wait-${top(nav).id}`
     every(5000, loadMachine)
+  // The Devices sheet reads the person's devices whenever it opens, a reload on its own address included.
+  task devicesOpening when routeView(top(nav).name) == "device" and not blocked key=`devices-${token}-${top(nav).id}`
+    after(1, loadDevices)
+  // The session closed this device's socket because its token was revoked: the app forgets the token and asks for
+  // another, rather than reconnecting with one that no longer signs in.
+  task signingOut when token != "" and live.status == "failed" and live.error == "This device was signed out" key="signed-out"
+    after(1, disconnectDevice)
   // Clear minted one-time device token when the device sheet closes.
   task leavingDevice when shownToken != "" and routeView(top(nav).name) != "device" key=`${top(nav).id}`
     after(1, clearToken)
@@ -1226,6 +1233,7 @@ component App
     tokenCopied = false
     devicesError = ""
     nav = push(nav, "/device")
+  action loadDevices
     if not pending(devicesRead)
       send devicesRead = readDevices(token)
   action afterDevicesRead

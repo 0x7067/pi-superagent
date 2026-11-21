@@ -144,3 +144,39 @@ test "the Devices sheet says why it could not read the devices or mint a token"
   clock data
   expect text "token-error" == "Only a signed-in person can create a device token"
   expect tree missing "device-token"
+
+test "a reload on the Devices address lists the devices again"
+  time-zone "UTC"
+  locale "en-US"
+  at "/device"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock data
+  clock settle
+  clock data
+  expect tree has "device-screen"
+  expect text "device-title-dev_phone" == "iPhone"
+  expect text "device-title-dev_laptop" == "Work laptop"
+  expect tree missing "devices-empty"
+
+test "a device revoked from elsewhere signs out at once: the app forgets its token and asks for another"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock data
+  type "token-input" "pst_fixture"
+  tap "token-save"
+  clock data
+  clock until state live.status == "live" within 15000
+  expect state token == "pst_fixture"
+  request POST "/test/revoke-phone"
+  clock until state live.status == "failed" within 15000
+  clock settle
+  clock data
+  expect state token == ""
+  expect tree has "token-screen"
+  request POST "/test/mode" {"auth": false}

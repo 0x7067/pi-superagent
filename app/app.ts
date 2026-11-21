@@ -46,6 +46,7 @@ import {
   MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
+  DEVICE_SIGNED_OUT,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
   daysLabel,
@@ -140,6 +141,9 @@ const runtimes = new Map<string, Runtime>();
 
 const DEFAULT_FAILURE = "The session connection failed.";
 const terminalProtocolClose = (code: number): boolean => code === 1002 || code === 1009;
+/** The session closed the socket because this device's token was revoked: reconnecting with it cannot succeed. */
+const signedOutClose = (code: number, reason: string): boolean =>
+  code === 1008 && reason === DEVICE_SIGNED_OUT;
 
 const retryDelay = (failures: number): number =>
   Math.round(Math.min(10_000, 1_000 * 1.3 ** failures));
@@ -2404,7 +2408,8 @@ const follow = (
         const ended =
           was.kind === "open" && was.ending !== undefined
             ? was.ending
-            : event.type === "close" && terminalProtocolClose(event.code ?? 0)
+            : event.type === "close" &&
+                (terminalProtocolClose(event.code ?? 0) || signedOutClose(event.code ?? 0, reason))
               ? reason || DEFAULT_FAILURE
               : was.kind === "failed"
                 ? was.message

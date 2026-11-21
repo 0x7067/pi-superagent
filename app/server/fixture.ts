@@ -19,6 +19,7 @@
 //   GET /api/devices, DELETE /api/devices/<id>  the person's devices (src/device-routes.ts): an iPhone (the fixture's
 //                                    token's device, `current` when a request carries it), a work laptop and the older
 //                                    devices, each removed by its DELETE; GET /test/received/devices.revoke/<n> counts them.
+//                                    Revoking the iPhone refuses the fixture's token, as POST /test/revoke-phone does.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool,
 //                    "workspaceDelete": string, "devices": string}
@@ -41,6 +42,8 @@
 //        tokens: what POST /api/tokens answers: "ok" (a token, "pst_minted_<n>" for the nth in this test), "forbidden" (403) or "disabled" (404), as the Worker does,
 //          or "broken" (500 with no JSON body). Each token minted joins the devices as `dev_minted_<n>`.
 //        devices: how /api/devices answers: "ok", or "broken" (500 with the Worker's error).
+//   POST /test/revoke-phone                 revokes the iPhone, the fixture's token's device, from elsewhere: the token is
+//                                           refused from then on and its sockets close with 1008, as the Worker does.
 //   POST /test/typing {"usernames": [...]}  another person's typing, to every open socket.
 //   POST /test/finish                       the streamed answer of session s-stream is committed.
 //   GET  /test/sockets/<n>                  200 only while exactly n sockets are open, else 409.
@@ -323,6 +326,19 @@ const seededDevices = (): FixtureDevice[] => [
 ];
 let devices = seededDevices();
 const PHONE_DEVICE = "dev_phone";
+/** Whether the iPhone, the fixture's token's device, was revoked: its token is refused from then on. */
+let phoneRevoked = false;
+
+/**
+ * Revokes the fixture's token as the Worker does (src/device-routes.ts): every request carrying it is refused, and each
+ * socket it opened closes with code 1008 and src/protocol.ts's DEVICE_SIGNED_OUT.
+ */
+function revokePhone() {
+  phoneRevoked = true;
+  devices = devices.filter((each) => each.id !== PHONE_DEVICE);
+  for (const socket of sockets)
+    if (socket.data.phone) socket.close(1008, "This device was signed out");
+}
 /** The workspaces the person made in this run, newest first. */
 const workspaces: Array<{ id: string; title: string }> = [];
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
@@ -508,6 +524,7 @@ function selectScenario(scenario: string) {
       ? { text: "record: true", by: "kim", at: 1_700_000_000_000 }
       : null;
   devices = seededDevices();
+  phoneRevoked = false;
   machine.used = mode.scenario === "s-machine-full" ? 9_300_000_000 : 2_400_000_000;
   machine.running = mode.scenario === "s-machine-busy" ? "reset" : "";
   apps.connectors = [];
@@ -624,6 +641,8 @@ type Data = {
   connection: number;
   /** Accepted and then saying nothing, never closing: the connection the network stopped delivering on. */
   silent: boolean;
+  /** Opened with the fixture's token, the iPhone's: revoking that device closes it. */
+  phone: boolean;
 };
 type Socket = Bun.ServerWebSocket<Data>;
 const sockets = new Set<Socket>();
@@ -2113,6 +2132,11 @@ const server = Bun.serve<Data>({
           },
         );
     }
+    // The iPhone revoked from another device: its token is refused and its sockets close, as the Worker does.
+    if (url.pathname === "/test/revoke-phone" && request.method === "POST") {
+      revokePhone();
+      return json({ ok: true });
+    }
     if (url.pathname === "/test/typing" && request.method === "POST") {
       return request.json().then((body: { usernames: string[] }) => {
         for (const socket of sockets)
@@ -2242,9 +2266,10 @@ const server = Bun.serve<Data>({
             : usernames.has(decodeURIComponent(value!));
       return json({ holds }, holds ? 200 : 409);
     }
-    const bearer =
+    const presentedToken =
       request.headers.get("authorization") === `Bearer ${TOKEN}` ||
       url.searchParams.get("token") === TOKEN;
+    const bearer = presentedToken && !phoneRevoked;
     const carried = request.headers.has("authorization") || url.searchParams.has("token");
     if (url.pathname.startsWith("/api/") && carried) credentials += 1;
     const signedIn = (request.headers.get("cookie") ?? "").includes("CF_Authorization=");
@@ -2290,6 +2315,7 @@ const server = Bun.serve<Data>({
         received.set("devices.revoke", (received.get("devices.revoke") ?? 0) + 1);
         if (!devices.some((each) => each.id === decodeURIComponent(id)))
           return json({ error: "No such device" }, 404);
+        if (decodeURIComponent(id) === PHONE_DEVICE) revokePhone();
         devices = devices.filter((each) => each.id !== decodeURIComponent(id));
         return listed();
       }
@@ -2524,6 +2550,7 @@ const server = Bun.serve<Data>({
             next: 0,
             connection,
             silent: mode.socket === "silent",
+            phone: presentedToken,
           },
         })
       )
