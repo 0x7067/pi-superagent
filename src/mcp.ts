@@ -495,8 +495,9 @@ async function launchBridge(
  * Starts again, on the ports they were added on, the command servers of a computer that was erased (Settings →
  * Computer → Reset): their bridges went with its files, and the servers stay the workspace's. Each command runs as it
  * did when its server was added, so one that fetches its package (`npx -y …`) fetches it again, and one that needs a
- * file the reset erased does not start. Each is then asked for its tools, as adding it did: answers the names of the
- * servers that did not answer, for the person to fix or add again.
+ * file the reset erased does not start. Each is then asked for its tools, as adding it did, all at once and each within
+ * the start window adding one has: answers the names of the servers that did not answer, for the person to fix or add
+ * again.
  */
 export async function relaunchCommandServers(
   computer: SandboxPort,
@@ -523,19 +524,25 @@ export async function relaunchCommandServers(
       down.push(server.name);
     }
   }
-  // One start window for them all, as adding one gives it: a bridge that listens by then is asked for its tools.
-  let waited = 0;
-  for (const server of launched) {
-    while (!(await host.listening()).includes(server.port) && waited < BRIDGE_START_MS) {
-      await wait(500);
-      waited += 500;
-    }
-    try {
-      await mcp.list(server.url);
-    } catch {
-      down.push(server.name);
-    }
-  }
+  // All at once, each in the start window adding one gives it: a bridge that listens by then is asked for its tools,
+  // and that answer gets the same window again. The reset waits for the slowest one, not their sum.
+  const answered = await Promise.all(
+    launched.map(async (server) => {
+      for (let waited = 0; !(await host.listening()).includes(server.port); waited += 500) {
+        if (waited >= BRIDGE_START_MS) return false;
+        await wait(500);
+      }
+      try {
+        await mcp.list(server.url, AbortSignal.timeout(BRIDGE_START_MS));
+        return true;
+      } catch {
+        return false;
+      }
+    }),
+  );
+  launched.forEach((server, at) => {
+    if (!answered[at]) down.push(server.name);
+  });
   return down;
 }
 

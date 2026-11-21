@@ -462,7 +462,8 @@ describe("Recover and Reset of the computer", () => {
     );
 
     expect(down).toEqual(["local"]);
-    expect(asked).toEqual(["http://localhost:8701/mcp", "http://localhost:8702/mcp"]);
+    // A bridge that never listened within its window is not asked: it is named at once.
+    expect(asked).toEqual(["http://localhost:8701/mcp"]);
     expect(sandboxes.servers.map(({ command }) => command)).toEqual([
       `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/everything.json`,
       `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/local.json`,

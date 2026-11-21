@@ -333,7 +333,8 @@ shape AppItem
   detail: string
 
 // The workspace's computer as Settings → Computer shows it (src/computer-route.ts): its disk in words, the action under
-// way ("recover", "reset" or ""), and what the last action did.
+// way ("recover", "reset" or ""), what the last action did, and what a reset could not put back: the saved skills and
+// the command MCP servers, each a list of names.
 shape Machine
   ok: bool
   error: string
@@ -342,6 +343,8 @@ shape Machine
   percent: number
   running: string
   notice: string
+  unrestored: string
+  serversDown: string
 
 shape Apps
   ok: bool
@@ -600,6 +603,8 @@ component App
   state machinePercent = 0
   state machineRunning = ""
   state machineNotice = ""
+  state machineUnrestored = ""
+  state machineServersDown = ""
   state machineAsked = ""
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
@@ -1314,6 +1319,8 @@ component App
   action askMachine(v: string)
     machineAsked = v
     machineNotice = ""
+    machineUnrestored = ""
+    machineServersDown = ""
     showModal("machine-confirm")
   action confirmMachine
     if machineAsked != "" and not pending(machineChanged)
@@ -1329,6 +1336,8 @@ component App
           machinePercent = r.percent
         if r.notice != ""
           machineNotice = r.notice
+        machineUnrestored = r.unrestored
+        machineServersDown = r.serversDown
       case none
         machineError = ""
   action openRules
@@ -2898,6 +2907,15 @@ component App
                     text machineError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="machine-error"
                   if machineNotice != ""
                     text machineNotice role="status" color="text.secondary" font-size=13 testId="machine-notice"
+                  // What the reset could not put back, by name, for the person to fix.
+                  if machineUnrestored != ""
+                    row gap=4 flex-wrap="wrap" role="alert" font-size=13 color="signal.wait" testId="machine-unrestored-row"
+                      text "Save these skills again:"
+                      text machineUnrestored font-weight=600 overflow-wrap="anywhere" testId="machine-unrestored"
+                  if machineServersDown != ""
+                    row gap=4 flex-wrap="wrap" role="alert" font-size=13 color="signal.wait" testId="machine-servers-down-row"
+                      text "These MCP servers did not answer; fix or add them again:"
+                      text machineServersDown font-weight=600 overflow-wrap="anywhere" testId="machine-servers-down"
                   column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-disk"
                     text "Disk" font-size=12 font-weight=600 color="text.secondary"
                     if machineUsed != ""

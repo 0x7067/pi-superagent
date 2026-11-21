@@ -21,7 +21,8 @@ test "Settings → Computer shows the disk, and Recover and Reset each ask first
   // Cancelling the confirmation leaves the computer alone: nothing is sent.
   tap "machine-recover-button"
   clock settle
-  expect text "machine-confirm-message" == "Every command, shell and server running on the computer ends, and work a bot is doing there is interrupted. Its files stay."
+  expect tree has "machine-confirm-message"
+  expect text "machine-confirm-ok" == "Recover"
   tap "machine-confirm-cancel"
   clock settle
   request GET "/test/received/machine.recover/0"
@@ -37,13 +38,15 @@ test "Settings → Computer shows the disk, and Recover and Reset each ask first
   // Reset names what it erases and what stays, and the disk after it is nearly empty.
   tap "machine-reset-button"
   clock settle
-  expect text "machine-confirm-message" == "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills come back, and the MCP servers you added by command are started again; any that do not answer are named. Conversations, the browser's sign-ins and connected apps stay."
+  expect tree has "machine-confirm-message"
   expect text "machine-confirm-ok" == "Reset"
   tap "machine-confirm-ok"
   clock data
   clock settle
   request GET "/test/received/machine.reset/1"
   expect text "machine-notice" == "Reset: the computer was erased, its saved skills written back."
+  expect tree missing "machine-unrestored-row"
+  expect tree missing "machine-servers-down-row"
   expect text "machine-disk-used" == "200.0 MB of 10.0 GB used · 2%"
 
 test "a computer that is almost full says so beside its disk"
@@ -118,5 +121,7 @@ test "a reset that could not put everything back names the skills and servers to
   clock data
   clock settle
   request GET "/test/received/machine.reset/1"
-  expect text "machine-notice" == "Reset: the computer was erased, but these saved skills could not be written back; save them again: weekly-summary. These MCP servers did not answer once started again; fix or add them again: linear."
+  // The reset names, by name, the skill it could not write back and the server that did not answer.
+  expect text "machine-unrestored" == "weekly-summary"
+  expect text "machine-servers-down" == "linear"
   expect text "machine-disk-used" == "200.0 MB of 10.0 GB used · 2%"

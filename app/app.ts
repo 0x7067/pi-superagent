@@ -456,6 +456,8 @@ const emptyMachine = (error = ""): MachineView => ({
   percent: 0,
   running: "",
   notice: "",
+  unrestored: "",
+  serversDown: "",
 });
 
 /** Bytes as src/computer.ts says them: `4.1 GB`, `730.0 MB`, `12 KB`. */
@@ -486,6 +488,8 @@ const machineOf = (body: unknown, notice = ""): MachineView => {
         : Math.round((used / total) * 100),
     running: record.running === "recover" || record.running === "reset" ? record.running : "",
     notice,
+    unrestored: "",
+    serversDown: "",
   };
 };
 
@@ -534,19 +538,17 @@ const controlMachine = async (
       : [];
     const notice =
       action === "reset"
-        ? [
-            unrestored.length === 0
-              ? "Reset: the computer was erased, its saved skills written back."
-              : `Reset: the computer was erased, but these saved skills could not be written back; save them again: ${unrestored.join(", ")}.`,
-            ...(serversDown.length === 0
-              ? []
-              : [
-                  `These MCP servers did not answer once started again; fix or add them again: ${serversDown.join(", ")}.`,
-                ]),
-          ].join(" ")
+        ? unrestored.length === 0
+          ? "Reset: the computer was erased, its saved skills written back."
+          : "Reset: the computer was erased."
         : `Recovered: ${ended === 1 ? "1 command, shell or server" : `${ended} commands, shells and servers`} ended, and the files stayed.`;
     const after = await readMachine(token, instance);
-    return { ...after, notice };
+    return {
+      ...after,
+      notice,
+      unrestored: unrestored.join(", "),
+      serversDown: serversDown.join(", "),
+    };
   } catch {
     return emptyMachine("Could not reach the session.");
   }
