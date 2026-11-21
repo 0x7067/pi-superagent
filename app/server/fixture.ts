@@ -1194,8 +1194,11 @@ const scheduledTwo = (): unknown[] => [
   {
     id: "sch1",
     title: "Dependency check",
-    nextAt: 1_700_086_400_000,
+    // A routine on chosen days: Wednesday 15 November 2023, 08:00 UTC, and Monday to Friday at that time.
+    nextAt: 1_700_035_200_000,
     every: "weekday",
+    days: ["mon", "tue", "wed", "thu", "fri"],
+    time: "08:00",
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
     runs: routineRuns(),

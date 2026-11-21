@@ -857,7 +857,7 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   expect text "work-title-5" == "Fix login redirect"
   expect text "work-doing-5" == "Running a tool"
   expect text "scheduled-title-sch1" == "Dependency check"
-  expect text "scheduled-cadence-sch1" == "Every weekday"
+  expect text "scheduled-cadence-sch1" == "Weekdays at 08:00"
   // Clicking a piece of work closes the sheet and opens its conversation.
   tap "work-5"
   clock +1
@@ -918,7 +918,7 @@ test "a scheduled row's menu pauses and resumes it, and its Recent runs say how 
   clock until state live.scheduled.0.paused == true within 15000
   // A paused row keeps its words and cadence, and says Paused where its next time was.
   expect text "scheduled-paused-sch1" == "Paused"
-  expect text "scheduled-cadence-sch1" == "Every weekday"
+  expect text "scheduled-cadence-sch1" == "Weekdays at 08:00"
   expect tree missing "scheduled-time-sch1"
   // A pause keeps the routine's history open under it.
   expect text "run-outcome-sch0" == "Succeeded"

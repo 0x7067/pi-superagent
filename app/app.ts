@@ -48,6 +48,7 @@ import {
   ROOT_CONVERSATION_ID,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
+  daysLabel,
   defaultBotPicture,
   isBotPicture,
   VOICE_REFUSALS,
@@ -65,6 +66,7 @@ import {
   type ImageType,
   type PromptImage,
   type ScheduledRun,
+  type ScheduledSummary,
   type SearchMatch,
 } from "./shared/protocol.ts";
 import type {
@@ -1836,8 +1838,13 @@ const decisionsOf = (
 /** An amount of US dollars as a person reads it: `$12.40`. */
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
-const cadenceOf = (every: string | undefined): string =>
-  every === undefined ? "Once" : `Every ${every}`;
+/** A scheduled row's cadence: `Once`, `Every 2 weeks`, or a routine on chosen days, `Weekdays at 08:00`. */
+const cadenceOf = ({ every, days, time }: ScheduledSummary): string =>
+  days !== undefined && time !== undefined
+    ? `${daysLabel(days)} at ${time}`
+    : every === undefined
+      ? "Once"
+      : `Every ${every}`;
 
 /** How a run went, in the words its row shows: a failed run says why. */
 const runLabelOf = (run: ScheduledRun): string =>
@@ -1937,7 +1944,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       id: each.id,
       title: each.title,
       nextAt: each.nextAt,
-      cadence: cadenceOf(each.every),
+      cadence: cadenceOf(each),
       paused: each.paused === true,
       routine: each.routine,
       runs: (each.runs ?? []).map((run) => ({

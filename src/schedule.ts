@@ -10,12 +10,17 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import {
+  daysEvery,
+  daysPhrase,
   formatScheduledInstruction,
+  isWeekdays,
   MAX_SCHEDULED_RUNS,
   type ScheduledRun,
   type ScheduledRunOutcome,
   type ScheduledSummary,
   TASK_KIND,
+  type Weekday,
+  WEEKDAYS,
 } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
@@ -29,7 +34,40 @@ export type ScheduleRecurrence = {
   readonly cadence: ScheduleCadence;
   /** IANA timezone used to interpret calendar recurrence, including daylight-saving transitions. */
   readonly timezone: string;
+  /**
+   * The days of the week it runs on, Monday first, at the local time of its deadline: only with a cadence of one day.
+   * Absent: every occurrence the cadence gives, as every recurrence stored before days existed.
+   */
+  readonly days?: Weekday[];
 };
+
+/**
+ * Why a recurrence's days cannot be kept, in words the model can act on, or `undefined` when they can: a non-empty
+ * list of distinct days of the week, on a cadence of one day.
+ */
+export function daysProblem(recurrence: ScheduleRecurrence): string | undefined {
+  const { days, cadence } = recurrence;
+  if (days === undefined) return undefined;
+  if (!isWeekdays(days)) {
+    return `recurrence.days must list at least one of ${WEEKDAYS.join(", ")}, each once`;
+  }
+  if (cadence.unit !== "day" || cadence.interval !== 1) {
+    return (
+      'recurrence.days names the days it runs on, so it needs cadence {"unit": "day", "interval": 1}; drop days to repeat every ' +
+      `${cadence.interval} ${cadence.unit}${cadence.interval === 1 ? "" : "s"}, or schedule one weekly instruction per day for a longer cycle`
+    );
+  }
+  return undefined;
+}
+
+/** A plain copy of a recurrence, its days Monday first; absent days stay absent. */
+export const copyRecurrence = (recurrence: ScheduleRecurrence): ScheduleRecurrence => ({
+  cadence: { unit: recurrence.cadence.unit, interval: recurrence.cadence.interval },
+  timezone: recurrence.timezone,
+  ...(recurrence.days === undefined
+    ? {}
+    : { days: WEEKDAYS.filter((day) => recurrence.days!.includes(day)) }),
+});
 
 /** Durable input of one scheduled delivery. */
 export type ScheduledInstruction = {
@@ -211,6 +249,10 @@ const addDays = (value: LocalDateTime, days: number): LocalDateTime => {
   };
 };
 
+/** The day of the week a local date falls on. */
+const weekdayOf = (value: LocalDateTime): Weekday =>
+  WEEKDAYS[(new Date(Date.UTC(value.year, value.month - 1, value.day)).getUTCDay() + 6) % 7]!;
+
 const addMonths = (value: LocalDateTime, months: number): LocalDateTime => {
   const monthIndex = value.year * 12 + value.month - 1 + months;
   const year = Math.floor(monthIndex / 12);
@@ -238,18 +280,32 @@ export function nextRecurrenceRunAt(
     return next;
   }
 
+  const { days } = recurrence;
   let local = localDateTime(previousRunAt, recurrence.timezone);
   for (let attempts = 0; attempts < 1_000_000; attempts++) {
     local =
       unit === "month"
         ? addMonths(local, interval)
         : addDays(local, interval * (unit === "week" ? 7 : 1));
+    // A day the routine does not run on is passed over at the same wall-clock time.
+    if (days !== undefined && !days.includes(weekdayOf(local))) continue;
     const next = localDateTimeToEpoch(local, recurrence.timezone);
     if (next > now) return next;
     // Continue from the resolved instant so catch-up follows the same sequence as materialized runs.
     local = localDateTime(next, recurrence.timezone);
   }
   throw new Error("recurrence deadline search exceeded its safety limit");
+}
+
+/**
+ * A recurring instruction's first deadline: `runAt` itself, unless its days leave that date out, when it is the next
+ * listed day at the same local time. A routine for weekdays asked for on a Saturday first runs on Monday.
+ */
+export function firstRunAt(runAt: number, recurrence: ScheduleRecurrence | undefined): number {
+  const days = recurrence?.days;
+  if (days === undefined) return runAt;
+  if (days.includes(weekdayOf(localDateTime(runAt, recurrence!.timezone)))) return runAt;
+  return nextRecurrenceRunAt(runAt, recurrence!, runAt);
 }
 
 /** The deliveries as version 1 stored them: the one follow-up a run could create, in one field. */
@@ -547,7 +603,8 @@ const titleOf = (instruction: ScheduledInstruction): string => {
 
 /** The summary a person's list shows for one instruction. */
 const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummary => {
-  const { cadence } = input.recurrence ?? {};
+  const { cadence, days, timezone } = input.recurrence ?? {};
+  const at = days === undefined ? undefined : localDateTime(input.runAt, timezone!);
   return {
     id: input.id,
     title: titleOf(input),
@@ -555,6 +612,10 @@ const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummar
     ...(cadence === undefined
       ? {}
       : { every: cadence.interval === 1 ? cadence.unit : `${cadence.interval} ${cadence.unit}s` }),
+    // A routine on chosen days: the days and its local time, and `every` in words a client without them still reads.
+    ...(days === undefined || at === undefined
+      ? {}
+      : { every: daysEvery(days), days: [...days], time: `${pad(at.hour)}:${pad(at.minute)}` }),
     ...(paused ? { paused: true as const } : {}),
     routine: routineOf(input),
   };
@@ -904,9 +965,10 @@ function deadlineWords(runAt: number, timezone: string): string {
   return `${at.year}-${pad(at.month)}-${pad(at.day)} at ${pad(at.hour)}:${pad(at.minute)} ${timezone}`;
 }
 
-/** The cadence of one instruction, in words: `once`, `every day`, `every 2 weeks`. */
+/** The cadence of one instruction, in words: `once`, `every day`, `every 2 weeks`, `on weekdays`, `on Mon, Fri`. */
 export function cadenceWords(recurrence: ScheduleRecurrence | undefined): string {
   if (recurrence === undefined) return "once";
+  if (recurrence.days !== undefined) return daysPhrase(recurrence.days);
   const { interval, unit } = recurrence.cadence;
   return interval === 1 ? `every ${unit}` : `every ${interval} ${unit}s`;
 }

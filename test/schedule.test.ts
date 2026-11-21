@@ -17,10 +17,12 @@ import {
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { MUTE_CHECK_MS } from "../src/model-spend.ts";
-import { formatScheduledInstruction } from "../src/protocol.ts";
+import { daysLabel, formatScheduledInstruction, type Weekday } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
 import {
   DeliverScheduledInstruction,
+  firstRunAt,
+  nextRecurrenceRunAt,
   PausedSchedules,
   ScheduleDeliveries,
   RoutineRuns,
@@ -41,6 +43,7 @@ import {
 } from "../src/tools.ts";
 
 const context = BACKGROUND_CONTEXT;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** The instant the harness clock reads unless a test names another. */
 const NOW = Date.parse("2026-01-01T00:00:00.000Z");
 
@@ -1165,10 +1168,7 @@ async function openScheduleTools() {
     readonly id: string;
     readonly instruction: string;
     readonly runAt: number;
-    readonly recurrence?: {
-      cadence: { unit: "minute" | "hour" | "day" | "week" | "month"; interval: number };
-      timezone: string;
-    };
+    readonly recurrence?: ScheduleRecurrence;
   }) =>
     main.commit(
       (tx) =>
@@ -2139,6 +2139,321 @@ describe("routines while the workspace may not spend", () => {
       );
     } finally {
       await world.harness.close(context);
+    }
+  });
+});
+
+/**
+ * Routines on chosen days of the week, as Grok Bot's "every weekday at 8:00 AM"
+ * (https://docs.x.ai/grok-bot/skills-routines-and-automations.md#create-a-routine): each run is on a listed day, at the
+ * same local wall-clock time in the routine's timezone, and a new routine waits for its next such time.
+ */
+describe("routines on chosen days of the week", () => {
+  const WEEKDAYS_ONLY: Weekday[] = ["mon", "tue", "wed", "thu", "fri"];
+  const weekdays = (timezone: string): ScheduleRecurrence => ({
+    cadence: { unit: "day", interval: 1 },
+    timezone,
+    days: WEEKDAYS_ONLY,
+  });
+  const at = (iso: string) => Date.parse(iso);
+  const iso = (epoch: number) => new Date(epoch).toISOString();
+  const kind = DeliverScheduledInstruction.definition.name;
+
+  /** The day of the week and the wall-clock time of an instant in a timezone, read by Intl alone. */
+  const wallClock = (epoch: number, timeZone: string) => {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        weekday: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      })
+        .formatToParts(epoch)
+        .map(({ type, value }) => [type, value]),
+    );
+    return {
+      day: parts.weekday!.toLowerCase() as Weekday,
+      time: `${parts.hour}:${parts.minute}`,
+    };
+  };
+
+  it("runs a weekday routine made on Friday at 08:00 Lisbon next on Monday at 08:00, then each weekday", async () => {
+    const { faux, session, deliver, ask, results, live, setClock } = await openScheduleTools();
+    faux.setResponses([
+      // Asked on Friday at 08:00 for every weekday at 8:00, the model names tomorrow's 8:00, a Saturday.
+      fauxAssistantMessage(
+        [
+          fauxToolCall("schedule", {
+            instruction: "Post the customer-risk watch list",
+            at: "2026-11-21T08:00:00+00:00",
+            recurrence: weekdays("Europe/Lisbon"),
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Every weekday at 8:00.")]),
+      // Monday's run, and Friday's.
+      fauxAssistantMessage([fauxText("Watch list posted.")]),
+      fauxAssistantMessage([fauxText("Watch list posted.")]),
+    ]);
+    try {
+      setClock(at("2026-11-20T08:00:00Z"));
+      await ask("Every weekday at 8:00 AM, post the customer-risk watch list.");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      const [first] = await live();
+      // Saturday and Sunday are passed over: the first run is Monday at 08:00 in Lisbon (UTC+0 in November).
+      expect(first?.input).toMatchObject({
+        runAt: at("2026-11-23T08:00:00Z"),
+        recurrence: weekdays("Europe/Lisbon"),
+      });
+
+      // Monday's run arms Tuesday's.
+      setClock(at("2026-11-23T08:00:00Z"));
+      session.resume();
+      await session.waitForTask(first!.id, context);
+      await drain(session);
+      const [tuesday] = await live();
+      expect(iso((tuesday?.input as ScheduledInstruction).runAt)).toBe("2026-11-24T08:00:00.000Z");
+
+      // A Friday run arms Monday's, with no run on the weekend.
+      const friday = await deliver({
+        id: "schedule:friday",
+        instruction: "Post the customer-risk watch list",
+        runAt: at("2026-11-27T08:00:00Z"),
+        recurrence: weekdays("Europe/Lisbon"),
+      });
+      setClock(at("2026-11-27T08:00:00Z"));
+      session.resume();
+      await session.waitForTask(friday, context);
+      await drain(session);
+      const next = (await live()).find(
+        ({ input }) => (input as ScheduledInstruction).from === "schedule:friday",
+      );
+      expect(iso((next?.input as ScheduledInstruction).runAt)).toBe("2026-11-30T08:00:00.000Z");
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("keeps 08:00 local across both daylight-saving changes", () => {
+    // Lisbon leaves summer time (UTC+1) on Sunday 25 October 2026 and enters it on Sunday 29 March 2026.
+    expect(
+      iso(
+        nextRecurrenceRunAt(
+          at("2026-10-23T07:00:00Z"),
+          weekdays("Europe/Lisbon"),
+          at("2026-10-23T07:00:00Z"),
+        ),
+      ),
+    ).toBe("2026-10-26T08:00:00.000Z");
+    expect(
+      iso(
+        nextRecurrenceRunAt(
+          at("2026-03-27T08:00:00Z"),
+          weekdays("Europe/Lisbon"),
+          at("2026-03-27T08:00:00Z"),
+        ),
+      ),
+    ).toBe("2026-03-30T07:00:00.000Z");
+    // New York, a week apart from Europe: 08:00 EDT on Friday 6 March, 08:00 EDT on Monday 9 March.
+    expect(
+      iso(
+        nextRecurrenceRunAt(
+          at("2026-03-06T13:00:00Z"),
+          weekdays("America/New_York"),
+          at("2026-03-06T13:00:00Z"),
+        ),
+      ),
+    ).toBe("2026-03-09T12:00:00.000Z");
+  });
+
+  it("runs on Monday, Wednesday and Friday only, and catches up to the next listed day after a gap", () => {
+    const monWedFri: ScheduleRecurrence = {
+      cadence: { unit: "day", interval: 1 },
+      timezone: "Europe/Lisbon",
+      days: ["mon", "wed", "fri"],
+    };
+    const after = (previous: string, now = previous) =>
+      iso(nextRecurrenceRunAt(at(previous), monWedFri, at(now)));
+    expect(after("2026-11-23T09:00:00Z")).toBe("2026-11-25T09:00:00.000Z");
+    expect(after("2026-11-25T09:00:00Z")).toBe("2026-11-27T09:00:00.000Z");
+    expect(after("2026-11-27T09:00:00Z")).toBe("2026-11-30T09:00:00.000Z");
+    // Paused from Monday to Thursday noon: Wednesday is missed, and Friday is next.
+    expect(after("2026-11-23T09:00:00Z", "2026-11-26T12:00:00Z")).toBe("2026-11-27T09:00:00.000Z");
+    // A first deadline on a day it leaves out moves to the next listed day; one on a listed day stays.
+    expect(iso(firstRunAt(at("2026-11-24T09:00:00Z"), monWedFri))).toBe("2026-11-25T09:00:00.000Z");
+    expect(iso(firstRunAt(at("2026-11-25T09:00:00Z"), monWedFri))).toBe("2026-11-25T09:00:00.000Z");
+    expect(daysLabel(["mon", "wed", "fri"])).toBe("Mon, Wed, Fri");
+    expect(daysLabel(WEEKDAYS_ONLY)).toBe("Weekdays");
+  });
+
+  it("leaves a stored recurrence without days exactly as it was", async () => {
+    const daily: ScheduleRecurrence = {
+      cadence: { unit: "day", interval: 1 },
+      timezone: "Europe/Lisbon",
+    };
+    // A daily routine runs on the weekend too, and its first deadline is never moved.
+    expect(
+      iso(nextRecurrenceRunAt(at("2026-11-20T08:00:00Z"), daily, at("2026-11-20T08:00:00Z"))),
+    ).toBe("2026-11-21T08:00:00.000Z");
+    expect(iso(firstRunAt(at("2026-11-21T08:00:00Z"), daily))).toBe("2026-11-21T08:00:00.000Z");
+
+    // A stored delivery without days arms a successor whose recurrence has no days either, and lists as before.
+    const { faux, session, deliver, live } = await openScheduleTools();
+    faux.setResponses([fauxAssistantMessage([fauxText("Done.")])]);
+    try {
+      const delivery = await deliver({
+        id: "schedule:daily",
+        instruction: "Check the oven",
+        runAt: NOW - 1,
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+      });
+      await session.waitForTask(delivery, context);
+      await drain(session);
+      const [next] = await live();
+      expect(next?.input).toMatchObject({ from: "schedule:daily", runAt: NOW - 1 + DAY_MS });
+      expect((next?.input as ScheduledInstruction).recurrence).toStrictEqual({
+        cadence: { unit: "day", interval: 1 },
+        timezone: "UTC",
+      });
+    } finally {
+      await session.close(context);
+    }
+    const list = new ScheduledList();
+    list.track({
+      kind,
+      input: { id: "schedule:old", instruction: "Check the oven", runAt: NOW, recurrence: daily },
+      state: { status: "sleeping", checkpoint: { phase: "mark" } },
+    });
+    list.track({
+      kind,
+      input: {
+        id: "schedule:new",
+        instruction: "Post the watch list",
+        runAt: at("2026-11-23T08:00:00Z"),
+        recurrence: weekdays("Europe/Lisbon"),
+      },
+      state: { status: "sleeping", checkpoint: { phase: "mark" } },
+    });
+    expect(list.list()).toEqual([
+      {
+        id: "schedule:old",
+        title: "Check the oven",
+        nextAt: NOW,
+        every: "day",
+        routine: "schedule:old",
+      },
+      {
+        id: "schedule:new",
+        title: "Post the watch list",
+        nextAt: at("2026-11-23T08:00:00Z"),
+        // A client that predates days still reads "Every weekday".
+        every: "weekday",
+        days: WEEKDAYS_ONLY,
+        time: "08:00",
+        routine: "schedule:new",
+      },
+    ]);
+  });
+
+  it("refuses days it cannot keep, with nothing scheduled", async () => {
+    const attempts = [
+      // Days name when it runs, so another cadence is refused rather than guessed at.
+      { cadence: { unit: "week", interval: 1 }, timezone: "Europe/Lisbon", days: ["mon"] },
+      { cadence: { unit: "day", interval: 2 }, timezone: "Europe/Lisbon", days: ["mon"] },
+      { cadence: { unit: "hour", interval: 1 }, timezone: "Europe/Lisbon", days: ["mon"] },
+      { cadence: { unit: "day", interval: 1 }, timezone: "Europe/Lisbon", days: [] },
+      { cadence: { unit: "day", interval: 1 }, timezone: "Europe/Lisbon", days: ["mon", "mon"] },
+      { cadence: { unit: "day", interval: 1 }, timezone: "Europe/Lisbon", days: ["monday"] },
+    ];
+    const { faux, session, ask, results, live } = await openScheduleTools();
+    faux.setResponses(
+      attempts.flatMap((recurrence) => [
+        fauxAssistantMessage(
+          [
+            fauxToolCall("schedule", {
+              instruction: "Post the watch list",
+              delaySeconds: 3_600,
+              recurrence,
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("That did not work.")]),
+      ]),
+    );
+    try {
+      for (const recurrence of attempts) {
+        await ask(`Schedule ${JSON.stringify(recurrence)}`);
+        expect({ recurrence, isError: (await results()).at(-1)?.isError }).toEqual({
+          recurrence,
+          isError: true,
+        });
+      }
+      // The cadence refusal names what to use instead.
+      expect((await results())[0]?.text).toContain('{"unit": "day", "interval": 1}');
+      expect(await live()).toEqual([]);
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("always runs next on a listed day, strictly after now, at the routine's local time", () => {
+    // A small seeded generator, so a failure names the case that broke and reruns the same way.
+    let seed = 0x5eed;
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return seed / 2_147_483_648;
+    };
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
+    const zones = ["Europe/Lisbon", "America/New_York", "Australia/Sydney", "Asia/Tokyo", "UTC"];
+    const all: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    const QUARTER = 15 * 60_000;
+    for (let sample = 0; sample < 120; sample++) {
+      const timezone = pick(zones);
+      let days = all.filter(() => random() < 0.4);
+      if (days.length === 0) days = [pick(all)];
+      const recurrence: ScheduleRecurrence = { cadence: { unit: "day", interval: 1 }, timezone };
+      const withDays = { ...recurrence, days };
+      // A deadline on a quarter hour between 06:00 and 22:45 UTC in 2026, clear of every listed zone's DST gap.
+      const base = at("2026-01-01T00:00:00Z") + Math.floor(random() * 364) * DAY_MS;
+      const asked = base + (24 + Math.floor(random() * 68)) * QUARTER;
+      const first = firstRunAt(asked, withDays);
+      const wanted = wallClock(asked, timezone).time;
+      const label = { sample, timezone, days, asked: iso(asked) };
+      expect({ ...label, ok: first >= asked }).toEqual({ ...label, ok: true });
+      expect({ ...label, ...wallClock(first, timezone) }).toEqual({
+        ...label,
+        day: expect.toBeOneOf(days),
+        time: wanted,
+      });
+      const now =
+        first + Math.floor(random() * 30 * 96) * QUARTER + Math.floor(random() * 2) * 60_000;
+      const next = nextRecurrenceRunAt(first, withDays, now);
+      const clock = wallClock(next, timezone);
+      expect({ ...label, now: iso(now), after: next > now, ...clock }).toEqual({
+        ...label,
+        now: iso(now),
+        after: true,
+        day: expect.toBeOneOf(days),
+        time: wanted,
+      });
+      // And it is the first such time: no listed day at that local time lies between now and it.
+      for (let t = Math.floor(now / QUARTER) * QUARTER + QUARTER; t < next; t += QUARTER) {
+        const each = wallClock(t, timezone);
+        expect({
+          ...label,
+          now: iso(now),
+          skipped: iso(t),
+          hit: days.includes(each.day) && each.time === wanted,
+        }).toEqual({
+          ...label,
+          now: iso(now),
+          skipped: iso(t),
+          hit: false,
+        });
+      }
     }
   });
 });

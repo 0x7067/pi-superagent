@@ -17,7 +17,11 @@ import {
 } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
+  cadenceWords,
+  copyRecurrence,
+  daysProblem,
   DeliverScheduledInstruction,
+  firstRunAt,
   type LiveDelivery,
   liveDeliveries,
   nextRecurrenceRunAt,
@@ -117,8 +121,9 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
       // A routine repeats at most every five minutes, as one a bot schedules does, wherever the template was made.
       !(
         recurrence.cadence.unit === "minute" && recurrence.cadence.interval < MIN_RECURRENCE_MINUTES
-      )
-      ? [{ instruction: r.instruction, recurrence, anchor: r.anchor }]
+      ) &&
+      daysProblem(recurrence) === undefined
+      ? [{ instruction: r.instruction, recurrence: copyRecurrence(recurrence), anchor: r.anchor }]
       : [];
   });
   return {
@@ -146,7 +151,7 @@ export function describeTemplate(template: BotTemplate): string {
       "Routines:",
       ...template.routines.map(
         ({ instruction, recurrence }) =>
-          `- every ${recurrence.cadence.interval} ${recurrence.cadence.unit}(s), ${recurrence.timezone}: ${instruction}`,
+          `- ${cadenceWords(recurrence)}, ${recurrence.timezone}: ${instruction}`,
       ),
     );
   return lines.join("\n");
@@ -305,10 +310,12 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
             conversationId: record.id,
             instruction: routine.instruction,
             // The routine's next deadline where it is imported: the one it had, or the first after now.
-            runAt:
+            runAt: firstRunAt(
               routine.anchor > now
                 ? routine.anchor
                 : nextRecurrenceRunAt(routine.anchor, routine.recurrence, now),
+              routine.recurrence,
+            ),
             recurrence: routine.recurrence,
           };
           await tx.createTask(DeliverScheduledInstruction, instruction, {
