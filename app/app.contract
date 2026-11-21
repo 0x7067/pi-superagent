@@ -1010,7 +1010,7 @@ component App
     let remembered = spaceList.filter(w => w.id == lastSpace).length > 0
     let target = remembered ? lastSpace : (match first(spaceList) { case some(w) => w.id, case none => "" })
     if target != ""
-      nav = open(nav, `/ws/${target}/chat/1`)
+      nav = open(nav, path("workspaceChat", target, "1"))
     else if not pending(workspaceMade)
       send workspaceMade = createWorkspace(token)
   action arrive
@@ -1860,7 +1860,7 @@ component App
   action alias
     let decision = searchParam(top(nav), "decision")
     if oldLink
-      nav = open(nav, scopePath("", `/chat/${routed}`) + (decision == "" ? "" : `?decision=${decision}`))
+      nav = open(nav, path("repoChat", routed) + (decision == "" ? "" : `?decision=${decision}`))
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
       nav = replace(nav, scopePath(scopeId, `/chat/${live.active}`))
