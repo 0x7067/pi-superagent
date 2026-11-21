@@ -76,9 +76,10 @@ request. Where requests come from, and the kinds without an issue, are under [St
   with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a
   request matches it. The session keeps the library's index, so every bot's prompt lists each skill's name and when to
   use it without reading the computer first; `remove_skill` drops one from the list and leaves its file. A save is one
-  commit of the index entry and the text, which holds the library to its 100 skills when bots save at once and which
-  a call rerun after an eviction finds and does not repeat; the file is then written from the newest save, so a slower
-  or rerun call never puts an older save over a newer one.
+  commit of its text, its place in the library and a receipt, which holds the library to its 100 skills when bots save
+  at once and which a call rerun after an eviction finds and does not repeat. The file is then written from the newest
+  save, so a slower or rerun call never puts an older save over a newer one, and the index lists what the file holds:
+  a write that fails leaves it listing the save the file still has.
 - **Handoffs between bots.** The main conversation and every chat a person keeps are the workspace's bots
   ([`src/handoff.ts`](src/handoff.ts), [ADR 0001](docs/adr/0001-bots.md)). `bots` lists them, and `message_bot` hands
   one a self-contained request: an input to its conversation, queued behind what it is doing, admitted once under the
