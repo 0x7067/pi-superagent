@@ -13,6 +13,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { issuePersonToken } from "../src/auth.ts";
 import worker from "../src/index.ts";
+import type { InstanceId, InstanceOwner } from "../src/instances.ts";
 import { LINUX_RETIRED } from "../src/linux-erasure.ts";
 import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { repoSessionName } from "../src/workspaces.ts";
@@ -140,13 +141,18 @@ describe("retired Linux sandboxes", () => {
       expect(await linux(id).destroyed()).toEqual([LINUX_RETIRED]);
   });
 
-  /** Spec: a sandbox whose destroy fails stays named, and counted, until a later open destroys it. */
-  it("keeps the assignment of a sandbox it could not destroy, and destroys it at a later open", async () => {
+  /**
+   * Spec: a sandbox whose destroy fails stays named, and counted, until a later open destroys it: one an assignment
+   * names, and one only the work-item document names.
+   */
+  it("counts a sandbox it could not destroy, and destroys it at a later open", async () => {
     const world = await seededSession("linux-erase-fails");
     await linux(world.box.open).unavailable(true);
+    await linux(world.box.orphan).unavailable(true);
 
-    expect(await world.stub.linuxSandboxes()).toEqual({ remaining: 1 });
+    expect(await world.stub.linuxSandboxes()).toEqual({ remaining: 2 });
     expect(await linux(world.box.open).destroyed()).toBeUndefined();
+    expect(await linux(world.box.orphan).destroyed()).toBeUndefined();
     expect(await linux(world.box.history).destroyed()).toEqual([LINUX_RETIRED]);
     await evictDurableObject(world.stub);
     expect(await world.assignment(world.conversations.open)).toEqual({
@@ -155,15 +161,24 @@ describe("retired Linux sandboxes", () => {
     });
 
     await linux(world.box.open).unavailable(false);
+    await linux(world.box.orphan).unavailable(false);
     await evictDurableObject(world.stub);
     expect(await world.stub.linuxSandboxes()).toEqual({ remaining: 0 });
     expect(await linux(world.box.open).destroyed()).toEqual([LINUX_RETIRED]);
+    expect(await linux(world.box.orphan).destroyed()).toEqual([LINUX_RETIRED]);
   });
 
   /** Spec: an operator reads how many Linux records remain across the deployment's sessions before deleting the class. */
   it("reports what remains in every session, to the admin token only", async () => {
     const world = await seededSession("linux-report");
     const repo = world.name.slice("repo:".length);
+    // An instance whose setup never finished: its session cannot open, and it never ran a work item.
+    const abandoned = crypto.randomUUID() as InstanceId;
+    await env.SESSION_INDEX.getByName("instance-directory").createInstance(
+      "someone@example.com" as InstanceOwner,
+      abandoned,
+      0,
+    );
     await linux(world.box.open).unavailable(true);
     const read = (init?: RequestInit, extra: Partial<Env> = {}) =>
       worker.fetch(new Request("https://example.com/api/linux-sandboxes", init), {
@@ -180,6 +195,10 @@ describe("retired Linux sandboxes", () => {
     };
     expect(report.remaining).toBeGreaterThanOrEqual(1);
     expect(report.sessions).toContainEqual({ session: world.name, remaining: 1 });
+    expect(report.sessions).toContainEqual({
+      session: `instance:${abandoned}`,
+      skipped: "its setup never finished, so it never opened",
+    });
 
     await linux(world.box.open).unavailable(false);
     await evictDurableObject(world.stub);

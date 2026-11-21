@@ -83,6 +83,7 @@ import {
   countLinuxAssignments,
   eraseLinuxSandboxes,
   LINUX_RETIRED,
+  type LinuxErasure,
   type LinuxSandboxCount,
 } from "./linux-erasure.ts";
 import {
@@ -493,8 +494,11 @@ export class Session extends DurableObject<SessionEnv> {
    * point refuses, and nothing this object still holds in memory writes to its storage again.
    */
   #erased = false;
-  /** The open's pass over the retired Linux sandboxes, which a read of what remains waits for. */
-  #linuxErasure: Promise<void> = Promise.resolve();
+  /**
+   * The open's pass over the retired Linux sandboxes, which a read of what remains waits for: what it did, `undefined`
+   * when an earlier open already found none left, or the error that stopped it.
+   */
+  #linuxErasure: Promise<LinuxErasure | Error | undefined> = Promise.resolve(undefined);
   /** The erasure under way, which a second request for it joins. */
   #erasure: Promise<void> | undefined;
   /**
@@ -1059,9 +1063,12 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /** The pass that destroys the Linux sandboxes this session's records name; done for good once it found none left. */
-  async #eraseLinuxSandboxes(harness: Harness, named: readonly string[]): Promise<void> {
+  async #eraseLinuxSandboxes(
+    harness: Harness,
+    named: readonly string[],
+  ): Promise<LinuxErasure | Error | undefined> {
     try {
-      if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) === true) return;
+      if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) === true) return undefined;
       const erasure = await eraseLinuxSandboxes(
         harness,
         named,
@@ -1078,24 +1085,30 @@ export class Session extends DurableObject<SessionEnv> {
       );
       if (erasure.failed === 0 && erasure.remaining === 0)
         await this.ctx.storage.put(LINUX_SANDBOXES_ERASED, true);
+      return erasure;
     } catch (error) {
       // The next open runs the pass again.
       reportError("Erasing the Linux sandboxes failed", error);
+      return error instanceof Error ? error : new Error(String(error));
     }
   }
 
   /**
-   * How many records of this session still name a Linux sandbox, once the pass this open started has run: its
-   * assignments, and what a workspace being erased has still to release. `GET /api/linux-sandboxes` sums it over every
+   * How many records of this session still name a Linux sandbox, once the pass this open started has run: what the
+   * pass left (its assignments, and the work-item document's sandboxes it could not destroy), and what a workspace
+   * being erased has still to release. A pass that failed is an error, never a count. `GET /api/linux-sandboxes` sums it over every
    * session; the `LinuxSandbox` class is deleted only once that is 0.
    */
   async linuxSandboxes(): Promise<LinuxSandboxCount> {
     const erasure = await this.ctx.storage.get<Erasure>(ERASURE);
     const releasing = (erasure?.sandboxes ?? []).filter(({ kind }) => kind === "linux").length;
     if (this.#erased) return { remaining: releasing };
-    await this.#linuxErasure;
+    const pass = await this.#linuxErasure;
+    if (pass instanceof Error) throw new Error(`The Linux sandboxes' pass failed: ${pass.message}`);
     return {
-      remaining: releasing + (await countLinuxAssignments(this.#harness, BACKGROUND_CONTEXT)),
+      remaining:
+        releasing +
+        (pass?.remaining ?? (await countLinuxAssignments(this.#harness, BACKGROUND_CONTEXT))),
     };
   }
 
