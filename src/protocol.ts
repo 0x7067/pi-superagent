@@ -563,8 +563,8 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
 }
 
 /**
- * One of the session's conversations: the main one, a chat a person started in this repository, or one a task owns
- * (a work item's worker, a subagent, triage or a search). `owner` is set for the owned ones, and `title` for a chat
+ * One of the session's conversations: the main one, a bot a person started, or one a task owns (a subagent or a
+ * search, or a retired work item or its triage, kept as history). `owner` is set for the owned ones, and `title` for a chat
  * the agent named after its first message.
  */
 export interface ConversationSummary {
@@ -804,7 +804,7 @@ export type ClientCommand =
       readonly direction: string;
     }
   | {
-      /** Search main-chat and work-item messages for `term`, ignoring case. */
+      /** Search the main chat's and the bots' messages for `term`, ignoring case. */
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
