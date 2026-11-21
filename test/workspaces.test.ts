@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
 import { SETTINGS_KEYS } from "../src/settings.ts";
+import { computerId } from "../src/computer.ts";
+import { type WorkspaceId, workspaceSessionName } from "../src/workspaces.ts";
 import { uniqueName } from "./names.ts";
 
 type Listed = {
@@ -233,17 +235,25 @@ describe("workspaces without a repository", () => {
     const bob = as(person());
     const { id } = await create(ana);
 
-    // The test's sandbox Worker refuses every call: the view says the computer did not answer, and a recovery or a
-    // reset fails with its reason rather than claiming it ran.
+    // The test's sandbox Worker refuses every call but `destroy`: the view says the computer did not answer, and a
+    // recovery fails with its reason rather than claiming it ran.
     const view = await ana(`/api/workspaces/${id}/machine`);
     expect(view.status).toBe(200);
     expect(((await view.json()) as { error?: string }).error).toMatch(/did not answer/u);
-    for (const action of ["recover", "reset"]) {
-      const refused = await ana(`/api/workspaces/${id}/machine/${action}`, { method: "POST" });
-      expect(refused.status).toBe(502);
-      expect(await refused.json()).toMatchObject({ ok: false });
+    const refused = await ana(`/api/workspaces/${id}/machine/recover`, { method: "POST" });
+    expect(refused.status).toBe(502);
+    expect(await refused.json()).toMatchObject({ ok: false });
+    // A reset reaches the workspace's own computer, and says who reset it.
+    const key = env.SESSIONS.idFromName(workspaceSessionName(id as WorkspaceId)).toString();
+    const nimbus = env.NIMBUS_SESSION.getByName(
+      `superagent:agent:${computerId(key)}`,
+    ) as unknown as { destroyed(): Promise<string | undefined> };
+    const reset = await ana(`/api/workspaces/${id}/machine/reset`, { method: "POST" });
+    expect(reset.status).toBe(200);
+    expect(await reset.json()).toEqual({ ok: true });
+    expect(await nimbus.destroyed()).toMatch(/^reset by .+ in Settings$/u);
+    for (const action of ["recover", "reset"])
       expect((await ana(`/api/workspaces/${id}/machine/${action}`)).status).toBe(405);
-    }
     expect((await ana(`/api/workspaces/${id}/machine/update`, { method: "POST" })).status).toBe(
       404,
     );
