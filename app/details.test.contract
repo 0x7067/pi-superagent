@@ -377,3 +377,46 @@ test "a recording on one bot's screen keeps its controls in that bot's chat, and
   tap "teach-discard"
   clock settle
   request GET "/test/computer/record-cancel-40"
+
+test "a group's Computer tab says it has no screen of its own, and offers none"
+  at "/chat/41"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 41 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  expect text "details-computer-group" == "A group has no screen of its own. Open one of its bots to see that bot's computer."
+  expect tree missing "computer-preview"
+  expect tree missing "computer-open"
+  expect tree missing "computer-teach"
+  expect state stillSeen == false
+
+test "a recording that reaches ten minutes while another chat is open goes to the bot it was recorded for"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-teach"
+  clock settle
+  clock until state screenReady == true within 15000
+  type "teach-task" "Export the invoices"
+  tap "teach-start"
+  clock settle
+  clock until state teaching == true within 15000
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock +600000
+  clock settle
+  request GET "/test/computer/record-stop-40?description=Export%20the%20invoices"
+  clock until state teachAt == 0 within 15000

@@ -845,7 +845,7 @@ component App
   mutation stillRead as shape Still then afterStill
   mutation screenOpened as shape Screen then afterScreenOpened
   mutation taught as shape Taught then afterTaught
-  mutation handedBack as shape Ack
+  mutation handedBack as shape Ack then afterHandBack
 
   derive stackEntries = stack(nav)
   derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => (match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }) }
@@ -951,6 +951,7 @@ component App
   derive screenSrc = `${live.computerBase}screen/`
   derive teaching = teachAt != 0 and teachBot == live.active
   derive teachElsewhere = teachAt != 0 and teachBot != live.active
+  derive teachBotTitle = match live.rows.concat(live.archivedRows).filter(r => r.id == teachBot).at(0) { case some(r) => r.title, case none => "Your bot" }
   derive teachClock = `${floor(teachSeconds / 60)}:${teachSeconds % 60 < 10 ? "0" : ""}${teachSeconds % 60}`
 
   derive searchTerm = searchDraft.trim()
@@ -1099,9 +1100,9 @@ component App
     after(1, loadHooks)
   // The still of the bot's screen is read as the Computer tab shows and every 5 s while it stays in view, never while
   // the panel is closed, another tab shows or the live screen is open.
-  task stillLooking when panelShown and detailsTab == "computer" and not computerLive and live.active != 0 key=`still-${instanceId}-${live.active}`
+  task stillLooking when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-${instanceId}-${live.active}`
     after(1, loadStill)
-  task stillWatching when panelShown and detailsTab == "computer" and not computerLive and live.active != 0 key=`still-every-${instanceId}-${live.active}`
+  task stillWatching when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-every-${instanceId}-${live.active}`
     every(5000, loadStill)
   // A demonstration counts its seconds while it records, and stops itself at ten minutes, as the recorder does.
   task teachTicking when teachAt != 0 key=`teach-${teachAt}`
@@ -2303,13 +2304,19 @@ component App
   // I'm done: the screen goes back to the bot, and the bot is told, in the person's own message, that it may continue
   // (https://docs.x.ai/grok-bot/computer-and-apps#take-over-for-a-sensitive-step).
   action handBack
-    inControl = false
     teachAsking = false
-    // A send of its own: the composer's draft, its quote and its images are the person's, and stay where they are.
-    if live.status == "live" and not pending(handedBack)
+    screenError = ""
+    // A send of its own: the composer's draft, its quote and its images are the person's, and stay where they are. The
+    // person keeps control until the bot has the message, so a refused send can be tried again.
+    if live.status == "live" and not pending(handedBack) and not pending(submitted)
       nearEnd = true
       haptic("impact-light")
       send handedBack = submitPrompt(openId, live.active, "I'm done on your screen. Please continue.", noShots, "", "")
+  action afterHandBack
+    let refused = match handedBack { case some(r) => r.ok ? "" : r.error, case none => "" }
+    screenError = refused == "" ? "" : `Your bot was not told: ${refused}. Choose I'm done again.`
+    if refused == ""
+      inControl = false
   // A take-over the bot asked for in the chat opens its screen here, in the panel's Computer tab.
   action takeOverHere
     detailsTab = "computer"
@@ -2333,8 +2340,10 @@ component App
       inControl = true
       teachBot = live.active
       send taught = teach(token, instanceId, live.active, "start", "")
+  // Stop & save, from the recording bot's own controls, or the ten minutes running out in whichever chat is open: either
+  // way the recording goes to the bot it was recorded for.
   action stopTeach
-    if teaching and not pending(taught)
+    if teachAt != 0 and not pending(taught)
       send taught = teach(token, instanceId, teachBot, "stop", teachDraft.trim())
   action cancelTeach
     if teaching and not pending(taught)
@@ -2352,7 +2361,7 @@ component App
             teachAt = r.startedAt
             teachSeconds = 0
           else
-            teachNote = r.steps > 0 ? `${live.activeTitle} has the ${r.steps} ${r.steps == 1 ? "step" : "steps"} you showed. It drafts a skill and asks you to approve it in the chat.` : "The recording was discarded."
+            teachNote = r.steps > 0 ? `${teachBotTitle} has the ${r.steps} ${r.steps == 1 ? "step" : "steps"} you showed. It drafts a skill and asks you to approve it in the chat.` : "The recording was discarded."
             teachAt = 0
             teachBot = 0
             teachSeconds = 0
@@ -3267,7 +3276,7 @@ component App
                           background-color="surface.hover"
                         text "Teach a task"
                     if inControl and not teaching
-                      button press=handBack disabled=(live.status != "live" or pending(handedBack)) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
+                      button press=handBack disabled=(live.status != "live" or pending(handedBack) or pending(submitted)) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
                         text "I'm done"
                     if not inControl
                       button press=takeControl disabled=(not screenReady) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-take-control"

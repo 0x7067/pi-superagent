@@ -115,7 +115,8 @@
 // Library: s-library holds three things the bots made, newest first: a page the main bot shares by link, a page another
 // bot keeps private, and a file. library.manage changes them as the Worker does and sends session.library after it.
 //   GET  /test/library/<id>/<action>        200 only when the last library.manage did that to that item.
-// Details: s-details holds Main and a bot of the person's own, Research (chat 40, labelled Analyst): each with a
+// Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
+// two, Planning (chat 41). Main and Research each have a
 // routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
 // s-library, and Main's turn that hands the person the browser's screen. Its browser answers as the Worker's does:
 //   GET  /api/triggers, DELETE /api/triggers/<id>   the workspace's webhook routines (src/trigger-routes.ts).
@@ -546,7 +547,11 @@ function selectScenario(scenario: string) {
   deletedChats.clear();
   // s-details: a bot of the person's own, labelled, with its routines, its webhook and its Library.
   if (scenario === "s-details")
-    personChats.push({ id: 40, title: "", rename: "Research", label: "Analyst", picture: "🔭" });
+    personChats.push(
+      { id: 40, title: "", rename: "Research", label: "Analyst", picture: "🔭" },
+      // A group of both bots, which has no screen of its own.
+      { id: 41, title: "", rename: "Planning", members: [1, 40] },
+    );
   hooks = scenario === "s-details" ? hooksDetails() : [];
   lastComputer = "";
   lastTaught = "";
