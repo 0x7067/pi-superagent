@@ -280,10 +280,17 @@ export type FillOutcome =
   | { readonly kind: "no-form" };
 
 /**
- * Finds a field of a sign-in form in the page and focuses it, selecting what it holds so typing replaces it. The
- * script carries no secret: the value is typed afterwards with `Input.insertText`, as a person's keyboard would.
+ * The script that writes one field of a sign-in form, run in the page by one `Runtime.evaluate`. It checks the page's
+ * own location in the same call that writes the value, so a page that navigated since the last field (a redirect, a
+ * script) gets nothing: the check and the write cannot be split by a navigation. A page on a host other than the
+ * login's site ({@link siteMatches}) answers `{ off: host }`; otherwise it finds the field, sets its value through the
+ * input's native value setter, as a framework's controlled input expects, fires `input` and `change`, and answers
+ * whether it found one. It is a function of its argument alone, so the value lives in no page-visible global, and the
+ * DevTools message carrying it goes to the browser over stdin (`browser cdp`), never into a log or a command line.
  */
-const focusScript = (field: "username" | "password" | "code"): string => `(() => {
+const FILL_SCRIPT = `({ site, field, value }) => {
+  const host = location.hostname.toLowerCase();
+  if (host !== site && !host.endsWith("." + site)) return { off: host || location.href };
   const usable = (el) => {
     const box = el.getBoundingClientRect();
     const style = getComputedStyle(el);
@@ -307,37 +314,54 @@ const focusScript = (field: "username" | "password" | "code"): string => `(() =>
       inputs.find((el) => el.autocomplete === "one-time-code") ??
       inputs.find((el) => el.type !== "password" && /otp|totp|2fa|mfa|one.?time|verification|code/i.test(words(el))),
   };
-  const el = pick[${JSON.stringify(field)}]();
-  if (el === undefined) return false;
+  const el = pick[field]();
+  if (el === undefined) return { filled: false };
   el.focus();
-  if (typeof el.select === "function") el.select();
-  return true;
-})()`;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  return { filled: true };
+}`;
 
-const evaluate = async (cdp: CdpSession, expression: string): Promise<unknown> =>
-  field(
-    field(await cdp.send("Runtime.evaluate", { expression, returnByValue: true }), "result"),
+/**
+ * Writes one field in the page, if the page is still on `site`: what the page answered. `silent` keeps an exception in
+ * the page from reaching its console; the result is read by value and holds no secret.
+ */
+async function fillField(
+  cdp: CdpSession,
+  site: string,
+  name: "username" | "password" | "code",
+  value: string,
+): Promise<{ readonly off: string } | { readonly filled: boolean }> {
+  // `site` first: the argument is a JSON object literal whose shape the tests read back.
+  const argument = JSON.stringify({ site, field: name, value });
+  const answer = field(
+    field(
+      await cdp.send("Runtime.evaluate", {
+        expression: `(${FILL_SCRIPT})(${argument})`,
+        returnByValue: true,
+        silent: true,
+      }),
+      "result",
+    ),
     "value",
   );
+  const off = field(answer, "off");
+  if (typeof off === "string") return { off };
+  return { filled: field(answer, "filled") === true };
+}
 
 /**
  * Fills a login into the page `cdp` reaches: the username, the password and, with a seed, the one-time code, each
- * field the page shows. A page on another site gets nothing. Submitting is the bot's own click, so the bot sees the page
- * it signs in on.
+ * field the page shows. Each field is written by one call that first checks the page is on the login's site, so a page
+ * on another site gets nothing, even one the page moved to between two fields. Submitting is the bot's own click, so
+ * the bot sees the page it signs in on.
  */
 export async function fillLogin(
   cdp: CdpSession,
   login: { readonly site: string; readonly username: string } & LoginSecret,
   now: number,
 ): Promise<FillOutcome> {
-  const href = await evaluate(cdp, "location.href");
-  let host = "";
-  try {
-    host = new URL(typeof href === "string" ? href : "").hostname;
-  } catch {
-    return { kind: "not-on-site", host: String(href) };
-  }
-  if (!siteMatches(login.site, host)) return { kind: "not-on-site", host };
   const values: Record<"username" | "password" | "code", string | undefined> = {
     username: login.username === "" ? undefined : login.username,
     password: login.password,
@@ -347,9 +371,9 @@ export async function fillLogin(
   for (const name of ["username", "password", "code"] as const) {
     const value = values[name];
     if (value === undefined) continue;
-    if ((await evaluate(cdp, focusScript(name))) !== true) continue;
-    await cdp.send("Input.insertText", { text: value });
-    filled.push(name);
+    const answer = await fillField(cdp, login.site, name, value);
+    if ("off" in answer) return { kind: "not-on-site", host: answer.off };
+    if (answer.filled) filled.push(name);
   }
   return filled.length === 0 ? { kind: "no-form" } : { kind: "filled", fields: filled };
 }

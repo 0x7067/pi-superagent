@@ -831,9 +831,11 @@ again.
   there is added by that URL too. Removing a command server ends it on the computer.
 - **The vault** ([`src/vault.ts`](src/vault.ts)) keeps logins: a site, a username, a password and an optional TOTP
   seed (`POST /api/apps/logins`). A bot opens a site's sign-in page in the workspace's browser and calls
-  `use_login(site)`, which answers only `filled` or `no login for that site`: the host types the username, the
+  `use_login(site)`, which answers only `filled` or `no login for that site`: the host fills the username, the
   password and the one-time code into the page over the browser's DevTools protocol (`fillLogin`), and only on that
-  site or its subdomains. The page is the tab the bots drive in the workspace's browser: the browser computer names
+  site or its subdomains. Each field is one `Runtime.evaluate` that checks the page's location and writes the value
+  (through the input's native setter, with `input` and `change` events) in the same call, so a page that moves to
+  another site between two fields gets nothing. The page is the tab the bots drive in the workspace's browser: the browser computer names
   it (`page()`) and sends each DevTools command to it inside its container (`cdp()`, `browser cdp` over the
   container's loopback), with the message on the command's stdin, so a password is never in a process's arguments.
   A workspace without a browser computer has no browser, and `use_login` says so.

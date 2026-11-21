@@ -32,29 +32,48 @@ type Field = "username" | "password" | "code";
 
 /**
  * A page of the workspace's browser over the DevTools protocol: it is at `href`, shows the sign-in fields given, and
- * records what was typed into which field.
+ * records each value written into a field and every command sent. Each fill is one `Runtime.evaluate` that carries the
+ * login's site, the field and its value: the page writes the value only while it is on that site, as the real script
+ * does in the browser. With `navigate`, the page goes to another address right after that field is written, as a page
+ * that redirects mid-fill would. A keystroke (`Input.insertText`) lands in whatever page is there by then.
  */
-function page(href: string, fields: readonly Field[]) {
+function page(
+  href: string,
+  fields: readonly Field[],
+  navigate?: { readonly after: Field; readonly to: string },
+) {
   const typed: { field: Field | undefined; text: string }[] = [];
+  const sent: string[] = [];
+  let at = href;
   let focused: Field | undefined;
+  const onSite = (site: string) => {
+    const host = new URL(at).hostname;
+    return host === site || host.endsWith(`.${site}`) ? undefined : host;
+  };
   const cdp: CdpSession = {
     send: async (method, params) => {
-      if (method === "Runtime.evaluate") {
-        const expression = String(params?.expression);
-        if (expression === "location.href") return { result: { value: href } };
-        const field = /pick\["(\w+)"\]/u.exec(expression)?.[1] as Field | undefined;
-        if (field !== undefined && fields.includes(field)) {
-          focused = field;
-          return { result: { value: true } };
-        }
-        return { result: { value: false } };
-      }
+      sent.push(method);
       if (method === "Input.insertText") typed.push({ field: focused, text: String(params?.text) });
-      return {};
+      if (method !== "Runtime.evaluate") return {};
+      const expression = String(params?.expression);
+      const call = /\)\((\{"site":.*\})\)$/su.exec(expression)?.[1];
+      if (call === undefined) return { result: { value: false } };
+      const { site, field, value } = JSON.parse(call) as {
+        site: string;
+        field: Field;
+        value: string;
+      };
+      const off = onSite(site);
+      if (off !== undefined) return { result: { value: { off } } };
+      if (!fields.includes(field)) return { result: { value: { filled: false } } };
+      typed.push({ field, text: value });
+      focused = field;
+      if (navigate?.after === field) at = navigate.to;
+      return { result: { value: { filled: true } } };
     },
   };
   const browser: LoginBrowser = { withPage: (use) => use(cdp) };
-  return { cdp, browser, typed };
+  return { cdp, browser, typed, sent };
 }
 
 /**
@@ -197,6 +216,21 @@ describe("the vault", () => {
     expect(phishing.typed).toEqual([]);
     const subdomain = page("https://gist.github.com/login", ["password"]);
     expect((await fillLogin(subdomain.cdp, login, 59_000)).kind).toBe("filled");
+  });
+
+  it("types nothing into a page that moved to another site between two fields", async () => {
+    const login = { site: "github.com", username: "ada", password: PASSWORD };
+    const moving = page("https://github.com/login", ["username", "password"], {
+      after: "username",
+      to: "https://github.com.evil.example/login",
+    });
+    expect(await fillLogin(moving.cdp, login, 59_000)).toEqual({
+      kind: "not-on-site",
+      host: "github.com.evil.example",
+    });
+    // The username went to github.com before the page moved; the password went nowhere.
+    expect(moving.typed).toEqual([{ field: "username", text: "ada" }]);
+    expect(moving.sent.filter((method) => method !== "Runtime.evaluate")).toEqual([]);
   });
 
   it("asks the person through a Secure Form, and the bot learns only that the login was saved", async () => {
