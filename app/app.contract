@@ -231,6 +231,23 @@ shape Minted
   token: string
   error: string
 
+// A device token of the person's, as the Devices sheet lists it (src/device-routes.ts). Times are epoch milliseconds;
+// `lastUsedAt` is 0 for a device never used, and `older` is the one entry for every token issued before the list.
+shape DeviceItem
+  id: string
+  label: string
+  issuedAt: number
+  expiresAt: number
+  lastUsedAt: number
+  current: bool
+  older: bool
+
+// The person's devices, or why they could not be read or changed.
+shape Devices
+  ok: bool
+  error: string
+  devices: DeviceItem[]
+
 shape ChatMade
   ok: bool
   conversationId: number
@@ -459,6 +476,9 @@ keyframes fadein
   from opacity=0
 
 fn callsNoun(n: number): string = n == 1 ? "1 call" : `${n} calls`
+// A device's name in the Devices sheet, and its last use.
+fn deviceTitle(label: string, older: bool): string = older ? "Older devices" : (label == "" ? "Device" : label)
+fn deviceUse(lastUsedAt: number, offset: number): string = lastUsedAt == 0 ? "never used" : `last used ${formatDate(lastUsedAt, offset, "medium")}`
 fn moreNoun(n: number): string = `Show ${n} more`
 fn initialOf(name: string): string = name.trim() == "" ? "•" : name.trim().slice(0, 1).toUpperCase()
 // A quoted reply carries the message it answers, shortened to its first two lines and one bounded line, so both the
@@ -644,6 +664,13 @@ component App
   state decisionCursor = 0
   state shownToken = ""
   state mintFailure = ""
+  // The Devices sheet: the person's devices, why the last read or revocation failed, and the device a person is
+  // confirming the revocation of.
+  state devicesError = ""
+  state devicesList: DeviceItem[] = []
+  state deviceAimed = ""
+  state deviceAimedTitle = ""
+  state deviceAimedCurrent = false
   state stalled = false
   state liveElapsed = 0
   // A silence the app itself measured (a probe or a submission left unanswered), not one the handshake gave up on.
@@ -714,6 +741,8 @@ component App
   mutation gapAsked as shape Ack
   mutation entryAsked as shape EnsureResult then afterEnsureEntry
   mutation minted as shape Minted then afterMint
+  mutation devicesRead as shape Devices then afterDevicesRead
+  mutation devicesChanged as shape Devices then afterDevicesChange
   mutation made as shape ChatMade then afterMade
   mutation configRead as shape Config then afterConfigRead
   mutation configSaved as shape Config then afterConfigSave
@@ -1190,13 +1219,45 @@ component App
       haptic("success")
   action clearLibraryCopied
     libraryCopied = ""
+  // The Devices sheet: the person's devices, each revoked on its own, and a token for another one.
   action openDevice
     shownToken = ""
     mintFailure = ""
     tokenCopied = false
+    devicesError = ""
     nav = push(nav, "/device")
-    if not pending(minted)
-      send minted = createToken()
+    if not pending(devicesRead)
+      send devicesRead = readDevices(token)
+  action afterDevicesRead
+    match devicesRead
+      case some(r)
+        devicesError = r.ok ? "" : r.error
+        if r.ok
+          devicesList = r.devices
+      case none
+        devicesError = ""
+  // Revoking a device is confirmed first in the platform's own alert: it signs that device out at once.
+  action askDevice(id: string, title: string, current: bool)
+    deviceAimed = id
+    deviceAimedTitle = title
+    deviceAimedCurrent = current
+    showModal("device-confirm")
+  action confirmDevice
+    if deviceAimed != "" and not pending(devicesChanged)
+      devicesError = ""
+      send devicesChanged = revokeDevice(token, deviceAimed)
+  // Revoked, this device's own token no longer signs in: the app forgets it and asks for another.
+  action afterDevicesChange
+    match devicesChanged
+      case some(r)
+        devicesError = r.ok ? "" : r.error
+        if r.ok
+          devicesList = r.devices
+          if deviceAimedCurrent
+            token = ""
+            tokenDraft = ""
+      case none
+        devicesError = ""
   action openProfile
     renameDraft = who
     renameError = ""
@@ -1967,6 +2028,9 @@ component App
       case none
         workspaceDeleteError = ""
   action afterMint
+    // The new token is a device of the list from now on.
+    if match minted { case some(r) => r.token != "", case none => false } and not pending(devicesRead)
+      send devicesRead = readDevices(token)
     shownToken = match minted { case some(r) => r.token, case none => "" }
     mintFailure = match minted { case some(r) => r.error, case none => "" }
     minted = none
@@ -2075,8 +2139,8 @@ component App
                   link href=live.computerUrl target="_blank" testId="menu-computer"
                     text "Open the computer's screen"
                 if instanceId == "" or instanceId.startsWith("ws:")
-                  button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="create-token"
-                    text "Connect another device"
+                  button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-devices"
+                    text "Devices"
                 else
                   link href="/setup" target="_blank" testId="all-instances"
                     text "Your instances"
@@ -2766,25 +2830,44 @@ component App
                 button press=manageAimed("remove") destructive=true popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-remove"
                   text "Remove"
 
+          // The person's devices: every app or script signed in with a device token, each revoked on its own, and a
+          // one-time token to connect another.
           if routeView(e.name) == "device"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
-                text "Connect another device" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1
                 button id="back" press=back buttonStyle="glass" aria-label="Close" testId="device-close"
                   image "symbol:close"
-              column gap=12 box-sizing="border-box" padding="16px 20px" max-width="28rem" width="100%" margin="0 auto"
-                text (shownToken != "" ? "Paste this token into the app on your other device. It is shown once and expires in 90 days." : "Generate a one-time device token to sign in on macOS or iOS.") font-size=14 color="text.secondary" testId="device-caption"
-                if pending(minted)
-                  text "Creating token…" font-size=13 color="text.secondary"
-                if mintFailure != ""
-                  text mintFailure role="alert" color="signal.fail" font-size=13 testId="token-error"
-                if shownToken != ""
-                  column gap=10 padding=12 border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="device-token-box"
-                    text shownToken font-family="Ioskeley Mono" font-size=13 overflow-wrap="anywhere" testId="device-token"
-                    button press=copyDeviceToken appearance="none" min-height=40 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 align-self="flex-start" testId="copy-device-token"
-                      text (tokenCopied ? "Copied token" : "Copy token")
-                button press=createToken disabled=pending(minted) buttonStyle="bordered" min-height=40 align-self="flex-start" testId="mint-again"
-                  text (shownToken != "" ? "Create another token" : "Retry")
+                text "Devices" font-size=17 font-weight=600 role="heading" aria-level=1
+                row width=36
+              scroll flex=1 min-height=0
+                column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+                  text "The apps and scripts signed in as you with a device token. Revoke one you lost or no longer use: it is signed out at once, and your other devices stay signed in." font-size=14 color="text.secondary" testId="devices-caption"
+                  if devicesError != ""
+                    text devicesError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="devices-error"
+                  column gap=6 testId="devices-list"
+                    if devicesList.length == 0
+                      text (pending(devicesRead) ? "Reading your devices…" : "No device is signed in with a token.") font-size=13 color="text.tertiary" testId="devices-empty"
+                    for d in devicesList key=d.id
+                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`device-${d.id}`
+                        column flex=1 min-width=0 gap=2
+                          text deviceTitle(d.label, d.older) font-weight=500 overflow-wrap="anywhere" testId=`device-title-${d.id}`
+                          text (d.older ? `Connected before devices were listed · ${deviceUse(d.lastUsedAt, time.utcOffset)} · the last expires ${formatDate(d.expiresAt, time.utcOffset, "medium")}` : `${d.current ? "This device · " : ""}Connected ${formatDate(d.issuedAt, time.utcOffset, "medium")} · ${deviceUse(d.lastUsedAt, time.utcOffset)} · expires ${formatDate(d.expiresAt, time.utcOffset, "medium")}`) font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`device-detail-${d.id}`
+                        button press=askDevice(d.id, deviceTitle(d.label, d.older), d.current) disabled=pending(devicesChanged) buttonStyle="bordered" destructive=true testId=`device-revoke-${d.id}`
+                          text (d.older ? "Revoke all older devices" : "Revoke")
+                  column gap=10 testId="device-connect"
+                    text "Connect another device" font-size=12 font-weight=600 color="text.secondary"
+                    text (shownToken != "" ? "Paste this token into the app on your other device. It is shown once and expires in 90 days." : "Create a one-time token to sign in on macOS, iOS or from a script.") font-size=13 color="text.secondary" testId="device-caption"
+                    if pending(minted)
+                      text "Creating token…" font-size=13 color="text.secondary"
+                    if mintFailure != ""
+                      text mintFailure role="alert" color="signal.fail" font-size=13 testId="token-error"
+                    if shownToken != ""
+                      column gap=10 padding=12 border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="device-token-box"
+                        text shownToken font-family="Ioskeley Mono" font-size=13 overflow-wrap="anywhere" testId="device-token"
+                        button press=copyDeviceToken appearance="none" min-height=40 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 align-self="flex-start" testId="copy-device-token"
+                          text (tokenCopied ? "Copied token" : "Copy token")
+                    button press=createToken disabled=pending(minted) buttonStyle="bordered" min-height=40 align-self="flex-start" testId="mint-again"
+                      text (shownToken != "" ? "Create another token" : "Connect another device")
 
           if routeView(e.name) == "profile"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="profile-screen"
@@ -3129,6 +3212,13 @@ component App
         button press=confirmRuleChange commandfor="rules-confirm" command="close" testId="rules-confirm-ok"
           text "Confirm"
         button commandfor="rules-confirm" command="close" testId="rules-confirm-cancel"
+          text "Cancel"
+      // The platform's own confirmation of a device's revocation: it is signed out at once, and needs a new token to return.
+      dialog id="device-confirm" role="alertdialog" aria-label=(deviceAimed == "older" ? "Revoke all older devices?" : `Revoke ${deviceAimedTitle}?`)
+        text (deviceAimed == "older" ? "Every device connected before devices were listed is signed out at once. Connect the ones you still use again with a new token." : (deviceAimedCurrent ? "This device is signed out at once, and asks for a token again." : `${deviceAimedTitle} is signed out at once. To use it again, connect it with a new token.`)) testId="device-confirm-message"
+        button press=confirmDevice destructive=true commandfor="device-confirm" command="close" testId="device-confirm-ok"
+          text (deviceAimed == "older" ? "Revoke all" : "Revoke")
+        button commandfor="device-confirm" command="close" testId="device-confirm-cancel"
           text "Cancel"
       // The platform's own confirmation of Recover or Reset, naming what each ends or erases and what it keeps.
       dialog id="machine-confirm" role="alertdialog" aria-label=(machineAsked == "reset" ? "Reset the computer?" : "Recover the computer?")

@@ -770,6 +770,63 @@ const createToken = async (): Promise<Result<"createToken">> => {
   }
 };
 
+/** The person's devices as the Devices sheet lists them (src/device-routes.ts). */
+type DevicesView = Result<"readDevices">;
+
+const devicesOf = (body: unknown): DevicesView => {
+  const listed =
+    typeof body === "object" && body !== null && "devices" in body && Array.isArray(body.devices)
+      ? (body.devices as unknown[])
+      : [];
+  const number = (value: unknown): number => (typeof value === "number" ? value : 0);
+  return {
+    ok: true,
+    error: "",
+    devices: listed.flatMap((each) => {
+      if (typeof each !== "object" || each === null) return [];
+      const device = each as Record<string, unknown>;
+      if (typeof device.id !== "string" || device.id === "") return [];
+      return [
+        {
+          id: device.id,
+          label: typeof device.label === "string" ? device.label : "",
+          issuedAt: number(device.issuedAt),
+          expiresAt: number(device.expiresAt),
+          lastUsedAt: number(device.lastUsedAt),
+          current: device.current === true,
+          older: device.older === true,
+        },
+      ];
+    }),
+  };
+};
+
+/** A devices call: the list it answers, or the Worker's reason in a person's words. */
+const devicesCall = async (
+  token: string,
+  path: string,
+  method: "GET" | "DELETE",
+  failure: string,
+): Promise<DevicesView> => {
+  try {
+    const response = await fetch(`${origin}/api/devices${path}`, {
+      method,
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok)
+      return {
+        ok: false,
+        error: textOf((body as { error?: unknown })?.error) || failure,
+        devices: [],
+      };
+    return devicesOf(body);
+  } catch {
+    return { ok: false, error: failure, devices: [] };
+  }
+};
+
 const loadIdentity = async (
   token: string,
   instance: string,
@@ -2836,6 +2893,9 @@ const sources: Sources = {
     return done(true, true);
   },
   createToken: () => createToken(),
+  readDevices: ([token]) => devicesCall(token, "", "GET", "Could not read your devices."),
+  revokeDevice: ([token, id]) =>
+    devicesCall(token, `/${encodeURIComponent(id)}`, "DELETE", "The device was not revoked."),
   readRules: ([id]) => askRules(runtimes.get(id), undefined, false),
   changeRules: ([
     id,
