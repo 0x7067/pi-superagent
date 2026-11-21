@@ -11,6 +11,8 @@ import {
 import { type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import type { BrowserPort } from "../src/browser.ts";
+import { secretBox } from "../src/secrets.ts";
+import { saveLogin } from "../src/vault.ts";
 import { createAgent } from "../src/chat.ts";
 import {
   BROWSER_IDLE_STOP_MS,
@@ -51,6 +53,13 @@ class FakeContainer {
   /** Chrome runs and does not answer. */
   hung = false;
   readonly commands: string[] = [];
+  /** The tab agent-browser drives: where it is, the sign-in fields it shows, and what was typed into which. */
+  readonly tab = {
+    href: "about:blank",
+    fields: [] as string[],
+    focused: undefined as string | undefined,
+    typed: [] as { field: string | undefined; text: string }[],
+  };
 
   readonly host: BrowserHost = {
     now: () => this.now,
@@ -142,6 +151,34 @@ class FakeContainer {
         return ok("✓ Done");
       }
       if (args[0] === "cookies") return ok(this.chrome.join("\n"));
+    }
+    if (action === "ab" && args[0] === "get" && args[1] === "url") return ok(`${this.tab.href}\n`);
+    if (action === "tabs" && this.chrome !== undefined)
+      return ok(
+        JSON.stringify([
+          { id: "W1", type: "service_worker", url: "https://example.com/sw.js" },
+          { id: "P1", type: "page", url: this.tab.href },
+        ]),
+      );
+    if (action === "cdp" && args[0] === "P1" && this.chrome !== undefined) {
+      const { id, method, params } = JSON.parse(
+        (stdin ?? []).map((chunk) => decoder.decode(chunk)).join(""),
+      ) as { id: number; method: string; params: { expression?: string; text?: string } };
+      const reply = (result: unknown) => ok(JSON.stringify({ id, result }));
+      if (method === "Runtime.evaluate") {
+        if (params.expression === "location.href")
+          return reply({ result: { value: this.tab.href } });
+        const field = /pick\["(\w+)"\]/u.exec(params.expression ?? "")?.[1];
+        if (field === undefined || !this.tab.fields.includes(field))
+          return reply({ result: { value: false } });
+        this.tab.focused = field;
+        return reply({ result: { value: true } });
+      }
+      if (method === "Input.insertText") {
+        this.tab.typed.push({ field: this.tab.focused, text: String(params.text) });
+        return reply({});
+      }
+      return ok(JSON.stringify({ id, error: { message: `unknown method ${method}` } }));
     }
     return { exitCode: 1, stdout: new Uint8Array(), stderr: `unknown: ${command.join(" ")}` };
   }
@@ -303,6 +340,12 @@ class MemoryBrowser implements BrowserPort {
   async restart() {
     this.restarts++;
   }
+  async page() {
+    return "P1";
+  }
+  async cdp(): Promise<unknown> {
+    return {};
+  }
 }
 
 async function openWorkspace(script: FauxResponseStep[]) {
@@ -419,5 +462,62 @@ describe("the bots' browser tools", () => {
       browser: { browser: new MemoryBrowser(), takeOverUrl: async () => "" },
     });
     expect(agent.chatTools.filter((name) => name.startsWith("browser_"))).toEqual([]);
+  });
+});
+
+describe("the vault's logins in the workspace's browser", () => {
+  it("fills a saved login into the tab the bots drive, typed over DevTools inside the container", async () => {
+    const password = "correct horse battery staple";
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    // The browser computer as the agent Worker reaches it: its Durable Object's methods, here on the core directly.
+    const browser: BrowserPort = {
+      run: (args) => core.run(args),
+      screenshot: () => core.screenshot(),
+      restart: () => core.restart(),
+      page: () => core.page(),
+      cdp: (page, method, params) => core.cdp(page, method, params),
+    };
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("use_login", { site: "github.com" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Signed in.")]),
+    ]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const box = secretBox("test-secrets-key", "test");
+    const agent = createAgent({
+      mainModel: model,
+      workerModel: model,
+      sessionKey: "test",
+      sandboxes: new MemorySandboxes().provider,
+      secrets: box,
+      browser: { browser, takeOverUrl: async () => "https://bots.example/api/computer/" },
+    });
+    const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
+    await saveLogin(
+      harness,
+      box,
+      { site: "github.com", username: "ada", password, by: "ada" },
+      context,
+    );
+    // The bots opened GitHub's sign-in page in the workspace's browser.
+    await core.run(["cookies"]);
+    container.tab.href = "https://github.com/login";
+    container.tab.fields = ["username", "password"];
+
+    const root = await harness.root(context);
+    await say(root, "Sign in to GitHub.");
+
+    expect(container.tab.typed).toEqual([
+      { field: "username", text: "ada" },
+      { field: "password", text: password },
+    ]);
+    // Each value went to the container on stdin: no command it ran carries the password.
+    expect(container.commands).toContain("browser cdp P1");
+    expect(container.commands.some((command) => command.includes(password))).toBe(false);
+    await harness.close(context);
   });
 });

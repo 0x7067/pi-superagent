@@ -1256,8 +1256,10 @@ again.
   seed (`POST /api/apps/logins`). A bot opens a site's sign-in page in the workspace's browser and calls
   `use_login(site)`, which answers only `filled` or `no login for that site`: the host types the username, the
   password and the one-time code into the page over the browser's DevTools protocol (`fillLogin`), and only on that
-  site or its subdomains. The browser computer hands the host a CDP session through `LoginBrowser`; until it does,
-  `use_login` says the workspace has no browser.
+  site or its subdomains. The page is the tab the bots drive in the workspace's browser: the browser computer names
+  it (`page()`) and sends each DevTools command to it inside its container (`cdp()`, `browser cdp` over the
+  container's loopback), with the message on the command's stdin, so a password is never in a process's arguments.
+  A workspace without a browser computer has no browser, and `use_login` says so.
 - **Secure Forms**: when the vault lacks a login, or an API needs a key no app holds, a bot calls `request_secret`. The
   call parks; the app shows the form above the composer of that bot's chat, and under **Waiting for you** in the
   sheet. The person's answer goes over HTTPS to `POST /api/apps/forms/<id>`, never over the session's socket, into

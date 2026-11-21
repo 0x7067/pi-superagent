@@ -155,6 +155,13 @@ export class BrowserComputer extends DurableObject<Env> {
   screenshot(): Promise<Uint8Array> {
     return this.#core.screenshot();
   }
+  /** The tab agent-browser drives, and one DevTools command on it: how the vault fills a login (src/vault.ts). */
+  page(): Promise<string> {
+    return this.#core.page();
+  }
+  cdp(page: string, method: string, params?: Record<string, unknown>): Promise<unknown> {
+    return this.#core.cdp(page, method, params);
+  }
   restart(): Promise<void> {
     return this.#core.restart();
   }

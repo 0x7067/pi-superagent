@@ -36,7 +36,7 @@ import {
 } from "./connectors.ts";
 import { type McpPort, type McpRegistry, mcpOutward, mcpRegistry, sdkMcpPort } from "./mcp.ts";
 import { type SecretBox, secretBox } from "./secrets.ts";
-import { createVaultExtension, type LoginBrowser } from "./vault.ts";
+import { createVaultExtension } from "./vault.ts";
 import { createHandoffExtension } from "./handoff.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
 import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
@@ -49,7 +49,7 @@ import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { assignComputer, computerExtension } from "./computer.ts";
 import { skillsExtension, skillTools } from "./skills.ts";
 import { createPagesExtension, type PageStore } from "./pages.ts";
-import { type BrowserToolsOptions, createBrowserExtension } from "./browser.ts";
+import { type BrowserToolsOptions, createBrowserExtension, loginBrowser } from "./browser.ts";
 import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -200,11 +200,6 @@ export type AgentConfig = {
   readonly fetch?: FetchLike;
   /** How the session reaches MCP servers; absent, the MCP SDK over {@link fetch}, signed by the connectors. */
   readonly mcp?: McpPort;
-  /**
-   * The workspace's browser as the vault fills a login into it; absent while the workspace has none. Named apart from
-   * `browser`, the browser tools' options.
-   */
-  readonly loginBrowser?: () => LoginBrowser | undefined;
 };
 
 export type Agent = {
@@ -322,9 +317,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     box: () => secrets,
     ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
   });
+  const browserPort = config.browser?.browser;
   const vault = createVaultExtension({
     box: () => secrets,
-    ...(config.loginBrowser === undefined ? {} : { browser: config.loginBrowser }),
+    // `use_login` fills a login into the workspace's browser, the tab the bots drive (src/browser.ts).
+    ...(browserPort === undefined ? {} : { browser: () => loginBrowser(browserPort) }),
   });
   const toolSearch = createToolSearchExtension();
   let sdkPort: McpPort | undefined;

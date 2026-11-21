@@ -4,6 +4,8 @@
 #   browser save       close Chrome cleanly, then write the profile, without its caches, to stdout as a tar.gz
 #   browser restore    replace the profile with the tar.gz on stdin (Chrome must not be running)
 #   browser ab ARGS    run agent-browser on the running Chrome
+#   browser tabs       the open tabs, as DevTools lists them (JSON)
+#   browser cdp ID     one DevTools command on the tab ID: the JSON message on stdin, its answer on stdout
 # exec passes no environment but PATH, so everything this needs is set here.
 set -eu
 export DISPLAY=:1 HOME=/root
@@ -89,8 +91,16 @@ case "${1:-}" in
     shift
     exec agent-browser --cdp 9222 "$@"
     ;;
+  tabs)
+    exec curl -sf --max-time 5 "$CDP/json/list"
+    ;;
+  cdp)
+    # The message comes on stdin, so a value it types (a vault login's password) is never a process's argument.
+    case "${2:-}" in '' | *[!A-Za-z0-9]*) echo "browser: cdp needs a tab id" >&2; exit 2 ;; esac
+    exec timeout 10 websocat -n -1 "ws://127.0.0.1:9222/devtools/page/$2"
+    ;;
   *)
-    echo "usage: browser start|save|restore|ab ARGS" >&2
+    echo "usage: browser start|save|restore|ab ARGS|tabs|cdp ID" >&2
     exit 2
     ;;
 esac

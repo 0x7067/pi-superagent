@@ -2,6 +2,7 @@ import { obj, opt, str, bool } from "@earendil-works/pi-schema";
 import { defineExtension, section, type ToolRegistration } from "@earendil-works/pi-durable";
 import { computerId } from "./computer.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
+import type { LoginBrowser } from "./vault.ts";
 
 /**
  * The browser half of the workspace's computer (ADR 0001), as the agent sees it: the sandbox Worker's
@@ -14,7 +15,22 @@ export interface BrowserPort {
   screenshot(): Promise<Uint8Array>;
   /** Closes Chrome, keeping its sign-ins, and opens it again. */
   restart(): Promise<void>;
+  /** The DevTools id of the tab agent-browser drives: the page a person watching sees. */
+  page(): Promise<string>;
+  /** One DevTools command on the tab `page`: its result. */
+  cdp(page: string, method: string, params?: Record<string, unknown>): Promise<unknown>;
 }
+
+/**
+ * The workspace's browser as the vault fills a login into it: the tab the bots drive, for one use, over DevTools
+ * commands the browser computer sends inside its container.
+ */
+export const loginBrowser = (browser: BrowserPort): LoginBrowser => ({
+  withPage: async (use) => {
+    const page = await browser.page();
+    return use({ send: (method, params) => browser.cdp(page, method, params) });
+  },
+});
 
 /** The workspace's browser in the sandbox Worker. */
 export function browserPort(
@@ -26,6 +42,8 @@ export function browserPort(
     run: async (args) => stub().run([...args]),
     screenshot: async () => stub().screenshot(),
     restart: async () => stub().restart(),
+    page: async () => stub().page(),
+    cdp: async (page, method, params) => stub().cdp(page, method, params),
   };
 }
 

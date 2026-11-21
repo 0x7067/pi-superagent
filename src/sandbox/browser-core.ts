@@ -54,6 +54,7 @@ export type BrowserStatus = {
 };
 
 const decoder = new TextDecoder();
+const encoder = new TextEncoder();
 
 function check(result: BrowserExecResult, what: string): BrowserExecResult {
   if (result.exitCode !== 0)
@@ -133,6 +134,45 @@ export class BrowserCore {
       const result = await this.#host.exec(["browser", "ab", ...args]);
       const output = [decoder.decode(result.stdout), result.stderr].filter(Boolean).join("\n");
       return { exitCode: result.exitCode, output: output.trim() };
+    });
+  }
+
+  /**
+   * The DevTools id of the tab agent-browser drives, the page the bots and a person watching see: the open page at the
+   * address agent-browser reports, else the first page.
+   */
+  page(): Promise<string> {
+    return this.#use(async () => {
+      const at = decoder.decode((await this.#host.exec(["browser", "ab", "get", "url"])).stdout);
+      const listed = check(await this.#host.exec(["browser", "tabs"]), "Listing the tabs");
+      const pages = (
+        JSON.parse(decoder.decode(listed.stdout)) as { id: string; type: string; url: string }[]
+      ).filter((tab) => tab.type === "page");
+      const page = pages.find((tab) => tab.url === at.trim()) ?? pages[0];
+      if (page === undefined) throw new Error("The browser has no tab open");
+      return page.id;
+    });
+  }
+
+  /**
+   * One DevTools command on the tab `page` (from {@link page}), as the vault fills a login: its result. The message
+   * goes to the container on stdin, so what it types is never in a command's arguments.
+   */
+  cdp(page: string, method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    return this.#use(async () => {
+      const sent = check(
+        await this.#host.exec(
+          ["browser", "cdp", page],
+          [encoder.encode(`${JSON.stringify({ id: 1, method, params })}\n`)],
+        ),
+        `The DevTools command ${method}`,
+      );
+      const answer = JSON.parse(decoder.decode(sent.stdout)) as {
+        readonly result?: unknown;
+        readonly error?: { readonly message: string };
+      };
+      if (answer.error !== undefined) throw new Error(`${method}: ${answer.error.message}`);
+      return answer.result;
     });
   }
 
