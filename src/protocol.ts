@@ -6,6 +6,7 @@ import {
   type ModelImageType,
 } from "./image.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
+import { UserEntry } from "@earendil-works/pi-durable/entries";
 import type {
   BlockedReason,
   ConversationView,
@@ -523,7 +524,7 @@ export function turnOpener(entry: {
   if (entry.kind === GROUP_RELAY_KIND) return "group";
   const person = personInput(entry);
   if (person !== undefined) return person.author === "" ? undefined : "chat";
-  if (entry.kind !== USER_ENTRY_KIND) return undefined;
+  if (entry.kind !== UserEntry.kind) return undefined;
   const first = entry.model?.[0];
   if (!isRecord(first) || first.role !== "user") return undefined;
   const text =
@@ -540,8 +541,6 @@ export function turnOpener(entry: {
   return LEGACY_GROUP_RELAY.test(text) ? "group" : "chat";
 }
 
-/** The kind pi-durable gives an input it places in a conversation (its `UserEntry`). */
-const USER_ENTRY_KIND = "pi.user";
 /** A group's message as a member read it before it had a kind of its own: its first line (src/group.ts `header`). */
 const LEGACY_GROUP_RELAY = /^\[group [^\n]* · id \d+ · hop \d+\] /u;
 

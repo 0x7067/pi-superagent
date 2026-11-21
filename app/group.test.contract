@@ -64,6 +64,26 @@ test "a bot's own chat leaves out the turn it took for a group"
   expect tree missing "text-5-0"
   expect tree missing "bubble-4"
 
+// A trigger's key is the person's alone and the group never shows it: each one a bot made for a group stays on a card
+// of its own in the bot's own chat, without the group's words.
+test "each trigger a bot made for a group keeps its card in the bot's own chat"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-group-triggers"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect text "text-3-0" == "Morning, kim."
+  expect text "trigger-key-5-0" == "pst_staging"
+  expect text "trigger-key-5-1" == "pst_production"
+  tap "trigger-copy-5-1"
+  expect text "trigger-copy-label-5-1" == "Copied key"
+  expect text "trigger-copy-label-5-0" == "Copy key"
+  expect tree missing "text-5-0"
+  expect tree missing "text-8-0"
+  expect tree missing "text-12-0"
+
 test "each answer in a group wears the name and picture of the bot that gave it"
   at "/chat/41"
   size 1280x840

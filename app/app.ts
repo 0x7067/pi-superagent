@@ -1613,8 +1613,9 @@ const messagesOf = (
     const relayStrings: string[] = [];
     // The bot handed the person the browser's screen: the row offers Take over, with what to do there.
     let takeOver: string | undefined;
-    // A trigger the bot made: its URL, and the key and email address the result's details carry for the person alone.
-    let trigger: { readonly url: string; readonly key: string; readonly email: string } | undefined;
+    // The triggers the bot made: each one's URL, and the key and email address its result's details carry for the person
+    // alone.
+    const triggers: Result<"follow">["entries"][number]["triggers"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1635,11 +1636,12 @@ const messagesOf = (
       if (execution.name === CREATE_TRIGGER_TOOL && execution.status === "completed") {
         const made = recordOf(execution.details);
         if (typeof made.url === "string" && typeof made.key === "string" && made.key !== "")
-          trigger ??= {
+          triggers.push({
+            card: `${row.id}-${triggers.length}`,
             url: made.url,
             key: made.key,
             email: typeof made.email === "string" ? made.email : "",
-          };
+          });
       }
       const idx = tools.length;
       const summary = toolTarget(args);
@@ -1715,7 +1717,7 @@ const messagesOf = (
         !carriesWords(row) &&
         row.turn === undefined &&
         takeOver === undefined &&
-        trigger === undefined,
+        triggers.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -1732,9 +1734,7 @@ const messagesOf = (
       forkable,
       takeOver: takeOver !== undefined,
       takeOverReason: takeOver ?? "",
-      triggerUrl: trigger?.url ?? "",
-      triggerKey: trigger?.key ?? "",
-      triggerEmail: trigger?.email ?? "",
+      triggers,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles

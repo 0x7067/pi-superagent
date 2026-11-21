@@ -162,7 +162,11 @@ describe("session state", () => {
       model: [
         {
           ...assistant("Making it."),
-          content: [{ type: "toolCall", id: "t1", name: "create_trigger", arguments: {} }],
+          content: [
+            { type: "text", text: "Making the webhook for Ops." },
+            { type: "toolCall", id: "t1", name: "create_trigger", arguments: {} },
+            { type: "toolCall", id: "r1", name: "read", arguments: { path: "a.md" } },
+          ],
           stopReason: "toolUse",
         },
       ],
@@ -216,6 +220,11 @@ describe("session state", () => {
       ),
     );
     expect(running.snapshots[1]?.entries.map(({ id }) => id)).toEqual([2, 3, 5, 6]);
+    // The card's call alone: the group's words and any call beside it stay with the group.
+    expect(running.snapshots[1]?.entries[2]).toMatchObject({ role: "assistant", text: "" });
+    expect(running.snapshots[1]?.entries[2]?.toolCalls?.map(({ name }) => name)).toEqual([
+      "create_trigger",
+    ]);
     expect(running.snapshots[1]?.live).toBeNull();
     expect(running.snapshots[1]?.partial).toBeUndefined();
     const failed = show(

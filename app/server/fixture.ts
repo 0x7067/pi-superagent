@@ -77,6 +77,7 @@
 // s-group-chat holds a group, Launch, of Main and the person's bot Researcher (40), where each answered the person.
 // s-group-member holds Main's own chat after it took a turn for a group: the group's message reached it as its input
 // (app.group-relay) and it answered there, between two exchanges with the person, which are all its chat shows.
+// s-group-triggers holds Main's own chat after two of a group's turns, each of which made a trigger.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
 // prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -940,6 +941,52 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "Posted my plan in the group."),
       user(6, 1, "[kim]\nAnything new?"),
       assistant(7, 1, "Nothing since this morning."),
+    ];
+  }
+  if (socket.data.id === "s-group-triggers" && conversationId === 1) {
+    // Two of the group's turns each made a trigger: the cards stay in Main's own chat, and the group's words and the
+    // other calls beside them do not.
+    const relay = (id: number, hop: number, text: string) => ({
+      id,
+      conversationId: 1,
+      kind: "app.group-relay",
+      data: { group: 41, hop, from: "kim", text },
+      model: [
+        {
+          role: "user",
+          content: `[group Launch · id 41 · hop ${hop}] kim:\n${text}`,
+          timestamp: stamp(id),
+        },
+      ],
+    });
+    const made = (id: number, call: string, name: string, key: string) =>
+      resulting(id, { id: call, name: "create_trigger" }, `Made trigger ${name}.`, {
+        details: {
+          id: name,
+          url: `https://agent.example/api/hooks/${name}`,
+          key,
+          emailAlias: "",
+          email: "",
+          instruction: "Post the deploy",
+        },
+      });
+    entries = [
+      user(2, 1, "[kim]\nMorning."),
+      assistant(3, 1, "Morning, kim."),
+      relay(4, 1, "Make a webhook for staging deploys."),
+      requesting(5, "Making the staging webhook for Launch.", [
+        { id: "t1", name: "create_trigger", arguments: { instruction: "Post the deploy" } },
+        { id: "r1", name: "read", arguments: { path: "deploy.md" } },
+      ]),
+      made(6, "t1", "1-staging", "pst_staging"),
+      resulting(7, { id: "r1", name: "read" }, "Deploys go out at noon."),
+      assistant(8, 1, "Posted the staging webhook in Launch."),
+      relay(9, 2, "And one for production."),
+      requesting(10, "", [
+        { id: "t2", name: "create_trigger", arguments: { instruction: "Post the deploy" } },
+      ]),
+      made(11, "t2", "1-production", "pst_production"),
+      assistant(12, 1, "Posted the production webhook in Launch."),
     ];
   }
   if (socket.data.id === "s-people" && conversationId === 1) {

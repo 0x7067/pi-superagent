@@ -374,19 +374,30 @@ function chatEntries(items: TranscriptView["items"]): EntryRecord[] {
     const opens = turnOpener(item.entry);
     if (opens !== undefined) group = opens === "group";
     if (item.entry.kind === WORKER_INPUT_KIND) continue;
-    if (!group || carriesCard(item.entry)) shown.push(item.entry);
+    if (!group) shown.push(item.entry);
+    else {
+      const card = cardOf(item.entry);
+      if (card !== undefined) shown.push(card);
+    }
   }
   return shown;
 }
 
-/** Whether an entry calls, or answers, a tool whose result is a card for the person. */
-function carriesCard(entry: EntryRecord): boolean {
+/**
+ * What of an entry in a group's turn the bot's own chat shows: a card's call, without the group's words or the other
+ * calls beside it, and the card's result; `undefined` for the rest.
+ */
+function cardOf(entry: EntryRecord): EntryRecord | undefined {
   const first = entry.model?.[0];
-  if (first?.role === "toolResult") return PERSON_CARD_TOOLS.includes(first.toolName);
-  return (
-    first?.role === "assistant" &&
-    first.content.some((part) => part.type === "toolCall" && PERSON_CARD_TOOLS.includes(part.name))
+  if (first?.role === "toolResult")
+    return PERSON_CARD_TOOLS.includes(first.toolName) ? entry : undefined;
+  if (first?.role !== "assistant") return undefined;
+  const calls = first.content.filter(
+    (part) => part.type === "toolCall" && PERSON_CARD_TOOLS.includes(part.name),
   );
+  return calls.length === 0
+    ? undefined
+    : { ...entry, model: [{ ...first, content: calls }, ...(entry.model?.slice(1) ?? [])] };
 }
 
 /** Whether the entry with this id, in the view, opens a turn taken for a group. */
