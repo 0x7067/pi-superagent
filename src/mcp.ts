@@ -506,7 +506,8 @@ export async function removeMcpServer(
     const index = doc.servers.findIndex((server) => server.id === id);
     if (index === -1) return undefined;
     const [server] = doc.servers.splice(index, 1);
-    return server;
+    // A plain value: the draft the commit hands out is gone once it returns.
+    return { connectorId: server?.connectorId };
   }, context);
   if (removed === undefined) return false;
   if (removed.connectorId !== undefined)

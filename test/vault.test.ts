@@ -17,11 +17,12 @@ import {
   fillLogin,
   type LoginBrowser,
   saveLogin,
+  type SecureForm,
   totpCode,
   Vault,
+  VAULT_KIND,
 } from "../src/vault.ts";
 import { appsOperation } from "../src/workspace-apps.ts";
-import { drain } from "./drain.ts";
 
 const context = BACKGROUND_CONTEXT;
 const PASSWORD = "correct horse battery staple";
@@ -54,6 +55,34 @@ function page(href: string, fields: readonly Field[]) {
   };
   const browser: LoginBrowser = { withPage: (use) => use(cdp) };
   return { cdp, browser, typed };
+}
+
+/**
+ * Resolves with the forms waiting once one does: it watches the commits from before the request is sent, so the one
+ * that opens the form is never missed. A parked call keeps its run waiting, so the harness never goes idle meanwhile.
+ */
+function formWaits(harness: Harness): Promise<SecureForm[]> {
+  return new Promise((resolve) => {
+    const observation = harness.observeCommits({
+      advance: (publication) => {
+        for (const change of publication.changes) {
+          if (
+            change.type !== "document" ||
+            change.kind !== "change" ||
+            change.record.kind !== VAULT_KIND
+          )
+            continue;
+          const { forms } = change.value as unknown as { forms: SecureForm[] };
+          if (forms.length > 0) {
+            observation.detach();
+            resolve(structuredClone(forms));
+            return;
+          }
+        }
+      },
+      end: () => {},
+    });
+  });
 }
 
 async function openWorkspace(browser?: LoginBrowser) {
@@ -190,13 +219,13 @@ describe("the vault", () => {
       }),
       fauxAssistantMessage([fauxText("Signed in to Linear.")]),
     ]);
+    const opened = formWaits(world.harness);
     const submission = await world.root.submit(
       { type: "input", content: "Check my Linear issues" },
       context,
     );
-    await drain(world.harness);
     // The call waits on the form, which the app shows with what it asks and why.
-    const waiting = (await world.harness.snapshot(Vault, context))?.forms ?? [];
+    const waiting = await opened;
     expect(waiting).toEqual([
       expect.objectContaining({
         kind: "login",
@@ -247,9 +276,9 @@ describe("the vault", () => {
       ),
       fauxAssistantMessage([fauxText("Saved.")]),
     ]);
+    const opened = formWaits(world.harness);
     const submission = await world.root.submit({ type: "input", content: "File it" }, context);
-    await drain(world.harness);
-    const [form] = (await world.harness.snapshot(Vault, context))?.forms ?? [];
+    const [form] = await opened;
     const key = "lin_api_0123456789abcdef";
     const answered = await appsOperation(
       {
@@ -295,9 +324,9 @@ describe("the vault", () => {
       ),
       fauxAssistantMessage([fauxText("Understood.")]),
     ]);
+    const opened = formWaits(world.harness);
     const submission = await world.root.submit({ type: "input", content: "File it" }, context);
-    await drain(world.harness);
-    const [form] = (await world.harness.snapshot(Vault, context))?.forms ?? [];
+    const [form] = await opened;
     expect(
       await answerForm(
         world.harness,
