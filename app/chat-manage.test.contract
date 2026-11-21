@@ -33,7 +33,7 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   clock settle
   expect text "chat-rename-40" == "Rename"
   expect text "chat-pin-40" == "Pin"
-  expect text "chat-archive-40" == "Archive"
+  expect text "chat-archive-40" == "Hide from sidebar"
   expect text "chat-delete-40" == "Delete"
   expect layout "chat-delete-40" height == 44
   // The platform's own confirmation names the chat and its transcript, and cancelling leaves it alone.
@@ -53,7 +53,7 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   clock settle
   expect text "chat-rename-40" == "Rename"
   expect text "chat-pin-40" == "Pin"
-  expect text "chat-archive-40" == "Archive"
+  expect text "chat-archive-40" == "Hide from sidebar"
   expect text "chat-delete-40" == "Delete"
 
 test "a chat is renamed where its row is, and the person's name wins over the agent's"
@@ -179,7 +179,7 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   // Out of the active list, into a section of its own, folded like Done and keeping its rows' room.
   expect state live.rows.length == 1
   expect tree has "archived"
-  expect text "archived-toggle" == "Archived (1)"
+  expect text "archived-toggle" == "Hidden bots (1)"
   expect state archivedRoom == 47
   expect tree missing "row-title-40"
   expect tree has "archived-room"
@@ -201,7 +201,7 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   expect text "text-102-0" == "Are you still there?"
   back
   clock settle
-  expect text "archived-toggle" == "Archived (1)"
+  expect text "archived-toggle" == "Hidden bots (1)"
   // Unarchiving restores the row to the active list, and the fold goes with its last row.
   tap "row-actions-40"
   clock settle

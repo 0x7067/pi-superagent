@@ -73,14 +73,14 @@ everything else stays quiet and legible without competing for attention.
   what to do differently, and the fork is a conversation of its own.
 - A person manages each chat they started from that row's own actions: a quiet `⋯` at the row's trailing edge (a
   44-point target on a phone, 26 on a wide window) opens the platform's own menu with `Rename`, `Pin` or `Unpin`,
-  `Archive` or `Unarchive`, and `Delete`. Nothing of the four shows until the row is asked, and none of them opens
+  `Hide from sidebar` or `Show in sidebar` (Grok Bot's words for archiving), and `Delete`. Nothing of the four shows until the row is asked, and none of them opens
   a screen. `Rename` is the platform's own alert with a field in it: the person's name wins over the agent's, and
   clearing it leaves the chat unnamed, so the agent names it again from the person's next message. `Pin` sorts a chat
   above the other chats, in the order pinned, and stays there through the state changes around it; unpinning puts it
-  back where its id places it. `Archive` takes the row out of the active list into an `Archived (N)` fold of its
-  own, folded like `Done` and keeping its rows' room: the chat is still readable and still answers at its address,
-  and unarchiving restores its row. A chat that is both pinned and archived reads under `Archived` — archiving wins
-  over pinning, and unarchiving restores its pinned place.
+  back where its id places it. `Hide from sidebar` takes the row out of the active list into a `Hidden bots (N)`
+  fold of its own, keeping its rows' room: the chat is still readable and still answers at its address, and `Show in
+  sidebar` restores its row. A chat that is both pinned and hidden reads under `Hidden bots` — hiding wins over
+  pinning, and showing it again restores its pinned place.
 - `Delete` is the platform's own confirmation, naming the chat and its transcript, and it is the only way a chat
   goes: confirming stops whatever still runs for it — its turn, the messages queued behind it, the subagents it
   started — and then removes its durable rows, so the chat is gone for good, for the agent as much as for the person.
@@ -117,8 +117,8 @@ everything else stays quiet and legible without competing for attention.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by the person's own chats — the pinned ones first,
-  in the order pinned, then the rest newest first — then `Forks`, with the chats a person archived folded under
-  `Archived (N)` beneath them. `Archived` keeps the room its rows take while it is folded, so opening or closing it
+  in the order pinned, then the rest newest first — then `Forks`, with the chats a person hid folded under
+  `Hidden bots (N)` beneath them. `Hidden bots` keeps the room its rows take while it is folded, so opening or closing it
   changes only what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
   downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows

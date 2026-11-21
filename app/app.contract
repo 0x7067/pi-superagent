@@ -2030,7 +2030,7 @@ component App
                           background-color="surface.hover"
                           color="text.primary"
                         Icon(kind=(archivedOpen ? "chevron-down" : "chevron-right"), size=12)
-                        text `Archived (${filteredArchived.length})` flex=1 text-align="left"
+                        text `Hidden bots (${filteredArchived.length})` flex=1 text-align="left"
                       if archivedOpen
                         for r in filteredArchived key=r.id
                           ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
@@ -2817,7 +2817,7 @@ component App
             button commandfor="new-group" command="close" buttonStyle="bordered" testId="new-group-cancel"
               text "Cancel"
             button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
-              text `Create with ${groupPicked.length} bots`
+              text `Create with ${groupPicked.length} ${groupPicked.length == 1 ? "bot" : "bots"}`
       // The platform's own prompt for a template's code or link: Main adds the bot it describes.
       dialog id="import-bot" role="alertdialog" aria-label="Import a bot"
         input value=importDraft input=editImport placeholder="t_… or a link" aria-label="Template code or link" maxlength=2000 autofocus=true testId="import-bot-input"
@@ -3045,10 +3045,10 @@ component ChatRow
             text "Pin"
         if r.archived
           button press=unarchive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unarchive-${r.id}`
-            text "Unarchive"
+            text "Show in sidebar"
         else
           button press=archive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-archive-${r.id}`
-            text "Archive"
+            text "Hide from sidebar"
         hr
         button press=remove destructive=true popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-delete-${r.id}`
           text "Delete"

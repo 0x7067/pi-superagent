@@ -23,7 +23,7 @@ test "a group chat picks two to six bots, and a bot answers there in its own nam
   type "new-group-name" "Launch"
   tap "new-group-bot-1"
   clock settle
-  expect text "new-group-create" == "Create with 1 bots"
+  expect text "new-group-create" == "Create with 1 bot"
   tap "new-group-bot-40"
   clock settle
   expect text "new-group-create" == "Create with 2 bots"
