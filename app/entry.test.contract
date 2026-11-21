@@ -151,3 +151,53 @@ test "a repository reset discards the old conversation and a prompt the app had 
   tap "send"
   clock until state live.entries.0.text == "New request" within 15000
   request GET "/test/received/prompt.submit/1"
+
+test "first run can create a focused bot and give it an editable job without setting up a repository"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-new", "served": false}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  tap "starter-bot"
+  clock settle
+  expect tree missing "picker-group"
+  expect tree missing "picker-import"
+  type "new-bot-input" "Daily notes"
+  tap "new-bot-create"
+  clock until state live.active == 40 within 15000
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect state activeOwn == true
+  expect state live.activeTitle == "Daily notes"
+  expect tree has "welcome"
+  expect tree has "starter-3"
+  expect tree missing "starter-bot"
+  tap "starter-3"
+  expect state sendable == true
+  expect state live.entries.length == 0
+  type "composer" "Help me prepare a short project summary."
+  expect tree missing "starter-3"
+  tap "send"
+  clock until state live.entries.length == 1 within 15000
+  expect tree missing "welcome"
+  request GET "/test/prompt/40/Help%20me%20prepare%20a%20short%20project%20summary."
+
+test "a refused bot creation explains the failure and leaves the original chat open"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
+  clock settle
+  clock until state chatError == "This scenario holds no chat to start" within 15000
+  expect tree has "chat-error-message"
+  expect state live.active == 1
+  tap "chat-error-close"
+  clock settle
+  expect state chatError == ""

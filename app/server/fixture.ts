@@ -2319,8 +2319,8 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets) send(each, { type: "session.library", library });
   } else if (command.type === "conversation.create") {
-    // The Worker makes an ownerless conversation the session lists: s-chats and s-long-repo are where a test drives it.
-    if (socket.data.id !== "s-chats" && socket.data.id !== "s-long-repo") {
+    // The Worker makes an ownerless conversation in the active workspace.
+    if (!["s-chats", "s-long-repo", "s-new"].includes(socket.data.id)) {
       send(socket, {
         ...result,
         ok: false,

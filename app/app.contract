@@ -620,6 +620,14 @@ fn starterTasks(): StarterTask[] = [
   StarterTask(title="Plan a team of bots", outcome="Split a larger project into clear roles.", prompt="Propose a team of bots for planning a product launch. Give each bot a job, describe handoffs, and show where I should review the work. Wait for me before creating the bots.")
 ]
 
+// A focused bot's job starts as an editable instruction.
+fn botJobs(): StarterTask[] = [
+  StarterTask(title="Email and inbox", outcome="Triage messages and prepare drafts.", prompt="Help me stay on top of my inbox. Ask which account and messages to work with, then show me how you would triage a few examples. Draft replies for me to approve."),
+  StarterTask(title="Calendar and scheduling", outcome="Prepare for meetings and find time.", prompt="Help me manage my calendar. Ask what calendar, hours, and time zone to use, then propose a first task. Ask before making any changes."),
+  StarterTask(title="Coding", outcome="Investigate an issue or plan a change.", prompt="Help me with software projects. Ask which project and issue to start with. Summarize what you find and show me a plan before changing files."),
+  StarterTask(title="Research and writing", outcome="Gather sources and turn them into a draft.", prompt="Help me research and write. Ask who the audience is and what question to start with. Cite the sources you use and share a draft for me to review.")
+]
+
 // The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
 fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
 
@@ -721,6 +729,7 @@ component App
   state chatError = ""
   // The name a person types for a new bot, in the platform's own prompt.
   state newBotDraft = ""
+  state focusedBotSetup = false
   // A new group chat: its name and the bots picked for it, as `|id|` marks.
   state groupName = ""
   state groupPick = "|"
@@ -1084,6 +1093,8 @@ component App
   derive activeRole = match activeRows.at(0) { case some(r) => r.label, case none => "" }
   derive activeOwn = match activeRows.at(0) { case some(r) => r.manageable and not r.group, case none => false }
   derive activeGroup = match activeRows.at(0) { case some(r) => r.group, case none => false }
+  derive emptyChat = live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
+  derive personalFirstChat = scopeId.startsWith("ws:") and (live.active == 1 or activeOwn)
   // This bot's routines: the scheduled ones and the ones its webhook starts, each opened as a detail.
   derive botScheds = live.scheduled.filter(s => s.conversation == live.active)
   derive botHooks = hooks.filter(h => h.conversation == live.active)
@@ -2451,8 +2462,9 @@ component App
       send gapAsked = fillGap(openId, live.active, after)
   // A bot of the person's own (ADR 0001: a bot is a chat a person keeps): the platform's own prompt asks its name, the
   // Worker gives it a picture of its own, and its job is given in its first message.
-  action newBot
+  action newBot(focused: bool)
     if live.status == "live" and not pending(made)
+      focusedBotSetup = focused
       newBotDraft = ""
       showModal("new-bot")
   action startWithBot(id: number)
@@ -2489,7 +2501,13 @@ component App
     let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
     if created != 0
       follow(scopePath(scopeId, `/chat/${created}`))
-      focus("composer")
+      if scopeId == "" or live.rows.filter(r => r.id == created and r.group).length > 0
+        focus("composer")
+    else
+      let refused = match made { case some(r) => r.error, case none => "" }
+      if refused != ""
+        chatError = refused
+        showModal("chat-error")
   action createToken
     if not pending(minted)
       shownToken = ""
@@ -2817,7 +2835,7 @@ component App
                 // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
                 // the ⋯ menu, in the accent that marks it as the action rather than a third glyph, on its own row above
                 // the search field so it displaces neither the field nor the list.
-                button press=newBot disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Start a chat" testId="new-bot"
+                button press=newBot(false) disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Start a chat" testId="new-bot"
                   :hover
                     background-color="surface.hover"
                   Icon(kind="compose", size=17)
@@ -3061,26 +3079,32 @@ component App
                     if live.earlier
                       button press=loadEarlier buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId="earlier"
                         text "Load earlier messages"
-                    // A workspace's first bot greets its person, as Grok Bot's first Bot does
-                    // (https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot): what it can do, how to ask, and a few
-                    // first tasks that put their words in the composer.
-                    if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == "" and live.active == 1 and scopeId.startsWith("ws:")
+                    // Main introduces the workspace. A focused bot starts by asking what job to take on.
+                    if emptyChat and personalFirstChat
                       column gap=12 padding="8px 14px 24px" testId="welcome"
-                        text "Main" font-size=13 font-weight=600 color="text.secondary"
-                        text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height="25px" color="text.primary"
+                        if live.active == 1
+                          text "Main" font-size=13 font-weight=600 color="text.secondary"
+                          text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height="25px" color="text.primary"
+                        else
+                          text live.activeTitle font-size=13 font-weight=600 color="text.secondary"
+                          text "Tell me what you want me to handle, what I should use, and when I should ask you to review." line-height="25px" color="text.primary"
                         if message.trim() == ""
                           column gap=8
-                            text "What would you like help with?" font-size=15 font-weight=600 color="text.primary"
-                            for t, i in starterTasks() key=t.title
+                            text (live.active == 1 ? "What would you like help with?" : "What should I help with most?") font-size=15 font-weight=600 color="text.primary" role="heading" aria-level=2
+                            for t, i in (live.active == 1 ? starterTasks() : botJobs()) key=t.title
                               button press=useStarter(t.prompt) appearance="none" text-align="start" min-height=44 padding="8px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" color="text.primary" testId=`starter-${i}`
                                 :hover
                                   background-color="surface.hover"
                                 column gap=3
                                   text t.title font-weight=600
                                   text t.outcome font-size=13 color="text.secondary"
-                            button press=focusStarterComposer buttonStyle="glass" align-self="flex-start" min-height=44 testId="starter-own"
-                              text "Type your own answer"
-                    else if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
+                            row gap=8 flex-wrap="wrap"
+                              button press=focusStarterComposer buttonStyle="glass" min-height=44 testId="starter-own"
+                                text "Type your own answer"
+                              if live.active == 1
+                                button press=newBot(true) disabled=(live.status != "live" or pending(made)) buttonStyle="glass" min-height=44 testId="starter-bot"
+                                  text "Set up a focused bot"
+                    else if emptyChat
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                         text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
@@ -4275,22 +4299,23 @@ component App
                       text "Save login"
 
       // One picker reaches a bot already on the roster, a new bot, a group, or an imported template.
-      dialog id="new-bot" aria-label="Start a chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
+      dialog id="new-bot" aria-label=(focusedBotSetup ? "Create a bot" : "Start a chat") padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
         column gap=12
-          text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
-          row gap=8 flex-wrap="wrap"
-            button press=startGroupFromPicker buttonStyle="glass" min-height=44 testId="picker-group"
-              text "Create group chat"
-            button press=startImportFromPicker buttonStyle="glass" min-height=44 testId="picker-import"
-              text "Import a bot"
-          if groupCandidates.length > 0
-            scroll max-height=176 aria-label="Your bots"
-              column gap=4
-                for r in groupCandidates key=r.id
-                  button press=startWithBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 testId=`picker-bot-${r.id}`
-                    text r.picture
-                    text r.title
-          text "Create a bot" font-size=14 font-weight=600 role="heading" aria-level=3
+          if not focusedBotSetup
+            text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
+            row gap=8 flex-wrap="wrap"
+              button press=startGroupFromPicker buttonStyle="glass" min-height=44 testId="picker-group"
+                text "Create group chat"
+              button press=startImportFromPicker buttonStyle="glass" min-height=44 testId="picker-import"
+                text "Import a bot"
+            if groupCandidates.length > 0
+              scroll max-height=176 aria-label="Your bots"
+                column gap=4
+                  for r in groupCandidates key=r.id
+                    button press=startWithBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 testId=`picker-bot-${r.id}`
+                      text r.picture
+                      text r.title
+          text "Create a bot" font-size=(focusedBotSetup ? 17 : 14) font-weight=600 role="heading" aria-level=(focusedBotSetup ? 2 : 3)
           input value=newBotDraft input=editNewBot submit=createBot placeholder="Name" aria-label="Bot name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-bot-input"
           text "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message." font-size=13 color="text.secondary" testId="new-bot-hint"
           row gap=8 justify-content="flex-end"
