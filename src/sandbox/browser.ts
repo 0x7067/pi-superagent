@@ -203,6 +203,13 @@ function chunked(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * The bot a call names when it names none: the main chat's. Compatibility, to remove once no agent Worker from before
+ * screens per bot runs: this Worker deploys before the agent's, and a rollback of the agent's leaves this one, so for a
+ * while an agent Worker that calls `run(args)`, `screenshot()`, `page()` and `record()` without a bot reaches it.
+ */
+const MAIN_BOT = 1;
+
+/**
  * The workspace's browser: one per workspace, named after the session as its Nimbus computer is
  * (`computerId(sessionKey)`), shared by all its bots. The container (browser/Dockerfile) runs Chrome on an X screen and
  * Voxl streaming that screen; each bot drives a window of its own with agent-browser over CDP inside the container,
@@ -324,14 +331,14 @@ export class BrowserComputer extends DurableObject<Env> {
    * Runs agent-browser on the screen of the bot `bot`, a conversation of the workspace's
    * (`agent-browser --session bot<bot> --cdp 9222 --pin-tab <args>`).
    */
-  run(bot: number, args: string[]): Promise<{ exitCode: number; output: string }> {
-    return this.#core.run(bot, args);
+  run(bot: number | string[], args: string[] = []): Promise<{ exitCode: number; output: string }> {
+    return Array.isArray(bot) ? this.#core.run(MAIN_BOT, bot) : this.#core.run(bot, args);
   }
-  screenshot(bot: number): Promise<Uint8Array> {
+  screenshot(bot = MAIN_BOT): Promise<Uint8Array> {
     return this.#core.screenshot(bot);
   }
   /** The bot's tab, and one DevTools command on it: how the vault fills a login (src/vault.ts). */
-  page(bot: number): Promise<string> {
+  page(bot = MAIN_BOT): Promise<string> {
     return this.#core.page(bot);
   }
   cdp(page: string, method: string, params?: Record<string, unknown>): Promise<unknown> {
@@ -352,7 +359,7 @@ export class BrowserComputer extends DurableObject<Env> {
     return this.#core.restart();
   }
   /** Starts recording the person's demonstration of a task on the bot's screen (src/sandbox/browser-record.ts). */
-  record(bot: number): Promise<{ readonly startedAt: number }> {
+  record(bot = MAIN_BOT): Promise<{ readonly startedAt: number }> {
     return this.#core.record(bot);
   }
   /** Stops it and hands it over; `undefined` when nothing was recorded. It is kept until `forgetRecording`. */
