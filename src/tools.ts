@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { arr, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
   type ConversationId,
   defineDoc,
@@ -12,8 +12,12 @@ import {
 import {
   DeliverScheduledInstruction,
   cadenceWords,
+  copyRecurrence,
+  daysProblem,
   describeScheduled,
   endedDelivery,
+  anchorRecurrence,
+  firstRunAt,
   type LiveDelivery,
   liveDeliveries,
   nextRecurrenceRunAt,
@@ -29,7 +33,7 @@ import {
   ScheduleDeliveries,
   stopDelivery,
 } from "./schedule.ts";
-import { MAX_PROMPT_CHARACTERS } from "./protocol.ts";
+import { MAX_PROMPT_CHARACTERS, WEEKDAYS } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 const WEATHER_CONDITIONS = ["sunny", "partly cloudy", "overcast", "light rain"] as const;
@@ -136,13 +140,47 @@ function validateRecurrence(
       `A recurring instruction repeats at most every ${MIN_RECURRENCE_MINUTES} minutes; ask for an interval of ${MIN_RECURRENCE_MINUTES} minutes or more`,
     );
   }
+  let canonical: string;
   try {
-    new Intl.DateTimeFormat("en", { timeZone: recurrence.timezone }).format(0);
+    canonical = new Intl.DateTimeFormat("en", { timeZone: recurrence.timezone }).resolvedOptions()
+      .timeZone;
   } catch (error) {
     throw new Error("recurrence.timezone must be a valid IANA timezone", { cause: error });
   }
-  return recurrence;
+  const problem = daysProblem(recurrence);
+  if (problem !== undefined) throw new Error(problem);
+  // A routine's time comes from its deadline (`anchorRecurrence`), never from the call's own recurrence.
+  // A routine on chosen days keeps its zone's canonical name, so an alias such as US/Eastern is stored, compared and
+  // shown as America/New_York. Any other recurrence keeps the name it was given, as the supervisor has always compared.
+  const timezone = recurrence.days === undefined ? recurrence.timezone : canonical;
+  const { time: _time, ...copy } = copyRecurrence({ ...recurrence, timezone });
+  return copy;
 }
+
+/** The recurrence a tool takes: its cadence, its timezone, and the days of the week it may be kept to. */
+const recurrenceParameter = () =>
+  opt(
+    obj({
+      cadence: obj({
+        unit: oneOf(["minute", "hour", "day", "week", "month"]),
+        interval: int({ minimum: 1, maximum: 10_000 }),
+      }),
+      timezone: str({
+        minLength: 1,
+        maxLength: 100,
+        description: "IANA timezone, e.g. Europe/Vienna or America/New_York",
+      }),
+      days: opt(
+        arr(oneOf([...WEEKDAYS]), {
+          minItems: 1,
+          maxItems: WEEKDAYS.length,
+          uniqueItems: true,
+          description:
+            'Run only on these days of the week, at the local time of its deadline: ["mon","tue","wed","thu","fri"] for weekdays, ["mon","wed","fri"] for named days. Only with cadence {"unit": "day", "interval": 1}; omit for every day',
+        }),
+      ),
+    }),
+  );
 
 function copyScheduledInstruction(scheduled: ScheduledInstruction): ScheduledInstruction {
   return {
@@ -152,15 +190,7 @@ function copyScheduledInstruction(scheduled: ScheduledInstruction): ScheduledIns
     runAt: scheduled.runAt,
     ...(scheduled.recurrence === undefined
       ? {}
-      : {
-          recurrence: {
-            cadence: {
-              unit: scheduled.recurrence.cadence.unit,
-              interval: scheduled.recurrence.cadence.interval,
-            },
-            timezone: scheduled.recurrence.timezone,
-          },
-        }),
+      : { recurrence: copyRecurrence(scheduled.recurrence) }),
   };
 }
 
@@ -266,6 +296,7 @@ export const scheduleTool: ToolRegistration = {
   name: SCHEDULE_TOOL_NAME,
   description:
     "Schedule an instruction to be delivered to this conversation at a later time. The conversation resumes then with the instruction as its input and carries it out with its normal tools. Use this whenever the user wants something to happen later; scheduling is the complete response to such a request. A recurring instruction arms its own next occurrence when it runs, so nothing has to be scheduled to keep it going. " +
+    'For a routine on chosen days of the week, such as "every weekday at 8:00" or "Mondays, Wednesdays and Fridays at 9", give recurrence.days with a cadence of one day and at set to the first such time; it runs only on those days at that local time, so never guard the weekend in the instruction itself. ' +
     "While carrying out a scheduled instruction you may schedule a follow-up of it instead — one instruction that runs once, with its own delaySeconds or at and no sourceScheduleId — so a check can look again later. A run may create two follow-ups and a chain of them may go three deep; a further one is refused, because work nobody asked for must not multiply.",
   parameters: obj({
     instruction: str({
@@ -287,19 +318,7 @@ export const scheduleTool: ToolRegistration = {
           "Run at this ISO 8601 date-time with a timezone offset, e.g. 2026-10-01T09:00:00+02:00. Use for absolute times; provide exactly one of delaySeconds or at",
       }),
     ),
-    recurrence: opt(
-      obj({
-        cadence: obj({
-          unit: oneOf(["minute", "hour", "day", "week", "month"]),
-          interval: int({ minimum: 1, maximum: 10_000 }),
-        }),
-        timezone: str({
-          minLength: 1,
-          maxLength: 100,
-          description: "IANA timezone, e.g. Europe/Vienna or America/New_York",
-        }),
-      }),
-    ),
+    recurrence: recurrenceParameter(),
     sourceScheduleId: opt(
       str({
         description:
@@ -339,13 +358,7 @@ export const scheduleTool: ToolRegistration = {
           throw new Error("the source schedule has no structured recurrence policy");
         }
         if (source.successor !== undefined) return copyScheduledInstruction(source.successor);
-        const sourceRecurrence: ScheduleRecurrence = {
-          cadence: {
-            unit: source.recurrence.cadence.unit,
-            interval: source.recurrence.cadence.interval,
-          },
-          timezone: source.recurrence.timezone,
-        };
+        const sourceRecurrence: ScheduleRecurrence = copyRecurrence(source.recurrence);
         const scheduled: ScheduledInstruction = {
           id: `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`,
           conversationId: api.conversationId,
@@ -363,14 +376,17 @@ export const scheduleTool: ToolRegistration = {
         return scheduled;
       }, context);
     } else {
-      const recurrence = validateRecurrence(args.recurrence);
-      const followUp = await scheduleFollowUp(args, recurrence, now, api, context);
+      const asked = validateRecurrence(args.recurrence);
+      const followUp = await scheduleFollowUp(args, asked, now, api, context);
       if (followUp !== undefined) return scheduleResult(followUp, now);
+      const deadline = resolveRunAt(args, now);
+      // A routine on chosen days keeps the local time of the deadline asked for, and first runs on one of its days.
+      const recurrence = anchorRecurrence(asked, deadline);
       const requested: ScheduledInstruction = {
         id: `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`,
         conversationId: api.conversationId,
         instruction: args.instruction,
-        runAt: resolveRunAt(args, now),
+        runAt: firstRunAt(deadline, recurrence),
         ...(recurrence === undefined ? {} : { recurrence }),
       };
       const deliveries = await api.snapshot(ScheduleDeliveries, context);
@@ -625,19 +641,7 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
           "Run again at this ISO 8601 date-time with a timezone offset, such as 2026-10-01T10:00:00+02:00",
       }),
     ),
-    recurrence: opt(
-      obj({
-        cadence: obj({
-          unit: oneOf(["minute", "hour", "day", "week", "month"]),
-          interval: int({ minimum: 1, maximum: 10_000 }),
-        }),
-        timezone: str({
-          minLength: 1,
-          maxLength: 100,
-          description: "IANA timezone, e.g. Europe/Vienna or America/New_York",
-        }),
-      }),
-    ),
+    recurrence: recurrenceParameter(),
   }),
   replay: "safe",
   execute: async (args: ChangeArguments, api, context) => {
@@ -682,16 +686,24 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
         `${JSON.stringify(args.id)} is paused; resume it with ${RESUME_SCHEDULE_TOOL_NAME} before changing when it runs`,
       );
     }
+    const previous = found.instruction.recurrence;
     // A change of deadline alone keeps the cadence the instruction already had.
-    const recurrence =
-      args.recurrence === undefined
-        ? found.instruction.recurrence
-        : validateRecurrence(args.recurrence);
+    const cadence = args.recurrence === undefined ? previous : validateRecurrence(args.recurrence);
     const now = api.now();
-    const runAt =
-      args.delaySeconds === undefined && args.at === undefined
-        ? found.instruction.runAt
-        : resolveRunAt(args, now);
+    const moved = args.delaySeconds !== undefined || args.at !== undefined;
+    const deadline = moved ? resolveRunAt(args, now) : found.instruction.runAt;
+    // A routine on chosen days runs at the local time of a new deadline; without one it keeps the time it had.
+    let recurrence: ScheduleRecurrence | undefined;
+    if (cadence !== undefined) {
+      const { time: _time, ...untimed } = cadence;
+      const kept = moved ? undefined : previous?.time;
+      recurrence = anchorRecurrence(
+        kept === undefined ? untimed : { ...untimed, time: kept },
+        deadline,
+      );
+    }
+    // A routine on chosen days next runs on one of them at its own time, in its timezone as changed.
+    const runAt = firstRunAt(deadline, recurrence, now);
     if (runAt <= now) throw new Error("the new deadline must be in the future");
     // A change moves the routine to a new id; its history stays under the routine's own.
     const scheduled: ScheduledInstruction = {

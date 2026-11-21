@@ -201,6 +201,7 @@ shape Page
 shape Time
   epochAtZero: number
   utcOffset: number
+  timeZone: string
 
 shape Stall
   retryMs: number
@@ -286,6 +287,9 @@ shape Sched
   title: string
   nextAt: number
   cadence: string
+  // A routine on chosen days: the IANA timezone its time is read in, and its name, `Lisbon time`. Empty otherwise.
+  timezone: string
+  zone: string
   paused: bool
   // The routine it is an occurrence of: the same id across its runs, while the occurrence's own id changes.
   routine: string
@@ -2212,7 +2216,7 @@ component App
                           ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
-              // Quiet 1-line background pulse only while triage or a background subagent runs.
+              // Quiet 1-line background pulse only while a background subagent runs.
               if pulse != ""
                 button press=openActivity appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=38 padding="6px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-size=12 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="background-pulse"
                   :hover
@@ -2696,7 +2700,8 @@ component App
                               Icon(kind="clock", size=16)
                             column flex=1 min-width=0 gap=2
                               text s.title font-weight=500 testId=`scheduled-title-${s.id}`
-                              text s.cadence font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
+                              // Its time is the routine's own; the zone is named when it is not the viewer's, by IANA name, as two zones can share an offset today and part at a DST change.
+                              text (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence) font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                             row font-size=12 color="text.secondary"
                               if s.paused
                                 text "Paused" testId=`scheduled-paused-${s.id}`

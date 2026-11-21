@@ -123,7 +123,7 @@ everything else stays quiet and legible without competing for attention.
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
   downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows
   — a section opening, a message arriving — never narrows and never reflows its rows sideways.
-- **Background pulse and Activity sheet**: When session-level `Triage` or a background `Subagent` runs, a quiet
+- **Background pulse and Activity sheet**: When a background `Subagent` runs, a quiet
   1-line pulse appears at the foot of the sidebar and taps into the `Activity & Schedules` sheet; when idle, it takes
   no space. The `Activity & Schedules` sheet lists `Stuck`, `Working`, `Waiting` (with next-look time), and
   `Scheduled` jobs in plain words, hiding engine plumbing. A busy session never makes it jump: every row is one
@@ -169,7 +169,7 @@ everything else stays quiet and legible without competing for attention.
 - **Inline Work Capsules**: Consecutive tool calls fold into one tactile neutral capsule on the reading spine:
   - While running, the capsule morphs live with a spinner and the active step (`Running pnpm test… · step 4`).
   - Once settled, it summarizes what happened in plain human words (`Read 3 files, edited 2, ran tests`, or
-    `Checked work items, completed quiet check` for internal orchestration tools).
+    `Checked subagents, completed quiet check` for internal orchestration tools).
   - Expanded, it opens a vertical hairline timeline of verb steps (showing the first six with `"Show all N calls"` on
     long groups); tapping a step reveals its monospace arguments, output, details and nested calls. Failed capsules
     mark the pill with a crimson `×` and keep the failed step visible in a soft crimson callout below even while

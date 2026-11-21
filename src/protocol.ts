@@ -60,15 +60,11 @@ export const MAX_BOT_NAME_CHARACTERS = 80;
 
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
-  /** Runs one work item; filed under the main conversation. */
-  workItemRun: "app.work-item-run",
-  /** Assesses one request in the triage conversation; filed under the main conversation. */
-  triage: "app.triage",
   /** Runs one subagent; filed under the conversation that spawned it. */
   subagentRun: "app.subagent-run",
   /** Delivers a subagent's held progress; filed under the conversation that spawned it. */
   subagentFlush: "app.subagent-progress-flush",
-  /** Owns a worker's or a subagent's conversation and finishes at once. */
+  /** Owns a subagent's conversation and finishes at once. */
   anchor: "app.subagent-anchor",
   /** Sleeps until a scheduled instruction is due, then delivers it. */
   scheduledDelivery: "app.deliver-scheduled-instruction",
@@ -77,8 +73,8 @@ export const TASK_KIND = {
 } as const;
 
 /**
- * One live task, with the conversation it works for when the server knows it: the work item's for the task that runs
- * one, the subagent's for a subagent's. The engine files those tasks under the conversation that started them.
+ * One live task, with the conversation it works for when the server knows it: the subagent's for a subagent's tasks,
+ * which the engine files under the conversation that started them.
  */
 export type ActivityTask = TaskGraphNode & {
   readonly subject?: number;
@@ -262,6 +258,66 @@ export const MAX_CLIENT_FRAME_CHARACTERS =
   MAX_IMAGES_PER_MESSAGE * (base64Characters(MAX_IMAGE_BYTES) + 64) +
   MAX_REQUEST_ID_CHARACTERS +
   1024;
+/** The days of the week a routine can be restricted to, Monday first, as a recurrence stores them. */
+export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+export type Weekday = (typeof WEEKDAYS)[number];
+
+const WEEKDAY_NAMES: Readonly<Record<Weekday, string>> = {
+  mon: "Mon",
+  tue: "Tue",
+  wed: "Wed",
+  thu: "Thu",
+  fri: "Fri",
+  sat: "Sat",
+  sun: "Sun",
+};
+
+/** Which named group a set of days is: all seven, Monday to Friday, the weekend, or none of them. */
+const daysGroup = (days: readonly Weekday[]): "all" | "weekdays" | "weekends" | undefined => {
+  const has = (each: readonly Weekday[]) =>
+    new Set(days).size === each.length && each.every((day) => days.includes(day));
+  if (has(WEEKDAYS)) return "all";
+  if (has(["mon", "tue", "wed", "thu", "fri"])) return "weekdays";
+  if (has(["sat", "sun"])) return "weekends";
+  return undefined;
+};
+
+/** The listed days by their short names, Monday first: `Mon, Wed, Fri`. */
+const dayNames = (days: readonly Weekday[]): string =>
+  WEEKDAYS.filter((day) => days.includes(day))
+    .map((day) => WEEKDAY_NAMES[day])
+    .join(", ");
+
+/** The days a routine runs on, as a row's label starts: `Weekdays`, `Weekends`, `Every day`, `Mon, Wed, Fri`. */
+export function daysLabel(days: readonly Weekday[]): string {
+  const group = daysGroup(days);
+  if (group === "all") return "Every day";
+  if (group === "weekdays") return "Weekdays";
+  if (group === "weekends") return "Weekends";
+  return dayNames(days);
+}
+
+/** The days a routine runs on, inside a sentence: `every day`, `on weekdays`, `on Mon, Wed, Fri`. */
+export function daysPhrase(days: readonly Weekday[]): string {
+  const group = daysGroup(days);
+  if (group === "all") return "every day";
+  if (group === "weekdays") return "on weekdays";
+  if (group === "weekends") return "on weekends";
+  return `on ${dayNames(days)}`;
+}
+
+/**
+ * The days as a summary's `every` reads after `Every `, for a client that predates `days`: `weekday`, `weekend day`,
+ * `day`, `Mon, Wed, Fri`.
+ */
+export function daysEvery(days: readonly Weekday[]): string {
+  const group = daysGroup(days);
+  if (group === "all") return "day";
+  if (group === "weekdays") return "weekday";
+  if (group === "weekends") return "weekend day";
+  return dayNames(days);
+}
+
 const SCHEDULED_INSTRUCTION_PREFIX = "Scheduled instruction due now: ";
 const RECURRENCE_NOTE_PREFIX = "\n\nThis instruction recurs.";
 
@@ -275,13 +331,22 @@ export function formatScheduledInstruction(scheduled: {
       readonly interval: number;
     };
     readonly timezone: string;
+    readonly days?: readonly Weekday[];
+    readonly time?: string;
   };
 }): string {
   const text = `${SCHEDULED_INSTRUCTION_PREFIX}${scheduled.instruction}`;
   if (scheduled.recurrence === undefined) return text;
-  const { interval, unit } = scheduled.recurrence.cadence;
-  const cadence = `${interval} ${unit}${interval === 1 ? "" : "s"}`;
-  return `${text}${RECURRENCE_NOTE_PREFIX} It repeats every ${cadence} in ${scheduled.recurrence.timezone}. Its next occurrence is already scheduled, so nothing has to be scheduled to keep it going. Carry it out, then end this check by calling nothing_to_report on its own, or by replying when there is something to tell. A check that must look again may schedule a follow-up of itself instead: two in a run and three in a chain at most, because work nobody asked for must not multiply.`;
+  const {
+    cadence: { interval, unit },
+    days,
+    time,
+  } = scheduled.recurrence;
+  const repeats =
+    days === undefined
+      ? `every ${interval} ${unit}${interval === 1 ? "" : "s"}`
+      : `${daysPhrase(days)}${time === undefined ? "" : ` at ${time}`}`;
+  return `${text}${RECURRENCE_NOTE_PREFIX} It repeats ${repeats} in ${scheduled.recurrence.timezone}. Its next occurrence is already scheduled, so nothing has to be scheduled to keep it going. Carry it out, then end this check by calling nothing_to_report on its own, or by replying when there is something to tell. A check that must look again may schedule a follow-up of itself instead: two in a run and three in a chain at most, because work nobody asked for must not multiply.`;
 }
 
 /** The instruction text of a scheduled delivery input, or `undefined` for ordinary input. */
@@ -498,8 +563,8 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
 }
 
 /**
- * One of the session's conversations: the main one, a chat a person started in this repository, or one a task owns
- * (a work item's worker, a subagent, triage or a search). `owner` is set for the owned ones, and `title` for a chat
+ * One of the session's conversations: the main one, a bot a person started, or one a task owns (a subagent or a
+ * search, or a retired work item or its triage, kept as history). `owner` is set for the owned ones, and `title` for a chat
  * the agent named after its first message.
  */
 export interface ConversationSummary {
@@ -546,8 +611,14 @@ export interface ScheduledSummary {
   readonly title: string;
   /** When it is delivered next, in Unix milliseconds. */
   readonly nextAt: number;
-  /** For a recurring instruction: its cadence, such as `day` or `2 weeks`. */
+  /** For a recurring instruction: its cadence, such as `day` or `2 weeks`, or for one on chosen days `weekday`. */
   readonly every?: string;
+  /** For a routine on chosen days of the week: those days, Monday first. */
+  readonly days?: readonly Weekday[];
+  /** With `days`: the wall-clock time it runs at in its own timezone, such as `08:00`. */
+  readonly time?: string;
+  /** With `days`: its IANA timezone, which `time` is read in. */
+  readonly timezone?: string;
   /** A person or the agent paused it: it does not run until resumed. */
   readonly paused?: true;
   /**
@@ -733,7 +804,7 @@ export type ClientCommand =
       readonly direction: string;
     }
   | {
-      /** Search main-chat and work-item messages for `term`, ignoring case. */
+      /** Search the main chat's and the bots' messages for `term`, ignoring case. */
       readonly type: "session.search";
       readonly requestId: string;
       readonly term: string;
@@ -1413,6 +1484,13 @@ const parseForms = (value: unknown): SecureFormSummary[] => {
   });
 };
 
+/** A non-empty list of distinct days of the week. */
+export const isWeekdays = (value: unknown): value is Weekday[] =>
+  Array.isArray(value) &&
+  value.length > 0 &&
+  new Set(value).size === value.length &&
+  value.every((day) => (WEEKDAYS as readonly unknown[]).includes(day));
+
 const parseScheduled = (value: unknown): ScheduledSummary[] => {
   if (!Array.isArray(value)) throw new Error("Scheduled payload is invalid");
   return value.map((item: unknown) => {
@@ -1423,6 +1501,9 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       typeof item.nextAt !== "number" ||
       !Number.isFinite(item.nextAt) ||
       (item.every !== undefined && typeof item.every !== "string") ||
+      (item.days !== undefined && !isWeekdays(item.days)) ||
+      (item.time !== undefined && typeof item.time !== "string") ||
+      (item.timezone !== undefined && typeof item.timezone !== "string") ||
       (item.paused !== undefined && item.paused !== true) ||
       (item.routine !== undefined && typeof item.routine !== "string")
     ) {
@@ -1434,6 +1515,9 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       title: item.title,
       nextAt: item.nextAt,
       ...(item.every === undefined ? {} : { every: item.every }),
+      ...(item.days === undefined ? {} : { days: item.days }),
+      ...(item.time === undefined ? {} : { time: item.time }),
+      ...(item.timezone === undefined ? {} : { timezone: item.timezone }),
       ...(item.paused === true ? { paused: true as const } : {}),
       // An older Worker sent no routine: the occurrence's id is the best it has.
       routine: typeof item.routine === "string" ? item.routine : item.id,

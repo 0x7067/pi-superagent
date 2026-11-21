@@ -77,8 +77,8 @@
 // Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
 // s-quote holds an agent's long answer, a teammate's message, and a request that already carries the quote it answers.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
-// Activity: s-activity holds eleven live tasks in session.snapshot (a work item's run and a subagent's tagged with the
-// conversation they work for, a stuck one, plumbing), the four bots they work in and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
+// Activity: s-activity holds eight live tasks in session.snapshot (a subagent's run tagged with the conversation it
+// works for, a stuck one, plumbing), the four bots they work in and two scheduled instructions. POST /test/activity {"tasks": "none"} sends session.activity with no task ("graph"
 // sends the graph again). POST /test/scheduled {"scheduled": "none"} sends session.scheduled with none ("two" sends
 // both again). Its recurring instruction carries its routine's two last runs, one succeeded and one failed;
 // schedule.pause and schedule.resume mark or unmark a row as the Worker does.
@@ -1251,8 +1251,13 @@ const scheduledTwo = (): unknown[] => [
   {
     id: "sch1",
     title: "Dependency check",
-    nextAt: 1_700_086_400_000,
+    // A routine on chosen days: Wednesday 15 November 2023, 08:00 in Lisbon, and Monday to Friday at that time.
+    nextAt: 1_700_035_200_000,
     every: "weekday",
+    days: ["mon", "tue", "wed", "thu", "fri"],
+    time: "08:00",
+    // Lisbon, under its alias: a Worker and a host may spell one zone two ways, and the app compares this host's spelling.
+    timezone: "Portugal",
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
     runs: routineRuns(),
@@ -1421,10 +1426,9 @@ const task = (id: number, kind: string, conversationId: number, fields: object):
   ...fields,
 });
 /**
- * Eleven live tasks, as the server sends them: the run of a work item and a subagent's run are filed under the main
- * conversation and tagged with the one they work for (`subject`). Main chat thinks; #21 runs a tool in its worker; a
- * subagent (6) thinks; #19 sleeps between looks at its checks; #23's model sleeps before trying again; #17's run was
- * started by a newer version, so it is stuck.
+ * Eight live tasks, as the server sends them: a subagent's run is filed under the main conversation and tagged with
+ * the one it works for (`subject`). Main chat thinks; bot 5 runs a tool; a subagent (6) thinks; the models of bots 7
+ * and 9 sleep before trying again; bot 8's turn was started by a newer version, so it is stuck.
  * The anchor and the scheduled delivery are plumbing.
  */
 const activityGraph = (): unknown => ({
@@ -1435,10 +1439,9 @@ const activityGraph = (): unknown => ({
         state: { status: "running", phase: "turn" },
       }),
       task(2, "app.subagent-anchor", 1, {
-        conversations: [5],
+        conversations: [6],
         state: { status: "running", phase: "done" },
       }),
-      task(3, "app.work-item-run", 1, { subject: 5, state: { status: "running", phase: "run" } }),
       task(4, "pi.tool", 5, { state: { status: "running", phase: "call" } }),
       task(5, "app.subagent-run", 1, {
         subject: 6,
@@ -1446,17 +1449,13 @@ const activityGraph = (): unknown => ({
         state: { status: "running", phase: "deliver" },
       }),
       task(6, "pi.generation", 6, { state: { status: "running", phase: "turn" } }),
-      task(7, "app.work-item-run", 1, {
-        subject: 7,
-        state: { status: "sleeping", phase: "checks", until: 1_700_003_600_000 },
+      task(7, "pi.generation", 7, {
+        state: { status: "sleeping", phase: "retry", until: 1_700_003_600_000 },
       }),
-      task(8, "app.work-item-run", 1, {
-        subject: 8,
+      task(8, "pi.generation", 8, {
         blocked: "task_too_old",
-        state: { status: "pending", phase: "run" },
+        state: { status: "pending", phase: "turn" },
       }),
-      // #23's worker: its run awaits the worker's turn, and the model sleeps before trying a failed request again.
-      task(10, "app.work-item-run", 1, { subject: 9, state: { status: "running", phase: "run" } }),
       task(11, "pi.generation", 9, {
         state: { status: "sleeping", phase: "retry", until: 1_700_003_900_000 },
       }),
@@ -1469,16 +1468,15 @@ const activityGraph = (): unknown => ({
 
 /**
  * s-busy's six pieces of work, all live at once, as a busy session's graph changes between updates. Main chat thinks;
- * #21 runs a tool beside a subagent reading the docs; #17 runs a tool; #19 sleeps between looks at its checks; #23's
- * model sleeps before trying again. `step` says how far the session has got: 2 changes only fields no row shows, 3
- * changes what one row says, 4 puts a working row to sleep, and 5 starts a second background subagent.
+ * bot 5 runs a tool beside a subagent reading the docs; bot 8 runs a tool; the models of bots 7 and 9 sleep before
+ * trying again. `step` says how far the session has got: 2 changes only fields no row shows, 3 changes what one row
+ * says, 4 puts a working row to sleep, and 5 starts a second background subagent.
  */
 const busyGraph = (step: number): unknown => {
   // Fields the sheet does not draw: only these change between steps 1 and 2.
   const tool = step === 2 ? "grep" : "call";
   const turn = step === 2 ? "step" : "turn";
-  const run = { status: "running", phase: "run" };
-  const checks = { status: "sleeping", phase: "checks", until: 1_700_003_600_000 };
+  const retryLater = { status: "sleeping", phase: "retry", until: 1_700_003_600_000 };
   const retry = { status: "sleeping", phase: "retry", until: 1_700_003_900_000 };
   return {
     tasks: Object.fromEntries(
@@ -1487,15 +1485,12 @@ const busyGraph = (step: number): unknown => {
           background: false,
           state: { status: "running", phase: turn },
         }),
-        // #21 runs a tool, thinks at step 3, and at step 4 sleeps between looks at its checks.
-        task(2, "app.work-item-run", 1, { subject: 5, state: step >= 4 ? checks : run }),
-        ...(step >= 4
-          ? []
-          : [
-              step === 3
-                ? task(3, "pi.generation", 5, { state: { status: "running", phase: turn } })
-                : task(3, "pi.tool", 5, { state: { status: "running", phase: tool } }),
-            ]),
+        // Bot 5 runs a tool, thinks at step 3, and at step 4 its model sleeps before trying again.
+        step >= 4
+          ? task(3, "pi.generation", 5, { state: retryLater })
+          : step === 3
+            ? task(3, "pi.generation", 5, { state: { status: "running", phase: turn } })
+            : task(3, "pi.tool", 5, { state: { status: "running", phase: tool } }),
         // A subagent reads the docs for the main chat.
         task(4, "app.subagent-run", 1, {
           subject: 6,
@@ -1503,12 +1498,10 @@ const busyGraph = (step: number): unknown => {
           state: { status: "running", phase: "deliver" },
         }),
         task(5, "pi.generation", 6, { state: { status: "running", phase: turn } }),
-        // #19 sleeps between looks at its checks, and #17 runs a tool.
-        task(6, "app.work-item-run", 1, { subject: 7, state: checks }),
-        task(7, "app.work-item-run", 1, { subject: 8, state: run }),
+        // Bot 7's model sleeps before trying again, and bot 8 runs a tool.
+        task(6, "pi.generation", 7, { state: retryLater }),
         task(8, "pi.tool", 8, { state: { status: "running", phase: tool } }),
-        // #23's worker: its run awaits the worker's turn, and its model sleeps before trying a failed request again.
-        task(9, "app.work-item-run", 1, { subject: 9, state: run }),
+        // Bot 9's model sleeps before trying a failed request again.
         task(10, "pi.generation", 9, { state: retry }),
         // A second background subagent joins at step 5, so the foot of the sidebar says that two run.
         ...(step >= 5

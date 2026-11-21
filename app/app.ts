@@ -48,6 +48,7 @@ import {
   ROOT_CONVERSATION_ID,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
+  daysLabel,
   defaultBotPicture,
   isBotPicture,
   VOICE_REFUSALS,
@@ -65,6 +66,7 @@ import {
   type ImageType,
   type PromptImage,
   type ScheduledRun,
+  type ScheduledSummary,
   type SearchMatch,
 } from "./shared/protocol.ts";
 import type {
@@ -1728,15 +1730,13 @@ const workOf = (
   const title =
     unit.conversationId === ROOT_CONVERSATION_ID
       ? MAIN_BOT_NAME
-      : unit.role === "triage"
-        ? "Triage"
-        : unit.role === "subagent"
-          ? unit.label === ""
-            ? "Subagent"
-            : `Subagent: ${unit.label}`
-          : summary === undefined
-            ? `Conversation ${unit.conversationId}`
-            : conversationLabel(summary, true);
+      : unit.role === "subagent"
+        ? unit.label === ""
+          ? "Subagent"
+          : `Subagent: ${unit.label}`
+        : summary === undefined
+          ? `Conversation ${unit.conversationId}`
+          : conversationLabel(summary, true);
   return {
     id: unit.conversationId,
     kind: "chat",
@@ -1748,15 +1748,11 @@ const workOf = (
 };
 
 const pulseOf = (units: readonly ActivityUnit[]): string => {
-  const background = units.filter(
-    (unit) => unit.section === "working" && (unit.role === "triage" || unit.role === "subagent"),
-  );
+  const background = units.filter((unit) => unit.section === "working" && unit.role === "subagent");
   if (background.length === 0) return "";
   const first = background[0]!;
-  if (background.length === 1) {
-    if (first.role === "triage") return "Triaging a request…";
+  if (background.length === 1)
     return first.label === "" ? "Subagent working…" : `Subagent: ${first.label}`;
-  }
   return `${background.length} background tasks active`;
 };
 
@@ -1974,8 +1970,35 @@ const decisionsOf = (
 /** An amount of US dollars as a person reads it: `$12.40`. */
 const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
 
-const cadenceOf = (every: string | undefined): string =>
-  every === undefined ? "Once" : `Every ${every}`;
+/** A scheduled row's cadence: `Once`, `Every 2 weeks`, or a routine on chosen days, `Weekdays at 08:00`. */
+const cadenceOf = ({ every, days, time }: ScheduledSummary): string =>
+  days !== undefined && time !== undefined
+    ? `${daysLabel(days)} at ${time}`
+    : every === undefined
+      ? "Once"
+      : `Every ${every}`;
+
+/**
+ * The words that name a routine's timezone after its time, `Lisbon time` or `New York time`, shown when it is not the
+ * viewer's own; empty for an instruction with no such time.
+ */
+const zoneOf = (timezone: string | undefined): string =>
+  timezone === undefined
+    ? ""
+    : `${(timezone.split("/").at(-1) ?? timezone).replaceAll("_", " ")} time`;
+
+/**
+ * A routine's timezone as this host's own Intl spells it (`Asia/Calcutta` or `Asia/Kolkata`), so it compares with the
+ * viewer's `time.timeZone` here rather than as the Worker spelled it; empty for an instruction with none.
+ */
+const canonicalZone = (timezone: string | undefined): string => {
+  if (timezone === undefined) return "";
+  try {
+    return new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone;
+  } catch {
+    return timezone;
+  }
+};
 
 /** How a run went, in the words its row shows: a failed run says why. */
 const runLabelOf = (run: ScheduledRun): string =>
@@ -2075,7 +2098,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       id: each.id,
       title: each.title,
       nextAt: each.nextAt,
-      cadence: cadenceOf(each.every),
+      cadence: cadenceOf(each),
+      timezone: canonicalZone(each.timezone),
+      zone: zoneOf(each.timezone === undefined ? undefined : canonicalZone(each.timezone)),
       paused: each.paused === true,
       routine: each.routine,
       runs: (each.runs ?? []).map((run) => ({

@@ -11,18 +11,10 @@ export const HOST_REQUEST_PREFIX = {
   subagentFlush: "subagent-flush:",
   subagentFinal: "subagent-final:",
   searchHistory: "search-history:",
-  workItem: "work-item:",
-  workItemEvidence: "work-item-evidence:",
-  workItemReport: "work-item-report:",
-  workItemQuestion: "work-item-question:",
-  workItemHandback: "work-item-handback:",
-  /** The session's own monitor: a nudge to a worker that has shown nothing new, and a report to a person. */
-  monitorNudge: "monitor-nudge:",
+  /** The session's own monitor: a report to a person of a subagent stranded without its parent. */
   monitorReport: "monitor-report:",
   /** The session's supervisor: a check handed back to a worker, and a fact a person must decide on. */
   supervisor: "supervisor:",
-  triage: "triage:",
-  triageSlack: "triage-slack:",
   /** An event trigger fired: a webhook call or another source, by the sender's delivery id or the body's hash. */
   trigger: "trigger:",
   /** A message to the workspace's email address: `email:<SHA-256 of its Message-ID>`, so it lands once. */

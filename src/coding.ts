@@ -121,8 +121,8 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
     async upgradeIdle(tx: Tx, id: ConversationId): Promise<void> {
       if (codemode === undefined) return;
       const agent = await tx.doc(AgentDoc, id);
-      // Only existing coding workers are eligible. In-flight direct calls still resolve against their old toolset;
-      // work items switch on their next request, and subagents finish the turn they already started.
+      // Only existing coding workers are eligible. In-flight direct calls still resolve against their old toolset, and
+      // subagents finish the turn they already started.
       if (
         !Array.isArray(agent.extensions) ||
         !agent.extensions.includes(codingExtension.name) ||
