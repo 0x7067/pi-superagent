@@ -59,7 +59,6 @@
     "ACCESS_AUD": "28c82ee196c84468cb35119a5b5171aabedd52e8953f34e430479b55fcaacc09",
     // The one repository this deployment serves (owner/name), through the GitHub connector.
     "GITHUB_REPO": "0x7067/pi-superagent",
-    "SHARED_INSTANCES": "true",
     // The domain whose mail Cloudflare Email Routing sends to this Worker's email() handler: each workspace gets one
     // address there, shared by its bots (src/email.ts). Empty gives no workspace an address. Sending also needs the
     // `send_email` binding named EMAIL and an onboarded sending domain (Cloudflare Email Service, Workers Paid).
@@ -91,7 +90,7 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     // `/*/`: a path that ends in a slash, which the Worker sends to the app's own path (src/index.ts's appPath).
-    "run_worker_first": ["/", "/api/*", "/setup", "/setup/*", "/*/"],
+    "run_worker_first": ["/api/*", "/*/"],
   },
   "observability": {
     "enabled": true,

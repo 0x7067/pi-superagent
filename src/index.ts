@@ -1,8 +1,6 @@
-import { isInstanceRoute, sharedInstances } from "./instances.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
-import { sessionIndex } from "./session-index.ts";
-import { templateStore } from "./session-index.ts";
+import { instanceDirectory, sessionIndex, templateStore } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
 import { normalizeUsername } from "./identity.ts";
 import { spendRoute } from "./spend-route.ts";
@@ -43,7 +41,7 @@ export default {
     const url = new URL(request.url);
 
     // A trigger's caller presents its bearer key, never an Access sign-in: Access must let this path through, as it
-    // does the webhooks below. It serves the repository's workspace and, with `?instance=`, a shared instance's.
+    // does the webhooks below. It serves the repository's workspace and, with `?workspace=`, a person's.
     // Slack's Events API signs its calls with the Slack app's signing secret, which the workspace checks (src/slack.ts).
     if (slackHookRoute.test(url.pathname)) return slackCall(request, env);
     const hook = hookRoute.exec(url.pathname);
@@ -52,10 +50,6 @@ export default {
     const page = PAGE_ROUTE.exec(url.pathname);
     if (page !== null) return servePage(request, env, page);
 
-    // A shared deployment hosts Ravn instances beside everything else: the instance router takes its own paths, and the
-    // rest of the API, a person's workspaces among it, answers as on any deployment, with or without a repository.
-    if (env.SHARED_INSTANCES === "true" && isInstanceRoute(url))
-      return sharedInstances(request, env);
     if (!url.pathname.startsWith("/api/")) {
       // The app's router matches a path only as written, and none of its routes ends in "/": `/ws/<id>/` would open
       // no workspace. Such a path is the same page without its slash (wrangler.jsonc sends it here before the shell).
@@ -100,12 +94,31 @@ export default {
             ...session,
             title: session.title ?? env.GITHUB_REPO,
             repo: env.GITHUB_REPO,
-            url: `/chat/${ROOT_CONVERSATION_ID}`,
+            url: `/repo/chat/${ROOT_CONVERSATION_ID}`,
           })),
           version,
         },
         200,
       );
+    }
+
+    const legacy = /^\/api\/sessions\/retired-instances(?:\/([^/]+))?$/u.exec(url.pathname);
+    if (legacy !== null) {
+      if (authorization.via !== "token" || !request.headers.has("Authorization"))
+        return json({ error: "Only the admin token manages retired instances" }, 403);
+      const id = legacy[1];
+      const directory = instanceDirectory(env);
+      if (id === undefined && request.method === "GET")
+        return json({ instances: await directory.instanceIds() }, 200, {
+          "Cache-Control": "no-store",
+        });
+      if (!isWorkspaceId(id)) return json({ error: "No such retired instance" }, 404);
+      if (request.method !== "DELETE")
+        return json({ error: "Method not allowed" }, 405, { Allow: "DELETE" });
+      const queued = await directory.retireInstances([id]);
+      return queued === 1
+        ? json({ queued: true }, 202, { "Cache-Control": "no-store" })
+        : json({ error: "No such retired instance" }, 404);
     }
 
     if (url.pathname === "/api/sessions/repo/reset") {

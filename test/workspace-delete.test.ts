@@ -418,7 +418,7 @@ describe("deleting a workspace", () => {
     expect((await remove(ana, id)).status).toBe(404);
   });
 
-  it("is refused for a person it does not belong to, the repository's workspace and a shared instance", async () => {
+  it("is refused for a person it does not belong to, and for the repository's workspace", async () => {
     const ana = as(person());
     const bob = as(person());
     const id = await create(ana);
@@ -426,7 +426,7 @@ describe("deleting a workspace", () => {
     expect((await remove(bob, id)).status).toBe(404);
     expect(await workspaceDirectory(env).workspaceState(id)).toBe("live");
     expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(200);
-    // The repository's workspace and an instance are no workspace of this list.
+    // The repository's workspace, and an id nobody created, are no workspace of this list.
     expect((await remove(ana, "repo")).status).toBe(404);
     expect((await remove(ana, crypto.randomUUID())).status).toBe(404);
     // Nor does their session erase itself when asked.

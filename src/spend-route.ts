@@ -11,7 +11,7 @@ type Reply = (body: unknown, status: number, headers?: HeadersInit) => Response;
 
 /**
  * `GET`, `PUT {"usd": <dollars>}` and `DELETE` on a workspace's weekly pool of model spend: one handler for the
- * single-repository Worker's `/api/spend` and an instance's `spend`, so both answer the same way.
+ * repository workspace's `/api/spend` and a person's workspace's `spend`, so both answer the same way.
  */
 export async function spendRoute(
   method: string,

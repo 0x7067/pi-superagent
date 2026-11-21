@@ -56,6 +56,7 @@
 // Scenarios with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
+// s-new is a workspace just made: its Main's conversation holds nothing yet.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
 // s-dupe holds one assistant entry whose two tool calls share an id. s-group holds two assistant entries that call tools
 // with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
@@ -667,6 +668,8 @@ const view = (socket: Socket, conversationId: number): unknown => {
   // A conversation a fork made: the history up to its message, then the direction that opened it.
   const forked = forkedViews.get(conversationId);
   if (forked !== undefined) entries = forked;
+  // A workspace just made: its Main has said nothing yet, and nobody has asked it anything.
+  if (socket.data.id === "s-new" && conversationId === 1) entries = [];
   const docs: Record<string, unknown> = {};
   if (socket.data.id === "s-stream" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
@@ -2335,7 +2338,7 @@ const server = Bun.serve<Data>({
           });
       return json({
         workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}/chat/1` })),
-        ...(mode.served ? { repository: { name: "acme/web", url: "/chat/1" } } : {}),
+        ...(mode.served ? { repository: { name: "acme/web", url: "/repo/chat/1" } } : {}),
       });
     }
     // Deleting one: it leaves the list, and none of its routes answers; one already gone is not found.
@@ -2355,12 +2358,7 @@ const server = Bun.serve<Data>({
       return json({
         sessions: [{ id: "repo", title: "New workspace", repo: "", activeAt: 2000 }],
       });
-    const scoped =
-      /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname) ??
-      (space === null ? null : space);
-    if (scoped !== null && space === null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
-      return json({ error: "Not found" }, 404);
-    const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    const apiPath = space === null ? url.pathname : "/api" + space[2];
     if (apiPath === "/api/voice-notes" && request.method === "POST") {
       received.set("voice-notes", (received.get("voice-notes") ?? 0) + 1);
       return request.arrayBuffer().then((body) => {
@@ -2523,7 +2521,7 @@ const server = Bun.serve<Data>({
                 title: SESSION_TITLE,
                 repo: mode.scenario === "s-long-repo" ? LONG_REPO : "acme/web",
                 activeAt: 2000,
-                url: scoped === null ? "/chat/1" : `/i/${scoped[1]}/chat/1`,
+                url: "/repo/chat/1",
               },
             ]
           : [],

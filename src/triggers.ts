@@ -408,20 +408,11 @@ export async function deliverWebhook(
 }
 
 /**
- * Where a trigger's calls go: the path every workspace serves, with the selector of a shared instance or of a workspace
- * a person created; the repository's workspace needs none.
+ * Where a trigger's calls go: the path every workspace serves, with the selector of a workspace a person created; the
+ * repository's workspace needs none.
  */
-export function triggerPath(
-  id: string,
-  scope?: { readonly instance: string } | { readonly workspace: string },
-): string {
-  const selector =
-    scope === undefined
-      ? ""
-      : "instance" in scope
-        ? `?instance=${scope.instance}`
-        : `?workspace=${scope.workspace}`;
-  return `/api/hooks/${id}${selector}`;
+export function triggerPath(id: string, scope?: { readonly workspace: string }): string {
+  return `/api/hooks/${id}${scope === undefined ? "" : `?workspace=${scope.workspace}`}`;
 }
 
 export const CREATE_TRIGGER_TOOL_NAME = "create_trigger";

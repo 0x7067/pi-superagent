@@ -13,7 +13,6 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { issuePersonToken } from "../src/auth.ts";
 import worker from "../src/index.ts";
-import type { InstanceId, InstanceOwner } from "../src/instances.ts";
 import { LINUX_RETIRED } from "../src/linux-erasure.ts";
 import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { repoSessionName } from "../src/workspaces.ts";
@@ -172,12 +171,16 @@ describe("retired Linux sandboxes", () => {
   it("reports what remains in every session, to the admin token only", async () => {
     const world = await seededSession("linux-report");
     const repo = world.name.slice("repo:".length);
-    // An instance whose setup never finished: its session cannot open, and it never ran a work item.
-    const abandoned = crypto.randomUUID() as InstanceId;
-    await env.SESSION_INDEX.getByName("instance-directory").createInstance(
-      "someone@example.com" as InstanceOwner,
-      abandoned,
-      0,
+    // A retired shared instance still to be erased, whose setup never finished: it never ran a work item.
+    const abandoned = crypto.randomUUID();
+    await runInDurableObject(
+      env.SESSION_INDEX.getByName("instance-directory"),
+      (_instance, state) => {
+        state.storage.sql.exec(
+          "CREATE TABLE IF NOT EXISTS instances (id TEXT PRIMARY KEY, owner TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        );
+        state.storage.sql.exec("INSERT INTO instances VALUES (?, ?, ?)", abandoned, "someone", 0);
+      },
     );
     await linux(world.box.open).unavailable(true);
     const read = (init?: RequestInit, extra: Partial<Env> = {}) =>
@@ -191,13 +194,12 @@ describe("retired Linux sandboxes", () => {
     expect(before.status).toBe(200);
     const report = (await before.json()) as {
       remaining: number;
-      sessions: { session: string; remaining?: number; skipped?: string }[];
+      sessions: { session: string; remaining?: number }[];
     };
     expect(report.remaining).toBeGreaterThanOrEqual(1);
     expect(report.sessions).toContainEqual({ session: world.name, remaining: 1 });
-    // Listed, not asked, and no error: it holds nothing to count.
-    const skipped = report.sessions.find(({ session }) => session === `instance:${abandoned}`);
-    expect(skipped).toEqual({ session: `instance:${abandoned}`, skipped: expect.any(String) });
+    // Asked like any session: it opens only to be erased, and names no Linux sandbox.
+    expect(report.sessions).toContainEqual({ session: `instance:${abandoned}`, remaining: 0 });
 
     await linux(world.box.open).unavailable(false);
     await evictDurableObject(world.stub);

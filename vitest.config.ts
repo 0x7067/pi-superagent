@@ -39,7 +39,6 @@ export default defineConfig({
           OPENROUTER_API_KEY: "test-openrouter-key",
           // The session suites exercise the chat protocol; test/auth.test.ts covers who gets in.
           AUTH: "off",
-          SHARED_INSTANCES: "false",
           // wrangler.jsonc names the live deployment's repository and Access app; tests serve none unless they say so.
           GITHUB_REPO: "",
           ACCESS_TEAM_DOMAIN: "",

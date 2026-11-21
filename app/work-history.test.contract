@@ -1,5 +1,5 @@
 test "a taken request and its setup failure stay in the work item's transcript after reopening the page"
-  at "/chat/6"
+  at "/repo/chat/6"
   request POST "/test/mode" {"scenario": "s-work-history"}
   reload
   clock +1
@@ -22,7 +22,7 @@ test "a taken request and its setup failure stay in the work item's transcript a
   expect text "note-source-42" == "Work stopped"
 
 test "a new request in setup does not show an older model failure"
-  at "/chat/6"
+  at "/repo/chat/6"
   request POST "/test/mode" {"scenario": "s-work-preparing"}
   reload
   clock +1

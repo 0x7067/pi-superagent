@@ -2,7 +2,7 @@
 // asked in chat, as Grok Bot's Share asks the bot to build its template, so the person reads what the template holds.
 
 test "Share as template asks the bot in its own chat, and Import a bot asks Main with the code"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-chats"}
   reload

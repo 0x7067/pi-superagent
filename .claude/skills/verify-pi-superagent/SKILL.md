@@ -48,7 +48,7 @@ Worker keeps the session in the worktree's `.wrangler/`. Close anything a campai
 ## Permanent staging
 
 The Ravn staging site is [pi-superagent-verify](https://pi-superagent-verify.pedroguimaraes.workers.dev/).
-It runs shared instances behind its own Cloudflare Access application, separate from production and from the
+It runs the workspace app behind its own Cloudflare Access application, separate from production and from the
 local `env.verify` recipe.
 Use local verification for legacy single-repository and device-token checks.
 
@@ -56,14 +56,12 @@ Deploy `pnpm sandboxes:deploy:verify --pin` first when its code or pinned image 
 `pnpm run deploy:verify`. The agent deploy reads the existing Ravn policy and audience through the Cloudflare
 CLI profile `ravn`. It checks the Worker target and preserves shared mode on every redeploy.
 
-Drive the shared flow through [features/onboarding.md](features/onboarding.md). Clean up what the run creates in
-its test repository and instance. Keep the two verification Workers, their container application, and their
-Access rules for future runs. Check that production's version and sandbox application did not change as part of
-the staging campaign.
+Drive the first-run flow through [features/onboarding.md](features/onboarding.md). Clean up only the workspace the
+run creates. Keep the verification Workers and their Access rules for future runs.
 
 ## Features
 
-- [features/onboarding.md](features/onboarding.md): Ravn sign-in, isolated GitHub and provider setup, and scoped chat.
+- [features/onboarding.md](features/onboarding.md): Ravn sign-in, first workspace, first bot, and a return visit.
 
 - [features/workspaces.md](features/workspaces.md): a workspace a person creates, with no repository, and its bot on
   the workspace's computer.

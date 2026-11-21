@@ -28,12 +28,12 @@ import {
  * - `POST /api/workspaces` `{name?, id?}`: creates one. A client that sends its own `id` may repeat the request safely.
  * - `DELETE /api/workspaces/<id>`: deletes it and everything it holds (`SessionIndex.deleteWorkspace`). 200 once
  *   nothing of it is left; 202 when it is gone from every route and the rest is released in the background; 404 for
- *   a workspace the person does not hold, one already deleted included. The repository's workspace and a shared
- *   instance are not workspaces of this list, and are not deleted here.
+ *   a workspace the person does not hold, one already deleted included. The repository's workspace is not a
+ *   workspace of this list, and is not deleted here.
  * - `/api/workspaces/<id>/sessions`, `/sessions/repo` (the socket), `/identity`, `/config`, `/triggers[/<id>]`,
  *   `/spend`, `/voice-notes`, `/apps…`, `/pages/<item>`, the computer's Settings (`/machine…`) and its browser
- *   (`/computer/…`): the same calls a shared
- *   instance answers under `/api/instances/<id>/`, so the app speaks to both one way.
+ *   (`/computer/…`): the same calls the repository's workspace answers under `/api/`, so the app speaks to both one
+ *   way.
  */
 
 const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
@@ -75,7 +75,7 @@ export async function workspaceApi(
           workspaces: (await directory.listWorkspaces(owner)).map(listed),
           ...(env.GITHUB_REPO === ""
             ? {}
-            : { repository: { name: env.GITHUB_REPO, url: `/chat/1` } }),
+            : { repository: { name: env.GITHUB_REPO, url: `/repo/chat/1` } }),
         },
         200,
       );

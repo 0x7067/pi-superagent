@@ -73,6 +73,8 @@ import {
   REPO_SESSION_PREFIX,
   repoSessionName,
   type WorkspaceId,
+  RETIRED_INSTANCE_PREFIX,
+  retiredInstanceFromSessionName,
   workspaceFromSessionName,
 } from "./workspaces.ts";
 import {
@@ -94,14 +96,11 @@ import {
 } from "./linux-erasure.ts";
 import {
   deleteTemplatesFrom,
+  instanceDirectory,
   sessionIndex,
   templateStore,
   workspaceDirectory,
 } from "./session-index.ts";
-import { instanceFromSessionName, type InstanceId } from "./instances.ts";
-import { instanceModels } from "./instance-inference.ts";
-import type { CredentialStore } from "@earendil-works/pi-ai";
-import type { GitHubConnection } from "./github/app.ts";
 import type { LinuxSandbox } from "./sandbox/linux.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { BROWSER_PATH, browserPort } from "./browser.ts";
@@ -524,40 +523,44 @@ export class Session extends DurableObject<SessionEnv> {
   /** The workspace's computer, sandboxes and browser as this object reaches them, until its erasure begins. */
   readonly #reach = new OutsideReach(() => this.#refuseErased());
 
-  #instance: InstanceId | undefined;
-  /** The workspace a person created, which serves no repository; absent for a repository's or an instance's. */
+  /** The workspace a person created, which serves no repository; absent for a repository's. */
   #workspace: WorkspaceId | undefined;
-  #instanceGitHub: GitHubConnection | undefined;
-  readonly #runtimeCredentialWrites = new KeyedSerialQueue<string>();
+  /** A retired shared instance's id: such a session opens only to be erased (`SessionIndex.retireInstances`). */
+  #retiredInstance: string | undefined;
+  /**
+   * The Linux sandboxes the stored work-item document names, read as the session opened: an erasure records them with
+   * the rest it releases, since the document that names them goes with the storage.
+   */
+  #workItemLinux: readonly string[] = [];
   /** The origin a person reached this session at last; absent until one does. */
   #origin: string | undefined;
 
   /** The repository this workspace serves through the GitHub connector; "" when it serves none. */
   get #repo(): string {
-    if (this.#workspace !== undefined) return "";
-    return this.#instanceGitHub?.repository.name ?? this.env.GITHUB_REPO;
+    if (this.#workspace !== undefined || this.#retiredInstance !== undefined) return "";
+    return this.env.GITHUB_REPO;
   }
 
   get #index() {
-    return this.#workspace === undefined
-      ? sessionIndex(this.env, this.#instance)
-      : this.env.SESSION_INDEX.getByName(`workspace:${this.#workspace}`);
+    if (this.#workspace !== undefined)
+      return this.env.SESSION_INDEX.getByName(`workspace:${this.#workspace}`);
+    // A retired instance's own index held its GitHub App's credentials and its model sign-ins; its erasure empties it.
+    if (this.#retiredInstance !== undefined)
+      return this.env.SESSION_INDEX.getByName(`${RETIRED_INSTANCE_PREFIX}${this.#retiredInstance}`);
+    return sessionIndex(this.env);
   }
 
   /**
    * Whether this workspace serves the repository this deployment is built from: only then is that repository the
-   * agent's own code. An instance serves another team's repository, and a person's workspace serves none.
+   * agent's own code. A person's workspace serves none.
    */
   get #servesOwnCode(): boolean {
     return (
-      this.#instance === undefined &&
       this.#workspace === undefined &&
       this.env.GITHUB_REPO !== "" &&
       this.ctx.id.name === repoSessionName(this.env.GITHUB_REPO)
     );
   }
-
-  #instanceToken = (): Promise<string> => this.#index.instanceGitToken();
 
   constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
@@ -565,12 +568,20 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #initialize(): Promise<void> {
-    this.#instance = instanceFromSessionName(this.ctx.id.name);
     this.#workspace = workspaceFromSessionName(this.ctx.id.name);
+    this.#retiredInstance = retiredInstanceFromSessionName(this.ctx.id.name);
     // A deleted workspace opens nothing and writes nothing, not even the fallback alarm: its id left the directory, or
-    // its erasure began and only that may go on (`eraseWorkspace`).
-    if (this.#workspace !== undefined) {
-      const state = await workspaceDirectory(this.env).workspaceState(this.#workspace);
+    // its erasure began and only that may go on (`eraseWorkspace`). A retired instance is one being deleted while the
+    // instance directory lists it, and one deleted once it does not.
+    const state =
+      this.#workspace !== undefined
+        ? await workspaceDirectory(this.env).workspaceState(this.#workspace)
+        : this.#retiredInstance !== undefined
+          ? (await instanceDirectory(this.env).instanceRetiring(this.#retiredInstance))
+            ? "deleting"
+            : "absent"
+          : undefined;
+    if (state !== undefined) {
       if (
         state === "absent" ||
         (state === "deleting" && (await this.ctx.storage.get(ERASURE)) !== undefined)
@@ -587,34 +598,6 @@ export class Session extends DurableObject<SessionEnv> {
       this.#erased = true;
       return;
     }
-    const index = this.#index;
-    const setup = this.#instance === undefined ? undefined : await index.setupResult();
-    const instanceGitHub = this.#instance === undefined ? undefined : await index.instanceGitHub();
-    if (this.#instance !== undefined && (setup === undefined || instanceGitHub === undefined))
-      throw new Error("Instance setup has not finished");
-    this.#instanceGitHub = instanceGitHub;
-    const models =
-      setup === undefined
-        ? undefined
-        : instanceModels({
-            read: (id) => index.inferenceCredential(id),
-            list: () => index.inferenceCredentials(),
-            modify: (id, modify) =>
-              this.#runtimeCredentialWrites.run(id, async () => {
-                const current = await index.inferenceCredential(id);
-                const updated = await modify(current);
-                if (updated !== undefined) await index.writeInferenceCredential(id, updated);
-                return updated ?? current;
-              }),
-            delete: (id) =>
-              this.#runtimeCredentialWrites.run(id, () => index.deleteInferenceCredential(id)),
-          } satisfies CredentialStore);
-    if (setup !== undefined && models !== undefined)
-      await models.refresh({
-        providers: [setup.selection.provider],
-        signal: AbortSignal.timeout(10_000),
-      });
-
     // A fallback before anything can throw: an object whose open or recovery fails is started again. A workspace being
     // deleted is woken by the erasure, not by itself.
     if (!this.#deletionBegun) {
@@ -642,6 +625,7 @@ export class Session extends DurableObject<SessionEnv> {
     // the Harness opens.
     // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
     const retired = await retiredWork(storage, BACKGROUND_CONTEXT);
+    this.#workItemLinux = retired.linuxSandboxes;
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -683,7 +667,6 @@ export class Session extends DurableObject<SessionEnv> {
       servesOwnCode: this.#servesOwnCode,
       // Each template records this session as its source, so deleting the workspace deletes the templates it shared.
       templates: templateStore(this.env, this.ctx.id.name),
-      ...(models === undefined ? {} : { models }),
       spend: {
         ...(spent === undefined ? {} : { state: spent }),
         save: (state: SpendState) => {
@@ -711,8 +694,8 @@ export class Session extends DurableObject<SessionEnv> {
       sessionTitles: this.#titles(),
       ...(sendEmail === undefined ? {} : { sendEmail }),
       version: this.env.VERSION.tag ?? "",
-      mainModel: setup?.selection ?? modelRef(this.env.MAIN_MODEL),
-      workerModel: setup?.selection ?? modelRef(this.env.WORKER_MODEL),
+      mainModel: modelRef(this.env.MAIN_MODEL),
+      workerModel: modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Kept in storage, so a use an eviction came after is still read at the next look.
       computerUse: {
@@ -1033,6 +1016,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async fetch(request: Request): Promise<Response> {
+    if (this.#reopenAfterReset) this.ctx.abort("Reopen the reset repository workspace");
     if (this.#erased || this.#deletionBegun) return json({ error: "Not found" }, 404);
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
@@ -1153,8 +1137,7 @@ export class Session extends DurableObject<SessionEnv> {
    */
   #github(): GitHubPort | undefined {
     // A workspace a person created serves no repository: the deployment's token is the repository workspace's alone.
-    if (this.#workspace !== undefined) return undefined;
-    if (this.#instanceGitHub !== undefined) return githubClient({ token: this.#instanceToken });
+    if (this.#workspace !== undefined || this.#retiredInstance !== undefined) return undefined;
 
     const { GITHUB_REPO: repo, GITHUB_TOKEN: token } = this.env;
     const name = this.ctx.id.name;
@@ -1359,11 +1342,7 @@ export class Session extends DurableObject<SessionEnv> {
   #triggerUrl(id: string): string {
     return `${this.#origin ?? ""}${triggerPath(
       id,
-      this.#instance === undefined
-        ? this.#workspace === undefined
-          ? undefined
-          : { workspace: this.#workspace }
-        : { instance: this.#instance },
+      this.#workspace === undefined ? undefined : { workspace: this.#workspace },
     )}`;
   }
 
@@ -1718,10 +1697,11 @@ export class Session extends DurableObject<SessionEnv> {
    * the browser's saved profile, the subagents' sandboxes, the shared templates, the email address and the
    * workspace's own index go, and its storage last: chats, memory, routines, triggers and their keys, pages and their
    * share links, connected apps and their sealed secrets, settings. Each step may run again, so a request that failed
-   * is finished by the next one. Only a workspace a person created is erased; a repository's or an instance's refuses.
+   * is finished by the next one. Only a workspace a person created, or a retired shared instance's, is erased; a
+   * repository's refuses.
    */
   eraseWorkspace(): Promise<void> {
-    if (this.#workspace === undefined)
+    if (this.#workspace === undefined && this.#retiredInstance === undefined)
       return Promise.reject(new Error("Only a workspace a person created can be deleted"));
     this.#erasure ??= this.#erase().finally(() => {
       this.#erasure = undefined;
@@ -1828,9 +1808,9 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
-   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in (the
-   * shared computer is found by its name), and the templates its bots shared, which the store may not know came from
-   * here when they were shared before it recorded a template's source.
+   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in and the
+   * Linux sandboxes the stored work items name (the shared computer is found by its name), and the templates its bots
+   * shared, which the store may not know came from here when they were shared before it recorded a template's source.
    */
   async #heldOutside(): Promise<Erasure> {
     const conversations = await this.#harness.commit(async (tx) => {
@@ -1852,6 +1832,10 @@ export class Session extends DurableObject<SessionEnv> {
       const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
       if (shared !== undefined) templates.add(shared);
     }
+    // A work item's sandbox whose conversation is gone is named by the work-item document alone, until the open's pass
+    // has destroyed every one: then nothing of the retired Linux service is needed to erase the workspace.
+    if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) !== true)
+      for (const id of this.#workItemLinux) if (!sandboxes.has(id)) sandboxes.set(id, "linux");
     return {
       sandboxes: [...sandboxes].map(([id, kind]) => ({ id, kind })),
       templates: [...templates],
@@ -2656,16 +2640,16 @@ export class Session extends DurableObject<SessionEnv> {
     };
   }
 
-  /** The workspace in the paths of its pages: `repo`, `w-<id>` for a person's workspace, or the instance's id. */
+  /** The workspace in the paths of its pages: `repo`, or `w-<id>` for a person's workspace. */
   get #pageScope(): string {
-    if (this.#workspace !== undefined) return `${WORKSPACE_PAGE_PREFIX}${this.#workspace}`;
-    return this.#instance ?? REPO_SESSION_ID;
+    return this.#workspace === undefined
+      ? REPO_SESSION_ID
+      : `${WORKSPACE_PAGE_PREFIX}${this.#workspace}`;
   }
 
-  /** Where this session's own API is: `/api/`, a shared instance's, or a person's workspace's. */
+  /** Where this session's own API is: `/api/`, or a person's workspace's. */
   get #apiBase(): string {
-    if (this.#workspace !== undefined) return `/api/workspaces/${this.#workspace}/`;
-    return this.#instance === undefined ? "/api/" : `/api/instances/${this.#instance}/`;
+    return this.#workspace === undefined ? "/api/" : `/api/workspaces/${this.#workspace}/`;
   }
 
   /** The Library as the app lists it: newest first, each item with its bot's name and the paths that open it. */
