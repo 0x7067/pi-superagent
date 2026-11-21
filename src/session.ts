@@ -72,7 +72,12 @@ import {
 import { admitPrompt } from "./prompt-identity.ts";
 import { forkFromApp, MadeForks } from "./fork.ts";
 import { retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
-import { sessionIndex, templateStore, workspaceDirectory } from "./session-index.ts";
+import {
+  deleteTemplatesFrom,
+  sessionIndex,
+  templateStore,
+  workspaceDirectory,
+} from "./session-index.ts";
 import { instanceFromSessionName, type InstanceId } from "./instances.ts";
 import { instanceModels } from "./instance-inference.ts";
 import type { CredentialStore } from "@earendil-works/pi-ai";
@@ -81,7 +86,7 @@ import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
-import type { SandboxProvider } from "./sandbox/port.ts";
+import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
   type BotPicture,
@@ -245,6 +250,18 @@ const SPEND_STATE = "model-spend";
 const PUBLIC_ORIGIN = "public-origin";
 /** The workspace's weekly pool of model spend, as a person set it. */
 const SPEND_POOL = "spend-pool";
+/**
+ * A deleted workspace's record of what it still holds outside itself that only its own storage names: the sandboxes
+ * its subagents ran in, and the templates its bots shared before the template store recorded where each came from.
+ * Once it is written the session opens nothing again; it goes last, with the rest of the storage (`eraseWorkspace`).
+ */
+const ERASURE = "workspace-erasure";
+/** What a deleted workspace answers, and the reason its sockets close with. */
+const ERASED = "This workspace was deleted";
+type Erasure = {
+  readonly sandboxes: readonly { readonly id: string; readonly kind: SandboxKind }[];
+  readonly templates: readonly string[];
+};
 
 /** The weekly pool a person set, kept in the workspace rather than in a repository. */
 type SpendPool = { readonly usd: number; readonly by: string; readonly at: number };
@@ -428,6 +445,14 @@ export class Session extends DurableObject<SessionEnv> {
    */
   readonly #deleting = new Set<ConversationId>();
 
+  /**
+   * The workspace was deleted: its erasure began, or finished before this object opened. Nothing opens, every entry
+   * point refuses, and nothing this object still holds in memory writes to its storage again.
+   */
+  #erased = false;
+  /** The erasure under way, which a second request for it joins. */
+  #erasure: Promise<void> | undefined;
+
   #instance: InstanceId | undefined;
   /** The workspace a person created, which serves no repository; absent for a repository's or an instance's. */
   #workspace: WorkspaceId | undefined;
@@ -471,6 +496,18 @@ export class Session extends DurableObject<SessionEnv> {
   async #initialize(): Promise<void> {
     this.#instance = instanceFromSessionName(this.ctx.id.name);
     this.#workspace = workspaceFromSessionName(this.ctx.id.name);
+    // A deleted workspace opens nothing and writes nothing, not even the fallback alarm: its id left the directory, or
+    // its erasure began and only that may go on (`eraseWorkspace`).
+    if (this.#workspace !== undefined) {
+      const state = await workspaceDirectory(this.env).workspaceState(this.#workspace);
+      if (
+        state === "absent" ||
+        (state === "deleting" && (await this.ctx.storage.get(ERASURE)) !== undefined)
+      ) {
+        this.#erased = true;
+        return;
+      }
+    }
     const index = this.#index;
     const setup = this.#instance === undefined ? undefined : await index.setupResult();
     const instanceGitHub = this.#instance === undefined ? undefined : await index.instanceGitHub();
@@ -532,21 +569,7 @@ export class Session extends DurableObject<SessionEnv> {
         JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
       );
     }
-    // The sandboxes are the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`.
-    const nimbus = nimbusSandboxes(
-      Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG),
-      this.env.NIMBUS_SESSION,
-    );
-    const linux = linuxSandboxes(
-      this.env.LINUX_SANDBOX,
-      instanceGitHub === undefined
-        ? undefined
-        : async () => ({
-            repo: instanceGitHub.repository.name,
-            token: await this.#instanceToken(),
-          }),
-    );
-    const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
+    const sandboxes = this.#sandboxProvider(instanceGitHub);
     // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
     this.#pages = sqlitePageStore(this.ctx.storage);
     const github = this.#github();
@@ -559,11 +582,14 @@ export class Session extends DurableObject<SessionEnv> {
     const agent = createAgent({
       ...(this.#repo === "" ? {} : { repo: this.#repo }),
       servesOwnCode: this.#servesOwnCode,
-      templates: templateStore(this.env),
+      // Each template records this session as its source, so deleting the workspace deletes the templates it shared.
+      templates: templateStore(this.env, this.ctx.id.name),
       ...(models === undefined ? {} : { models }),
       spend: {
         ...(spent === undefined ? {} : { state: spent }),
         save: (state: SpendState) => {
+          // A turn that ends while the workspace is erased writes nothing back.
+          if (this.#erased) return;
           void this.ctx.storage.put(SPEND_STATE, state);
           // The week's spend a person sees moves with every costed answer, and with a change of the pool.
           const usage = this.#agent?.spend.usage();
@@ -885,6 +911,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async fetch(request: Request): Promise<Response> {
+    if (this.#erased) return json({ error: "Not found" }, 404);
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
     }
@@ -923,6 +950,24 @@ export class Session extends DurableObject<SessionEnv> {
     }
 
     return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** The sandboxes: the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`. */
+  #sandboxProvider(instanceGitHub: GitHubConnection | undefined): SandboxProvider {
+    const nimbus = nimbusSandboxes(
+      Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG),
+      this.env.NIMBUS_SESSION,
+    );
+    const linux = linuxSandboxes(
+      this.env.LINUX_SANDBOX,
+      instanceGitHub === undefined
+        ? undefined
+        : async () => ({
+            repo: instanceGitHub.repository.name,
+            token: await this.#instanceToken(),
+          }),
+    );
+    return (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
   }
 
   /**
@@ -989,6 +1034,7 @@ export class Session extends DurableObject<SessionEnv> {
   async spendView(): Promise<
     SpendUsage & { readonly pool?: { readonly by: string; readonly at: number } }
   > {
+    this.#refuseErased();
     const pool = await this.ctx.storage.get<SpendPool>(SPEND_POOL);
     return {
       ...this.#agent.spend.usage(),
@@ -1004,6 +1050,7 @@ export class Session extends DurableObject<SessionEnv> {
     readonly usd: number | undefined;
     readonly by: string;
   }): Promise<{ ok: true; spend: SpendUsage } | { ok: false; error: string }> {
+    this.#refuseErased();
     if (
       input.usd !== undefined &&
       (!Number.isFinite(input.usd) || input.usd < 0 || input.usd > MAX_WEEKLY_POOL_USD)
@@ -1035,6 +1082,7 @@ export class Session extends DurableObject<SessionEnv> {
       readonly keys: readonly string[];
     };
   }> {
+    this.#refuseErased();
     const stored = await this.#settings();
     return {
       file: { keys: SETTINGS_KEYS },
@@ -1056,6 +1104,7 @@ export class Session extends DurableObject<SessionEnv> {
     readonly text: string;
     readonly by: string;
   }): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
+    this.#refuseErased();
     let parsed: ReturnType<typeof parseSettings>;
     try {
       parsed = parseSettings(input.text);
@@ -1076,6 +1125,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** Clears the settings: no ceiling and no mute, as a workspace without any starts. */
   async clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
+    this.#refuseErased();
     const stored = await this.#settings();
     await this.ctx.storage.delete(SETTINGS);
     this.#agent?.spend.configure(readSettings(undefined).settings);
@@ -1156,6 +1206,7 @@ export class Session extends DurableObject<SessionEnv> {
    * Answers with what the screen shows after the change, never a credential.
    */
   async apps(request: AppsRequest, origin?: string): Promise<AppsAnswer> {
+    this.#refuseErased();
     if (origin !== undefined) await this.#noteOrigin(origin);
     return appsOperation(this.#apps(), request);
   }
@@ -1165,6 +1216,7 @@ export class Session extends DurableObject<SessionEnv> {
    * answered, ignored, or admitted to its thread's conversation. The bot's run is not awaited.
    */
   async slackEvent(request: SlackRequest): Promise<SlackEventOutcome> {
+    this.#refuseErased();
     // Armed before admitting work, as for a prompt.
     await this.#arm({ ...this.#harness.wake(), active: true });
     return receiveSlackEvent(
@@ -1186,6 +1238,7 @@ export class Session extends DurableObject<SessionEnv> {
    * a connector's credential never reaches the computer.
    */
   async signEgress(url: string, method: string): Promise<EgressAnswer> {
+    this.#refuseErased();
     const connectors =
       (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
     return egressAnswer(connectors, this.#agent.secrets, url, method);
@@ -1195,6 +1248,7 @@ export class Session extends DurableObject<SessionEnv> {
   async triggers(origin: string): Promise<{
     readonly triggers: ReadonlyArray<TriggerSummary & { readonly url: string }>;
   }> {
+    this.#refuseErased();
     await this.#noteOrigin(origin);
     const triggers = await listTriggers(this.#harness, await this.#bots(), BACKGROUND_CONTEXT);
     return {
@@ -1219,6 +1273,7 @@ export class Session extends DurableObject<SessionEnv> {
       }
     | { readonly ok: false; readonly error: string }
   > {
+    this.#refuseErased();
     await this.#noteOrigin(input.origin);
     try {
       const made = await createTrigger(
@@ -1248,6 +1303,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** Deletes a trigger; true when one was deleted. */
   async deleteTrigger(id: string): Promise<{ readonly deleted: boolean }> {
+    this.#refuseErased();
     return { deleted: await deleteTrigger(this.#harness, id, BACKGROUND_CONTEXT) };
   }
 
@@ -1260,6 +1316,7 @@ export class Session extends DurableObject<SessionEnv> {
     readonly key: string;
     readonly event: TriggerEvent;
   }): Promise<EventOutcome> {
+    this.#refuseErased();
     const conversationId = triggerConversation(call.triggerId);
     if (conversationId === undefined || this.#deleting.has(conversationId))
       return { kind: "unknown" };
@@ -1328,6 +1385,7 @@ export class Session extends DurableObject<SessionEnv> {
    * bot it is for, with its attachments on the workspace's computer.
    */
   async email(email: InboundEmail): Promise<{ readonly result: string }> {
+    this.#refuseErased();
     await this.#arm({ ...this.#harness.wake(), active: true });
     const delivery = await deliverEmail(
       this.#harness,
@@ -1350,6 +1408,7 @@ export class Session extends DurableObject<SessionEnv> {
    * and admitted as the person's message in a bot's conversation.
    */
   async voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult> {
+    this.#refuseErased();
     const conversation = await this.#sessionConversation(conversationId as ConversationId);
     if (conversation === undefined) return { ok: false, error: "No such conversation" };
     await this.#arm({ ...this.#harness.wake(), active: true });
@@ -1380,6 +1439,7 @@ export class Session extends DurableObject<SessionEnv> {
     conversationId: number | undefined,
     input: DemonstrationInput,
   ): Promise<DemonstrationResult> {
+    this.#refuseErased();
     const conversation = await this.#sessionConversation(
       (conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
     );
@@ -1422,7 +1482,115 @@ export class Session extends DurableObject<SessionEnv> {
     await this.#arm(this.#harness.wake());
   }
 
+  /** Every entry point of a deleted workspace refuses: nothing it is asked reads or writes anything again. */
+  #refuseErased(): void {
+    if (this.#erased) throw new Error(ERASED);
+  }
+
+  /**
+   * Erases this workspace and everything it holds, for the directory that deleted it (`SessionIndex.deleteWorkspace`),
+   * as Grok Bot's deletion erases a bot's conversations, memory, routines and attachments and the templates it shared
+   * (https://docs.x.ai/grok-bot/bots#delete-a-bot), and an account's its computers and connected apps
+   * (https://docs.x.ai/grok-bot/faq#how-do-i-delete-my-grok-bot-account).
+   *
+   * First, with no other event in between, the work stops, every socket closes, and what the workspace holds outside
+   * that only its storage names is recorded (`ERASURE`): from then on the session opens nothing. Then the computer,
+   * the browser's saved profile, the subagents' sandboxes, the shared templates, the email address and the
+   * workspace's own index go, and its storage last: chats, memory, routines, triggers and their keys, pages and their
+   * share links, connected apps and their sealed secrets, settings. Each step may run again, so a request that failed
+   * is finished by the next one. Only a workspace a person created is erased; a repository's or an instance's refuses.
+   */
+  eraseWorkspace(): Promise<void> {
+    if (this.#workspace === undefined)
+      return Promise.reject(new Error("Only a workspace a person created can be deleted"));
+    this.#erasure ??= this.#erase().finally(() => {
+      this.#erasure = undefined;
+    });
+    return this.#erasure;
+  }
+
+  async #erase(): Promise<void> {
+    let erasure = await this.ctx.storage.get<Erasure>(ERASURE);
+    if (erasure === undefined) {
+      // Erased before, by this object or before it opened: nothing is left.
+      if (this.#erased) return;
+      // A failure here resets the object, which opens again as it was and is erased by the next request.
+      erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure());
+    }
+    const key = this.ctx.id.toString();
+    const name = this.ctx.id.name ?? "";
+    // A workspace serves no repository, so its Linux sandboxes clone nothing with an instance's token.
+    const sandboxes = this.#sandboxProvider(undefined);
+    for (const { id, kind } of erasure.sandboxes) await sandboxes(id, kind).destroy(ERASED);
+    await sandboxes(computerId(key), "nimbus").destroy(ERASED);
+    // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
+    await this.env.BROWSER.getByName(computerId(key)).reset();
+    // A template's link stops working; a bot someone imported from it is their own copy and stays theirs.
+    const templates = templateStore(this.env);
+    for (const code of erasure.templates) await templates.delete(code);
+    await deleteTemplatesFrom(this.env, name);
+    // Mail to the workspace's address is refused, as to one that never existed.
+    await sessionIndex(this.env).forgetEmailAddress(name);
+    await this.#index.erase();
+    // Last: until here the record says what is left to release.
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** Stops everything the open session runs, closes its sockets, and records what is left outside it. */
+  async #stopForErasure(): Promise<Erasure> {
+    this.#erased = true;
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.close(1000, ERASED);
+      } catch {
+        // A socket that closed on its own needs nothing.
+      }
+    }
+    const erasure = await this.#heldOutside();
+    await this.#activity.stop();
+    for (const view of this.#views.values()) await view.stop();
+    this.#views.clear();
+    // Every running task is signalled and waited for; nothing it does after commits.
+    await this.#harness.close(BACKGROUND_CONTEXT);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.put(ERASURE, erasure);
+    return erasure;
+  }
+
+  /**
+   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in (the
+   * shared computer is found by its name), and the templates its bots shared, which the store may not know came from
+   * here when they were shared before it recorded a template's source.
+   */
+  async #heldOutside(): Promise<Erasure> {
+    const conversations = await this.#harness.commit(async (tx) => {
+      const ids: ConversationId[] = [];
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        ids.push(...page.items.map(({ id }) => id));
+        cursor = page.next;
+      } while (cursor !== undefined);
+      return ids;
+    }, BACKGROUND_CONTEXT);
+    const sandboxes = new Map<string, SandboxKind>();
+    const templates = new Set<string>();
+    for (const id of conversations) {
+      const assignment = await this.#harness.snapshot(SandboxAssignment, id, BACKGROUND_CONTEXT);
+      if (assignment?.id !== undefined && assignment.shared !== true)
+        sandboxes.set(assignment.id, assignment.kind ?? "nimbus");
+      const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
+      if (shared !== undefined) templates.add(shared);
+    }
+    return {
+      sandboxes: [...sandboxes].map(([id, kind]) => ({ id, kind })),
+      templates: [...templates],
+    };
+  }
+
   override async alarm(): Promise<void> {
+    if (this.#erased) return;
     if (this.#pendingDeletion && !this.#harness.wake().active) {
       // Raw conversation removal runs only before opening a Harness. Do not interrupt unrelated running work.
       await this.ctx.blockConcurrencyWhile(async () => {
@@ -1443,6 +1611,10 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async webSocketMessage(socket: WebSocket, message: WSMessage): Promise<void> {
+    if (this.#erased) {
+      socket.close(1000, ERASED);
+      return;
+    }
     try {
       await this.#connectionOperations.run(socket, () => this.#processMessage(socket, message));
     } catch (error) {
@@ -2272,6 +2444,7 @@ export class Session extends DurableObject<SessionEnv> {
    * page's own files load without the app's credentials. The caller has checked the person's sign-in.
    */
   async pageGrant(id: string): Promise<string | undefined> {
+    this.#refuseErased();
     const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
     if (library === undefined || library.key === "") return undefined;
     if (!library.items.some((item) => item.id === id)) return undefined;
@@ -2292,6 +2465,7 @@ export class Session extends DurableObject<SessionEnv> {
       }
     | undefined
   > {
+    this.#refuseErased();
     const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
     const item: LibraryItem | undefined = await resolveCapability(library, capability, Date.now());
     if (item === undefined) return undefined;
@@ -2479,6 +2653,8 @@ export class Session extends DurableObject<SessionEnv> {
    * whichever comes first.
    */
   #arm(wake: Wake): Promise<void> {
+    // A wake the closing Harness reports after the erasure began sets no alarm again.
+    if (this.#erased) return Promise.resolve();
     // Serialized, so an older wake cannot overwrite a newer, earlier deadline.
     const write = this.#alarmWrites.then(async () => {
       const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;
