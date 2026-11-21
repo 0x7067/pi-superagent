@@ -4,7 +4,7 @@
 prefer permission.microphone granted
 
 test "a voice note is recorded, sent as audio, and arrives as the person's words marked with its length"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -28,7 +28,7 @@ test "a voice note is recorded, sent as audio, and arrives as the person's words
   expect state voiceError == ""
 
 test "a voice note the workspace cannot transcribe is refused in the Worker's words"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha", "voice": "unavailable"}
   reload
   clock settle
@@ -43,7 +43,7 @@ test "a voice note the workspace cannot transcribe is refused in the Worker's wo
   expect tree has "composer"
 
 test "a discarded voice note is never sent"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -60,7 +60,7 @@ test "a discarded voice note is never sent"
 
 test "a microphone the person refused is named, and the composer stays"
   prefer permission.microphone denied
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle

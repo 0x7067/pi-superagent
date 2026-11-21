@@ -170,7 +170,7 @@ export type AgentConfig = {
   readonly repo?: string;
   /**
    * Whether the served repository is the one this deployment is built from, so the prompt may call it the agent's own
-   * code. A shared instance serves another team's repository, and a person's workspace serves none.
+   * code. The session of a repository the deployment served before does not, and a person's workspace serves none.
    */
   readonly servesOwnCode?: boolean;
   /** The session list that keeps the title the agent gives the session; without it a session keeps none. */

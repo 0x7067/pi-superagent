@@ -128,13 +128,13 @@ describe("trigger routes", () => {
       { ...env, GITHUB_REPO: "" },
     );
     expect(unserved.status).toBe(404);
-    const strangerInstance = await worker.fetch(
+    const strangerWorkspace = await worker.fetch(
       new Request(
-        "https://agent.example/api/hooks/1-0123456789abcdef0123456789abcdef?instance=00000000-0000-4000-8000-000000000000",
+        "https://agent.example/api/hooks/1-0123456789abcdef0123456789abcdef?workspace=00000000-0000-4000-8000-000000000000",
         { method: "POST", headers: { Authorization: "Bearer pst_any" }, body: "{}" },
       ),
       env,
     );
-    expect(strangerInstance.status).toBe(404);
+    expect(strangerWorkspace.status).toBe(404);
   });
 });

@@ -60,6 +60,16 @@ describe("the web app's paths", () => {
     expect(first("/assets/app.js")).toBe(false);
   });
 
+  it("opens the app on the normal URL even when shared instance setup is enabled", async () => {
+    for (const GITHUB_REPO of ["", "acme/repo"]) {
+      const shared = { ...served, SHARED_INSTANCES: "true", GITHUB_REPO };
+      const request = new Request("https://agent.example/", { redirect: "manual" });
+      const app = await worker.fetch(request, shared);
+      expect(app.status).toBe(200);
+      expect(await app.text()).toBe("shell");
+    }
+  });
+
   it("leaves the root and the API alone", async () => {
     for (const path of ["/", "/ws/abc"]) {
       const page = await get(path);

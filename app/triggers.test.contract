@@ -1,7 +1,7 @@
 // An event trigger a bot made: the bot reads its URL, and the key and the trigger's email address are shown to the person
 // alone, with a Copy button for the key.
 test "a trigger the bot made shows its URL, key and email address on a card the person copies the key from"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-trigger"}
   reload
   clock settle

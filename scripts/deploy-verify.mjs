@@ -56,8 +56,6 @@ const result = spawnSync(
     "--tag",
     tag,
     "--var",
-    "SHARED_INSTANCES:true",
-    "--var",
     "ACCESS_TEAM_DOMAIN:pedroguimaraes.cloudflareaccess.com",
     "--var",
     `ACCESS_AUD:${application.aud}`,

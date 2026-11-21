@@ -108,7 +108,7 @@ seed it, run `TIMEOUT_MS=900000 node scripts/conversations-check.mjs watch <A>` 
 for the object to hibernate, deploy this checkout to the copy, then run `node scripts/conversations-check.mjs snapshot`.
 Pass: `snapshot` prints the session's conversations without `<A>`, and `watch` prints `closed 1012 The conversation is
 no longer part of this session`. This step has not been driven on a copy yet; the workerd test is the proof until
-it is. Keep permanent Ravn staging in shared mode for this legacy scenario.
+it is. Use the separately deployed copy for this legacy repository scenario.
 
 ## Activity opens a task's conversation
 

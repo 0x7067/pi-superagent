@@ -35,7 +35,7 @@ const listed = (devices: DeviceListing[]) => ({ devices });
 
 /**
  * Closes the sockets the revoked tokens hold open, in every session such a token reaches: the repository's, and each
- * workspace of the person's. A device token reaches no shared instance, which only an Access sign-in opens.
+ * workspace of the person's.
  */
 async function closeSockets(env: DevicesEnv, person: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return;

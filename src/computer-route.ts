@@ -14,8 +14,8 @@ type Reply = (body: unknown, status: number, headers?: HeadersInit) => Response;
 /**
  * The workspace's computer as Settings → Computer manages it, at `machine` (`computer/` is its browser's take-over
  * page): `GET machine` reads its disk and whether a recovery or reset is running; `POST machine/recover` and
- * `POST machine/reset` run one (src/computer.ts). One handler for the single-repository Worker's `/api/machine`, an
- * instance's and a workspace's, so all three answer the same way. A second action while one runs is refused with 409.
+ * `POST machine/reset` run one (src/computer.ts). One handler for the repository workspace's `/api/machine` and a
+ * person's workspace's, so both answer the same way. A second action while one runs is refused with 409.
  */
 export async function computerRoute(
   method: string,

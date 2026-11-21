@@ -47,6 +47,7 @@ import {
   MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
   DEVICE_SIGNED_OUT,
+  REPOSITORY_RESET_CLOSE,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
   daysLabel,
@@ -105,7 +106,7 @@ const endFor = (runtime: Runtime, message: string): void => {
 };
 
 type Runtime = {
-  readonly instanceId: string;
+  readonly scope: string;
   state: SessionState;
   views: Map<number, ConversationView>;
   windows: Map<number, TranscriptRanges>;
@@ -134,6 +135,8 @@ type Runtime = {
   username: string;
   /** Each distinct draft the session reports for this person arrives once; the composer takes it once. */
   draftSeq: number;
+  workspaceResetId: string | null;
+  workspaceResetSeq: number;
   /** That draft as last seen, so a snapshot repeating it is not a new arrival. */
   draftSeen: string;
 };
@@ -162,16 +165,14 @@ const redirected = (response: Response): boolean =>
 type ListState = "ok" | "none" | "token" | "signin" | "error";
 
 /**
- * The API of a scope: "" is the repository's workspace, `ws:<uuid>` a workspace a person created, and any other value a
- * shared instance's id. A workspace answers the same calls under its own path as an instance does under its own.
+ * The API of a scope: "" is the repository's workspace and `ws:<uuid>` a workspace a person created, which answers the
+ * same calls under its own path.
  */
 const WORKSPACE_SCOPE = "ws:";
-const instanceApi = (instance: string): string =>
-  instance === ""
-    ? "/api"
-    : instance.startsWith(WORKSPACE_SCOPE)
-      ? `/api/workspaces/${encodeURIComponent(instance.slice(WORKSPACE_SCOPE.length))}`
-      : `/api/instances/${encodeURIComponent(instance)}`;
+const scopeApi = (scope: string): string =>
+  scope.startsWith(WORKSPACE_SCOPE)
+    ? `/api/workspaces/${encodeURIComponent(scope.slice(WORKSPACE_SCOPE.length))}`
+    : "/api";
 
 /** The workspaces a person created, and the repository's workspace when the deployment serves one. */
 const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> => {
@@ -261,7 +262,7 @@ const deleteWorkspace = async (
   const generic = "Could not delete this workspace.";
   if (!scope.startsWith(WORKSPACE_SCOPE)) return { ok: false, error: generic };
   try {
-    const response = await fetch(`${origin}${instanceApi(scope)}`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}`, {
       method: "DELETE",
       headers: authorized(token),
       redirect: "error",
@@ -276,14 +277,14 @@ const deleteWorkspace = async (
   }
 };
 
-const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
+const listSessions = async (token: string, scope: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
     state,
     sessions: [],
   });
   let response: Response;
   try {
-    response = await fetch(`${origin}${instanceApi(instance)}/sessions`, {
+    response = await fetch(`${origin}${scopeApi(scope)}/sessions`, {
       headers: authorized(token),
       redirect: "manual",
     });
@@ -371,9 +372,9 @@ const configOf = (body: unknown): ConfigView => {
 };
 
 /** The override in force, and the file's keys it may name. */
-const readConfig = async (token: string, instance: string): Promise<ConfigView> => {
+const readConfig = async (token: string, scope: string): Promise<ConfigView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/config`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -387,12 +388,12 @@ const readConfig = async (token: string, instance: string): Promise<ConfigView> 
 /** Writes the override, or clears it: the Worker refuses one a decision could not read. */
 const writeConfig = async (
   token: string,
-  instance: string,
+  scope: string,
   method: "PUT" | "DELETE",
   text: string,
 ): Promise<ConfigView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/config`, {
       method,
       headers: {
         ...authorized(token),
@@ -419,11 +420,11 @@ type SpendWrite = { ok: boolean; error: string };
 /** Sets the workspace's weekly pool, or clears it with `undefined`: the Worker refuses one out of its range. */
 const writeSpend = async (
   token: string,
-  instance: string,
+  scope: string,
   usd: number | undefined,
 ): Promise<SpendWrite> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/spend`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/spend`, {
       method: usd === undefined ? "DELETE" : "PUT",
       headers: {
         ...authorized(token),
@@ -500,9 +501,9 @@ const machineOf = (body: unknown, notice = ""): MachineView => {
 };
 
 /** The computer's disk and the action under way. */
-const readMachine = async (token: string, instance: string): Promise<MachineView> => {
+const readMachine = async (token: string, scope: string): Promise<MachineView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/machine`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/machine`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -520,12 +521,12 @@ const readMachine = async (token: string, instance: string): Promise<MachineView
 /** Recovers or resets the computer, then reads it again: the sheet shows what the action did and the disk after it. */
 const controlMachine = async (
   token: string,
-  instance: string,
+  scope: string,
   action: string,
 ): Promise<MachineView> => {
   if (action !== "recover" && action !== "reset") return emptyMachine("Choose Recover or Reset.");
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/machine/${action}`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/machine/${action}`, {
       method: "POST",
       headers: authorized(token),
       redirect: "error",
@@ -548,7 +549,7 @@ const controlMachine = async (
           ? "Reset: the computer was erased, its saved skills written back."
           : "Reset: the computer was erased."
         : `Recovered: ${ended === 1 ? "1 command, shell or server" : `${ended} commands, shells and servers`} ended, and the files stayed.`;
-    const after = await readMachine(token, instance);
+    const after = await readMachine(token, scope);
     return {
       ...after,
       notice,
@@ -628,7 +629,7 @@ const appsOf = (body: unknown): AppsView => {
 /** One call of the apps API, answered with the sheet's new state or the Worker's refusal in its own words. */
 const appsCall = async (
   token: string,
-  instance: string,
+  scope: string,
   path: string,
   init: {
     method: "GET" | "POST" | "DELETE";
@@ -636,7 +637,7 @@ const appsCall = async (
   },
 ): Promise<AppsView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/apps${path}`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/apps${path}`, {
       method: init.method,
       headers: {
         ...authorized(token),
@@ -667,7 +668,7 @@ const blankless = (value: string): string | undefined => (value.trim() === "" ? 
  */
 const changeApps = (
   token: string,
-  instance: string,
+  scope: string,
   what: string,
   first: string,
   second: string,
@@ -677,12 +678,12 @@ const changeApps = (
   switch (what) {
     case "github":
     case "slack":
-      return appsCall(token, instance, "/connectors", {
+      return appsCall(token, scope, "/connectors", {
         method: "POST",
         body: { kind: what, credential: secret },
       });
     case "http":
-      return appsCall(token, instance, "/connectors", {
+      return appsCall(token, scope, "/connectors", {
         method: "POST",
         body: {
           kind: "http",
@@ -693,36 +694,36 @@ const changeApps = (
         },
       });
     case "mcp":
-      return appsCall(token, instance, "/mcp", {
+      return appsCall(token, scope, "/mcp", {
         method: "POST",
         body: { name: first, url: second, token: blankless(secret) },
       });
     case "login":
-      return appsCall(token, instance, "/logins", {
+      return appsCall(token, scope, "/logins", {
         method: "POST",
         body: { site: first, username: second, password: secret, totp: blankless(extra) },
       });
     case "slack-secret":
-      return appsCall(token, instance, "/slack", {
+      return appsCall(token, scope, "/slack", {
         method: "POST",
         body: { signingSecret: secret },
       });
     case "slack-bot":
-      return appsCall(token, instance, "/slack", { method: "POST", body: { bot: Number(first) } });
+      return appsCall(token, scope, "/slack", { method: "POST", body: { bot: Number(first) } });
     case "remove-slack":
-      return appsCall(token, instance, "/slack", { method: "DELETE" });
+      return appsCall(token, scope, "/slack", { method: "DELETE" });
     case "remove-connector":
-      return appsCall(token, instance, `/connectors/${encodeURIComponent(first)}`, {
+      return appsCall(token, scope, `/connectors/${encodeURIComponent(first)}`, {
         method: "DELETE",
       });
     case "remove-mcp":
-      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}`, { method: "DELETE" });
+      return appsCall(token, scope, `/mcp/${encodeURIComponent(first)}`, { method: "DELETE" });
     case "remove-login":
-      return appsCall(token, instance, `/logins/${encodeURIComponent(first)}`, {
+      return appsCall(token, scope, `/logins/${encodeURIComponent(first)}`, {
         method: "DELETE",
       });
     case "refresh-mcp":
-      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}/refresh`, {
+      return appsCall(token, scope, `/mcp/${encodeURIComponent(first)}/refresh`, {
         method: "POST",
       });
     default:
@@ -733,14 +734,14 @@ const changeApps = (
 /** A Secure Form's answer: a login's fields, a key, or a refusal. It goes over HTTPS, never into the chat. */
 const answerForm = (
   token: string,
-  instance: string,
+  scope: string,
   id: string,
   kind: string,
   first: string,
   second: string,
   third: string,
 ): Promise<AppsView> =>
-  appsCall(token, instance, `/forms/${encodeURIComponent(id)}`, {
+  appsCall(token, scope, `/forms/${encodeURIComponent(id)}`, {
     method: "POST",
     body:
       kind === "decline"
@@ -833,12 +834,12 @@ const devicesCall = async (
 
 const loadIdentity = async (
   token: string,
-  instance: string,
+  scope: string,
   stored: string,
 ): Promise<Result<"loadIdentity">> => {
   if (stored !== "") return { name: "" };
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/identity`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/identity`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -864,8 +865,8 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string, instanceId: string): Runtime => ({
-  instanceId,
+const newRuntime = (conversation: number, username: string, scope: string): Runtime => ({
+  scope,
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -887,6 +888,8 @@ const newRuntime = (conversation: number, username: string, instanceId: string):
   username,
   draftSeq: 0,
   draftSeen: "null",
+  workspaceResetId: null,
+  workspaceResetSeq: 0,
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptRanges => {
@@ -1133,6 +1136,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   // A draft the session reports counts as one arrival when it differs from the one before it: the composer takes what
   // arrives once, and the snapshots that repeat it while the person types leave their sentence alone.
   if (parsed.type === "session.snapshot") {
+    const resetId = parsed.session.resetId ?? "";
+    if (runtime.workspaceResetId !== null && runtime.workspaceResetId !== resetId) {
+      runtime.views.clear();
+      runtime.windows.clear();
+      runtime.state = initialSessionState;
+      runtime.outbox.clear();
+      runtime.workspaceResetSeq += 1;
+    }
+    runtime.workspaceResetId = resetId;
     const seen = JSON.stringify(parsed.session.draft ?? null);
     if (seen !== runtime.draftSeen) {
       runtime.draftSeen = seen;
@@ -1231,6 +1243,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   draftConversation: 0,
   draftImages: [],
   draftSeq: 0,
+  workspaceResetSeq: 0,
   configKeys: "",
   configBy: "",
   configSince: 0,
@@ -1771,8 +1784,8 @@ const CREATE_TRIGGER_TOOL = "create_trigger";
  * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot. It
  * opens on the screen of the chat open in the app, as each bot browses in a window of its own.
  */
-const computerUrl = (instance: string, chat: number): string =>
-  `${origin}${instanceApi(instance)}/computer/?chat=${chat}`;
+const computerUrl = (scope: string, chat: number): string =>
+  `${origin}${scopeApi(scope)}/computer/?chat=${chat}`;
 
 const costFormatter = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -2101,7 +2114,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       activeId !== ROOT_CONVERSATION_ID &&
       activeSummary.owner === undefined,
     ...detailsOf(active),
-    computerUrl: computerUrl(runtime.instanceId, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
+    computerUrl: computerUrl(runtime.scope, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
@@ -2145,6 +2158,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       bytes: image.bytes,
     })),
     draftSeq: runtime.draftSeq,
+    workspaceResetSeq: runtime.workspaceResetSeq,
     configKeys: state.config?.keys.join(", ") ?? "",
     configBy: state.config?.by ?? "",
     configSince: state.config?.at ?? 0,
@@ -2365,10 +2379,10 @@ const follow = (
   deepLink: string,
 ): Promise<Result<"follow">> => {
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
-  const instance = id === "repo" ? "" : id;
+  const scope = id === "repo" ? "" : id;
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, instance);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, scope);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -2377,7 +2391,8 @@ const follow = (
   if (token !== "") query.set("token", token);
   const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
   if (from !== undefined) query.set("fromEntryId", String(from));
-  return fetch(`${socketOrigin}${instanceApi(instance)}/sessions/repo?${query.toString()}`, {
+  if (scope === "") query.set("resetId", current.workspaceResetId ?? "");
+  return fetch(`${socketOrigin}${scopeApi(scope)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.pages.clear();
@@ -2409,6 +2424,7 @@ const follow = (
           was.kind === "open" && was.ending !== undefined
             ? was.ending
             : event.type === "close" &&
+                reason !== REPOSITORY_RESET_CLOSE &&
                 (terminalProtocolClose(event.code ?? 0) || signedOutClose(event.code ?? 0, reason))
               ? reason || DEFAULT_FAILURE
               : was.kind === "failed"
@@ -2569,7 +2585,7 @@ const sources: Sources = {
   sendVoiceNote: async ([
     ,
     token,
-    instance,
+    scope,
     conversationId,
     username,
     path,
@@ -2588,15 +2604,12 @@ const sources: Sources = {
       username,
     });
     try {
-      const response = await fetch(
-        `${origin}${instanceApi(instance)}/voice-notes?${query.toString()}`,
-        {
-          method: "POST",
-          headers: { ...authorized(token), "Content-Type": type },
-          redirect: "error",
-          exactBodyFrom: path,
-        } as RequestInit,
-      );
+      const response = await fetch(`${origin}${scopeApi(scope)}/voice-notes?${query.toString()}`, {
+        method: "POST",
+        headers: { ...authorized(token), "Content-Type": type },
+        redirect: "error",
+        exactBodyFrom: path,
+      } as RequestInit);
       const body: unknown = await response.json().catch(() => null);
       const error =
         typeof body === "object" &&

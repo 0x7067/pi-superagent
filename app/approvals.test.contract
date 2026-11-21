@@ -1,7 +1,7 @@
 // A call parked at the approvals gate is a card in its conversation and a row under Needs you: the operation, its
 // inputs, the message a person may edit, a deadline for background work, and Allow once, Always allow or Deny.
 test "a parked call shows its operation and inputs, and Allow once answers that call"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
   clock settle
@@ -20,7 +20,7 @@ test "a parked call shows its operation and inputs, and Allow once answers that 
   expect text "approval-title" == "Post in #releases"
 
 test "a routine's drafted message expires, and goes with the words the person edited"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
   clock settle
@@ -36,7 +36,7 @@ test "a routine's drafted message expires, and goes with the words the person ed
   expect text "approval-title" == "Comment on pull request #12"
 
 test "Deny and Always allow are answers of their own"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
   clock settle
@@ -50,7 +50,7 @@ test "Deny and Always allow are answers of their own"
   expect tree missing "approval"
 
 test "Needs you lists each parked call first and opens its card"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
@@ -68,7 +68,7 @@ test "Needs you lists each parked call first and opens its card"
   expect text "row-title-1" == "Main"
 
 test "the approval rules sheet adds an Ask first rule at once, and confirms an Allow rule, a removal and Auto Review off"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload

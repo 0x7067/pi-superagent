@@ -456,6 +456,7 @@ shape Live
   draftConversation: number
   draftImages: Shot[]
   draftSeq: number
+  workspaceResetSeq: number
   configKeys: string
   configBy: string
   configSince: number
@@ -489,34 +490,34 @@ fn quoteHard(body: string): string = quoteHead(body).length > 200 ? quoteHead(bo
 fn quoteCut(body: string): string = quoteHard(body) == "" ? quoteHead(body).slice(0, 200) : quoteHard(body)
 fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteHard(body) != quoteHead(body) or quoteLines(body).length > 2) ? "…" : "")
 
+// What a new workspace's Main says before its person has said anything.
+fn welcomeLines(): string[] = ["Hi, I'm **Main**, the first bot of this workspace. I work on its own computer: I can browse the web, run code, keep files and remember how you like things done.", "Ask me the way you'd ask a coworker: say what you want back, which sources to use, and when to check with you. When a result is right, ask me to do it again on a schedule.", "A few things to start with:"]
+// First tasks a new workspace's Main offers: tapping one puts it in the composer to edit and send.
+fn starterTasks(): string[] = ["Every weekday at 8:00, send me a short brief of the day's top tech news, with links.", "Compare three note-taking apps on price, offline use and export, as a short table.", "Find a 20-minute dinner I can cook from pantry staples, and save the recipe to the Library.", "Write a script that renames photos by the date they were taken, and show it working on sample files."]
+
 // The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
 fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
 
-// A scope is "" for the repository's workspace, `ws:<uuid>` for a workspace a person created, and an instance's id.
-fn routeView(name: string): string = name.startsWith("instance") ? name.slice(8).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
-fn instancePath(scope: string, route: string): string = scope == "" ? route : (scope.startsWith("ws:") ? `/ws/${scope.slice(3)}${route == "/" ? "" : route}` : `/i/${scope}${route == "/" ? "" : route}`)
+// A scope is "" for the repository's workspace (under `/repo`) and `ws:<uuid>` for a workspace a person created.
+fn routeView(name: string): string = name.startsWith("repo") ? name.slice(4).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
+fn scopePath(scope: string, route: string): string = scope == "" ? `/repo${route == "/" ? "" : route}` : `/ws/${scope.slice(3)}${route == "/" ? "" : route}`
 
+// `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
+// `/chat/:id` and `/sessions/:session` are the repository workspace's links from before it moved under `/repo`.
 routes nav
   home "/"
     chat "/chat/:id"
     session "/sessions/:session"
-    activity "/activity"
-    library "/library"
     device "/device"
-    profile "/profile"
-    config "/config"
-    apps "/apps"
-    rules "/rules"
-    machine "/machine"
-    instanceHome "/i/:instance"
-      instanceChat "/i/:instance/chat/:id"
-      instanceActivity "/i/:instance/activity"
-      instanceLibrary "/i/:instance/library"
-      instanceProfile "/i/:instance/profile"
-      instanceConfig "/i/:instance/config"
-      instanceApps "/i/:instance/apps"
-      instanceRules "/i/:instance/rules"
-      instanceMachine "/i/:instance/machine"
+    repoHome "/repo"
+      repoChat "/repo/chat/:id"
+      repoActivity "/repo/activity"
+      repoLibrary "/repo/library"
+      repoProfile "/repo/profile"
+      repoConfig "/repo/config"
+      repoApps "/repo/apps"
+      repoRules "/repo/rules"
+      repoMachine "/repo/machine"
     workspaceHome "/ws/:workspace"
       workspaceChat "/ws/:workspace/chat/:id"
       workspaceActivity "/ws/:workspace/activity"
@@ -563,6 +564,13 @@ component App
   state started = false
   state linked = ""
   state landed = false
+  // A workspace was open since the app loaded: `/` lists the person's workspaces from then on.
+  state entered = false
+  // The workspace a person had open last, which `/` opens again.
+  state lastSpace = "" persist
+  state handledWorkspaceReset = 0
+  // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
+  state deviceAfterMade = false
   state typingOn = false
   state typingIn = 0
   state needsOpen = false
@@ -707,7 +715,7 @@ component App
   state approvalAnswering = ""
   state approvalError = ""
 
-  resource list = listSessions(token, instanceId) as shape SessionList else empty()
+  resource list = listSessions(token, scopeId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
   mutation renamed as shape Name then afterRename
@@ -767,8 +775,12 @@ component App
   mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
 
   derive stackEntries = stack(nav)
-  derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => (match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }) }
-  derive openId = instanceId == "" ? "repo" : instanceId
+  derive scopeId = match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }
+  // At `/`, in no workspace: the app opens the person's own bots from here.
+  derive atEntry = stackEntries.filter(e => e.name == "repoHome" or e.name == "workspaceHome").length == 0
+  // A link to the repository's workspace from before it moved under `/repo`.
+  derive oldLink = top(nav).name == "chat" or top(nav).name == "session"
+  derive openId = scopeId == "" ? "repo" : scopeId
   derive routed = match stackEntries.filter(e => routeView(e.name) == "chat" or routeView(e.name) == "session").at(-1) { case some(e) => routeView(e.name) == "chat" ? e.params.id : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation")), case none => "" }
   derive needsToken = not pending(list) and list.state == "token"
   derive hits = match found { case some(r) => r.results, case none => [] }
@@ -779,13 +791,14 @@ component App
   derive blocked = needsToken or needsSignin
   derive noRepo = not pending(list) and list.state == "none"
   derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
-  resource identity = loadIdentity(token, instanceId) with username when not blocked and not noRepo as shape Identity else empty()
+  resource identity = loadIdentity(token, scopeId) with username when not blocked and not noRepo as shape Identity else empty()
   // The person's workspaces, wherever they are: the gate offers them when nothing is served, and the menu lists them.
   resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
   derive spaceList = spaces.workspaces
   derive spaceRepo = spaces.repository
+  derive missingWorkspace = scopeId != "" and noRepo and spaces.state == "ok" and not spaceList.map(w => w.id).includes(scopeId.slice(3))
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
-  derive spaceName = match spaceList.filter(w => `ws:${w.id}` == instanceId).at(0) { case some(w) => w.title, case none => "" }
+  derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
   derive who = username != "" ? username : identity.name
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   resource time = exactTime() as shape Time
@@ -793,7 +806,7 @@ component App
   resource viewport = exactViewport() as shape Viewport
   derive onWeb = page.navigationType != ""
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
-  resource live = follow(openId, token, who, attempt, linked) when started and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
+  resource live = follow(openId, token, who, attempt, linked) when started and not atEntry and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
 
   derive waiting = live.status == "" or live.status == "connecting"
   // Down while the session said so, and while the app itself gave up on a socket that stayed open and went quiet.
@@ -806,7 +819,7 @@ component App
   // Terminal failures show at once; transient offline waits 1.5 s before surfacing so brief hiccups never flash.
   derive lost = connection == "failed" or (connection == "offline" and offlineShown)
   derive connectionLabel = connection == "offline" ? "Reconnecting…" : (connection == "failed" ? "Connection failed" : "")
-  derive trying = started and who != "" and not pending(list) and not blocked and not noRepo and not stalled and (waiting or pending(live))
+  derive trying = started and not atEntry and who != "" and not pending(list) and not blocked and not noRepo and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
   derive recordingVoice = voiceRecorder != ""
   derive voiceBusy = pending(voiceOpened) or pending(voiceStarted) or pending(voiceSaved) or pending(voiceSent)
@@ -876,7 +889,7 @@ component App
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive statusStripOn = live.configKeys != ""
-  derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+  derive sendable = canSend and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   // What the composer holds, as one string. The draft is written when this changes and compared against the last one
   // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
   // and the images are in it because a reload must give them back with the words.
@@ -887,8 +900,17 @@ component App
 
   task opening mount
     after(1, start)
-  task landing when started and not landed and wide and routed == "" and not blocked and not askName key="landing"
+  task landing when started and not atEntry and not landed and wide and routed == "" and not blocked and not askName key="landing"
     after(1, landOnMain)
+  // `/` opens the person's own bots once per load: the workspace they had open last, else their newest, else a new one
+  // with its first bot. Back at `/` afterwards, it lists their workspaces.
+  task entering when started and atEntry and not oldLink and not entered and not blocked and not pending(spaces) and spaces.state == "ok" key="entering"
+    after(1, enter)
+  // In a workspace, from a link or from `/`: `/` lists the workspaces from now on, and opens this one next time.
+  task arriving when not atEntry and not missingWorkspace and (not entered or (scopeId.startsWith("ws:") and lastSpace != scopeId.slice(3))) key=`arrive-${scopeId}`
+    after(1, arrive)
+  task recoveringWorkspace when started and missingWorkspace key=`missing-${scopeId}`
+    after(1, recoverWorkspace)
   task reconnect when down and (not pending(live) or stalled) key=`${attempt}`
     every(1000, retry)
   task handshake when trying key=`${attempt}`
@@ -940,11 +962,11 @@ component App
     after(250, runSearch)
   task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` key=`${routed} ${live.active} ${live.status}`
     after(1, openRouted)
-  task aliasing when routeView(top(nav).name) == "session" key=`${top(nav).id}`
+  task aliasing when oldLink key=`${top(nav).id}`
     after(1, alias)
   // Settings → Computer reads the computer whenever it opens, and every 5 s while a recovery or reset runs, so the sheet
   // shows it done without being opened again.
-  task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${instanceId}-${top(nav).id}`
+  task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${scopeId}-${top(nav).id}`
     after(1, enterMachine)
   task machineWaiting when routeView(top(nav).name) == "machine" and machineRunning != "" key=`machine-wait-${top(nav).id}`
     every(5000, loadMachine)
@@ -970,11 +992,13 @@ component App
     after(1500, stopTyping)
   // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
   // clears it in the same breath, which is why a sent message leaves no draft behind.
-  task savingDraft when started and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
+  task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
+    after(1, clearWorkspaceAfterReset)
+  task savingDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
     after(800, saveDraftNow)
   // The session's draft comes back to the composer once per arrival, and only in the conversation it was written in: a
   // link to another chat opens that chat, and the draft waits where it belongs.
-  task restoringDraft when started and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
+  task restoringDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
     after(1, restoreDraftNow)
   // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
   // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
@@ -990,10 +1014,28 @@ component App
   action start
     linked = routed
     started = true
+  action enter
+    entered = true
+    let remembered = spaceList.filter(w => w.id == lastSpace).length > 0
+    let target = remembered ? lastSpace : (match first(spaceList) { case some(w) => w.id, case none => "" })
+    // The device sheet belongs to no workspace: reloaded, it opens again over the one the app opens.
+    let device = top(nav).name == "device"
+    if target != ""
+      nav = device ? push(open(nav, path("workspaceChat", target, "1")), "/device") : open(nav, path("workspaceChat", target, "1"))
+    else if not pending(workspaceMade)
+      deviceAfterMade = device
+      send workspaceMade = createWorkspace(token)
+  action arrive
+    entered = true
+    if scopeId.startsWith("ws:")
+      lastSpace = scopeId.slice(3)
+  action recoverWorkspace
+    entered = false
+    nav = open(nav, "/")
   action landOnMain
     landed = true
     if routed == "" and routeView(top(nav).name) == "home"
-      nav = go(nav, instancePath(instanceId, "/chat/1"))
+      nav = go(nav, scopePath(scopeId, "/chat/1"))
   action back
     nav = back(nav)
   action showOfflineNow
@@ -1194,7 +1236,7 @@ component App
       username = match named { case some(r) => r.name, case none => "" }
       nameDraft = ""
   action openActivity
-    nav = push(nav, instancePath(instanceId, "/activity"))
+    nav = push(nav, scopePath(scopeId, "/activity"))
   // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
   action aimSchedule(id: string, paused: bool)
     scheduleAimed = id
@@ -1211,7 +1253,7 @@ component App
       send pausedSchedule = pauseSchedule(openId, scheduleAimed, not scheduleAimedPaused)
       scheduleAimed = ""
   action openLibrary
-    nav = push(nav, instancePath(instanceId, "/library"))
+    nav = push(nav, scopePath(scopeId, "/library"))
   // A Library row's long press (a right click elsewhere) opens its menu: share by link, stop sharing, or remove.
   action aimLibrary(id: string)
     libraryAimed = id
@@ -1269,15 +1311,15 @@ component App
   action openProfile
     renameDraft = who
     renameError = ""
-    nav = push(nav, instancePath(instanceId, "/profile"))
+    nav = push(nav, scopePath(scopeId, "/profile"))
   action openConfig
     configError = ""
     configNotice = ""
     spendError = ""
     spendNotice = ""
-    nav = push(nav, instancePath(instanceId, "/config"))
+    nav = push(nav, scopePath(scopeId, "/config"))
     if not pending(configRead)
-      send configRead = readConfig(token, instanceId)
+      send configRead = readConfig(token, scopeId)
   action afterConfigRead
     match configRead
       case some(r)
@@ -1291,9 +1333,9 @@ component App
         configError = ""
   action openApps
     appsError = ""
-    nav = push(nav, instancePath(instanceId, "/apps"))
+    nav = push(nav, scopePath(scopeId, "/apps"))
     if not pending(appsRead)
-      send appsRead = readApps(token, instanceId)
+      send appsRead = readApps(token, scopeId)
   action afterAppsRead
     match appsRead
       case some(r)
@@ -1327,15 +1369,15 @@ component App
     addExtra = v
   action submitAdd
     appsError = ""
-    send appsChanged = changeApps(token, instanceId, addWhat, addName, addHost, addSecret, addExtra)
+    send appsChanged = changeApps(token, scopeId, addWhat, addName, addHost, addSecret, addExtra)
   action editSlackSecret(v: string)
     slackSecretDraft = v
   action saveSlackSecret
     appsError = ""
-    send appsChanged = changeApps(token, instanceId, "slack-secret", "", "", slackSecretDraft, "")
+    send appsChanged = changeApps(token, scopeId, "slack-secret", "", "", slackSecretDraft, "")
   action chooseSlackBot(id: string)
     appsError = ""
-    send appsChanged = changeApps(token, instanceId, "slack-bot", id, "", "", "")
+    send appsChanged = changeApps(token, scopeId, "slack-bot", id, "", "", "")
   action copySlackUrl
     if appsSlackUrl != ""
       copyText(appsSlackUrl)
@@ -1345,7 +1387,7 @@ component App
     slackUrlCopied = false
   action removeApp(what: string, id: string)
     appsError = ""
-    send appsChanged = changeApps(token, instanceId, what, id, "", "", "")
+    send appsChanged = changeApps(token, scopeId, what, id, "", "", "")
   action afterAppsChange
     match appsChanged
       case some(r)
@@ -1368,7 +1410,7 @@ component App
       case none
         appsError = ""
   action openMachine
-    nav = push(nav, instancePath(instanceId, "/machine"))
+    nav = push(nav, scopePath(scopeId, "/machine"))
   // The sheet shows one workspace's computer: each time it opens, from the menu, a reload or another workspace, it
   // starts from nothing and reads that workspace's, so no other workspace's disk or reset outcome stays on it.
   action enterMachine
@@ -1381,11 +1423,11 @@ component App
     machinePercent = 0
     machineRunning = ""
     if not pending(machineRead)
-      send machineRead = readMachine(token, instanceId)
+      send machineRead = readMachine(token, scopeId)
   // The sheet reads the computer as it opens, from the menu or a reload of its address, and again while an action runs.
   action loadMachine
     if not pending(machineRead)
-      send machineRead = readMachine(token, instanceId)
+      send machineRead = readMachine(token, scopeId)
   action afterMachineRead
     match machineRead
       case some(r)
@@ -1408,7 +1450,7 @@ component App
     showModal("machine-confirm")
   action confirmMachine
     if machineAsked != "" and not pending(machineChanged)
-      send machineChanged = controlMachine(token, instanceId, machineAsked)
+      send machineChanged = controlMachine(token, scopeId, machineAsked)
   action afterMachineChange
     match machineChanged
       case some(r)
@@ -1426,7 +1468,7 @@ component App
         machineError = ""
   action openRules
     rulesError = ""
-    nav = push(nav, instancePath(instanceId, "/rules"))
+    nav = push(nav, scopePath(scopeId, "/rules"))
     if not pending(rulesRead)
       send rulesRead = readRules(openId)
   action afterRulesRead
@@ -1493,10 +1535,10 @@ component App
     formThird = v
   action submitForm(id: string, kind: string)
     formError = ""
-    send formAnswered = answerForm(token, instanceId, id, kind, formFirst, formSecond, formThird)
+    send formAnswered = answerForm(token, scopeId, id, kind, formFirst, formSecond, formThird)
   action declineForm(id: string)
     formError = ""
-    send formAnswered = answerForm(token, instanceId, id, "decline", "", "", "")
+    send formAnswered = answerForm(token, scopeId, id, "decline", "", "", "")
   action afterFormAnswer
     match formAnswered
       case some(r)
@@ -1514,20 +1556,20 @@ component App
     if configDraft.trim() != ""
       configError = ""
       configNotice = ""
-      send configSaved = saveConfig(token, instanceId, configDraft)
+      send configSaved = saveConfig(token, scopeId, configDraft)
   action afterConfigSave
     match configSaved
       case some(r)
         configError = r.ok ? "" : r.error
         configNotice = r.ok ? "Settings saved." : ""
         if r.ok
-          send configRead = readConfig(token, instanceId)
+          send configRead = readConfig(token, scopeId)
       case none
         configError = ""
   action clearConfigOverride
     configError = ""
     configNotice = ""
-    send configCleared = clearConfig(token, instanceId)
+    send configCleared = clearConfig(token, scopeId)
   action afterConfigClear
     match configCleared
       case some(r)
@@ -1537,7 +1579,7 @@ component App
           configInForce = ""
           configBy = ""
           configDraft = ""
-          send configRead = readConfig(token, instanceId)
+          send configRead = readConfig(token, scopeId)
       case none
         configError = ""
   // The weekly pool is the workspace's: a person sets, changes or clears it here, and the line above follows the
@@ -1549,7 +1591,7 @@ component App
     if spendDraft.trim() != ""
       spendError = ""
       spendNotice = ""
-      send spendSet = saveSpend(token, instanceId, spendDraft)
+      send spendSet = saveSpend(token, scopeId, spendDraft)
   action afterSpendSet
     match spendSet
       case some(r)
@@ -1562,7 +1604,7 @@ component App
   action clearSpendPool
     spendError = ""
     spendNotice = ""
-    send spendCleared = clearSpend(token, instanceId)
+    send spendCleared = clearSpend(token, scopeId)
   action afterSpendClear
     match spendCleared
       case some(r)
@@ -1590,25 +1632,30 @@ component App
     // A link into another scope opens that scope's own stack, as loading its URL does: pushed onto this scope's stack,
     // it would leave this scope's home beneath it, and the app would go on reading this scope.
     let landing = top(go(base, url))
-    let scope = landing.params.instance != "" ? landing.params.instance : (landing.params.workspace != "" ? `ws:${landing.params.workspace}` : "")
-    nav = scope != instanceId ? open(nav, url) : (onDetail and url.startsWith(instancePath(instanceId, "/chat/")) ? replace(base, url) : go(base, url))
+    let into = landing.params.workspace != "" ? `ws:${landing.params.workspace}` : (landing.name.startsWith("repo") ? "" : "entry")
+    let here = atEntry ? "entry" : scopeId
+    nav = into != here ? open(nav, url) : (onDetail and url.startsWith(scopePath(scopeId, "/chat/")) ? replace(base, url) : go(base, url))
   action openNeed(n: Need)
     nearEnd = true
     targetEntry = 0
-    let url = instancePath(instanceId, `/chat/${n.conversationId}`) + `?decision=${n.key}`
+    let url = scopePath(scopeId, `/chat/${n.conversationId}`) + `?decision=${n.key}`
     let onDetail = routeView(top(nav).name) == "chat"
     nav = onDetail ? replace(nav, url) : go(nav, url)
   action openHit(h: Hit)
     nearEnd = false
     targetConv = h.conversationId
     targetEntry = h.entryId
-    let url = instancePath(instanceId, `/chat/${h.conversationId}`)
+    let url = scopePath(scopeId, `/chat/${h.conversationId}`)
     let onDetail = routeView(top(nav).name) == "chat"
     nav = onDetail ? replace(nav, url) : go(nav, url)
   action stopTyping
     if typingOn
       send typed = setTyping(openId, typingIn, false)
       typingOn = false
+  action useStarter(text: string)
+    if message.trim() == ""
+      message = text
+      focus("composer")
   action editMessage(v: string)
     message = v
     if canSend
@@ -1682,7 +1729,7 @@ component App
       case some(m)
         if not voiceDiscard
           nearEnd = true
-          send voiceSent = sendVoiceNote(openId, token, instanceId, live.active, who, m.path, m.mimeType, m.duration, m.size)
+          send voiceSent = sendVoiceNote(openId, token, scopeId, live.active, who, m.path, m.mimeType, m.duration, m.size)
       case none
         voiceError = "The recording could not be saved."
   action afterVoiceSent
@@ -1719,7 +1766,7 @@ component App
         send opened = openConversation(openId, forkedConversation)
         let onDetail = routeView(top(nav).name) == "chat"
         if routed != `${forkedConversation}`
-          nav = onDetail ? replace(nav, instancePath(instanceId, `/chat/${forkedConversation}`)) : go(nav, instancePath(instanceId, `/chat/${forkedConversation}`))
+          nav = onDetail ? replace(nav, scopePath(scopeId, `/chat/${forkedConversation}`)) : go(nav, scopePath(scopeId, `/chat/${forkedConversation}`))
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false }
       if message == sending
@@ -1735,6 +1782,17 @@ component App
         if sent.length > 0
           send forgottenShots = forgetShots(sent)
         savedDraftKey = draftKey
+  action clearWorkspaceAfterReset
+    handledWorkspaceReset = live.workspaceResetSeq
+    let paths = shots.map(s => s.path)
+    message = ""
+    shots = []
+    shotError = ""
+    quoteAuthor = ""
+    quoteText = ""
+    if paths.length > 0
+      send forgottenShots = forgetShots(paths)
+    savedDraftKey = draftKey
   action saveDraftNow
     savingDraftKey = draftKey
     if message.trim() == "" and quoteText == "" and shots.length == 0
@@ -1827,11 +1885,12 @@ component App
       nearEnd = targetEntry == 0
       send opened = openRoutedConversation(openId, routed)
   action alias
-    if routeView(top(nav).name) == "session"
-      nav = replace(nav, path("chat", routed))
+    let decision = searchParam(top(nav), "decision")
+    if oldLink
+      nav = open(nav, path("repoChat", routed) + (decision == "" ? "" : `?decision=${decision}`))
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
-      nav = replace(nav, instancePath(instanceId, `/chat/${live.active}`))
+      nav = replace(nav, scopePath(scopeId, `/chat/${live.active}`))
   action clearToken
     shownToken = ""
     mintFailure = ""
@@ -1892,7 +1951,7 @@ component App
     if live.status == "live" and not pending(submitted)
       if live.active != id
         send opened = openConversation(openId, id)
-      follow(instancePath(instanceId, `/chat/${id}`))
+      follow(scopePath(scopeId, `/chat/${id}`))
       send submitted = submitPrompt(openId, id, "Share yourself as a template.", noShots, "", "")
   // A bot from another workspace's template: the platform's own prompt takes its code or link, and Main adds it.
   action askImport
@@ -1905,7 +1964,7 @@ component App
     if live.status == "live" and not pending(submitted) and importDraft.trim() != ""
       if live.active != 1
         send opened = openConversation(openId, 1)
-      follow(instancePath(instanceId, "/chat/1"))
+      follow(scopePath(scopeId, "/chat/1"))
       send submitted = submitPrompt(openId, 1, `Import the bot template ${importDraft.trim()}.`, noShots, "", "")
   action toggleArchived
     archivedOpen = not archivedOpen
@@ -1997,7 +2056,7 @@ component App
   action afterMade
     let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
     if created != 0
-      follow(instancePath(instanceId, `/chat/${created}`))
+      follow(scopePath(scopeId, `/chat/${created}`))
       focus("composer")
   action createToken
     if not pending(minted)
@@ -2006,14 +2065,21 @@ component App
       tokenCopied = false
       send minted = createToken()
   // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
+  action retrySpaces
+    send spacesAgain = retryList()
   action newWorkspace
     if not pending(workspaceMade)
       send workspaceMade = createWorkspace(token)
   action afterWorkspaceMade
     let madeSpace = match workspaceMade { case some(r) => (r.ok ? r.id : ""), case none => "" }
     if madeSpace != ""
-      follow(path("workspaceChat", madeSpace, "1"))
+      if deviceAfterMade
+        nav = push(open(nav, path("workspaceChat", madeSpace, "1")), "/device")
+      else
+        follow(path("workspaceChat", madeSpace, "1"))
       send spacesAgain = retryList()
+    // Made or refused, the sheet's return is spent: a later New workspace opens only the workspace.
+    deviceAfterMade = false
   // Deleting the workspace a person created (https://docs.x.ai/grok-bot/bots#delete-a-bot): the platform's own
   // confirmation names everything that goes, and the workspace's name typed there confirms it. Done, the app leaves the
   // workspace for the list of the person's workspaces.
@@ -2025,7 +2091,7 @@ component App
     workspaceDeleteDraft = v
   action confirmWorkspaceDelete
     if spaceName != "" and workspaceDeleteDraft.trim() == spaceName and not pending(workspaceDeleted)
-      send workspaceDeleted = deleteWorkspace(token, instanceId)
+      send workspaceDeleted = deleteWorkspace(token, scopeId)
   action afterWorkspaceDelete
     match workspaceDeleted
       case some(r)
@@ -2072,14 +2138,24 @@ component App
       else if pending(list)
         Gate(ident="list-screen", keys=keysUp)
           text "Loading…" color="text.secondary" testId="loading-list"
-      else if noRepo
+      else if atEntry and (oldLink or pending(spaces) or pending(workspaceMade) or (not entered and spaces.state == "ok"))
+        Gate(ident="entry-screen", keys=keysUp)
+          text "Opening your bots…" color="text.secondary" testId="entry-loading"
+      else if atEntry or noRepo
         Gate(ident="no-repo-screen", keys=keysUp)
           text "Your workspaces" font-size=22 font-weight=600 role="heading" aria-level=1
-          if spaceList.length == 0
+          if spaces.state == "error"
+            text "Could not load your workspaces." color="signal.fail" testId="spaces-error"
+            button press=retrySpaces buttonStyle="bordered" min-height=44 testId="spaces-retry"
+              text "Retry"
+          else if spaceList.length == 0 and spaceRepo == ""
             text "A workspace holds your bots, their chats and their computer. Make one to start." color="text.secondary" testId="no-repo"
           for w in spaceList key=w.id
             link href=`/ws/${w.id}/chat/1` min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
               text w.title line-clamp=1
+          if spaceRepo != ""
+            link href="/repo/chat/1" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId="workspace-repo-entry"
+              text spaceRepo line-clamp=1
           button press=newWorkspace disabled=pending(workspaceMade) appearance="none" min-height=44 padding="0 20px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="new-workspace"
             text "New workspace"
           if match workspaceMade { case some(r) => r.error != "", case none => false }
@@ -2095,7 +2171,7 @@ component App
             text "Join workspace"
       else
         for e in stackEntries key=e.id
-          if (instanceId == "" and e.name == "home") or e.name == "instanceHome" or e.name == "workspaceHome"
+          if e.name == "repoHome" or e.name == "workspaceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
               header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar" testId="sidebar-header"
                 if wideWeb
@@ -2146,12 +2222,8 @@ component App
                 if live.computerUrl != ""
                   link href=live.computerUrl target="_blank" testId="menu-computer"
                     text "Open the computer's screen"
-                if instanceId == "" or instanceId.startsWith("ws:")
-                  button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-devices"
-                    text "Devices"
-                else
-                  link href="/setup" target="_blank" testId="all-instances"
-                    text "Your instances"
+                button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-devices"
+                  text "Devices"
                 button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-profile"
                   text `Display name (${who})`
                 button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-config"
@@ -2164,11 +2236,11 @@ component App
                   text "Computer settings"
                 hr
                 // Every workspace of the person's, the repository's first, and a new one: where a person switches.
-                if spaceRepo != "" and instanceId != ""
-                  link href="/chat/1" testId="workspace-repo"
+                if spaceRepo != "" and scopeId != ""
+                  link href="/repo/chat/1" testId="workspace-repo"
                     text spaceRepo
                 for w in spaceList key=w.id
-                  if instanceId != `ws:${w.id}`
+                  if scopeId != `ws:${w.id}`
                     link href=`/ws/${w.id}/chat/1` testId=`menu-workspace-${w.id}`
                       text w.title
                 button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
@@ -2217,7 +2289,7 @@ component App
                     column gap=6 testId="sidebar-stuck"
                       text "Stuck" font-size=12 font-weight=600 color="signal.fail" padding="0 4px"
                       for w in stuckWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" flex-direction="column" gap=2 padding="10px 12px" border-radius="radius.row" background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`stuck-card-${w.id}`
+                        link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" flex-direction="column" gap=2 padding="10px 12px" border-radius="radius.row" background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`stuck-card-${w.id}`
                           text w.title font-size=14 font-weight=600 color="text.primary" line-clamp=1
                           text w.doing font-size=12 color="signal.fail" line-clamp=2
                   // Placeholder cards while initial snapshot loads on a day that usually has items waiting.
@@ -2258,9 +2330,9 @@ component App
                       if r.manageable
                         // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
                         // be done to it. Nothing of the four verbs shows until that is tapped.
-                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
+                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
-                        link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
+                        link href=scopePath(scopeId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
                             background-color="surface.hover"
                           ConversationRow(r=r, selected=(r.id == live.active and wide))
@@ -2269,7 +2341,7 @@ component App
                     column gap=3 testId="forks"
                       text "Forks" font-size=12 font-weight=600 color="text.secondary" padding="0 4px 2px"
                       for r in filteredForks key=r.id
-                        link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
+                        link href=scopePath(scopeId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
                             background-color="surface.hover"
                           ConversationRow(r=r, selected=(r.id == live.active and wide))
@@ -2285,7 +2357,7 @@ component App
                         text `Hidden bots (${filteredArchived.length})` flex=1 text-align="left"
                       if archivedOpen
                         for r in filteredArchived key=r.id
-                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
+                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
               // Quiet 1-line background pulse only while a background subagent runs.
@@ -2357,7 +2429,23 @@ component App
                     if live.earlier
                       button press=loadEarlier buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId="earlier"
                         text "Load earlier messages"
-                    if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
+                    // A workspace's first bot greets its person, as Grok Bot's first Bot does
+                    // (https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot): what it can do, how to ask, and a few
+                    // first tasks that put their words in the composer.
+                    if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == "" and live.active == 1 and scopeId.startsWith("ws:")
+                      column gap=12 padding="8px 14px 24px" testId="welcome"
+                        text "Main" font-size=13 font-weight=600 color="text.secondary"
+                        for p in welcomeLines() key=p
+                          text p markup="markdown" line-height="25px" color="text.primary" overflow-wrap="break-word"
+                        // Offered while the composer is empty, so a first task never replaces words the person wrote.
+                        if message.trim() == ""
+                          column gap=8 align-items="flex-start"
+                            for t, i in starterTasks() key=t
+                              button press=useStarter(t) appearance="none" text-align="start" min-height=(phone ? 44 : 36) padding="8px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" color="text.primary" font-size=14 transition="background-color 140ms ease" testId=`starter-${i}`
+                                :hover
+                                  background-color="surface.hover"
+                                text t
+                    else if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                         text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
@@ -2748,19 +2836,19 @@ component App
                     column gap=6 testId="stuck"
                       text "Stuck" font-size=12 font-weight=600 color="signal.fail" testId="stuck-heading"
                       for w in stuckWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
+                        link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if workingWork.length > 0
                     column gap=6 testId="working"
                       text "Working" font-size=12 font-weight=600 color="text.secondary" testId="working-heading"
                       for w in workingWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                        link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if waitingWork.length > 0
                     column gap=6 testId="waiting"
                       text "Waiting" font-size=12 font-weight=600 color="text.secondary" testId="waiting-heading"
                       for w in waitingWork key=w.id
-                        link href=instancePath(instanceId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                        link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
                           WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
                   if sheetScheduled.length > 0
                     column gap=6 testId="scheduled"
@@ -2892,63 +2980,64 @@ component App
                   text renameError color="signal.fail" font-size=13 testId="profile-error"
 
           if routeView(e.name) == "config"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="config-screen"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" navigationScroll="config-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="config-screen"
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
                   image "symbol:close"
                 text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
                 button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
                   text "Save"
-              column gap=10 box-sizing="border-box" padding="16px 20px" max-width="30rem" width="100%" margin="0 auto"
-                // The workspace's weekly pool of model spend: the week's use against it, what is left and when it resets,
-                // and the field that sets, changes or clears it.
-                column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="spend-pool"
-                  text "Weekly spend pool" font-size=12 font-weight=600 color="text.secondary" testId="spend-heading"
-                  if live.spendOn
-                    column gap=4 testId="spend-usage"
-                      text `${live.spendUsed} of ${live.spendPool} used · ${live.spendLeft} left` font-size=14 color="text.primary" testId="spend-used"
-                      row gap=4 align-items="center" font-size=12 color="text.secondary" testId="spend-reset"
-                        text "Resets"
-                        Stamp(at=live.spendResetAt, day=today, offset=time.utcOffset, dateId="spend-reset-date", timeId="spend-reset-time", seconds=false)
-                  else
-                    text "None set: the session's own work has no weekly bound." font-size=13 color="text.secondary" testId="spend-none"
-                  row gap=8 align-items="center" flex-wrap="wrap"
-                    input value=spendDraft input=editSpendDraft submit=saveSpendPool inputmode="decimal" placeholder=(live.spendOn ? "New pool in US dollars" : "Pool in US dollars, such as 50") aria-label="Weekly pool in US dollars" flex=1 min-width=0 min-height=36 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="spend-input"
-                    button press=saveSpendPool buttonStyle="bordered" disabled=(spendDraft.trim() == "" or pending(spendSet)) testId="spend-save"
-                      text (live.spendOn ? "Change" : "Set")
+              scroll id="config-scroll" overflow-y="scroll" flex=1 min-height=0 padding="16px 20px"
+                column gap=10 box-sizing="border-box" max-width="30rem" width="100%" margin="0 auto"
+                  // The workspace's weekly pool of model spend: the week's use against it, what is left and when it resets,
+                  // and the field that sets, changes or clears it.
+                  column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="spend-pool"
+                    text "Weekly spend pool" font-size=12 font-weight=600 color="text.secondary" testId="spend-heading"
                     if live.spendOn
-                      button press=clearSpendPool buttonStyle="bordered" disabled=pending(spendCleared) testId="spend-clear"
-                        text "Clear"
-                  if spendError != ""
-                    text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
-                  if spendNotice != ""
-                    text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
-                text "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting." font-size=14 color="text.secondary" testId="config-caption"
-                if configFileKeys != ""
-                  text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
-                if configFileProblem != ""
-                  text `The file cannot be read: ${configFileProblem}` role="alert" font-size=12 color="signal.fail" overflow-wrap="anywhere" testId="config-file-problem"
-                if configInForce != ""
-                  row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
-                    text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
-                    text configInForce font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
-                textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
-                if configError != ""
-                  text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
-                if configNotice != ""
-                  text configNotice color="text.secondary" font-size=13 testId="config-saved"
-                row gap=8 align-items="center" flex-wrap="wrap"
-                  button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
-                    text "Clear override"
-                // A workspace a person created can be deleted; the repository's and a shared instance's cannot.
-                if instanceId.startsWith("ws:")
-                  column gap=8 margin-top=12 padding="10px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" testId="workspace-delete-section"
-                    text "Delete workspace" font-size=12 font-weight=600 color="text.secondary" testId="workspace-delete-heading"
-                    text "Deletes this workspace and everything it holds, for good." font-size=13 color="text.secondary" testId="workspace-delete-caption"
-                    button press=askWorkspaceDelete destructive=true buttonStyle="bordered" align-self="flex-start" disabled=(spaceName == "" or pending(workspaceDeleted)) testId="workspace-delete"
-                      text "Delete workspace"
-                    if workspaceDeleteError != ""
-                      text workspaceDeleteError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="workspace-delete-error"
+                      column gap=4 testId="spend-usage"
+                        text `${live.spendUsed} of ${live.spendPool} used · ${live.spendLeft} left` font-size=14 color="text.primary" testId="spend-used"
+                        row gap=4 align-items="center" font-size=12 color="text.secondary" testId="spend-reset"
+                          text "Resets"
+                          Stamp(at=live.spendResetAt, day=today, offset=time.utcOffset, dateId="spend-reset-date", timeId="spend-reset-time", seconds=false)
+                    else
+                      text "None set: the session's own work has no weekly bound." font-size=13 color="text.secondary" testId="spend-none"
+                    row gap=8 align-items="center" flex-wrap="wrap"
+                      input value=spendDraft input=editSpendDraft submit=saveSpendPool inputmode="decimal" placeholder=(live.spendOn ? "New pool in US dollars" : "Pool in US dollars, such as 50") aria-label="Weekly pool in US dollars" flex=1 min-width=0 min-height=36 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="spend-input"
+                      button press=saveSpendPool buttonStyle="bordered" disabled=(spendDraft.trim() == "" or pending(spendSet)) testId="spend-save"
+                        text (live.spendOn ? "Change" : "Set")
+                      if live.spendOn
+                        button press=clearSpendPool buttonStyle="bordered" disabled=pending(spendCleared) testId="spend-clear"
+                          text "Clear"
+                    if spendError != ""
+                      text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
+                    if spendNotice != ""
+                      text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
+                  text "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting." font-size=14 color="text.secondary" testId="config-caption"
+                  if configFileKeys != ""
+                    text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
+                  if configFileProblem != ""
+                    text `The file cannot be read: ${configFileProblem}` role="alert" font-size=12 color="signal.fail" overflow-wrap="anywhere" testId="config-file-problem"
+                  if configInForce != ""
+                    row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
+                      text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
+                      text configInForce font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
+                  textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
+                  if configError != ""
+                    text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
+                  if configNotice != ""
+                    text configNotice color="text.secondary" font-size=13 testId="config-saved"
+                  row gap=8 align-items="center" flex-wrap="wrap"
+                    button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
+                      text "Clear override"
+                  // A workspace a person created can be deleted; the repository's cannot.
+                  if scopeId.startsWith("ws:")
+                    column gap=8 margin-top=12 padding="10px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" testId="workspace-delete-section"
+                      text "Delete workspace" font-size=12 font-weight=600 color="text.secondary" testId="workspace-delete-heading"
+                      text "Deletes this workspace and everything it holds, for good." font-size=13 color="text.secondary" testId="workspace-delete-caption"
+                      button press=askWorkspaceDelete destructive=true buttonStyle="bordered" align-self="flex-start" disabled=(spaceName == "" or pending(workspaceDeleted)) testId="workspace-delete"
+                        text "Delete workspace"
+                      if workspaceDeleteError != ""
+                        text workspaceDeleteError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="workspace-delete-error"
 
           // The workspace's Auto Review and its rules, read and changed as the chat's approval_rules tool does: up to 20
           // Ask first and 20 Allow automatically rules. A change that lets more run without asking asks first.
@@ -3068,7 +3157,7 @@ component App
                     column gap=6 testId="apps-forms"
                       text "Waiting for you" font-size=12 font-weight=600 color="signal.wait" testId="apps-forms-heading"
                       for f in live.forms key=f.id
-                        link href=instancePath(instanceId, `/chat/${f.conversation}`) padding="10px 12px" border-radius="radius.row" background-color="signal.wait-soft" color="text.primary" testId=`apps-form-${f.id}`
+                        link href=scopePath(scopeId, `/chat/${f.conversation}`) padding="10px 12px" border-radius="radius.row" background-color="signal.wait-soft" color="text.primary" testId=`apps-form-${f.id}`
                           text `${f.kind == "login" ? `Sign-in for ${f.host}` : f.label}: ${f.reason}`
                   column gap=6 testId="apps-connectors"
                     text "Connected apps" font-size=12 font-weight=600 color="text.secondary"
@@ -3384,7 +3473,7 @@ component ChatRow
     r: Row
     selected: bool
     phone: bool
-    instance: string
+    scope: string
     name: action
     picture: action
     share: action
@@ -3397,7 +3486,7 @@ component ChatRow
     // The row opens the chat; the ⋯ at its trailing edge asks for what may be done to it, and nothing of the four
     // verbs shows until that is tapped. A finger gets a 44-point target, a wide window the quieter 26.
     row gap=2 align-items="center" border-radius="radius.row" background-color=(selected ? "surface.selected" : "transparent") testId=`chat-row-${r.id}`
-      link href=instancePath(instance, `/chat/${r.id}`) aria-current=selected flex=1 min-width=0 display="flex" border-radius="radius.row" padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
+      link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected flex=1 min-width=0 display="flex" border-radius="radius.row" padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
         :hover
           background-color="surface.hover"
         ConversationRow(r=r, selected=selected)
