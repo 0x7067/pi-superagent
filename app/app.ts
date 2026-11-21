@@ -1581,26 +1581,33 @@ function mediaSource(href: string): URL | undefined {
   }
 }
 
-/** Replace only the reference suffix. Exact can already read an inline link's original label. */
-function resolvedReference({ raw, href }: Tokens.Link | Tokens.Image): string {
+/** Keep the label's escapes and code spans while passing the lexer’s destination to Exact. */
+function linkMarkdown(
+  { raw, href }: Tokens.Link | Tokens.Image,
+  citation: (raw: string) => string | undefined,
+): string {
+  const marker = citation(raw);
+  if (marker !== undefined) return marker;
   const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
   if (opening < 0) return raw;
   let nesting = 1;
-  for (const part of raw.slice(opening + 1).matchAll(/\\.|[\[\]]/gsu)) {
+  const syntax = /\\.|(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|[\[\]]/gu;
+  for (const part of raw.slice(opening + 1).matchAll(syntax)) {
     if (part[0] === "[") nesting++;
     if (part[0] === "]" && --nesting === 0) {
-      const end = opening + part.index + 2;
-      const label = raw.slice(0, end);
-      const rest = raw.slice(end);
-      if (rest.startsWith("(") || (rest === "" && label.startsWith("[^"))) return raw;
+      const label = raw.slice(0, opening + part.index + 2);
       return `${label}(<${href.replace(/[<>\s]/gu, encodeURIComponent)}>)`;
     }
   }
   return raw;
 }
 
-/** Keep references clickable when each Markdown fragment is drawn on its own. */
-function resolvedMarkdown(source: string, tokens: Token[]): string {
+/** Resolve links from parsed tokens and keep code, escaped text and raw HTML as source. */
+function resolveReplyLinks(
+  source: string,
+  tokens: Token[],
+  citation: (raw: string) => string | undefined,
+): string {
   let cursor = 0;
   let result = "";
   const write = (parts: Token[]) => {
@@ -1620,7 +1627,7 @@ function resolvedMarkdown(source: string, tokens: Token[]): string {
       cursor = start + token.raw.length;
       result +=
         token.type === "link" || token.type === "image"
-          ? resolvedReference(token as Tokens.Link | Tokens.Image)
+          ? linkMarkdown(token as Tokens.Link | Tokens.Image, citation)
           : token.raw;
     }
   };
@@ -1647,19 +1654,26 @@ function replyBlocks(
   };
   // Read the full turn so a blank line inside a fenced block stays part of its code.
   const markdown = readMarkdown(source);
-  const hasReferences = Object.keys(markdown.links).some((label) => !label.startsWith("^"));
-  const footnotes = markdown.flatMap(({ type, raw }) => {
-    const marker = type === "def" ? /^ {0,3}(\[\^[^\]\s]+\]):/u.exec(raw)?.[1] : undefined;
-    return marker === undefined ? [] : [{ marker, definition: raw.trimEnd() }];
-  });
-  const prose = (raw: string, tokens: Token[]): string => {
-    const content = (hasReferences ? resolvedMarkdown(raw, tokens) : raw).trimEnd();
-    const notes = footnotes
-      .filter(({ marker }) => content.includes(marker))
-      .map(({ definition }) => definition);
-    return notes.length === 0 ? content : `${content}\n\n${notes.join("\n")}`;
+  const hasDefinitions = Object.keys(markdown.links).length > 0;
+  const footnotes = new Map<string, string>();
+  for (const { type, raw } of markdown) {
+    const prefix = type === "def" ? /^ {0,3}(\[\^[^\]\s]+\]):[ \t]*/u.exec(raw) : null;
+    if (prefix) footnotes.set(prefix[1]!, raw.slice(prefix[0].length).trim());
+  }
+  const cited = new Map<string, number>();
+  const citation = (raw: string): string | undefined => {
+    if (!footnotes.has(raw)) return undefined;
+    const number = cited.get(raw) ?? cited.size + 1;
+    cited.set(raw, number);
+    return `[${number}]`;
   };
-  let rich = hasReferences;
+  let rich = false;
+  const prose = (raw: string, tokens: Token[]): string => {
+    const source = raw.trimEnd();
+    const text = hasDefinitions ? resolveReplyLinks(source, tokens, citation) : source;
+    if (text !== source) rich = true;
+    return text;
+  };
   for (const token of markdown) {
     if (token.type === "space" || token.type === "def") continue;
     if (token.type === "table") {
@@ -1677,7 +1691,8 @@ function replyBlocks(
         part?.type === "image" || part?.type === "link"
           ? (part as Tokens.Image | Tokens.Link)
           : undefined;
-      const src = media === undefined ? undefined : mediaSource(media.href);
+      const src =
+        media === undefined || footnotes.has(media.raw) ? undefined : mediaSource(media.href);
       if (src && media) {
         const path = src.pathname.toLowerCase();
         const kind = /\.(mp4|webm|mov|m4v)$/.test(path)
@@ -1704,7 +1719,15 @@ function replyBlocks(
       add("prose", prose(token.raw, [token]));
     }
   }
-  if (rich) return blocks;
+  if (rich) {
+    if (cited.size > 0) {
+      add(
+        "prose",
+        [...cited].map(([marker, number]) => `${number}. ${footnotes.get(marker)}`).join("\n"),
+      );
+    }
+    return blocks;
+  }
   // Ordinary replies keep their paragraph boundaries, selection indices and normal Markdown formatting.
   blocks.length = 0;
   for (const paragraph of paragraphs) add("prose", paragraph);

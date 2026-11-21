@@ -7,8 +7,8 @@ test "rich replies show a table, preserve code spacing and open media on a narro
   clock until state live.status == "live" within 15000
   clock +1
   clock +1
-  expect text "text-3-0" == "## Three ways to take notes[^source]\n\n[^source]: https://example.com/compatibility"
-  expect text "text-3-1" == "The **offline** choice depends on your workflow. See [the guide](<https://example.com/notes-guide>) or [closing bracket \\] syntax](https://example.com/regex)."
+  expect text "text-3-0" == "## Three ways to take notes[1]"
+  expect text "text-3-1" == "The **offline** choice depends on your workflow. See [the guide](<https://example.com/notes-guide>) or [closing bracket \\] syntax](<https://example.com/regex>)."
   expect tree has "text-3-2"
   expect layout "text-3-2" width <= 320
   expect text "text-3-3" == "print('first line')\n\nprint('last line')"
@@ -21,6 +21,7 @@ test "rich replies show a table, preserve code spacing and open media on a narro
   expect state lightboxSrc == ""
 
   expect text "text-3-8" == "Open image: Vendor diagram"
+  expect text "text-3-10" == "1. https://example.com/compatibility\n2. https://example.com/second-source"
   request GET "/qa/chart.png"
   request GET "/qa/demo.mp4"
   request GET "/qa/notes.mp3"
