@@ -2,7 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { addConnector } from "../src/app-actions.ts";
+import { addConnector, installApp, saveTokenAccount } from "../src/app-actions.ts";
 import {
   appStatus,
   Apps,
@@ -121,10 +121,14 @@ describe("today's connectors and MCP servers", () => {
       command: "npx -y @modelcontextprotocol/server-everything | tee log",
     });
     expect(apps.map((app) => appStatus(app, CATALOG))).toEqual(Array(4).fill("connected"));
-    // The two documents are retired, and a second start moves nothing.
-    expect(await harness.snapshot(LegacyConnectors, context)).toBeUndefined();
-    expect(await harness.snapshot(LegacyMcpServers, context)).toBeUndefined();
+    // The two documents stay as they were, for a rollback to the release before, and a second start moves nothing.
+    expect((await harness.snapshot(LegacyConnectors, context))?.connectors).toHaveLength(3);
+    expect((await harness.snapshot(LegacyMcpServers, context))?.servers).toHaveLength(2);
     expect(await migrateApps(harness, context)).toBe(0);
+    // A server migrated with its token needs one: with its account removed, it is Needs auth and offers no tools.
+    const docs = { ...apps[0]!, accounts: [] };
+    expect(appStatus(docs, CATALOG)).toBe("needs-auth");
+    expect(serversOf([docs], CATALOG)).toEqual([]);
 
     // Each token still signs what its connector signed: the old ciphertext opens.
     const signers = await readSigners(harness, context);
@@ -257,6 +261,34 @@ describe("signers", () => {
       ),
     ).rejects.toThrow(/GitHub already signs requests to uploads.github.com/u);
     expect((await harness.snapshot(Apps, context))?.apps).toHaveLength(1);
+  });
+
+  it("refuse a catalog app's token for a host another app's token signs, and let the app replace its own", async () => {
+    const { harness, box } = await open();
+    await addConnector(
+      harness,
+      box,
+      {
+        kind: "http",
+        label: "GitHub API",
+        host: "api.github.com",
+        credential: "x".repeat(20),
+        by: "ada",
+      },
+      context,
+    );
+    const deps = { harness, box, context };
+    const github = await installApp(deps, { catalog: "github", by: "ada" });
+    await expect(
+      saveTokenAccount(deps, { app: github.id, token: "ghp_0123456789abcdef", by: "ada" }),
+    ).rejects.toThrow(/GitHub API already signs requests to api.github.com/u);
+    const [api] = await readApps(harness, context);
+    const replaced = await saveTokenAccount(deps, {
+      app: api!.id,
+      token: "y".repeat(20),
+      by: "ada",
+    });
+    expect(replaced.accounts).toHaveLength(1);
   });
 });
 

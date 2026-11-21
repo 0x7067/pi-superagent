@@ -389,11 +389,17 @@ export function signingFetch(
   credentials: Credentials,
   fetcher: FetchLike = (request) => fetch(request),
   account?: string,
+  sent?: Set<string>,
 ): FetchLike {
   return async (request) => {
     const url = new URL(request.url);
     const send = async (signers: readonly Signer[], original: Request) => {
-      const { headers, signers: used } = await signatureFor(signers, credentials, url, account);
+      const {
+        headers,
+        secrets,
+        signers: used,
+      } = await signatureFor(signers, credentials, url, account);
+      for (const secret of secrets) sent?.add(secret);
       const signed = new Request(original, { redirect: "manual" });
       for (const header of headers) signed.headers.set(header.name, header.value);
       return { response: await fetcher(signed), used };
@@ -434,6 +440,19 @@ const scrubbed = (text: string, secrets: readonly string[]): string =>
     (clean, secret) => (secret.length >= 8 ? clean.replaceAll(secret, "[credential]") : clean),
     text,
   );
+
+/** Every string in a value scrubbed of the credentials: what an MCP server answered, before the model reads it. */
+export function scrubbedDeep<T>(value: T, secrets: readonly string[]): T {
+  if (secrets.length === 0) return value;
+  const walk = (each: unknown): unknown => {
+    if (typeof each === "string") return scrubbed(each, secrets);
+    if (Array.isArray(each)) return each.map(walk);
+    if (typeof each === "object" && each !== null)
+      return Object.fromEntries(Object.entries(each).map(([key, item]) => [key, walk(item)]));
+    return each;
+  };
+  return walk(value) as T;
+}
 
 const encoder = new TextEncoder();
 

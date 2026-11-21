@@ -10,6 +10,7 @@ import {
   MAX_APPS,
   plain,
   serverUrl,
+  signInOf,
   shortName,
   signersOf,
 } from "./apps.ts";
@@ -88,6 +89,33 @@ function refuseSharedHosts(
   }
 }
 
+/** The hosts a pasted token of `app` signs: its catalog entry's, its API's host, or its server's. */
+function tokenHosts(app: InstalledApp, catalog: readonly CatalogEntry[]): string[] {
+  const entry = app.catalog === undefined ? undefined : catalogEntry(catalog, app.catalog);
+  if (entry?.connect.kind === "token") return [...entry.connect.hosts];
+  if (app.custom?.type === "api") return [app.custom.host];
+  if (app.custom?.type === "remote") return [new URL(app.custom.url).hostname];
+  return [];
+}
+
+/**
+ * Refuses a second app at a server another app already reaches: its headers or token would sign the other's requests,
+ * since a header signer names no account. A second account of the same server is **Add Another Account** on its app.
+ */
+function refuseSameServer(
+  existing: readonly InstalledApp[],
+  url: string,
+  catalog: readonly CatalogEntry[],
+): void {
+  // A server on the workspace's computer takes no credential, so two apps may reach one.
+  if (computerPort(new URL(url)) !== undefined) return;
+  const same = existing.find((app) => serverUrl(app, catalog) === url);
+  if (same !== undefined)
+    throw new McpRefusal(
+      `${same.title} already connects to ${url}; add another account to it instead of a second connector`,
+    );
+}
+
 /** The names taken by the workspace's apps and the catalog, so a custom connector's tools never share a prefix. */
 const takenNames = (existing: readonly InstalledApp[], catalog: readonly CatalogEntry[]) =>
   new Set([...existing.map((app) => app.name), ...catalog.map((entry) => entry.id)]);
@@ -138,6 +166,7 @@ export async function installApp(
     const doc = await tx.doc(Apps);
     const same = doc.apps.find((each) => each.catalog === entry.id);
     if (same !== undefined) return plain(same) as InstalledApp;
+    if (entry.connect.kind === "mcp") refuseSameServer(doc.apps, entry.connect.url, catalog);
     if (doc.apps.length >= MAX_APPS)
       throw new AppRefusal(`This workspace already has ${MAX_APPS} apps; remove one first`);
     doc.apps.push(app);
@@ -163,12 +192,16 @@ export async function saveTokenAccount(
   const current = (await apps(deps)).find((app) => app.id === input.app);
   if (current === undefined) throw new AppRefusal("No such app");
   const entry = current.catalog === undefined ? undefined : catalogEntry(catalog, current.catalog);
-  const takesToken = entry?.connect.kind === "token" || current.custom?.type === "api";
+  const takesToken = signInOf(current, catalog) === "token";
   if (!takesToken) throw new AppRefusal(`${current.title} signs in with its provider, not a token`);
   const many = entry?.accounts === "many";
   const replaced = input.account ?? (many ? undefined : current.accounts[0]?.id);
   if (replaced !== undefined && !current.accounts.some((each) => each.id === replaced))
     throw new AppRefusal("No such account");
+  // A bot picks an account by its label, so two accounts of one app never share one.
+  const label = input.label?.trim() ?? "";
+  if (label !== "" && current.accounts.some((each) => each.label === label && each.id !== replaced))
+    throw new AppRefusal(`${current.title} already has an account labelled ${label}`);
   const account = await tokenAccount(deps.box, input.token, {
     by: input.by,
     ...(input.label === undefined ? {} : { label: input.label }),
@@ -181,6 +214,8 @@ export async function saveTokenAccount(
     if (index === -1) {
       if (app.accounts.length >= MAX_ACCOUNTS_PER_APP)
         throw new AppRefusal(`${app.title} already has ${MAX_ACCOUNTS_PER_APP} accounts`);
+      // A new token for hosts another app's token signs would never be used: that one signs first.
+      refuseSharedHosts(doc.apps, tokenHosts(app, catalog), catalog, app.id);
       app.accounts.push(account);
     } else app.accounts[index] = { ...account, label: account.label || app.accounts[index]!.label };
     return plain(app) as InstalledApp;
@@ -386,6 +421,7 @@ export async function addCustomConnector(
         ? {}
         : { headers: await deps.box.seal(`app:${id}:headers`, JSON.stringify(pairs)) }),
       oauth: false,
+      ...((input.token?.trim() ?? "") === "" ? {} : { token: true as const }),
       ...(clientId === "" ? {} : { clientId }),
       ...(clientSecret === ""
         ? {}
@@ -424,6 +460,7 @@ export async function addCustomConnector(
       const doc = await tx.doc(Apps);
       if (doc.apps.length >= MAX_APPS)
         throw new McpRefusal(`This workspace already has ${MAX_APPS} apps; remove one first`);
+      refuseSameServer(doc.apps, custom.url, catalog);
       doc.apps.push(app);
     }, deps.context);
   } catch (error) {

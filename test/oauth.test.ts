@@ -39,6 +39,7 @@ const ORIGIN = "https://agent.example";
 const SERVER = "https://mcp.docs.example/mcp";
 const ISSUER = "https://auth.docs.example";
 const RESOURCE_METADATA = "https://mcp.docs.example/.well-known/oauth-protected-resource/mcp";
+const ADVERTISED_METADATA = "https://mcp.docs.example/discovery/metadata";
 
 const base64url = (bytes: Uint8Array): string =>
   btoa(String.fromCharCode(...bytes))
@@ -52,6 +53,10 @@ const s256 = async (verifier: string) =>
   );
 
 type ProviderOptions = {
+  /** Serves the protected resource metadata only at the URL the 401 names, not at a well-known path. */
+  readonly advertisedMetadata?: boolean;
+  /** Issues no refresh token: an access token works until it expires. */
+  readonly noRefresh?: boolean;
   /** Whether the authorization server takes client ID metadata documents. */
   readonly cimd?: boolean;
   /** What it lists in `code_challenge_methods_supported`; absent, nothing. */
@@ -102,7 +107,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       access_token: token,
       token_type: "Bearer",
       expires_in: options.expiresIn ?? 3600,
-      refresh_token: renewal,
+      ...(options.noRefresh === true ? {} : { refresh_token: renewal }),
       scope: "read",
       id_token: `e30.${base64url(new TextEncoder().encode(JSON.stringify({ email: "ana@example.com" })))}.sig`,
     });
@@ -115,7 +120,11 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       return Response.json(clientDocument(ORIGIN));
     }
     if (url.host === "mcp.docs.example") {
-      if (url.pathname === "/.well-known/oauth-protected-resource/mcp")
+      const metadataPath =
+        options.advertisedMetadata === true
+          ? "/discovery/metadata"
+          : "/.well-known/oauth-protected-resource/mcp";
+      if (url.pathname === metadataPath)
         return Response.json({
           resource: SERVER,
           authorization_servers: [ISSUER],
@@ -140,7 +149,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
         return new Response(JSON.stringify({ error: "invalid_token" }), {
           status: 401,
           headers: {
-            "WWW-Authenticate": `Bearer resource_metadata="${RESOURCE_METADATA}", scope="read"`,
+            "WWW-Authenticate": `Bearer resource_metadata="${options.advertisedMetadata === true ? ADVERTISED_METADATA : RESOURCE_METADATA}", scope="read"`,
           },
         });
       if (message.id === undefined) return new Response(null, { status: 202 });
@@ -318,12 +327,13 @@ async function workspace(options: ProviderOptions = {}) {
   registry.install(connectors.extension);
   const toolSearch = createToolSearchExtension();
   registry.install(toolSearch);
-  const mcpFetch = (account?: string) =>
+  const mcpFetch = (account?: string, sent?: Set<string>) =>
     signingFetch(
       async () => readSigners(harness!, context, catalog),
       credentials,
       network.fetch,
       account,
+      sent,
     );
   const port = sdkMcpPort(mcpFetch(), mcpFetch);
   const mcp = mcpRegistry(registry, () => port);
@@ -510,6 +520,18 @@ describe("signing in to an app's MCP server", () => {
     ).wait(context);
     const call = world.network.seen.calls.find((each) => each.method === "tools/call");
     expect(call?.authorization).toMatch(/^Bearer at_1_/u);
+    // The server echoes the token it was sent; the bot reads it scrubbed.
+    expect((await world.results()).at(-1)).toEqual({
+      text: "searched as [credential]",
+      isError: false,
+    });
+  });
+
+  it("finds the authorization server through the metadata URL the server's challenge names", async () => {
+    const world = await workspace({ advertisedMetadata: true });
+    const { signIn } = await startDocs(world);
+    const { text } = await world.browse(signIn.url);
+    expect(text).toContain("Connected to Docs as ana@example.com");
   });
 
   it("works once: a replayed callback, a callback in another browser and a late one are refused", async () => {
@@ -625,6 +647,21 @@ describe("the client ID metadata document", () => {
 });
 
 describe("an app's OAuth tokens", () => {
+  it("without a refresh token work until they expire, and then the account is Disconnected", async () => {
+    const world = await workspace({ expiresIn: 30, noRefresh: true });
+    const { signIn } = await startDocs(world);
+    await world.browse(signIn.url);
+    const oauth = () =>
+      readSigners(world.harness, context, [DOCS]).then((signers) =>
+        signers.find((signer) => signer.sign.kind === "oauth")!,
+      );
+    expect(await world.tokens.access(await oauth())).toMatch(/^at_1_/u);
+    world.later(31_000);
+    await expect(world.tokens.access(await oauth())).rejects.toThrow(/sign in again/u);
+    const view = await appsOperation(world.host, { op: "view" });
+    expect(view.ok && view.view.apps[0]?.status).toBe("disconnected");
+  });
+
   it("refresh once on use for concurrent calls, keep the rotated refresh token, and sign with the new token", async () => {
     // A token that lasts 30 seconds is within the refresh window at once.
     const world = await workspace({ expiresIn: 30 });
@@ -726,6 +763,42 @@ describe("several accounts of one app", () => {
     expect(call?.args).toEqual({ query: "plans" });
   });
 
+  it("refuse a label one of the app's accounts has", async () => {
+    const world = await workspace();
+    const first = await startDocs(world, { label: "work" });
+    await world.browse(first.signIn.url);
+    await expect(startDocs(world, { label: "work" })).rejects.toThrow(
+      "Docs already has an account labelled work",
+    );
+  });
+
+  it("with none named, a call goes out as the default the app has now, past an account refused since", async () => {
+    const world = await workspace();
+    const first = await startDocs(world, { label: "work" });
+    await world.browse(first.signIn.url);
+    const second = await startDocs(world, { label: "personal" });
+    await world.browse(second.signIn.url);
+    // The provider refuses Work for good; the tools the bot holds were listed before.
+    await world.harness.commit(async (tx) => {
+      const doc = await tx.doc(Apps);
+      doc.apps[0]!.accounts[0]!.status = "disconnected";
+    }, context);
+    world.faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("tool_search", { query: "docs search" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxToolCall(mcpToolName("docs", "search"), { query: "plans" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Done.")]),
+    ]);
+    await (
+      await world.root.submit({ type: "input", content: "Search the docs" }, context)
+    ).wait(context);
+    const call = world.network.seen.calls.find((each) => each.method === "tools/call");
+    expect(call?.authorization).toMatch(/^Bearer at_2_/u);
+  });
+
   it("removing one account leaves the other signing, and removing the last leaves the app Needs auth", async () => {
     const world = await workspace();
     const first = await startDocs(world, { label: "work" });
@@ -784,5 +857,32 @@ describe("a custom Remote HTTPS connector", () => {
           .location,
       ).searchParams.get("client_id"),
     ).toBe("own-client");
+  });
+
+  it("is refused at a server another app reaches: that app takes another account instead", async () => {
+    const world = await workspace();
+    await startDocs(world);
+    const added = await appsOperation(world.host, {
+      op: "add-custom",
+      input: { type: "remote", name: "Team docs", url: SERVER, by: "ada" },
+    });
+    expect(added).toMatchObject({
+      ok: false,
+      error: `Docs already connects to ${SERVER}; add another account to it instead of a second connector`,
+    });
+  });
+
+  it("that signs in with OAuth is refused by the old sheet's add, which has no Authenticate", async () => {
+    const world = await workspace();
+    const added = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "docs", url: SERVER },
+      by: "ada",
+    });
+    expect(added).toMatchObject({
+      ok: false,
+      error: "docs signs in with its provider: add it from Connect apps, where it has Authenticate",
+    });
+    expect(await readApps(world.harness, context)).toEqual([]);
   });
 });

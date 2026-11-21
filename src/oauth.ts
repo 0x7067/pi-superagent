@@ -3,6 +3,7 @@ import { defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-dur
 import {
   auth,
   type AuthorizationServerMetadata,
+  extractWWWAuthenticateParams,
   OAuthError,
   OAuthErrorCode,
   type OAuthClientInformationMixed,
@@ -17,6 +18,7 @@ import {
   Apps,
   accountAad,
   type InstalledApp,
+  MAX_ACCOUNTS_PER_APP,
   plain,
   serverUrl,
   signInOf,
@@ -401,6 +403,49 @@ export type SignInStart = {
   readonly card?: string;
 };
 
+/**
+ * What the MCP server's own challenge names (RFC 9728 §5.1): the protected resource metadata URL and the scope it asks
+ * for. A server may serve its metadata only at the URL its `WWW-Authenticate` names, so a sign-in asks it first, as a
+ * client without a token does, and the SDK's well-known paths are only the fallback.
+ */
+async function challengeOf(
+  fetcher: FetchLike,
+  url: string,
+): Promise<{ readonly resourceMetadataUrl?: URL; readonly scope?: string }> {
+  try {
+    const response = await fetcher(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 0,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-06-18",
+            capabilities: {},
+            clientInfo: { name: CLIENT_NAME, version: "1" },
+          },
+        }),
+        redirect: "manual",
+      }),
+    );
+    await response.body?.cancel();
+    if (response.status !== 401 && response.status !== 403) return {};
+    const { resourceMetadataUrl, scope } = extractWWWAuthenticateParams(response);
+    return {
+      ...(resourceMetadataUrl === undefined ? {} : { resourceMetadataUrl }),
+      ...(scope === undefined ? {} : { scope }),
+    };
+  } catch {
+    // A server that does not answer leaves discovery to the well-known paths, whose failure names the cause.
+    return {};
+  }
+}
+
 /** Starts a sign-in: the start link the person's browser opens, and the record it keeps until then. */
 export async function startSignIn(
   host: OAuthHost,
@@ -418,12 +463,24 @@ export async function startSignIn(
     throw new SignInRefusal("No such account");
   const label = (start.label ?? "").trim();
   if (label.length > 40) throw new SignInRefusal("A label is a word or two, such as work");
+  // A bot picks an account by its label, so two accounts of one app never share one.
+  if (
+    label !== "" &&
+    app.accounts.some((each) => each.label === label && each.id !== start.account)
+  )
+    throw new SignInRefusal(`${app.title} already has an account labelled ${label}`);
+  if (start.account === undefined && app.accounts.length >= MAX_ACCOUNTS_PER_APP)
+    throw new SignInRefusal(`${app.title} already has ${MAX_ACCOUNTS_PER_APP} accounts`);
   const redirectUri = `${start.origin}${CALLBACK_PATH}`;
   const state = `${selectorTag(start.selector)}.${randomHex(32)}`;
   const provider = new SignInProvider(host, redirectUri, await customClient(host, app), state);
   let result: string;
   try {
-    result = await auth(provider, { serverUrl: url, fetchFn: sdkFetch(host.fetch) });
+    result = await auth(provider, {
+      serverUrl: url,
+      fetchFn: sdkFetch(host.fetch),
+      ...(await challengeOf(host.fetch, url)),
+    });
   } catch (error) {
     if (error instanceof SignInRefusal) throw error;
     throw new SignInRefusal(`${app.title}'s sign-in could not start: ${words(error)}`);
@@ -601,7 +658,7 @@ export async function finishSignIn(host: OAuthHost, callback: Callback): Promise
     if (record.expiresAt <= now)
       return {
         error: "This sign-in took more than 10 minutes. Start it again from the app.",
-        record,
+        record: plain(record) as SignInRecord,
       };
     return { error: undefined, record: plain(record) as SignInRecord };
   }, host.context);
@@ -720,11 +777,14 @@ export async function finishSignIn(host: OAuthHost, callback: Callback): Promise
     const current = doc.apps.find((each) => each.id === app.id);
     if (current === undefined) return false;
     const index = current.accounts.findIndex((each) => each.id === id);
-    if (index === -1) current.accounts.push(account);
-    else current.accounts[index] = account;
-    return true;
+    if (index !== -1) current.accounts[index] = account;
+    else if (current.accounts.length >= MAX_ACCOUNTS_PER_APP) return "full";
+    else current.accounts.push(account);
+    return "saved";
   }, host.context);
-  if (!committed) return failed("The app was removed while it signed in.");
+  if (committed === false) return failed("The app was removed while it signed in.");
+  if (committed === "full")
+    return failed(`${app.title} already has ${MAX_ACCOUNTS_PER_APP} accounts; remove one first.`);
   return { kind: "connected", record, app: app.id, title: app.title, account: id, who };
 }
 
@@ -860,6 +920,9 @@ export function oauthTokens(host: OAuthHost): TokenSource {
       if (!force && fresh) return set.access_token;
       if (account.status === "disconnected") throw new SignInAgain(signer.title);
       if (set.refresh_token === undefined) {
+        // Nothing renews it: it works until it expires, and then the person signs in again.
+        if (!force && account.expiresAt !== undefined && account.expiresAt > now())
+          return set.access_token;
         await disconnect(signer);
         throw new SignInAgain(signer.title);
       }

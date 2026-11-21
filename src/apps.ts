@@ -56,6 +56,11 @@ export type CustomConnector =
       readonly headers?: string;
       /** Whether the server asked for a sign-in (a 401) when it was added: then it signs in with OAuth. */
       readonly oauth: boolean;
+      /**
+       * Whether it signs in with a pasted bearer token (a server added with one, as the old Settings sheet did): it
+       * needs one, so with none left it is Needs auth and offers no tools until a token is saved again.
+       */
+      readonly token?: true;
       /** The person's own OAuth client, when they gave one (**Client ID**, **Client Secret**). */
       readonly clientId?: string;
       /** Sealed for `app:<id>:client`. */
@@ -127,8 +132,7 @@ export function signInOf(app: InstalledApp, catalog: readonly CatalogEntry[]): S
   if (custom?.type === "api") return "token";
   if (custom?.type === "remote") {
     if (custom.oauth) return "oauth";
-    // A server migrated with its token signs with it; one added without needs nothing.
-    return app.accounts.length > 0 ? "token" : "none";
+    return custom.token === true ? "token" : "none";
   }
   return "none";
 }
@@ -241,7 +245,8 @@ export function serversOf(
   return apps.flatMap((app) => {
     const url = serverUrl(app, catalog);
     if (url === undefined || app.listedAt === 0) return [];
-    if (signInOf(app, catalog) === "oauth" && app.accounts.length === 0) return [];
+    // An app that signs in offers nothing until an account has: its tools would only be refused.
+    if (signInOf(app, catalog) !== "none" && app.accounts.length === 0) return [];
     const off = new Set(app.off);
     return [
       {
@@ -366,7 +371,13 @@ export function migratedApps(
       custom:
         server.transport === "command"
           ? { type: "command", command: server.command ?? "", url: server.url }
-          : { type: "remote", url: server.url, headerNames: [], oauth: false },
+          : {
+              type: "remote",
+              url: server.url,
+              headerNames: [],
+              oauth: false,
+              ...(token === undefined ? {} : { token: true as const }),
+            },
       accounts: token === undefined ? [] : [account(token)],
       tools: server.tools,
       instructions: server.instructions,
@@ -411,10 +422,14 @@ export function migratedApps(
 }
 
 /**
- * Moves today's connectors and MCP servers into the apps, in one commit at the workspace's start, and retires the two
- * documents. A `defineDoc` migration changes one document's shape; this one makes one document of two, so it is a
- * commit of its own. Each account keeps its connector's id and ciphertext, so every sealed value still opens. Running
- * it again does nothing.
+ * Moves today's connectors and MCP servers into the apps, in one commit at the workspace's start: the commit that first
+ * writes the apps document. A `defineDoc` migration changes one document's shape; this one makes one document of two,
+ * so it is a commit of its own. Each account keeps its connector's id and ciphertext, so every sealed value still opens.
+ *
+ * The two documents stay as they were, for a rollback: the release before this one reads them and finds the
+ * workspace's connectors and servers where it left them. What a person changes after the move lives in the apps
+ * document alone, so a rollback shows the apps as they were at the move. A later release retires the two documents.
+ * Once the apps document exists, this does nothing.
  */
 export async function migrateApps(
   harness: Pick<Harness, "commit" | "snapshot">,
@@ -425,14 +440,12 @@ export async function migrateApps(
     harness.snapshot(LegacyMcpServers, context),
   ]);
   if (connectors === undefined && servers === undefined) return 0;
-  // Nothing writes the two documents any more, so what the snapshot read is what the commit retires.
+  if ((await harness.snapshot(Apps, context)) !== undefined) return 0;
+  // Nothing in this release writes the two documents, so what the snapshot read is what moves.
   const moved = migratedApps(connectors?.connectors ?? [], servers?.servers ?? []);
   return harness.commit(async (tx) => {
     const doc = await tx.doc(Apps);
-    const ids = new Set(doc.apps.map((app) => app.id));
-    for (const app of moved) if (!ids.has(app.id)) doc.apps.push(structuredClone(app));
-    if (connectors !== undefined) await tx.retireDoc(LegacyConnectors);
-    if (servers !== undefined) await tx.retireDoc(LegacyMcpServers);
+    for (const app of moved) doc.apps.push(structuredClone(app));
     return moved.length;
   }, context);
 }

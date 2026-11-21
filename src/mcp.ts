@@ -11,7 +11,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { connectorHost, type FetchLike } from "./connectors.ts";
+import { connectorHost, type FetchLike, scrubbedDeep } from "./connectors.ts";
 import type { Outward } from "./approvals.ts";
 import type { SandboxPort, SandboxServers } from "./sandbox/port.ts";
 import MCP_BRIDGE from "./mcp-bridge.mjs?raw";
@@ -197,7 +197,7 @@ class SettlingTransport extends StreamableHTTPClientTransport {
  */
 export function sdkMcpPort(
   fetch: FetchLike,
-  forAccount?: (account: string | undefined) => FetchLike,
+  forAccount?: (account: string | undefined, sent: Set<string>) => FetchLike,
 ): McpPort {
   const connect = async <T>(
     url: string,
@@ -205,7 +205,9 @@ export function sdkMcpPort(
     account: string | undefined,
     use: (client: Client) => Promise<T>,
   ): Promise<T> => {
-    const network = forAccount === undefined ? fetch : forAccount(account);
+    // Every credential the connection sends, so none comes back to the model in what the server answers.
+    const sent = new Set<string>();
+    const network = forAccount === undefined ? fetch : forAccount(account, sent);
     // A server that asks for a sign-in answers 401 (or 403 `insufficient_scope`): the call fails as needing one.
     let challenged: { scope?: string } | undefined;
     // The transport's own requests keep their own signals, so what it sends after the call's signal fired still goes out.
@@ -227,7 +229,7 @@ export function sdkMcpPort(
     try {
       // The SDK bounds only `initialize` by the signal; the race also bounds the notification it sends after it.
       await settledBy(client.connect(transport, signal === undefined ? {} : { signal }), signal);
-      return await use(client);
+      return scrubbedDeep(await use(client), [...sent]);
     } catch (error) {
       if (challenged !== undefined) throw new McpSignInNeeded(url, challenged.scope);
       throw error;
@@ -402,10 +404,9 @@ function serverTool(
       const index = picks
         ? accounts.findIndex((account, at) => (account.label || `account ${at + 1}`) === picked)
         : -1;
-      const account =
-        index === -1
-          ? (accounts.find((each) => each.status === "connected") ?? accounts[0])
-          : accounts[index];
+      // An account the bot named is used or refused as named; with none named, the signing fetch takes the app's
+      // default as it is at the call, so an account refused since the tools were listed is passed over.
+      const account = index === -1 ? undefined : accounts[index];
       if (account?.status === "disconnected")
         return {
           output: [{ type: "text" as const, text: signInAgain(server) }],

@@ -530,7 +530,7 @@ export async function appsOperation(host: AppsHost, request: AppsRequest): Promi
             status: 400,
             error: "Add an MCP server by its URL or by the command that starts it, not both",
           };
-        await addCustomConnector(
+        const added = await addCustomConnector(
           deps(),
           command !== undefined && command.trim() !== ""
             ? { type: "command", name, command, by: request.by }
@@ -542,6 +542,15 @@ export async function appsOperation(host: AppsHost, request: AppsRequest): Promi
                 ...(token === undefined ? {} : { token }),
               },
         );
+        // The old sheet has no Authenticate: a server that signs in with its provider is added from Connect apps.
+        if (added.custom?.type === "remote" && added.custom.oauth) {
+          await removeApp(deps(), added.id);
+          return {
+            ok: false,
+            status: 400,
+            error: `${added.title} signs in with its provider: add it from Connect apps, where it has Authenticate`,
+          };
+        }
         return synced();
       }
       case "refresh-mcp":

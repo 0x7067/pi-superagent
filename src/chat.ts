@@ -370,7 +370,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   let sdkPort: McpPort | undefined;
   // A server on the workspace's computer (http://localhost:<port>) is reached over its binding; any other is signed,
   // with the account a tool's call names, or the app's default.
-  const mcpFetch = (account?: string) =>
+  const mcpFetch = (account?: string, sent?: Set<string>) =>
     computerMcpFetch(
       () => sandboxes?.(computerId(sessionKey)).servers,
       signingFetch(
@@ -381,6 +381,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         credentials,
         config.fetch,
         account,
+        sent,
       ),
     );
   const mcpPort = (): McpPort => config.mcp ?? (sdkPort ??= sdkMcpPort(mcpFetch(), mcpFetch));
