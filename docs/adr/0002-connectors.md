@@ -278,6 +278,11 @@ new public path and no new Access application are needed.
   `signRequest`, not inside the SDK's transport: the transport gets the workspace's signing fetch as today, and the
   `OAuthClientProvider` is used for discovery, sign-in and refresh only. A host that serves several MCP servers
   (`mcp.atlassian.com`) is signed by path prefix, the server's URL, so two apps on one host never share a token.
+- **One signer per request, the most specific.** Each signer has a scope: a whole host (a pasted or migrated token, an
+  `api` entry's hosts) or a URL prefix (an OAuth-issued MCP token). A request is signed by the signer with the longest
+  scope that contains its URL, so a server's own token wins under its path and a host-wide token signs the rest of the
+  host. Two signers with the same scope are refused when the second is added, as `addConnector` refuses a second
+  connector for a host today.
 - **Tokens are bound to the server.** The `resource` parameter goes on every authorization and token request, and an
   access token is sent only to the resource it was issued for, as the spec requires.
 
