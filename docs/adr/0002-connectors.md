@@ -108,10 +108,10 @@ the two differ, the reference wins.
   connected it, its status, and its credential sealed for that record (`account:<id>`). The credential is an OAuth token
   set (access token, refresh token, expiry, scope, token endpoint and client), or a pasted token for the apps and custom
   connectors that take one.
-- **The status shown is derived**, never stored twice: an app is **Installed** when it needs no sign-in or one of its
-  accounts works, **Needs auth** when it needs one and none has signed in, and **Disconnected** when every account it
-  had was refused. Each account has its own
-  status on the app's page.
+- **The status shown is derived**, never stored twice: an app is **Installed** when one of its accounts works, or when
+  it needs no sign-in and its tools were listed (an app of that kind whose listing fails is not added, as today's
+  `addMcpServer` refuses a server that does not answer); **Needs auth** when it needs a sign-in and none has finished;
+  **Disconnected** when every account it had was refused. Each account has its own status on the app's page.
 
 ### The sign-in, end to end
 
@@ -288,7 +288,9 @@ new public path and no new Access application are needed.
   - a `github` or `slack` connector becomes the catalog's GitHub or Slack app with one account whose credential is the
     pasted token (`auth: "token"`), status **Installed**;
   - an MCP server by URL becomes a custom connector of type **Remote HTTPS**; the `http` connector its `connectorId`
-    names (the token given with it, `src/mcp.ts`) becomes that app's account, and no app of its own;
+    names (the token given with it, `src/mcp.ts`) becomes that app's account, and no app of its own. That account
+    keeps signing its whole host, as the connector did, so `http_request` to other paths on it works as before; only a
+    token from an OAuth sign-in is bound to the server's path (its `resource`);
   - every other `http` connector becomes a custom connector of type **API** (host, header, prefix, key), the one type
     Grok Bot lacks: it is what `request_secret` makes for "an API needs a key no app holds", which the secure secret
     card does in Grok Bot;
