@@ -125,6 +125,9 @@ case "${1:-}" in
       exit 0
     fi
     mkdir -p "$PROFILE"
+    # Each bot's window stays drawn and its timers at full speed when another bot's window covers it: without the
+    # backgrounding switches, under openbox, a covered window's page is hidden and runs no animation frames (Chrome 157
+    # and 158 on Xvfb, measured).
     # A profile saved by another container carries that host's lock.
     rm -f "$PROFILE"/Singleton*
     chown -R browser:browser /home/browser
@@ -132,6 +135,8 @@ case "${1:-}" in
       --user-data-dir="$PROFILE" --no-first-run --no-default-browser-check --disable-gpu \
       --disable-dev-shm-usage --password-store=basic --hide-crash-restore-bubble \
       --window-position=0,0 --window-size=1280,800 --start-maximized \
+      --disable-backgrounding-occluded-windows --disable-renderer-backgrounding \
+      --disable-background-timer-throttling \
       --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
       </dev/null >/tmp/chrome.log 2>&1 &
     i=0
@@ -192,7 +197,8 @@ case "${1:-}" in
       done
     else
       # A window, not a tab: Chrome stops drawing a tab its window does not show and slows its timers, so each bot's
-      # page is the shown tab of a window of its own while another bot works in another window.
+      # page is the shown tab of a window of its own while another bot works in another window. Under openbox a window
+      # another one covers is hidden the same way; `start` runs Chrome with the switches that keep it drawn.
       answer=$(echo '{"id":1,"method":"Target.createTarget","params":{"url":"about:blank","newWindow":true,"windowState":"maximized"}}' |
         timeout 10 websocat -n -1 "$(browser_ws)")
       target=$(printf '%s' "$answer" | sed -n 's/.*"targetId": *"\([0-9A-Za-z]*\)".*/\1/p')

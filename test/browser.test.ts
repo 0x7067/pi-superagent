@@ -19,6 +19,8 @@ import { type BrowserPort, browserRoute } from "../src/browser.ts";
 import type { BrowserComputer } from "../src/sandbox/browser.ts";
 import { secretBox } from "../src/secrets.ts";
 import { saveLogin } from "../src/vault.ts";
+import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import { createAgent } from "../src/chat.ts";
 import { forkFromApp } from "../src/fork.ts";
 import {
@@ -1232,7 +1234,10 @@ const portOf = (core: BrowserCore): BrowserPort => ({
 /** The take-over page's address, as the session gives it: on the asking bot's screen. */
 const takeOverUrl = async (bot: number) => `https://bots.example/api/computer/?chat=${bot}`;
 
-async function openWorkspace(script: FauxResponseStep[]) {
+async function openWorkspace(
+  script: FauxResponseStep[],
+  options: { readonly codemodeSandbox?: CodemodeSandboxBase } = {},
+) {
   const faux = fauxProvider();
   faux.setResponses(script);
   const models = createModels();
@@ -1244,6 +1249,7 @@ async function openWorkspace(script: FauxResponseStep[]) {
     sessionKey: "test",
     sandboxes: new MemorySandboxes().provider,
     browser: { browser, takeOverUrl },
+    ...options,
   });
   const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
   return { harness, browser, agent, root: await harness.root(context) };
@@ -1334,6 +1340,47 @@ describe("the bots' browser tools", () => {
 
     expect(image).toEqual({ type: "image", data: PIXEL, mimeType: "image/png" });
     await world.harness.close(context);
+  });
+
+  // On production a bot took its screenshot in a script, and the script got "": code mode hands a script a tool's text
+  // output, images left out, unless the tool declares what programs get.
+  it("hand a script the screenshot as an image block, which it can show", async () => {
+    const codemodeSandbox = createInlineCodemodeSandbox();
+    let shown: unknown;
+    let returned = "";
+    const world = await openWorkspace(
+      [
+        fauxAssistantMessage(
+          [
+            fauxToolCall("codemode", {
+              code: `
+                const shot = await tools.browser_screenshot({});
+                image(shot);
+                return { type: shot.type, mimeType: shot.mimeType, length: shot.data.length };
+              `,
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        (request) => {
+          const result = request.messages.findLast((message) => message.role === "toolResult");
+          shown = Array.isArray(result?.content)
+            ? result.content.find((part) => part.type === "image")
+            : undefined;
+          returned = result === undefined ? "" : textOf(result);
+          return fauxAssistantMessage([fauxText("I see the page.")]);
+        },
+      ],
+      { codemodeSandbox },
+    );
+    try {
+      await say(world.root, "Look at the page in a script.");
+      expect(returned).toContain(`"type":"image","mimeType":"image/png","length":${PIXEL.length}`);
+      expect(shown).toEqual({ type: "image", data: PIXEL, mimeType: "image/png" });
+    } finally {
+      await world.harness.close(context);
+      await codemodeSandbox.close();
+    }
   });
 
   it("are the computer's: a session without one gets none", () => {

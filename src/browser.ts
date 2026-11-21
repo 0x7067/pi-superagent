@@ -1,4 +1,4 @@
-import { obj, opt, str, bool } from "@earendil-works/pi-schema";
+import { bool, lit, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   defineExtension,
   ROOT_CONVERSATION_ID,
@@ -188,17 +188,21 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
     name: "browser_screenshot",
     description: "See your screen as a person sees it: the page you have open, as an image.",
     parameters: obj({}),
+    // A script gets the image block, which code mode's `image()` shows: without a schema code mode hands a script a
+    // tool's text output, images left out, and a screenshot has no text, so the script got "".
+    structuredOutputSchema: obj(
+      { type: lit("image"), data: str(), mimeType: str() },
+      { open: true },
+    ),
     replay: "safe",
-    execute: async (_args: object, api) => ({
-      output: [
-        {
-          type: "image" as const,
-          data: base64(await browser.screenshot(botOf(api))),
-          mimeType: "image/png",
-        },
-      ],
-      details: null,
-    }),
+    execute: async (_args: object, api) => {
+      const block = {
+        type: "image" as const,
+        data: base64(await browser.screenshot(botOf(api))),
+        mimeType: "image/png",
+      };
+      return { output: [block], structuredOutput: block, details: null };
+    },
   } satisfies ToolRegistration;
   const tab = {
     name: "browser_tab",
