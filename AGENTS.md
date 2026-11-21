@@ -3,28 +3,24 @@
 Read [PHILOSOPHY.md](PHILOSOPHY.md) before changing anything. Its principle, _take as little human attention as
 possible, and give as much value as possible_, decides every design question here:
 
-- The agent acts only when asked or when a written rule allows it, and speaks only when a person must act or can use
-  a result. It stays quiet during work, and external actions stay within the requested scope.
-- The main conversation routes, relays and can look at the work; it changes nothing. A work item's worker reads the
-  sources, decides, implements and verifies. Each work item stays with its worker through verification and commit;
-  unfinished work returns to a worker.
+- The agent acts only when asked, directly or through a schedule or trigger a person made, and speaks only when a
+  person must act or can use a result. It stays quiet during work, and external actions stay within the requested scope.
+- Every bot of a workspace, the main conversation included, works on the workspace's computer; a subagent works in a
+  sandbox of its own and reports back ([ADR 0001](docs/adr/0001-bots.md)).
 - Prefer a default to a setting, and an attribute of an existing concept to a new concept.
 - The web UI shows first what waits for a person. A healthy state takes no space.
 - The agent's prompts and behavior match DeepSeek's
-  [dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/main/prompts), with Slack
-  in place of Feishu and the web UI in place of their panel. A change that departs from theirs needs the owner's
-  approval and its reason in the pull request.
-- Approved departure: auto-merge may use the agent's existing GitHub account, with no separate merge token.
-  Production runs `merge: person` and `triage: off` since the owner retired the coding agent (ADR 0001): only a
-  mention starts work, a running work item still answers its pull request, and a person merges.
+  [dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/main/prompts), with the
+  web UI in place of their panel. A change that departs from theirs needs the owner's approval and its reason in the
+  pull request; the bots' departures are approved in ADR 0001.
 
 [README.md](README.md) explains how the system works and how to run, test and deploy it.
 
 ## Working on this repository
 
-This section is for coding agents working on the repository from a checkout, such as Claude Code. The agent's own
-worker, when it works on this repository, follows [.pi/AGENTS.md](.pi/AGENTS.md) instead. A rule that holds for both
-goes in both files.
+This section is for coding agents working on the repository from a checkout, such as Claude Code, and for a bot of
+the agent's own workspace that works on it from the workspace's computer. Such a bot leaves `.github/workflows/` to a
+person and says what it would change there.
 
 ### Pi-durable first
 
@@ -36,39 +32,36 @@ on the affected hosts. Keep product policy, presentation, and platform integrati
 
 ### Development and delivery
 
-The agent serves this repository itself (`.pi/superagent.yml`): a merge to `main` deploys to production, and the
+The agent's production deployment serves this repository itself (`GITHUB_REPO`): a merge to `main` deploys to
+production, and the
 deploy checks itself and rolls back when its version does not answer.
 
 - After a merge, `pnpm deploy:watch [commit]` follows the commit through CI and the deploy and exits 0 only when
   production serves it; run it in the background rather than writing a poll of your own. With `PI_SUPERAGENT_TOKEN`
-  (a device token) it also waits until the session's own code runs the commit. `pnpm status` prints what the session
-  runs and holds, and flags a running work item no run task serves. `pnpm logs` tails the production Worker's log.
+  (a device token) it also waits until the session's own code runs the commit. `pnpm status` prints the commit the
+  session runs and its live tasks. `pnpm logs` tails the production Worker's log.
 
 - Set up with `pnpm install`, and run `pnpm format` before a commit. Push early and let CI prove the change: a draft
   pull request from the first push is expected, not a failure, and CI (`.github/workflows/ci.yml`) runs `pnpm lint`
   and `pnpm check`, the Vitest files the change reaches, and the web app's tests when `scripts/app-changed.mjs` finds
   an app input changed. Read the result in the pull request's checks (`gh pr checks`) and fix a red check by pushing
-  again rather than re-running the suites here. A work item marks its pull request ready for review only when the
-  checks of its head commit are green: a worker's long local run proves nothing the pull request does not show
-  on its own.
-- On the first turn, finish after pushing so the harness can open the pull request; inspect its checks in later turns.
-  Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
+  again rather than re-running the suites here. A pull request is ready for review only when the checks of its head
+  commit are green: a long local run proves nothing the pull request does not show on its own.
+- Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
   out a required suite, run it locally and record the result; missing checks prove nothing.
 - Locally, run only the cheap checks that catch a mistake before it costs a CI round: `pnpm format:check`, `pnpm lint`,
   the type check (`pnpm exec tsc -p tsconfig.json && pnpm exec tsc -p tsconfig.client.json`) and
   `pnpm test --changed <base>` for the Vitest files your change reaches. Leave `pnpm test` over the whole suite, and
   `pnpm check`'s builds and deploy dry run, to CI.
-- A change to the agent, its subagents, the sandbox or the GitHub flow is proven end to end with the real model and
+- A change to the agent, its subagents, the sandbox or the GitHub connector is proven end to end with the real model and
   real sandboxes by the `verify-pi-superagent` skill (`.claude/skills/verify-pi-superagent`).
 - Tests assert outcomes, state and side effects, not prompt wording or prose. Verify a prompt change by driving the
-  real worker and checking what it does and delivers.
+  real agent and checking what it does and delivers.
 - A change to the web app (`app/`, `src/client/`) is proven by `pnpm app:test`, which builds the app and runs its
   tests in headless Chromium against the fixed backend `app/server/fixture.ts`; CI runs all of it in three shards, so
   locally run only the contract file of the screen or flow you changed, `pnpm app:test <screen>.test.contract` (a path
   inside `app/`), and take the picture below, which CI cannot. A new screen state gets a test in
-  `app/*.test.contract` and, when the fixture lacks it, a scenario there. That proof, not the files the change
-  touches, decides whether it merges itself: under `merge: auto` a proven, green app change merges exactly as any
-  other does, and the worker's closing words decide nothing.
+  `app/*.test.contract` and, when the fixture lacks it, a scenario there.
 - A Before and After pair of the changed screen, after the tests pass:
   `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example `pnpm app:shot s-work work.png` or
   `pnpm app:shot s-alpha chat.png "tap row-title-1"`. It starts the fixture on that scenario, opens the app, runs the
