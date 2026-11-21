@@ -75,7 +75,10 @@ request. Where requests come from, and the kinds without an issue, are under [St
   [ADR 0001](docs/adr/0001-bots.md)): a file on the workspace's computer, `skills/<name>/SKILL.md`, that a bot saves
   with `save_skill` when a person asks it to keep how it did something, and that any bot reads and follows when a
   request matches it. The session keeps the library's index, so every bot's prompt lists each skill's name and when to
-  use it without reading the computer first; `remove_skill` drops one from the list and leaves its file.
+  use it without reading the computer first; `remove_skill` drops one from the list and leaves its file. A save is one
+  commit of the index entry and the text, which holds the library to its 100 skills when bots save at once and which
+  a call rerun after an eviction finds and does not repeat; the file is then written from the newest save, so a slower
+  or rerun call never puts an older save over a newer one.
 - **Subagents.** `subagent_spawn` starts a background conversation with its own Nimbus sandbox (files, shell, git,
   node, python). The main agent keeps chatting; it does not wait or poll.
 - **Reports.** A subagent's transcript and tool calls never enter the main agent's context. The main agent sees the
