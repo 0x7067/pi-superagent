@@ -21,7 +21,10 @@ test "the root makes a person's first workspace and opens its Main, which greets
   expect tree has "starter-own"
   // A first task goes into the composer, for the person to change and send.
   tap "starter-2"
-  expect state message == "Propose a team of bots for planning a product launch. Give each bot a job, describe handoffs, and show where I should review the work. Wait for me before creating the bots."
+  expect state sendable == true
+  expect state live.entries.length == 0
+  type "composer" "A first task I edited"
+  expect state message == "A first task I edited"
   // With words in the composer, no first task is offered to replace them.
   expect tree missing "starter-0"
   // Once Main has a conversation, the greeting gives way to it.

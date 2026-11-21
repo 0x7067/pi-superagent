@@ -2330,9 +2330,15 @@ const handle = (socket: Socket, raw: string): void => {
     drafts.set(socket.data.username, command.draft);
     send(socket, { ...result, ok: true });
   } else if (command.type === "draft.clear") {
-    drafts.delete(socket.data.username);
-    lastDraft = null;
-    lastDraftOf = socket.data.username;
+    const owner = socket.data.username;
+    if (
+      command.conversationId === undefined ||
+      drafts.get(owner)?.conversationId === command.conversationId
+    ) {
+      drafts.delete(owner);
+      lastDraft = null;
+      lastDraftOf = owner;
+    }
     send(socket, { ...result, ok: true });
   } else if (command.type === "conversation.manage") {
     // The four things a person may do to a chat of their own, as the Worker does them: the name the person's wins,

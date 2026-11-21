@@ -2980,10 +2980,14 @@ const sources: Sources = {
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
-  clearDraft: ([id]) => {
+  clearDraft: ([id, conversationId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, { type: "draft.clear", requestId: crypto.randomUUID() });
+    const sent = sendFrame(runtime, {
+      type: "draft.clear",
+      requestId: crypto.randomUUID(),
+      conversationId,
+    });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   /**

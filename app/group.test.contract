@@ -114,3 +114,38 @@ test "each answer in a group wears the name and picture of the bot that gave it"
   clock until state live.loaded == true within 15000
   expect text "speaker-name-3" == "Researcher"
   expect text "speaker-name-4" == "Main"
+
+
+test "the chat picker keeps a draft in the bot it was written to"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-group-chat"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  type "composer" "Only for Main"
+  tap "new-bot"
+  clock settle
+  tap "picker-bot-40"
+  clock settle
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect state message == ""
+  expect state parkedDrafts.length == 1
+  expect state parkedDrafts.0.conversation == 1
+  tap "new-bot"
+  clock settle
+  tap "picker-bot-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock settle
+  expect state message == "Only for Main"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect state live.active == 1
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect state message == "Only for Main"

@@ -105,6 +105,15 @@ shape Shot
   name: string
   bytes: number
 
+shape ComposerDraft
+  key: string
+  scope: string
+  conversation: number
+  text: string
+  quoteAuthor: string
+  quoteText: string
+  shots: Shot[]
+
 shape SelPart
   entry: number
   line: number
@@ -649,6 +658,12 @@ component App
   state selEntry = 0
   state selParts: SelPart[] = []
   state sending = ""
+  state sendingScope = ""
+  state sendingChat = 0
+  state composerScope = ""
+  state composerChat = 0
+  state parkedDrafts: ComposerDraft[] = []
+  state recoveringShotDraft = ""
   state shots: Shot[] = []
   state shotError = ""
   // A voice note while it is recorded: the microphone's track, the recorder, and what went wrong. Each take has a file
@@ -901,7 +916,8 @@ component App
   // of a restored draft are read and freed through the same seam.
   mutation savedDraft as shape Ack then afterSavedDraft
   mutation droppedDraft as shape Ack then afterDroppedDraft
-  mutation clearedDraft as shape Ack then afterClearedDraft
+  mutation clearedDraft as shape Ack
+  mutation parkedDraft as shape Ack
   mutation restoredShots as shape RestoredShots then afterRestoredShots
   mutation forgottenShots as shape Ack
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
@@ -1099,11 +1115,13 @@ component App
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive statusStripOn = live.configKeys != ""
-  derive sendable = canSend and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+  derive composerHere = composerScope == openId and composerChat == live.active
+  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   // What the composer holds, as one string. The draft is written when this changes and compared against the last one
   // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
   // and the images are in it because a reload must give them back with the words.
-  derive draftKey = `${live.active}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
+  derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
+  derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
   derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
   derive targetMounted = resolvedTarget != 0
@@ -1213,11 +1231,13 @@ component App
   // clears it in the same breath, which is why a sent message leaves no draft behind.
   task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
     after(1, clearWorkspaceAfterReset)
-  task savingDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
+  task changingComposer when live.active != 0 and not composerHere key=`${openId}|${live.active}`
+    after(1, selectComposer)
+  task savingDraft when started and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
     after(800, saveDraftNow)
   // The session's draft comes back to the composer once per arrival, and only in the conversation it was written in: a
   // link to another chat opens that chat, and the draft waits where it belongs.
-  task restoringDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
+  task restoringDraft when started and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
     after(1, restoreDraftNow)
   // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
   // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
@@ -2018,7 +2038,9 @@ component App
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
       nearEnd = true
-      sending = message
+      sending = draftKey
+      sendingScope = composerScope
+      sendingChat = composerChat
       haptic("impact-light")
       send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
   // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
@@ -2112,22 +2134,51 @@ component App
         if routed != `${forkedConversation}`
           nav = onDetail ? replace(nav, scopePath(scopeId, `/chat/${forkedConversation}`)) : go(nav, scopePath(scopeId, `/chat/${forkedConversation}`))
   action afterSubmit
-    if match submitted { case some(r) => r.ok, case none => false }
-      if message == sending
+    if match submitted { case some(r) => r.ok, case none => false } and sending != ""
+      let finished = parkedDrafts.filter(d => d.key == sending)
+      if draftKey == sending
         let sent = shots.map(s => s.path)
         message = ""
         shots = []
         shotError = ""
         quoteAuthor = ""
         quoteText = ""
-        // The draft was this message, so it goes with it: a reload must not bring back words already sent, and the
-        // image bytes go too, now that the message carries them.
-        send clearedDraft = clearDraft(openId)
+        savedDraftKey = draftKey
+        send clearedDraft = clearDraft(sendingScope, sendingChat)
         if sent.length > 0
           send forgottenShots = forgetShots(sent)
-        savedDraftKey = draftKey
+      else if finished.length > 0
+        let sent = match finished.at(0) { case some(d) => d.shots.map(s => s.path), case none => [] }
+        if sent.length > 0
+          send forgottenShots = forgetShots(sent)
+        parkedDrafts = parkedDrafts.filter(d => d.key != sending)
+        send clearedDraft = clearDraft(sendingScope, sendingChat)
+    sending = ""
+  action selectComposer
+    if live.active != 0 and not composerHere
+      let destinationScope = openId
+      let destinationChat = live.active
+      let previous = parkedDrafts.filter(d => d.scope == destinationScope and d.conversation == destinationChat).at(0)
+      let otherDrafts = parkedDrafts.filter(d => d.scope != destinationScope or d.conversation != destinationChat)
+      if composerChat != 0 and draftContent
+        parkedDrafts = otherDrafts.concat([ComposerDraft(key=draftKey, scope=composerScope, conversation=composerChat, text=message, quoteAuthor=quoteAuthor, quoteText=quoteText, shots=shots)])
+        if draftKey != savedDraftKey and not pending(submitted)
+          send parkedDraft = saveDraft(composerScope, composerChat, message, quoteAuthor, quoteText, shots)
+      else
+        parkedDrafts = otherDrafts
+      if composerScope != destinationScope
+        restoredDraftSeq = 0
+      composerScope = destinationScope
+      composerChat = destinationChat
+      message = match previous { case some(d) => d.text, case none => "" }
+      quoteAuthor = match previous { case some(d) => d.quoteAuthor, case none => "" }
+      quoteText = match previous { case some(d) => d.quoteText, case none => "" }
+      shots = match previous { case some(d) => d.shots, case none => [] }
+      shotError = ""
+      savedDraftKey = match previous { case some(d) => d.key, case none => `${destinationScope}|${destinationChat}||||` }
   action clearWorkspaceAfterReset
     handledWorkspaceReset = live.workspaceResetSeq
+    parkedDrafts = parkedDrafts.filter(d => d.scope != openId)
     let paths = shots.map(s => s.path)
     message = ""
     shots = []
@@ -2140,7 +2191,7 @@ component App
   action saveDraftNow
     savingDraftKey = draftKey
     if message.trim() == "" and quoteText == "" and shots.length == 0
-      send droppedDraft = clearDraft(openId)
+      send droppedDraft = clearDraft(openId, live.active)
     else
       send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots)
   action afterSavedDraft
@@ -2149,9 +2200,6 @@ component App
   action afterDroppedDraft
     if match droppedDraft { case some(r) => r.ok, case none => false }
       savedDraftKey = savingDraftKey
-  action afterClearedDraft
-    if match clearedDraft { case some(r) => r.ok, case none => false }
-      savedDraftKey = draftKey
   // A restored draft fills only what the person has not already written: a snapshot landing while they type must not
   // overwrite the sentence it interrupted.
   action restoreDraftNow
@@ -2162,16 +2210,18 @@ component App
       quoteAuthor = live.draftQuoteAuthor
       quoteText = live.draftQuoteText
     if shots.length == 0 and live.draftImages.length > 0
+      recoveringShotDraft = `${composerScope}|${composerChat}`
       send restoredShots = readDraftImages(live.draftImages)
     savedDraftKey = draftKey
   action afterRestoredShots
-    match restoredShots
-      case some(r)
-        if shots.length == 0
-          shots = r.shots
-        savedDraftKey = draftKey
-      case none
-        savedDraftKey = draftKey
+    if recoveringShotDraft == `${composerScope}|${composerChat}`
+      match restoredShots
+        case some(r)
+          if shots.length == 0
+            shots = r.shots
+          savedDraftKey = draftKey
+        case none
+          savedDraftKey = draftKey
   action attachImage
     showPicker("attach")
   action picked(files: Picked[])
