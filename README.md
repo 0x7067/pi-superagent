@@ -467,8 +467,9 @@ Put Cloudflare Access in front of the agent Worker:
    accepts a device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else
    with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
 3. Add `<hostname>/api/hooks` to the bypassed paths too: an event trigger's sender presents the trigger's bearer key,
-   and Slack signs its events with the Slack app's signing secret, which the Worker checks (see
-   [Event triggers](#event-triggers) and [Slack](#slack)). Managing triggers (`/api/triggers`) stays behind
+   Slack signs its events with the Slack app's signing secret, which the Worker checks, and an app's sign-in comes back
+   to `/api/hooks/oauth/callback` with a one-time state and a cookie of the browser that started it (see
+   [Event triggers](#event-triggers), [Slack](#slack) and [Connected apps](#connected-apps-mcp-servers-and-the-vault)). Managing triggers (`/api/triggers`) stays behind
    the first application.
 4. One more for `<hostname>/api/p`, with a bypass policy for everyone: a bot's page opens there by its link alone, a
    share token or a short-lived grant the signed-in `/api/pages/<id>` hands out, which the Worker checks. A page's
@@ -876,20 +877,39 @@ belongs to ([`src/secrets.ts`](src/secrets.ts)). None is ever on the computer or
 opens one on the way out and drops it. Rotating `SECRETS_KEY` makes every stored credential unreadable; connect them
 again.
 
-- **Connected apps** ([`src/connectors.ts`](src/connectors.ts)) are a credential bound to the hosts it signs: GitHub
-  (`api.github.com`, `uploads.github.com`) and Slack (`slack.com`) take a token alone, and any other API takes a
-  name, its host, an optional header (`Authorization` with `Bearer ` by default) and its key. A bot calls one with
-  `http_request`: an HTTPS URL on a connected host, which the Worker signs (`signRequest`, the one place a credential
-  meets a request); a host no connector signs is refused, a redirect is answered and never followed, and a credential
-  a service echoes back is cut from the answer. A write (anything but a GET or HEAD, and on Slack any method but its
-  reading ones) asks a person first. The workspace's computer reaches a connected app through its egress, which signs
-  only reads and git's transport: a write from the computer leaves unsigned, and the app refuses it.
-  `POST /api/apps/connectors {"kind": "github", "credential": "…"}` or `{"kind": "http", "label": "Linear", "host":
-  "api.linear.app", "credential": "…"}` adds one, `DELETE /api/apps/connectors/<id>` removes it.
+- **Apps and accounts** ([`src/apps.ts`](src/apps.ts), [ADR 0002](docs/adr/0002-connectors.md)): an app is an
+  entry of the catalog ([`src/catalog.ts`](src/catalog.ts)) or a custom connector (**Remote HTTPS**, **Command**, or an
+  **API** of a host, a header and a key), and an account is one sign-in to it, with a label when an app takes several.
+  An app is **Connected** when an account works or it needs no sign-in, **Needs auth** until a sign-in finishes, and
+  **Disconnected** when the provider refused every account. `GET /api/apps` lists the apps and the catalog;
+  `POST /api/apps/catalog/<id>` adds one; `POST /api/apps/custom` adds a custom connector;
+  `POST /api/apps/<app>/accounts` starts a sign-in (its answer's `signIn.url` is the link the browser opens) or keeps a
+  pasted `token`; `DELETE /api/apps/<app>/accounts/<account>` and `DELETE /api/apps/<app>` sign out, revoking the
+  tokens at the provider (RFC 7009); `POST /api/apps/<app>/refresh` lists its tools again and `POST /api/apps/<app>/tools
+  {"off": [...]}` turns some off. The last release's `/api/apps/connectors` and `/api/apps/mcp` work for one more, and
+  its connectors and servers became apps in place, each account keeping its record's id and sealed token.
+- **Signing** ([`src/connectors.ts`](src/connectors.ts)): each account signs what its scope covers, a pasted token its
+  hosts and an OAuth token its MCP server's URL alone, and a request is signed by the most specific scope that
+  contains it (`signRequest`, the one place a credential meets a request). A bot calls an API with `http_request`
+  (`account` picks one of an app's accounts by label); a host nothing signs is refused, a redirect is answered and
+  never followed, and a credential a service echoes back is cut from the answer. A write (anything but a GET or HEAD,
+  and on Slack any method but its reading ones) asks a person first. The workspace's computer reaches an app through
+  its egress, which signs only reads and git's transport with pasted tokens: a write from the computer leaves
+  unsigned, and the app refuses it.
+- **Sign-in** ([`src/oauth.ts`](src/oauth.ts), [`src/oauth-routes.ts`](src/oauth-routes.ts)): an app's MCP server is
+  signed in with OAuth 2.1 as the MCP authorization spec has it, through the MCP SDK's `auth()`: discovery (RFC 9728,
+  RFC 8414), the deployment's client ID metadata document (`/api/hooks/oauth/client.json`, public, client name
+  `pi-superagent`) where the server takes one and dynamic client registration otherwise (or a custom connector's own
+  **Client ID**), PKCE S256 (a server that does not list it is refused), `resource` (RFC 8707) and `iss` (RFC 9207). The
+  start link `/api/hooks/oauth/start/<sign-in>` binds the browser with a `__Host-` cookie; the callback checks the
+  one-time state, the cookie and the ten-minute expiry, and seals the token set into the account. A token is refreshed
+  when it is used within a minute of its expiry, one refresh per account at a time; a refused refresh makes the
+  account **Disconnected**.
 - **MCP servers** ([`src/mcp.ts`](src/mcp.ts)) are added by URL: `POST /api/apps/mcp {"name": "linear", "url":
   "https://mcp.linear.app/mcp", "token": "…"}`. The Worker is the client, over Streamable HTTP, with the official SDK
-  (`@modelcontextprotocol/client`); the token becomes a connector of the server's host. The server's tools are listed
-  once and kept, and become deferred tools named `mcp__<server>__<tool>` of one `mcp` extension, replaced in the
+  (`@modelcontextprotocol/client`); a server's token is its account, signing its host. The server's tools are listed
+  once and kept, and become deferred tools named `mcp__<server>__<tool>` of one `mcp` extension (with an `app_account`
+  argument, the account's label, when the app has several accounts, taken out before the call), replaced in the
   registry in place whenever the list changes and enabled in every bot; a bot finds them with `tool_search`. A call
   goes from the Session to the server and back. `POST /api/apps/mcp/<id>/refresh` lists a server's tools again.
   A server started by a command (stdio) runs on the workspace's computer: `POST /api/apps/mcp {"name": "everything",

@@ -72,7 +72,7 @@ async function boundedText(request: Request, limit: number): Promise<string | un
   return new TextDecoder().decode(bytes);
 }
 
-type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
+export type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
 
 /**
  * The workspace a trigger call names: a workspace a person created (`?workspace=`), a shared instance that finished
@@ -80,13 +80,32 @@ type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
  */
 async function workspace(env: HookEnv, url: URL) {
   const created = url.searchParams.get("workspace");
+  const instance = url.searchParams.get("instance");
+  return workspaceSession(
+    env,
+    created !== null
+      ? { kind: "workspace", id: created }
+      : instance !== null
+        ? { kind: "instance", id: instance }
+        : { kind: "repo" },
+  );
+}
+
+/** The Session of the workspace a selector names, once it exists; undefined for one nobody made. */
+export async function workspaceSession(
+  env: HookEnv,
+  selector:
+    | { readonly kind: "repo" }
+    | { readonly kind: "workspace" | "instance"; readonly id: string },
+) {
+  const created = selector.kind === "workspace" ? selector.id : null;
   if (created !== null) {
     // A workspace exists once the directory holds it; an id nobody created opens no session.
     if (!isWorkspaceId(created) || !(await workspaceDirectory(env).hasWorkspace(created)))
       return undefined;
     return env.SESSIONS.getByName(workspaceSessionName(created));
   }
-  const instance = url.searchParams.get("instance");
+  const instance = selector.kind === "instance" ? selector.id : null;
   if (instance !== null) {
     if (!isInstanceId(instance)) return undefined;
     // An instance's session opens only after its setup; a call for one that never finished it opens nothing.

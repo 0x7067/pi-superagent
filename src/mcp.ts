@@ -4,25 +4,16 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import {
   AgentDoc,
   type ConversationId,
-  defineDoc,
   defineExtension,
   type Extension,
-  type Harness,
   type Registry,
   section,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import {
-  addConnector,
-  ConnectorRefusal,
-  connectorHost,
-  removeConnector,
-  type FetchLike,
-} from "./connectors.ts";
+import { connectorHost, type FetchLike } from "./connectors.ts";
 import type { Outward } from "./approvals.ts";
 import type { SandboxPort, SandboxServers } from "./sandbox/port.ts";
-import { recordId, type SecretBox } from "./secrets.ts";
 import MCP_BRIDGE from "./mcp-bridge.mjs?raw";
 
 /**
@@ -63,8 +54,9 @@ export type McpTool = {
   readonly inputSchema: JsonObject;
 };
 
-/** A server a person added. */
+/** The MCP server of an app (src/apps.ts), as the registry builds its tools from it. */
 export type McpServer = {
+  /** The app's id. */
   readonly id: string;
   /** The short name in its tools' names: `mcp__<name>__<tool>`. */
   readonly name: string;
@@ -72,8 +64,8 @@ export type McpServer = {
   readonly url: string;
   /** A `command` server's command line, which the bridge runs on the computer. */
   readonly command?: string;
-  /** The connector made for the token given with the server, removed with it. */
-  readonly connectorId?: string;
+  /** The app's accounts: with more than one, each tool takes `app_account`, one of their labels. */
+  readonly accounts?: readonly McpAccount[];
   /** The server's own words on how to use it (`instructions` of its initialize answer), cut. */
   readonly instructions: string;
   readonly tools: McpTool[];
@@ -83,33 +75,43 @@ export type McpServer = {
   readonly listedAt: number;
 };
 
-/** A server as the API and the app show it. */
-export type McpServerSummary = Omit<McpServer, "tools" | "instructions"> & {
-  readonly tools: readonly string[];
+/** One account of an app, as its tools name it. */
+export type McpAccount = {
+  readonly id: string;
+  readonly label: string;
+  readonly status: "connected" | "disconnected";
 };
 
-/** The workspace's MCP servers. Session scope: every bot shares them. */
-export const McpServers = defineDoc<{ servers: McpServer[] }>({
-  kind: "app.mcp-servers",
-  version: 1,
-  scope: "session",
-  initial: () => ({ servers: [] }),
-  checkpointWhen: () => false,
-});
+/** The argument an app's tools take when it has several accounts: the label of the one to use. */
+export const APP_ACCOUNT_ARGUMENT = "app_account";
 
 export const MAX_MCP_SERVERS = 20;
 /** The most tools one server contributes; past it the rest are left out and the list says so. */
 export const MAX_MCP_TOOLS_PER_SERVER = 200;
-const MAX_DESCRIPTION_CHARACTERS = 1_024;
-const MAX_INSTRUCTIONS_CHARACTERS = 2_000;
+export const MAX_DESCRIPTION_CHARACTERS = 1_024;
+export const MAX_INSTRUCTIONS_CHARACTERS = 2_000;
 /** Provider tool names are at most 64 characters of `[A-Za-z0-9_-]`. */
 const MAX_TOOL_NAME_CHARACTERS = 64;
-const SERVER_NAME = /^[a-z][a-z0-9-]{0,19}$/u;
+export const SERVER_NAME = /^[a-z][a-z0-9-]{0,19}$/u;
 
 export const MCP_EXTENSION_NAME = "mcp";
 
 /** Why a server could not be added, in words a person reads. */
 export class McpRefusal extends Error {}
+
+/**
+ * The server asked for a sign-in: it answered 401, or 403 with `insufficient_scope` (the MCP authorization spec's
+ * step-up), so the account must sign in (again) with the provider before its tools answer.
+ */
+export class McpSignInNeeded extends Error {
+  readonly url: string;
+  readonly scope: string | undefined;
+  constructor(url: string, scope?: string) {
+    super(`${new URL(url).host} asks for a sign-in`);
+    this.url = url;
+    this.scope = scope;
+  }
+}
 
 /** What a call to a server answered, as the SDK reads it. */
 export type McpCallResult = {
@@ -118,10 +120,23 @@ export type McpCallResult = {
   readonly isError?: boolean;
 };
 
-/** How the Session reaches a server: discovery when it is added or refreshed, and each tool call. */
+/**
+ * How the Session reaches a server: discovery when it is added or refreshed, and each tool call. `account` is the
+ * account of the app that signs the request; its default when absent.
+ */
 export interface McpPort {
-  list(url: string, signal?: AbortSignal): Promise<{ tools: McpTool[]; instructions: string }>;
-  call(url: string, tool: string, args: JsonObject, signal?: AbortSignal): Promise<McpCallResult>;
+  list(
+    url: string,
+    signal?: AbortSignal,
+    account?: string,
+  ): Promise<{ tools: McpTool[]; instructions: string }>;
+  call(
+    url: string,
+    tool: string,
+    args: JsonObject,
+    signal?: AbortSignal,
+    account?: string,
+  ): Promise<McpCallResult>;
 }
 
 const CLIENT_INFO = { name: "pi-superagent", version: "1.0.0" };
@@ -180,21 +195,42 @@ class SettlingTransport extends StreamableHTTPClientTransport {
  * never answers them cannot hold an ended call open. A setup the signal ended is cleaned up the same way, so a session
  * the server opened for it is closed too.
  */
-export function sdkMcpPort(fetch: FetchLike): McpPort {
+export function sdkMcpPort(
+  fetch: FetchLike,
+  forAccount?: (account: string | undefined) => FetchLike,
+): McpPort {
   const connect = async <T>(
     url: string,
     signal: AbortSignal | undefined,
+    account: string | undefined,
     use: (client: Client) => Promise<T>,
   ): Promise<T> => {
+    const network = forAccount === undefined ? fetch : forAccount(account);
+    // A server that asks for a sign-in answers 401 (or 403 `insufficient_scope`): the call fails as needing one.
+    let challenged: { scope?: string } | undefined;
     // The transport's own requests keep their own signals, so what it sends after the call's signal fired still goes out.
     const transport = new SettlingTransport(new URL(url), {
-      fetch: (input, init) => fetch(new Request(input, init)),
+      fetch: async (input, init) => {
+        const response = await network(new Request(input, init));
+        const challenge = response.headers.get("www-authenticate") ?? "";
+        if (
+          response.status === 401 ||
+          (response.status === 403 && /insufficient_scope/u.test(challenge))
+        ) {
+          const scope = /scope="([^"]*)"/u.exec(challenge)?.[1];
+          challenged = scope === undefined ? {} : { scope };
+        }
+        return response;
+      },
     });
     const client = new Client(CLIENT_INFO);
     try {
       // The SDK bounds only `initialize` by the signal; the race also bounds the notification it sends after it.
       await settledBy(client.connect(transport, signal === undefined ? {} : { signal }), signal);
       return await use(client);
+    } catch (error) {
+      if (challenged !== undefined) throw new McpSignInNeeded(url, challenged.scope);
+      throw error;
     } finally {
       const step = () => AbortSignal.timeout(MCP_CLEANUP_STEP_MS);
       await settledBy(transport.notified(), step()).catch(() => undefined);
@@ -204,8 +240,8 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
     }
   };
   return {
-    list: (url, signal) =>
-      connect(url, signal, async (client) => {
+    list: (url, signal, account) =>
+      connect(url, signal, account, async (client) => {
         const { tools } = await client.listTools(undefined, signal === undefined ? {} : { signal });
         return {
           tools: tools.map((tool) => ({
@@ -216,8 +252,8 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
           instructions: client.getInstructions() ?? "",
         };
       }),
-    call: (url, tool, args, signal) =>
-      connect(url, signal, async (client) => {
+    call: (url, tool, args, signal, account) =>
+      connect(url, signal, account, async (client) => {
         const result = await client.callTool(
           { name: tool, arguments: args },
           signal === undefined ? {} : { signal },
@@ -264,7 +300,7 @@ export function mcpToolName(server: string, tool: string): string {
   );
 }
 
-const cut = (text: string, limit: number): string =>
+export const cut = (text: string, limit: number): string =>
   text.length > limit ? `${text.slice(0, limit)}…` : text;
 
 /** An input schema the Harness can validate against: an object schema, whatever the server sent. */
@@ -309,6 +345,39 @@ function contentPart(
   };
 }
 
+/**
+ * The schema a tool is offered with: the server's, plus `app_account` when its app has several accounts, whose values
+ * are their labels. A tool that already takes an `app_account` of its own keeps its schema, and signs with the default.
+ */
+function toolSchema(server: McpServer, tool: McpTool): { schema: JsonObject; picks: boolean } {
+  const schema = objectSchema(tool.inputSchema);
+  const accounts = server.accounts ?? [];
+  const properties = (
+    typeof schema.properties === "object" && schema.properties !== null ? schema.properties : {}
+  ) as JsonObject;
+  if (accounts.length < 2 || APP_ACCOUNT_ARGUMENT in properties) return { schema, picks: false };
+  const labels = accounts.map((account, index) => account.label || `account ${index + 1}`);
+  return {
+    schema: {
+      ...schema,
+      properties: {
+        ...properties,
+        [APP_ACCOUNT_ARGUMENT]: {
+          type: "string",
+          enum: labels,
+          description: `Which of the person's ${server.name} accounts to use; ${labels[0]} when left out`,
+        },
+      },
+    },
+    picks: true,
+  };
+}
+
+/** What a tool answers when its account must sign in again: the bot shows the person the app's Connect card. */
+export const signInAgain = (server: McpServer): string =>
+  `${server.name} needs the person to sign in again: ask them to choose Reconnect on it in Connect apps, then try ` +
+  "again once it is connected.";
+
 /** One tool of one server, as a deferred tool every bot can load. Its calls go from the Worker to the server. */
 function serverTool(
   server: McpServer,
@@ -316,16 +385,44 @@ function serverTool(
   name: string,
   port: () => McpPort,
 ): ToolRegistration {
+  const { schema, picks } = toolSchema(server, tool);
+  const accounts = server.accounts ?? [];
   return {
     name,
     description: cut(
       `${tool.description.trim() || tool.name} (MCP server ${server.name}, tool ${tool.name})`,
       MAX_DESCRIPTION_CHARACTERS,
     ),
-    parameters: objectSchema(tool.inputSchema),
+    parameters: schema,
     deferred: true,
-    execute: async (args: JsonObject, _api, context) => {
-      const result = await port().call(server.url, tool.name, args, context.abortSignal);
+    execute: async (input: JsonObject, _api, context) => {
+      const { [APP_ACCOUNT_ARGUMENT]: picked, ...rest } = input;
+      // The Session takes `app_account` out of the arguments: the server never sees it.
+      const args = picks ? rest : input;
+      const index = picks
+        ? accounts.findIndex((account, at) => (account.label || `account ${at + 1}`) === picked)
+        : -1;
+      const account =
+        index === -1
+          ? (accounts.find((each) => each.status === "connected") ?? accounts[0])
+          : accounts[index];
+      if (account?.status === "disconnected")
+        return {
+          output: [{ type: "text" as const, text: signInAgain(server) }],
+          details: { server: server.name, tool: tool.name, signIn: true } as JsonObject,
+          isError: true,
+        };
+      let result: McpCallResult;
+      try {
+        result = await port().call(server.url, tool.name, args, context.abortSignal, account?.id);
+      } catch (error) {
+        if (!(error instanceof McpSignInNeeded)) throw error;
+        return {
+          output: [{ type: "text" as const, text: signInAgain(server) }],
+          details: { server: server.name, tool: tool.name, signIn: true } as JsonObject,
+          isError: true,
+        };
+      }
       const output = result.content.map(contentPart);
       if (output.length === 0)
         output.push({
@@ -337,7 +434,7 @@ function serverTool(
         });
       return {
         output,
-        details: { server: server.name, tool: tool.name },
+        details: { server: server.name, tool: tool.name } as JsonObject,
         ...(result.isError === true ? { isError: true } : {}),
       };
     },
@@ -430,22 +527,6 @@ export async function enableTools(
   for (const name of names) if (!agent.tools.includes(name)) agent.tools.push(name);
 }
 
-const summaryOf = ({
-  tools,
-  instructions: _instructions,
-  ...server
-}: McpServer): McpServerSummary => ({
-  ...server,
-  tools: tools.map((tool) => tool.name),
-});
-
-export async function listMcpServers(
-  reader: Pick<Harness, "snapshot">,
-  context: Context,
-): Promise<McpServerSummary[]> {
-  return ((await reader.snapshot(McpServers, context))?.servers ?? []).map(summaryOf);
-}
-
 /** The port of the workspace's computer a URL names: `http://localhost:<port>/…`. */
 export function computerPort(url: URL): number | undefined {
   if (url.protocol !== "http:" || url.hostname !== "localhost" || url.port === "") return undefined;
@@ -509,7 +590,7 @@ const BRIDGE_START_MS = 30_000;
  * Starts `command` on the computer behind the bridge, on the first port free of listeners and of the workspace's other
  * command servers: the URL it answers at, once it listens.
  */
-async function startCommandServer(
+export async function startCommandServer(
   computer: SandboxPort,
   name: string,
   command: string,
@@ -604,18 +685,7 @@ export async function relaunchCommandServers(
   return down;
 }
 
-/** What a person gives to add a server: its URL, or the command that starts it on the workspace's computer. */
-export type McpServerInput = {
-  readonly name: string;
-  readonly url?: string;
-  /** A stdio server's command line, such as `npx -y @modelcontextprotocol/server-everything`. */
-  readonly command?: string;
-  /** A bearer token, or an OAuth access token, for the server's host: kept as a connector. */
-  readonly token?: string;
-  readonly by: string;
-};
-
-const errorText = (error: unknown): string =>
+export const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 /** What adding or removing a server needs of the workspace's computer, where command servers run. */
@@ -625,178 +695,4 @@ export type McpComputer = {
   readonly wait?: (ms: number) => Promise<void>;
 };
 
-const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-/**
- * Adds a server: its token becomes a connector of its host, its tools are listed once now and kept, and a server that
- * does not answer is not added (its connector, or the server its command started, goes with it).
- */
-export async function addMcpServer(
-  harness: Pick<Harness, "commit" | "snapshot">,
-  box: SecretBox,
-  port: McpPort,
-  input: McpServerInput,
-  context: Context,
-  host: McpComputer = {},
-): Promise<McpServerSummary> {
-  const name = input.name.trim().toLowerCase();
-  if (!SERVER_NAME.test(name))
-    throw new McpRefusal(
-      "Name the server in a short lowercase word, such as linear: letters, digits and dashes, 20 at most",
-    );
-  const command = input.command?.trim() ?? "";
-  if ((command === "") === (input.url === undefined || input.url.trim() === ""))
-    throw new McpRefusal("Add an MCP server by its URL or by the command that starts it, not both");
-  if (/[\r\n]/u.test(command)) throw new McpRefusal("A server's command is one line");
-  const existing = (await harness.snapshot(McpServers, context))?.servers ?? [];
-  if (existing.length >= MAX_MCP_SERVERS)
-    throw new McpRefusal(
-      `This workspace already has ${MAX_MCP_SERVERS} MCP servers; remove one first`,
-    );
-  if (existing.some((server) => server.name === name))
-    throw new McpRefusal(`A server named ${name} is already connected`);
-  const token = input.token?.trim() ?? "";
-  const computer = host.computer?.();
-  let url: URL;
-  if (command !== "") {
-    if (computer === undefined)
-      throw new McpRefusal("This workspace has no computer to run a server's command on");
-    if (token !== "") throw new McpRefusal("A server started by a command takes no token");
-    const taken = existing.flatMap((server) => {
-      const each = server.transport === "command" ? computerPort(new URL(server.url)) : undefined;
-      return each === undefined ? [] : [each];
-    });
-    url = await startCommandServer(computer, name, command, taken, host.wait ?? pause);
-  } else {
-    url = mcpUrl(input.url ?? "");
-    if (computerPort(url) !== undefined && token !== "")
-      throw new McpRefusal("A server on the workspace's computer takes no token");
-  }
-  const stopStarted = async () => {
-    const started = command === "" ? undefined : computerPort(url);
-    if (started !== undefined) await computer?.servers?.stop(started);
-  };
-  let connectorId: string | undefined;
-  if (token !== "") {
-    try {
-      connectorId = (
-        await addConnector(
-          harness,
-          box,
-          {
-            kind: "http",
-            label: `${name} MCP`,
-            host: url.hostname,
-            credential: token,
-            by: input.by,
-          },
-          context,
-        )
-      ).id;
-    } catch (error) {
-      if (error instanceof ConnectorRefusal) throw new McpRefusal(error.message);
-      throw error;
-    }
-  }
-  let listed: { tools: McpTool[]; instructions: string };
-  try {
-    listed = await port.list(url.href, context.abortSignal);
-  } catch (error) {
-    if (connectorId !== undefined) await removeConnector(harness, connectorId, context);
-    await stopStarted();
-    throw new McpRefusal(
-      `${command === "" ? url.href : command} did not answer as an MCP server: ${errorText(error)}`,
-    );
-  }
-  const now = Date.now();
-  const server: McpServer = {
-    id: recordId("mcp"),
-    name,
-    transport: command === "" ? "http" : "command",
-    url: url.href,
-    ...(command === "" ? {} : { command }),
-    ...(connectorId === undefined ? {} : { connectorId }),
-    instructions: cut(listed.instructions, MAX_INSTRUCTIONS_CHARACTERS),
-    tools: listed.tools.slice(0, MAX_MCP_TOOLS_PER_SERVER).map((tool) => ({
-      name: tool.name,
-      description: cut(tool.description, MAX_DESCRIPTION_CHARACTERS),
-      inputSchema: tool.inputSchema,
-    })),
-    by: input.by,
-    at: now,
-    listedAt: now,
-  };
-  try {
-    await harness.commit(async (tx) => {
-      const doc = await tx.doc(McpServers);
-      if (doc.servers.some((other) => other.name === name))
-        throw new McpRefusal(`A server named ${name} is already connected`);
-      doc.servers.push(server);
-    }, context);
-  } catch (error) {
-    await stopStarted();
-    throw error;
-  }
-  return summaryOf(server);
-}
-
-/** Lists a server's tools again, for a server whose tools changed. */
-export async function refreshMcpServer(
-  harness: Pick<Harness, "commit" | "snapshot">,
-  port: McpPort,
-  id: string,
-  context: Context,
-): Promise<McpServerSummary | undefined> {
-  const server = (await harness.snapshot(McpServers, context))?.servers.find(
-    (each) => each.id === id,
-  );
-  if (server === undefined) return undefined;
-  let listed: { tools: McpTool[]; instructions: string };
-  try {
-    listed = await port.list(server.url, context.abortSignal);
-  } catch (error) {
-    throw new McpRefusal(`${server.url} did not answer: ${errorText(error)}`);
-  }
-  return harness.commit(async (tx) => {
-    const doc = await tx.doc(McpServers);
-    const index = doc.servers.findIndex((each) => each.id === id);
-    const current = doc.servers[index];
-    if (current === undefined) return undefined;
-    const next: McpServer = {
-      ...current,
-      instructions: cut(listed.instructions, MAX_INSTRUCTIONS_CHARACTERS),
-      tools: listed.tools.slice(0, MAX_MCP_TOOLS_PER_SERVER),
-      listedAt: Date.now(),
-    };
-    doc.servers[index] = next;
-    return summaryOf(next);
-  }, context);
-}
-
-/**
- * Removes a server and the connector made for its token, and stops the server its command started on the computer.
- * True when one was removed.
- */
-export async function removeMcpServer(
-  harness: Pick<Harness, "commit">,
-  id: string,
-  context: Context,
-  host: McpComputer = {},
-): Promise<boolean> {
-  const removed = await harness.commit(async (tx) => {
-    const doc = await tx.doc(McpServers);
-    const index = doc.servers.findIndex((server) => server.id === id);
-    if (index === -1) return undefined;
-    const [server] = doc.servers.splice(index, 1);
-    // A plain value: the draft the commit hands out is gone once it returns.
-    return {
-      connectorId: server?.connectorId,
-      started: server?.transport === "command" ? computerPort(new URL(server.url)) : undefined,
-    };
-  }, context);
-  if (removed === undefined) return false;
-  if (removed.connectorId !== undefined)
-    await removeConnector(harness, removed.connectorId, context);
-  if (removed.started !== undefined) await host.computer?.()?.servers?.stop(removed.started);
-  return true;
-}
+export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

@@ -16,6 +16,7 @@ import { routeEmail } from "./email-route.ts";
 import { linuxSandboxReport } from "./linux-erasure.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi, appsRoute } from "./workspace-apps.ts";
+import { oauthCall, oauthRoute } from "./oauth-routes.ts";
 import { workspaceApi, workspaceRoute } from "./workspace-routes.ts";
 
 export { Session } from "./session.ts";
@@ -45,6 +46,10 @@ export default {
     // does the webhooks below. It serves the repository's workspace and, with `?instance=`, a shared instance's.
     // Slack's Events API signs its calls with the Slack app's signing secret, which the workspace checks (src/slack.ts).
     if (slackHookRoute.test(url.pathname)) return slackCall(request, env);
+    // An app's sign-in (src/oauth-routes.ts): the client document, the start link and the provider's callback. Their
+    // credentials are a one-time state and a cookie in the browser that started the sign-in, never Access.
+    const oauth = oauthRoute.exec(url.pathname);
+    if (oauth !== null) return oauthCall(request, env, oauth);
     const hook = hookRoute.exec(url.pathname);
     if (hook !== null) return triggerCall(request, env, hook[1]!);
     // A published page's link opens it by itself: a share token or a grant, never the app's sign-in.

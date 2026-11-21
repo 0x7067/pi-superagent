@@ -31,11 +31,15 @@ import { createTemplateExtension, type TemplateStore } from "./templates.ts";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
   connectorOutward,
-  Connectors,
   createConnectorExtension,
+  type Credentials,
   type FetchLike,
+  readSigners,
   signingFetch,
+  type TokenSource,
 } from "./connectors.ts";
+import { CATALOG } from "./catalog.ts";
+import { oauthTokens } from "./oauth.ts";
 import {
   computerMcpFetch,
   type McpPort,
@@ -253,6 +257,8 @@ export type Agent = {
   readonly mcpPort: () => McpPort;
   /** The box the workspace's credentials are sealed in. */
   readonly secrets: SecretBox;
+  /** The OAuth accounts' tokens, refreshed on use, one refresh per account at a time. */
+  readonly tokens: TokenSource;
 };
 
 export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): HarnessOptions {
@@ -330,8 +336,28 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   // Connected apps, MCP servers and the vault (docs/adr/0001-bots.md): every bot's, with credentials the Worker holds
   // and adds on the way out, never on the computer and never in a model's context.
   const secrets = config.secrets ?? secretBox(undefined, sessionKey);
+  const network: FetchLike = config.fetch ?? ((request) => fetch(request));
+  // The Session's documents, reached once its Harness is open: the tokens are read and refreshed there.
+  const harnessNow = () => {
+    const harness = sessionHarness();
+    if (harness === undefined) throw new Error("The workspace is not open yet");
+    return harness;
+  };
+  const tokens = oauthTokens({
+    harness: {
+      commit: (work, context) => harnessNow().commit(work, context),
+      snapshot: ((token: never, context: never) =>
+        harnessNow().snapshot(token, context)) as Harness["snapshot"],
+    },
+    box: secrets,
+    catalog: CATALOG,
+    fetch: network,
+    context: BACKGROUND_CONTEXT,
+  });
+  const credentials: Credentials = { box: secrets, tokens };
   const connectors = createConnectorExtension({
     box: () => secrets,
+    tokens: () => tokens,
     ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
   });
   const browserPort = config.browser?.browser;
@@ -342,20 +368,22 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   });
   const toolSearch = createToolSearchExtension();
   let sdkPort: McpPort | undefined;
-  const mcpPort = (): McpPort =>
-    config.mcp ??
-    (sdkPort ??= sdkMcpPort(
-      // A server on the workspace's computer (http://localhost:<port>) is reached over its binding; any other is signed.
-      computerMcpFetch(
-        () => sandboxes?.(computerId(sessionKey)).servers,
-        signingFetch(
-          async () =>
-            (await sessionHarness()?.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [],
-          secrets,
-          config.fetch,
-        ),
+  // A server on the workspace's computer (http://localhost:<port>) is reached over its binding; any other is signed,
+  // with the account a tool's call names, or the app's default.
+  const mcpFetch = (account?: string) =>
+    computerMcpFetch(
+      () => sandboxes?.(computerId(sessionKey)).servers,
+      signingFetch(
+        async () => {
+          const harness = sessionHarness();
+          return harness === undefined ? [] : readSigners(harness, BACKGROUND_CONTEXT);
+        },
+        credentials,
+        config.fetch,
+        account,
       ),
-    ));
+    );
+  const mcpPort = (): McpPort => config.mcp ?? (sdkPort ??= sdkMcpPort(mcpFetch(), mcpFetch));
   // The GitHub connector's read path: one read-only gh command line through the Worker, with the bot's token kept
   // here. Only a workspace that serves a repository has it; elsewhere there is nothing for it to read.
   const stateTools =
@@ -626,5 +654,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     mcp,
     mcpPort,
     secrets,
+    tokens,
   };
 }

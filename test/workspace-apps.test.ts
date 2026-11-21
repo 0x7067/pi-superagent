@@ -9,6 +9,8 @@ import {
 
 const VIEW: AppsView = {
   ready: true,
+  apps: [],
+  catalog: [],
   connectors: [],
   mcp: [],
   logins: [],
@@ -171,6 +173,104 @@ describe("the apps route", () => {
     );
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "Set the Worker secret SECRETS_KEY" });
+  });
+
+  it("takes Connect apps' requests: add from the catalog, a custom connector, sign-ins, tools and removals", async () => {
+    const workspace = session();
+    const app = "app_00000000000000a1";
+    const cases: [Request, string, AppsRequest][] = [
+      [
+        call("POST", "/catalog/linear"),
+        "/catalog/linear",
+        { op: "install", catalog: "linear", by: "ada" },
+      ],
+      [
+        call("POST", "/custom", {
+          name: "Docs",
+          type: "remote",
+          url: "https://mcp.docs.example/mcp",
+          headers: [{ name: "X-API-Key", value: "k" }],
+          clientId: "client",
+          clientSecret: "secret",
+        }),
+        "/custom",
+        {
+          op: "add-custom",
+          input: {
+            type: "remote",
+            name: "Docs",
+            url: "https://mcp.docs.example/mcp",
+            headers: [{ name: "X-API-Key", value: "k" }],
+            clientId: "client",
+            clientSecret: "secret",
+            by: "ada",
+          },
+        },
+      ],
+      [
+        call("POST", "/custom", {
+          name: "Everything",
+          type: "command",
+          command: "npx",
+          arguments: ["-y", "pkg"],
+        }),
+        "/custom",
+        {
+          op: "add-custom",
+          input: {
+            type: "command",
+            name: "Everything",
+            command: "npx",
+            arguments: ["-y", "pkg"],
+            by: "ada",
+          },
+        },
+      ],
+      [call("POST", `/${app}/accounts`, {}), `/${app}/accounts`, { op: "sign-in", app, by: "ada" }],
+      [
+        call("POST", `/${app}/accounts`, { label: "work" }),
+        `/${app}/accounts`,
+        { op: "sign-in", app, by: "ada", label: "work" },
+      ],
+      [
+        call("POST", `/${app}/accounts`, { account: "acc_1" }),
+        `/${app}/accounts`,
+        { op: "sign-in", app, by: "ada", account: "acc_1" },
+      ],
+      [
+        call("POST", `/${app}/accounts`, { token: "ghp_x" }),
+        `/${app}/accounts`,
+        { op: "save-token", app, by: "ada", token: "ghp_x" },
+      ],
+      [
+        call("DELETE", `/${app}/accounts/acc_1`),
+        `/${app}/accounts/acc_1`,
+        { op: "remove-account", app, account: "acc_1" },
+      ],
+      [call("POST", `/${app}/refresh`), `/${app}/refresh`, { op: "refresh-app", app }],
+      [
+        call("POST", `/${app}/tools`, { off: ["search"] }),
+        `/${app}/tools`,
+        { op: "set-tools", app, off: ["search"] },
+      ],
+      [call("DELETE", `/${app}`), `/${app}`, { op: "remove-app", app }],
+    ];
+    for (const [request, path] of cases) {
+      const response = await appsApi(request, workspace, "ada", path);
+      expect(response.status).toBe(200);
+    }
+    expect(workspace.asked).toEqual(cases.map(([, , asked]) => asked));
+  });
+
+  it("answers a sign-in that started with the link the person's browser opens", async () => {
+    const signIn = { id: "r.abc", url: "https://agent.example/api/hooks/oauth/start/r.abc" };
+    const response = await appsApi(
+      call("POST", "/app_00000000000000a1/accounts", {}),
+      session({ ok: true, view: VIEW, signIn }),
+      "ada",
+      "/app_00000000000000a1/accounts",
+    );
+    expect(await response.json()).toEqual({ ...VIEW, signIn });
   });
 
   it("matches the apps path and nothing beside it", () => {
