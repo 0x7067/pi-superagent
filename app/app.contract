@@ -2596,7 +2596,7 @@ component App
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" box-sizing="border-box" padding-right=panelRoom background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
-              header display="flex" align-items="center" gap=8 padding=(phone ? "2px 16px" : "8px 16px") background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+              header display="flex" align-items="center" gap=8 padding=(phone ? "4px 16px" : "8px 16px") background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 if sidebarHidden
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
                 // The bot's name opens its details, as the ⓘ beside it does.
