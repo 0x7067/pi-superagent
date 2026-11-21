@@ -50,6 +50,7 @@
 // agent left the core, readable as history; conversation 8 carries the quiet machine line a control wrote there.
 // s-work-history adds the failed item's original request and setup failure to its durable conversation view.
 // s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
+// s-computer holds a turn in which the bot handed the person the browser's screen with browser_take_over.
 // s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
@@ -720,6 +721,21 @@ const view = (socket: Socket, conversationId: number): unknown => {
       resulting(7, { id: "m2", name: "subagent_message" }, "No running subagent named gone", {
         isError: true,
       }),
+    ];
+  }
+  if (socket.data.id === "s-computer" && conversationId === 1) {
+    // The bot hands the person the browser's screen for a sign-in it cannot do, and says so.
+    entries = [
+      user(2, 1, "[kim]\nBook a table at Nopa for Friday."),
+      requesting(3, "", [
+        { id: "b1", name: "browser_take_over", arguments: { reason: "Sign in to OpenTable" } },
+      ]),
+      resulting(
+        4,
+        { id: "b1", name: "browser_take_over" },
+        "Give the person this link to the browser's screen: https://agent.example/api/computer/",
+      ),
+      assistant(5, 1, "Sign in to OpenTable on the browser's screen, then tell me."),
     ];
   }
   if (socket.data.id === "s-notes" && conversationId === 1) {

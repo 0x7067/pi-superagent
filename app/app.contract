@@ -176,6 +176,9 @@ shape Message
   turnFailure: string
   turnFailureRaw: string
   workOnly: bool
+  // The bot handed the person the browser's screen (browser_take_over): what it asks them to do there.
+  takeOver: bool
+  takeOverReason: string
 
 shape Forked
   ok: bool
@@ -344,6 +347,8 @@ shape SpendWrite
   error: string
 
 shape Live
+  // The workspace's live browser screen, where a person takes over; "" until the session is known.
+  computerUrl: string
   status: string
   retryMs: number
   error: string
@@ -1770,6 +1775,10 @@ component App
                   text "Activity & schedules"
                 button press=openLibrary popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-library"
                   text "Library"
+                // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
+                if live.computerUrl != ""
+                  link href=live.computerUrl target="_blank" testId="menu-computer"
+                    text "Open the computer's screen"
                 if instanceId == "" or instanceId.startsWith("ws:")
                   button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="create-token"
                     text "Connect another device"
@@ -2084,6 +2093,13 @@ component App
                               SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection("Agent"), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
+                        // The bot handed the person its browser's screen: one button opens it, beside what to do there.
+                        if m.takeOver
+                          row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`
+                            text (m.takeOverReason != "" ? m.takeOverReason : "Use the browser's screen") flex=1 min-width=0 color="text.primary" overflow-wrap="break-word" testId=`take-over-reason-${m.id}`
+                            link href=live.computerUrl target="_blank" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label="Take over the browser's screen" testId=`take-over-open-${m.id}`
+                              text "Take over"
+                              Icon(kind="external", size=12)
                         for r in m.relays key=r.key
                           row gap=6 align-items="center" flex-wrap="wrap" padding="0 14px" color="text.secondary" font-size=13 testId=`relay-${m.id}-${r.idx}`
                             Icon(kind="arrow", size=12)

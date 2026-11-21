@@ -943,6 +943,7 @@ const connectionOf = ({ connection, heard }: Runtime): string => {
 
 const emptyLive = (status: string): Result<"follow"> => ({
   status,
+  computerUrl: "",
   retryMs: 0,
   error: "",
   active: 0,
@@ -1360,6 +1361,8 @@ const messagesOf = (
       }
     }
     const relayStrings: string[] = [];
+    // The bot handed the person the browser's screen: the row offers Take over, with what to do there.
+    let takeOver: string | undefined;
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1375,6 +1378,8 @@ const messagesOf = (
         relayStrings.push(execution.name === "work_item_message" ? "worker" : "subagent");
         continue;
       }
+      if (execution.name === TAKE_OVER_TOOL && execution.status === "completed")
+        takeOver ??= typeof args.reason === "string" ? args.reason : "";
       const idx = tools.length;
       const summary = toolTarget(args);
       const reason = firstLine(outParagraphs[0] ?? execDiags[0]?.message ?? "");
@@ -1441,8 +1446,9 @@ const messagesOf = (
         turn === undefined || turn.tokens === 0
           ? ""
           : `${tokensFormatter.format(turn.tokens)} tokens`,
-      // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it.
-      workOnly: !carriesWords(row) && row.turn === undefined,
+      // Every reply stays readable when the turn folds, and so does a hand-over of the screen, which waits for the
+      // person; only a row that is nothing but work goes with it.
+      workOnly: !carriesWords(row) && row.turn === undefined && takeOver === undefined,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -1457,6 +1463,8 @@ const messagesOf = (
       diagnostics: row.diagnostics.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
       gapBefore,
       forkable,
+      takeOver: takeOver !== undefined,
+      takeOverReason: takeOver ?? "",
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -1484,6 +1492,15 @@ const messagesOf = (
     runningVerb: running ? activePhraseOf(turnWork.get(turnId) ?? []) : "",
   };
 };
+
+/** The browser tool whose result hands the workspace's browser screen to the person (src/browser.ts). */
+const TAKE_OVER_TOOL = "browser_take_over";
+
+/**
+ * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind
+ * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot.
+ */
+const computerUrl = (instance: string): string => `${origin}${instanceApi(instance)}/computer/`;
 
 const costFormatter = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -1790,6 +1807,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       activeId !== ROOT_CONVERSATION_ID &&
       activeSummary.owner === undefined,
     ...detailsOf(active),
+    computerUrl: computerUrl(runtime.instanceId),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",

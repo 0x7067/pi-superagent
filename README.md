@@ -99,8 +99,9 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   `browser_*` tools (open, snapshot, click, type, press, screenshot, restart), which run agent-browser over CDP inside
   the container. `browser_take_over` gives the person a link, `/api/computer/` (or `/api/instances/<id>/computer/`),
   where they watch the live screen and use it to sign in, pass a CAPTCHA or a second factor; the Worker proxies Voxl
-  behind the app's own sign-in, and Voxl has no password to leak. The page also restarts the browser and signs it out
-  of everything. The container's disk is ephemeral, so every stop closes Chrome over CDP (which writes its cookies)
+  behind the app's own sign-in, and Voxl has no password to leak. The app shows that call as a `Take over` button
+  beside what the bot asks, and the workspace menu's `Open the computer's screen` opens the same page at any time. The
+  page also restarts the browser and signs it out of everything. The container's disk is ephemeral, so every stop closes Chrome over CDP (which writes its cookies)
   and keeps the profile, without caches, in the object's SQLite storage, and every start puts it back: sign-ins last
   across the 10-minute idle stop, restarts and days. A passkey stays on the person's own device and cannot be used
   through the screen. The image links x264 (GPL) and is never published.

@@ -98,7 +98,7 @@ everything else stays quiet and legible without competing for attention.
   `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
   `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Needs you` keeps its
   place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
-  opens `Activity & Schedules`,
+  opens `Activity & Schedules`, `Open the computer's screen` (the workspace's live browser, in a tab of its own),
   `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
@@ -157,6 +157,8 @@ everything else stays quiet and legible without competing for attention.
     controls beneath each completed reply, as every speaker block offers `Quote reply` under its words. Centered time
     dividers appear across day changes or gaps over 15 minutes on turns that do not already carry an inline header
     timestamp.
+  - When a bot hands the person its browser's screen (`browser_take_over`), the call shows what it asks them to do
+    beside one filled `Take over` button that opens the live screen; it stays in view when the turn folds its work.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
     or showing a failure in crimson), and model-only time notes stay hidden.
   - Every message carries a quiet `⋯` that reveals the row belonging to it: its exact time, and `Fork from here`,
