@@ -37,6 +37,11 @@ export type Authorization =
       readonly subject?: string;
       /** The id of the device token that signed in, when one with an id did (src/devices.ts). */
       readonly device?: string;
+      /**
+       * When the device token that signed in without an id was issued, in milliseconds: the person's cutoff for such
+       * tokens is held against it (src/devices.ts), at sign-in and again by the session that takes its socket.
+       */
+      readonly deviceIssuedAt?: number;
     }
   | { readonly ok: false; readonly reason: string };
 
@@ -219,6 +224,10 @@ const rememberRefusal = (key: string): void => {
   refusedDevices.add(key);
 };
 
+/** When a device token was issued, in milliseconds: its expiry less the lifetime every device token has had. */
+const issuedAtOf = (claims: PersonClaims): number =>
+  (claims.expiresAt - PERSON_TOKEN_TTL_SECONDS) * 1000;
+
 /** Whether the device directory still admits a device token whose signature and expiry checked out. */
 async function deviceAdmitted(
   env: AuthEnv,
@@ -236,7 +245,7 @@ async function deviceAdmitted(
       person,
       ...(claims.id === undefined ? {} : { id: claims.id }),
       expiresAt,
-      issuedAt: expiresAt - PERSON_TOKEN_TTL_SECONDS * 1000,
+      issuedAt: issuedAtOf(claims),
       ...(agent === null ? {} : { agent }),
       key: await personKeyId(env.PERSON_TOKEN_SECRET),
     },
@@ -360,7 +369,9 @@ export async function authorize(
         ok: true,
         via: "person",
         email: person.email,
-        ...(person.id === undefined ? {} : { device: person.id }),
+        ...(person.id === undefined
+          ? { deviceIssuedAt: issuedAtOf(person) }
+          : { device: person.id }),
       };
     }
   }
@@ -401,6 +412,12 @@ export const DRAFT_PRINCIPAL_HEADER = "x-superagent-draft-principal";
 export const DEVICE_HEADER = "x-superagent-device";
 
 /**
+ * When a device token without an id was issued, in milliseconds, beside `DEVICE_HEADER`: the session holds the person's
+ * cutoff against it as the sign-in did, so a token issued after the cutoff keeps its socket.
+ */
+export const DEVICE_ISSUED_HEADER = "x-superagent-device-issued";
+
+/**
  * A copy of the request for the session: client-sent identity headers are discarded. The admin token can act as a
  * service, but only a signed-in person can own a private draft.
  */
@@ -409,7 +426,10 @@ export function withVerifiedIdentity(request: Request, authorization: Authorizat
   headers.delete(IDENTITY_HEADER);
   headers.delete(DRAFT_PRINCIPAL_HEADER);
   headers.delete(DEVICE_HEADER);
+  headers.delete(DEVICE_ISSUED_HEADER);
   if (authorization.ok) {
+    if (authorization.deviceIssuedAt !== undefined)
+      headers.set(DEVICE_ISSUED_HEADER, String(authorization.deviceIssuedAt));
     if (authorization.via === "person" && authorization.email !== undefined)
       headers.set(
         DEVICE_HEADER,

@@ -21,7 +21,12 @@ import {
   type WatchHandle,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { DEVICE_HEADER, DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
+import {
+  DEVICE_HEADER,
+  DEVICE_ISSUED_HEADER,
+  DRAFT_PRINCIPAL_HEADER,
+  IDENTITY_HEADER,
+} from "./auth.ts";
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
@@ -199,6 +204,12 @@ import { KeyedSerialQueue } from "./serial.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
+
+/** When the older device token a socket was opened with was issued, as the Worker verified it; absent for any other. */
+const deviceIssuedAt = (request: Request): number | undefined => {
+  const value = Number(request.headers.get(DEVICE_ISSUED_HEADER) ?? "");
+  return request.headers.has(DEVICE_ISSUED_HEADER) && Number.isFinite(value) ? value : undefined;
+};
 
 const reportError = (
   message: string,
@@ -1046,7 +1057,7 @@ export class Session extends DurableObject<SessionEnv> {
     if (
       device !== null &&
       device !== "" &&
-      !(await deviceDirectory(this.env).deviceSignedIn(device, Date.now()))
+      !(await deviceDirectory(this.env).deviceSignedIn(device, Date.now(), deviceIssuedAt(request)))
     ) {
       server.close(1008, DEVICE_SIGNED_OUT);
       return new Response(null, { status: 101, webSocket: client });

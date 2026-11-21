@@ -639,8 +639,8 @@ export class SessionIndex extends DurableObject<Env> {
     return this.#deviceTables().admit(device, now);
   }
 
-  deviceSignedIn(device: string, now: number): boolean {
-    return this.#deviceTables().signedIn(device, now);
+  deviceSignedIn(device: string, now: number, issuedAt?: number): boolean {
+    return this.#deviceTables().signedIn(device, now, issuedAt);
   }
 
   listDevices(person: string, now: number, viewer: DeviceViewer): DeviceListing[] {

@@ -287,7 +287,12 @@ describe("per-person tokens", () => {
     });
     expect(
       await authorize(request({ Authorization: `Bearer ${later}` }), DEVICES, { now: NOW }),
-    ).toEqual({ ok: true, via: "person", email: "alice@example.com" });
+    ).toEqual({
+      ok: true,
+      via: "person",
+      email: "alice@example.com",
+      deviceIssuedAt: (NOW_SECONDS + 60 - PERSON_TOKEN_TTL_SECONDS) * 1000,
+    });
   });
 
   it("refuses a well-signed token the device directory never issued, and every token without the directory", async () => {

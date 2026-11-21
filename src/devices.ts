@@ -332,13 +332,17 @@ export class DeviceDirectory {
 
   /**
    * Whether the device a socket was opened with still signs in: an issued token's id, or `olderDevicesOf(person)` for
-   * a token issued before ids. A session asks right after it accepts the socket, so a revocation that finished while the
-   * socket was being opened, before the session could close it, still closes it.
+   * a token issued before ids, with when it was issued, which the person's cutoff is held against as `admit` holds it.
+   * A session asks right after it accepts the socket, so a revocation that finished while the socket was being opened,
+   * before the session could close it, still closes it.
    */
-  signedIn(device: string, now: number): boolean {
+  signedIn(device: string, now: number, issuedAt?: number): boolean {
     const olderPrefix = `${OLDER_DEVICES}:`;
-    if (device.startsWith(olderPrefix))
-      return (this.#older(device.slice(olderPrefix.length))?.cutoff ?? null) === null;
+    if (device.startsWith(olderPrefix)) {
+      const cutoff = this.#older(device.slice(olderPrefix.length))?.cutoff ?? null;
+      // A socket of an older token that names no issue gives nothing to hold the cutoff against: any cutoff ends it.
+      return cutoff === null || (issuedAt !== undefined && issuedAt >= cutoff);
+    }
     const row = this.#sql
       .exec<DeviceRow>("SELECT * FROM devices WHERE id = ?", device)
       .toArray()[0];

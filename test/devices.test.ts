@@ -4,7 +4,7 @@ import worker from "../src/index.ts";
 import { PERSON_TOKEN_TTL_SECONDS } from "../src/auth.ts";
 import { accessIssuer, encode } from "./access.ts";
 import { uniqueName } from "./names.ts";
-import { DEVICE_HEADER } from "../src/auth.ts";
+import { DEVICE_HEADER, DEVICE_ISSUED_HEADER } from "../src/auth.ts";
 import { type WorkspaceId, workspaceSessionName } from "../src/workspaces.ts";
 
 // A person's devices (src/device-routes.ts, src/devices.ts): each device token issued is listed for its person, and
@@ -416,5 +416,71 @@ describe("a person's devices", () => {
     ).toEqual([after.id]);
     // Under the earlier secret again (a rotation rolled back), its devices list as they did.
     expect((await list(alice)).map(({ id }) => id)).toEqual([before.id, "older"]);
+  });
+  it("keeps the socket of an older token issued after the person's cutoff, as a rollback and a redeploy leave one", async () => {
+    const email = person();
+    const alice = await signIn(email);
+    const made = await call("/api/workspaces", {
+      method: "POST",
+      headers: alice,
+      body: JSON.stringify({ name: "Rollback check" }),
+    });
+    const { workspace } = (await made.json()) as { workspace: { id: WorkspaceId } };
+    const session = bindings.SESSIONS.getByName(workspaceSessionName(workspace.id));
+    /** The upgrade as the Worker forwards it for an older token, with or without its issue. */
+    const forwarded = async (issuedAt?: number) => {
+      const response = await session.fetch(
+        new Request(`${ORIGIN}/api/sessions/repo?username=Alice`, {
+          headers: {
+            Upgrade: "websocket",
+            [DEVICE_HEADER]: `older:${email}`,
+            ...(issuedAt === undefined ? {} : { [DEVICE_ISSUED_HEADER]: String(issuedAt) }),
+          },
+        }),
+      );
+      const socket = response.webSocket!;
+      const outcome = new Promise<string>((resolve) => {
+        socket.addEventListener("close", (event) => resolve(`closed ${event.code}`));
+        socket.addEventListener("message", (event) => {
+          if ((JSON.parse(String(event.data)) as { type?: string }).type === "session.snapshot")
+            resolve("snapshot");
+        });
+      });
+      socket.accept();
+      const result = await outcome;
+      if (result === "snapshot") socket.close(1000, "test complete");
+      return result;
+    };
+
+    // Deployed: an older token is in use, and the person revokes the older devices at NOW.
+    const before = await olderToken(email, NOW_SECONDS + 30 * DAY);
+    expect(await signsIn(before)).toBe(true);
+    expect((await revoke(alice, "older")).status).toBe(200);
+    // Rolled back: the earlier version mints a token without an id, a minute after the cutoff.
+    vi.setSystemTime(NOW + 60_000);
+    const after = await olderToken(email, (NOW + 60_000) / 1000 + PERSON_TOKEN_TTL_SECONDS);
+    // Redeployed: the token signs in, and its socket is kept, as the session holds the cutoff against its issue.
+    expect(await signsIn(after)).toBe(true);
+    const response = await call(
+      `/api/workspaces/${workspace.id}/sessions/repo?username=Alice&token=${encodeURIComponent(after)}`,
+      { headers: { Upgrade: "websocket" } },
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket!;
+    const kept = new Promise<string>((resolve) => {
+      socket.addEventListener("close", (event) => resolve(`closed ${event.code}`));
+      socket.addEventListener("message", (event) => {
+        if ((JSON.parse(String(event.data)) as { type?: string }).type === "session.snapshot")
+          resolve("snapshot");
+      });
+    });
+    socket.accept();
+    expect(await kept).toBe("snapshot");
+    socket.close(1000, "test complete");
+    expect(await forwarded(NOW + 60_000)).toBe("snapshot");
+    // A token issued before the cutoff, or one that names no issue, still loses its socket.
+    expect(await forwarded(NOW - 1000)).toBe("closed 1008");
+    expect(await forwarded()).toBe("closed 1008");
+    expect(await signsIn(before)).toBe(false);
   });
 });
