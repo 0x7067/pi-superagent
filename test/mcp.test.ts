@@ -208,6 +208,23 @@ async function openWorkspace() {
 }
 
 describe("custom MCP servers", () => {
+  it("ends a call at its deadline while the server is listening but has not answered its initialize", async () => {
+    // A bridge whose command is still installing its package: the port takes the request and never answers. Without the
+    // deadline on the connection, the call would wait past the test's own timeout.
+    const reached: string[] = [];
+    const port = sdkMcpPort(
+      (request) =>
+        new Promise<Response>((_resolve, reject) => {
+          reached.push(request.url);
+          request.signal.addEventListener("abort", () => reject(request.signal.reason));
+        }),
+    );
+    await expect(
+      port.list("http://localhost:8701/mcp", AbortSignal.timeout(200)),
+    ).rejects.toThrow();
+    expect(reached).toEqual(["http://localhost:8701/mcp"]);
+  });
+
   it("follow no redirect: a server's credential never leaves for another host, and the call fails plainly", async () => {
     const harness = await Harness.open(
       new MemoryStorage(),

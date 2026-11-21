@@ -129,15 +129,31 @@ const CLIENT_INFO = { name: "pi-superagent", version: "1.0.0" };
 /**
  * The SDK's client over Streamable HTTP, with `fetch` as its network: the workspace's signing fetch, so a server's
  * token is added on the way out like any other connector's. One connection per use: a call never depends on a session a
- * server may have dropped since.
+ * server may have dropped since. A call's `signal` bounds the whole use, the connection's `initialize` and every request
+ * included, so a server that is listening but not yet answering (a command still installing its package) ends the call
+ * at its deadline.
  */
 export function sdkMcpPort(fetch: FetchLike): McpPort {
-  const connect = async <T>(url: string, use: (client: Client) => Promise<T>): Promise<T> => {
+  const connect = async <T>(
+    url: string,
+    signal: AbortSignal | undefined,
+    use: (client: Client) => Promise<T>,
+  ): Promise<T> => {
     const transport = new StreamableHTTPClientTransport(new URL(url), {
-      fetch: (input, init) => fetch(new Request(input, init)),
+      fetch: (input, init) =>
+        fetch(
+          new Request(input, {
+            ...init,
+            ...(signal === undefined
+              ? {}
+              : {
+                  signal: init?.signal == null ? signal : AbortSignal.any([init.signal, signal]),
+                }),
+          }),
+        ),
     });
     const client = new Client(CLIENT_INFO);
-    await client.connect(transport);
+    await client.connect(transport, signal === undefined ? {} : { signal });
     try {
       return await use(client);
     } finally {
@@ -147,7 +163,7 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
   };
   return {
     list: (url, signal) =>
-      connect(url, async (client) => {
+      connect(url, signal, async (client) => {
         const { tools } = await client.listTools(undefined, signal === undefined ? {} : { signal });
         return {
           tools: tools.map((tool) => ({
@@ -159,7 +175,7 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
         };
       }),
     call: (url, tool, args, signal) =>
-      connect(url, async (client) => {
+      connect(url, signal, async (client) => {
         const result = await client.callTool(
           { name: tool, arguments: args },
           signal === undefined ? {} : { signal },

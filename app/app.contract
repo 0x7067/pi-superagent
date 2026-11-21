@@ -911,8 +911,8 @@ component App
     after(1, alias)
   // Settings → Computer reads the computer whenever it opens, and every 5 s while a recovery or reset runs, so the sheet
   // shows it done without being opened again.
-  task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${top(nav).id}`
-    after(1, loadMachine)
+  task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${instanceId}-${top(nav).id}`
+    after(1, enterMachine)
   task machineWaiting when routeView(top(nav).name) == "machine" and machineRunning != "" key=`machine-wait-${top(nav).id}`
     every(5000, loadMachine)
   // Clear minted one-time device token when the device sheet closes.
@@ -1295,9 +1295,20 @@ component App
       case none
         appsError = ""
   action openMachine
+    nav = push(nav, instancePath(instanceId, "/machine"))
+  // The sheet shows one workspace's computer: each time it opens, from the menu, a reload or another workspace, it
+  // starts from nothing and reads that workspace's, so no other workspace's disk or reset outcome stays on it.
+  action enterMachine
     machineError = ""
     machineNotice = ""
-    nav = push(nav, instancePath(instanceId, "/machine"))
+    machineUnrestored = ""
+    machineServersDown = ""
+    machineUsed = ""
+    machineTotal = ""
+    machinePercent = 0
+    machineRunning = ""
+    if not pending(machineRead)
+      send machineRead = readMachine(token, instanceId)
   // The sheet reads the computer as it opens, from the menu or a reload of its address, and again while an action runs.
   action loadMachine
     if not pending(machineRead)
