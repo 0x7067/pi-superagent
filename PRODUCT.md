@@ -31,22 +31,20 @@ austerity.
 - The same contract builds for the web (served by the Worker behind Cloudflare Access), macOS and iOS.
 - A session is shared: several people may be in it at once, each under a display name.
 - Requests also arrive from schedules, from other bots and from event triggers; each lands in the bot's own chat.
-- The coding agent's work items have left the core (ADR 0001). The app's work-item views (the `Work items` section,
-  the Issue and Pull request pills, worker-question and proposal cards, `/w/:item`) are fed by nothing now and leave
-  with the app's next change; this document still describes them until then.
+- The coding agent's work items have left the core (ADR 0001), and the app's views of them with it. A conversation one
+  ran in stays readable as history.
 
 ## Capabilities and Constraints
 
 - A two-pane workspace on wide windows (`>= 900pt` and macOS) and a two-step push stack on phones: the unified
-  sidebar (`/`), then an open conversation (`/chat/:id` or `/w/:item`). Sign-in (device token), the display-name
+  sidebar (`/`), then an open conversation (`/chat/:id`). Sign-in (device token), the display-name
   welcome and the sessions error are centered welcome cards before the workspace, and a deployment that serves no
   repository opens on `Your workspaces`, the person's list with `New workspace`.
 - Secondary workflows — `Activity & Schedules`, `Connect another device`, and `Change display name` — open as native
   modal sheets from the sidebar header's `⋯` menu, rather than occupying top-level tabs.
-- A conversation holds a sticky translucent header (with its title, GitHub Issue and Pull request pills, a 1-tap
-  Copy link control, and an `ⓘ` runtime popover), a conditional status strip (`On hold`, `Forked from`),
-  the editorial transcript with expandable Work Capsules and a full-screen image lightbox, and a `glassGroup`
-  floating stack holding the active Decision Card above a single-row pill composer.
+- A conversation holds a sticky translucent header (with its title and an `ⓘ` runtime popover), a conditional status
+  strip (a settings override in force), the editorial transcript with expandable Work Capsules and a full-screen image
+  lightbox, and a `glassGroup` floating stack holding the active approval card above a single-row pill composer.
 - Every function, text and `testId` of the contract is verified by the tests in `app/*.test.contract`.
 
 ## Brand Commitments
@@ -90,10 +88,7 @@ everything else stays quiet and legible without competing for attention.
   in the platform's own alert that only tells. The four actions belong to a chat a person started: the main chat
   carries none of them, because it belongs to the session, and a fork's own conversation belongs to the task that
   runs it.
-- A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
-  Copy link control places on the clipboard with a 2-second `Copied` confirmation; work asked for in the chat also
-  answers to the short handle it carries from its title (`/w/tidy-chat`), which is the name it shows and a person
-  says. An address no work item answers opens the main chat, as does an unknown `/chat/<id>`.
+- An unknown `/chat/<id>` opens the main chat.
 - **Two-pane layout**: On wide windows and macOS, a `300pt` unified sidebar sits beside the open conversation (which
   opens on `Main chat` by default). On wide web windows, a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds the
   sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
@@ -116,21 +111,14 @@ everything else stays quiet and legible without competing for attention.
   (`Reconnecting…` with `Retry`) appears in the workspace header after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
 - **Stuck and Needs you**: Tasks that cannot continue (`Stuck`) surface first in crimson. `Needs you` follows when
-  non-empty and takes zero space when clear. Each compact card leads with the worker's
-  question or the proposal's plan in plain unquoted prose (or `Review pull request #N`), with the item's context and
-  primary action inline on the second line:
-  - Proposal cards place a 1-click `Start` pill inline beside the subtitle alongside tapping the card to inspect in `Main chat`.
-  - Review cards place a direct `PR #N ↗` link pill inline beside the subtitle.
-  - Worker-question cards open the item's conversation and focus the composer to reply.
+  non-empty and takes zero space when clear. Each compact card is a call waiting at the approvals gate: what the bot
+  would do in plain unquoted prose, and `Needs approval` beneath it. Tapping it opens the conversation on its card.
   - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
     multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
 - **Stable conversations list**: `Main chat` leads, followed by the person's own chats — the pinned ones first,
-  in the order pinned, then the rest newest first — then active
-  `Work items` ordered by waiting on a person, failed, then running or queued, then `Forks`, with completed and closed items folded
-  under `Done (N)` and the chats a person archived folded under `Archived (N)` beneath it. Work items keep their row
-  in `Work items` even while represented under `Needs you`, so rows never jump or vanish when state changes.
-  `Done` and `Archived` keep the room their rows take while they are folded, so opening or closing one changes only
-  what is inside it:
+  in the order pinned, then the rest newest first — then `Forks`, with the chats a person archived folded under
+  `Archived (N)` beneath them. `Archived` keeps the room its rows take while it is folded, so opening or closing it
+  changes only what is inside it:
   the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
   downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows
   — a section opening, a message arriving — never narrows and never reflows its rows sideways.
@@ -151,18 +139,17 @@ everything else stays quiet and legible without competing for attention.
 
 ### Conversation Header and Editorial Thread
 
-- **Sticky glass header**: Holds the conversation heading, compact `Issue #N` and `PR #N` pills, a 1-tap `Copy link`
-  control, and an `ⓘ` button opening a quiet popover with `Model`, `Thinking`, `Tokens`, `Cost`, and permission
-  `Grant` scope. Machine telemetry never sits in the composer or at the foot of the transcript.
-- **Secondary status strip**: Appears beneath the header only when the item is on hold (`On hold for …`) or forked
-  from another item (`From #N`).
+- **Sticky glass header**: Holds the conversation heading and an `ⓘ` button opening a quiet popover with `Model`,
+  `Thinking` and `Usage`. Machine telemetry never sits in the composer or at the foot of the transcript.
+- **Secondary status strip**: Appears beneath the header only while a settings override is in force, saying which
+  keys, who set it and since when.
 - **Editorial Thread (`48rem` measure)**:
   - The viewer's own turns (`You`) sit on the right in snug rounded speaker blocks (`surface.mine` soft cobalt wash),
     while teammates sit on the left along the reading spine (`surface.well`), each headed by a 22pt monogram, display
     name, and quiet inline timestamp. A reply that quotes an earlier message carries the excerpt above its own
     words in quiet type on a hairline rule, under the quoted author's name, and never a bubble inside the bubble.
-  - Queued human messages and waiting worker requests appear in place in their speaker block (`You` on the right,
-    teammates and automated feedback on the left) at `68%` opacity with a `Queued` pill.
+  - Queued messages appear in place in their speaker block (`You` on the right, teammates on the left) at `68%`
+    opacity with a `Queued` pill.
   - Attached images render uncropped in natural proportions inside the speaker card; tapping any image opens a
     full-screen glass lightbox (`dialog`).
   - The agent writes open, spacious markdown prose directly on the page aligned to the exact same left reading spine
@@ -188,17 +175,13 @@ everything else stays quiet and legible without competing for attention.
   view only when the reader is already near the end; scrolling up or jumping to a search match holds the reader's
   place and shows a floating glass `↓ Latest` pill.
 
-### Floating Decision Card and Pill Composer
+### Floating Approval Card and Pill Composer
 
 - Floating at the foot of the conversation above a bottom fade. Native views retain the shared `glassGroup`:
-  - **Decision Card**: Appears above the composer when the conversation holds an active decision. In `Main chat`,
-    when multiple proposals wait, a compact `1 of N` with `‹` `›` steppers lets the person browse them alongside
-    `Start` (filled accent) and `Not now`. For pull requests ready for review, `Open pull request` links out beside
-    `Not now`. For a worker's question, the card places `Not now` inline in its top header row and shows the
-    question in plain unquoted prose (up to three lines) — with no redundant item subtitle and no second text box:
-    typing in the main composer right below answers the worker directly (and supports image attachments). Pressing
-    `Not now` condenses the card into a `3s` Undo pill before advancing or hiding while keeping the item under
-    `Needs you`.
+  - **Approval card**: Appears above the composer while a call of the conversation waits at the approvals gate: the
+    operation, its inputs, the message a person may edit before it goes, a deadline for background work, and
+    `Allow once` (filled accent), `Always allow` and `Deny`. When several wait, a compact `1 of N` with `‹` `›`
+    steppers lets the person browse them.
   - **Single-row composer**: One compact surface holding `+` (image attach), an auto-growing
     textarea, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Taking
     `Quote reply` on a message puts its author and first lines above the input row, in the same surface, with a

@@ -18,7 +18,6 @@ theme
   text.secondary = light-dark(#53483b, #c8bfb3)  pair=surface.page
   text.tertiary = light-dark(#64584b, #a99e90)  pair=surface.page
   signal.wait = light-dark(#805109, #f6c880)  pair=surface.page
-  signal.wait-dot = light-dark(#a66919, #e4ae62)
   signal.wait-soft = light-dark(#f7ebd4, #392c1e)
   signal.fail = light-dark(#a82727, #ffaca6)  pair=surface.page
   signal.fail-soft = light-dark(#fbe9e5, #3b2421)
@@ -33,7 +32,6 @@ theme
   line.hair = light-dark(#ded4c8, #3d352c)
   line.mine = light-dark(#e0c7b1, #524030)
   line.strong = light-dark(#b2a391, #796a58)
-  radius.mark: length = 2px
   radius.tag: length = 5px
   radius.row: length = 6px
   radius.control: length = 8px

@@ -177,7 +177,7 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   clock until state live.archivedCount == 1 within 15000
   clock settle
   // Out of the active list, into a section of its own, folded like Done and keeping its rows' room.
-  expect state live.rows.length == 3
+  expect state live.rows.length == 1
   expect tree has "archived"
   expect text "archived-toggle" == "Archived (1)"
   expect state archivedRoom == 47
@@ -210,7 +210,7 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   clock settle
   expect tree missing "archived"
   expect text "row-title-40" == "Tidy the deploy"
-  expect state live.rows.length == 4
+  expect state live.rows.length == 2
   // A wide window archives and unarchives the same way. The fold is still open, so the row it holds is on screen.
   resize 1280x840
   clock settle
@@ -269,9 +269,8 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   clock until state live.rows.1.id == 40 within 15000
   clock settle
   expect state live.rows.2.id == 41
-  // The main chat still leads, and the rows below the chats stay where they were: a pin moves only the chats.
+  // The main chat still leads: a pin moves only the chats.
   expect text "row-title-1" == "Main"
-  expect state live.rows.3.id == 2
   // Pinning the other chat puts it after the first: the order pinned, not the order of the ids.
   tap "row-actions-41"
   clock settle
@@ -334,7 +333,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   tap "chat-delete-40"
   clock settle
   tap "chat-delete-confirm"
-  clock until state live.rows.length == 3 within 15000
+  clock until state live.rows.length == 1 within 15000
   clock settle
   expect tree missing "row-title-40"
   expect tree missing "row-actions-40"
@@ -345,7 +344,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   clock until state live.status == "live" within 15000
   clock +10
   expect tree missing "row-title-40"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 1
   // A wide window deletes the same way: the confirmation first, then the row gone.
   resize 1280x840
   clock settle
@@ -364,7 +363,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   clock settle
   expect text "chat-delete-message" == "“Trim the image” and its whole transcript are removed for good, and anything still running for this chat stops first."
   tap "chat-delete-confirm"
-  clock until state live.rows.length == 3 within 15000
+  clock until state live.rows.length == 1 within 15000
   clock settle
   expect tree missing "row-actions-41"
 

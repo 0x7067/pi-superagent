@@ -63,7 +63,7 @@ deploy checks itself and rolls back when its version does not answer.
   inside `app/`), and take the picture below, which CI cannot. A new screen state gets a test in
   `app/*.test.contract` and, when the fixture lacks it, a scenario there.
 - A Before and After pair of the changed screen, after the tests pass:
-  `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example `pnpm app:shot s-work work.png` or
+  `pnpm app:shot <scenario> <file>.png ["<operation>"...]`, for example `pnpm app:shot s-chats chats.png` or
   `pnpm app:shot s-alpha chat.png "tap row-title-1"`. It starts the fixture on that scenario, opens the app, runs the
   operations (Exact's agent ones: `tap`, `type`, `resize`) and writes the picture. Take the After in your checkout
   and the Before with the same scenario and operations in a checkout of the base revision:

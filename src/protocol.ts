@@ -1,4 +1,3 @@
-import { type Grant, parseGrant } from "./grant.ts";
 import {
   checkPromptImage,
   imageDroppedNote,
@@ -495,141 +494,6 @@ export const inSession = ({
   readonly owner?: unknown;
 }): boolean => id === ROOT_CONVERSATION_ID || owner !== undefined;
 
-export const WORK_STATUSES = [
-  "queued",
-  "running",
-  "done",
-  "needs-human",
-  "failed",
-  "closed",
-] as const;
-export type WorkStatus = (typeof WORK_STATUSES)[number];
-
-/** A request a work item's worker has not picked up yet: what waits, and who asked. */
-export interface WaitingRequest {
-  /**
-   * Who asked: a GitHub login or a display name from the chat, or "" for feedback nobody typed, such as a pull
-   * request's failed checks.
-   */
-  readonly author: string;
-  /** What was sent to the worker, as it was written. */
-  readonly text: string;
-  readonly images?: readonly PromptImage[];
-}
-
-/**
- * How a count of requests waiting for a worker reads, in the row's words and the main agent's alike: "1 request
- * queued", "2 requests queued".
- */
-export const queuedWords = (count: number): string =>
-  `${count} request${count === 1 ? "" : "s"} queued`;
-
-/** What the chat shows of a GitHub work item: the issue behind one conversation. */
-export interface WorkItemSummary {
-  /** The item's key, which its address and its stored record use: the issue number, or `c2` for chat work. */
-  readonly id: string;
-  readonly conversationId: number;
-  /** Absent for work asked for in the chat. */
-  readonly issue?: number;
-  /**
-   * The short handle a person and the agent say the item by, such as `new-chat-button`: taken from its title when the
-   * item was created, and never changed since. Absent on an item with an issue, whose number is already its name, and
-   * on a title that gives no handle. It names the item; `id` stays what addresses and stored records use.
-   */
-  readonly handle?: string;
-  readonly title: string;
-  readonly repo: string;
-  readonly status: WorkStatus;
-  /** The question the worker asked and still waits on, as the person will read it; absent when it asks nothing. */
-  readonly question?: string;
-  /** Why the item waits for a person when the worker asks nothing, in one sentence; absent when nothing waits. */
-  readonly wait?: string;
-  readonly prUrl?: string;
-  /**
-   * The worker gave up or failed: automatic feedback waits until a person writes again. It decides no stage: an item
-   * at rest with it has failed or asked, and one queued or running with it has a person's request to work on.
-   */
-  readonly held?: true;
-  /**
-   * People asked the agent to wait, each with the release condition in their words: the work goes on only once the
-   * person who set a hold lifts it, and automatic feedback waits meanwhile. It decides no stage.
-   */
-  readonly holds?: readonly WorkItemHold[];
-  /** The worker finished and its pull request is ready, not a draft: it waits for a person's review. */
-  readonly prReady?: true;
-  /**
-   * The requests the worker has not picked up yet, oldest first, as the item's `pending` holds them: their count is
-   * what the row and the main agent say, and their words are what the conversation shows waiting. Absent when none.
-   */
-  readonly waiting?: readonly WaitingRequest[];
-  /**
-   * What the worker said last, as it left the item waiting: its question when it asked one, or why it cannot go on.
-   * The app leads with it, so a person answers without opening the conversation and working out what was asked.
-   */
-  readonly summary?: string;
-  /** Stable key of the worker's current question; changes even when a later question repeats its wording. */
-  readonly questionKey?: string;
-  /** Why the worker or the harness gave up: what it failed on. Absent unless the item failed. */
-  readonly error?: string;
-  /** Why the request that opened the item was accepted. */
-  readonly grant?: Grant;
-}
-
-/** A person's request to wait on a work item: who asked, and what lifts it. */
-export interface WorkItemHold {
-  readonly by: string;
-  readonly until: string;
-}
-
-/** Work the agent could take and nobody has started: it has no conversation, worker or branch yet. */
-export interface ProposalSummary {
-  /** What starts it: the issue number, or the Slack message's reference (`slack:…`). */
-  readonly id: string;
-  readonly title: string;
-  /** What the agent would do, in one sentence. */
-  readonly plan: string;
-  readonly source: { readonly kind: "issue"; readonly issue: number } | { readonly kind: "slack" };
-}
-
-/**
- * Where a work item stands for a person: what it does now, and whether it waits for them. Every view of an item, the
- * app's and the main agent's, reads it from `workStage` and nowhere else.
- */
-export type WorkStage =
-  /** A request waits for a free worker. */
-  | "queued"
-  | "running"
-  /** The worker asked, or could not prove its change: it waits for a person's answer. */
-  | "answer"
-  /** Its pull request is ready: it waits for a person's review. */
-  | "review"
-  /** The worker or the harness gave up; it waits until a person writes again. */
-  | "failed"
-  /** Done, and nothing waits: the pull request was closed or merged before it was ready. */
-  | "finished"
-  | "closed";
-
-export const workStage = ({
-  status,
-  prReady,
-}: {
-  readonly status: WorkStatus;
-  readonly prReady?: boolean;
-}): WorkStage => {
-  switch (status) {
-    case "needs-human":
-      return "answer";
-    case "done":
-      return prReady === true ? "review" : "finished";
-    default:
-      return status;
-  }
-};
-
-/** The stages in which an item waits for a person to act. */
-export const waitsForPerson = (stage: WorkStage): boolean =>
-  stage === "answer" || stage === "review";
-
 /** An instruction the session will deliver to itself later: one a person may want to see or cancel. */
 export interface ScheduledSummary {
   /** The schedule's id, as the `schedule` tool reports it. */
@@ -912,10 +776,6 @@ export type ServerEvent =
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
         readonly activity?: ActivityGraph;
-        /** Absent while the session holds no work item. */
-        readonly workItems?: readonly WorkItemSummary[];
-        /** Absent while nothing is proposed. */
-        readonly proposals?: readonly ProposalSummary[];
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
         /** The week's spend against the workspace's weekly pool; absent while the workspace has no pool. */
@@ -962,12 +822,6 @@ export type ServerEvent =
       /** The Secure Forms waiting for a person, after one was asked for, answered or withdrawn. */
       readonly type: "session.forms";
       readonly forms: readonly SecureFormSummary[];
-    }
-  | {
-      /** The session's work items and proposals after one of them changed. */
-      readonly type: "session.work-items";
-      readonly workItems: readonly WorkItemSummary[];
-      readonly proposals: readonly ProposalSummary[];
     }
   | {
       readonly type: "conversation.created";
@@ -1416,9 +1270,6 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   return summary;
 };
 
-const isWorkStatus = (value: unknown): value is WorkStatus =>
-  WORK_STATUSES.some((status) => status === value);
-
 const RUN_OUTCOMES: readonly ScheduledRunOutcome[] = ["running", "succeeded", "failed"];
 
 const parseRuns = (value: unknown): ScheduledRun[] => {
@@ -1548,114 +1399,6 @@ const parseSpend = (value: unknown): SpendSummary => {
     resetAt: value.resetAt,
     ...(value.poolUsd === undefined ? {} : { poolUsd: value.poolUsd }),
   };
-};
-
-/** The requests a work item has not picked up yet, as the summary sends them; none when the payload holds none. */
-const parseWaiting = (value: unknown): WaitingRequest[] => {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new Error("Work item's waiting requests are invalid");
-  return value.map((request: unknown) => {
-    if (
-      !isRecord(request) ||
-      typeof request.author !== "string" ||
-      typeof request.text !== "string"
-    ) {
-      throw new Error("Work item's waiting request is invalid");
-    }
-    return {
-      author: request.author,
-      text: request.text,
-      ...(request.images === undefined ? {} : { images: parsePromptImages(request.images) }),
-    };
-  });
-};
-
-const parseWorkItems = (value: unknown): WorkItemSummary[] => {
-  if (!Array.isArray(value)) throw new Error("Work items payload is invalid");
-  return value.map((item: unknown) => {
-    if (
-      !isRecord(item) ||
-      typeof item.id !== "string" ||
-      typeof item.title !== "string" ||
-      typeof item.repo !== "string" ||
-      (item.handle !== undefined && typeof item.handle !== "string") ||
-      !isWorkStatus(item.status) ||
-      (item.question !== undefined && typeof item.question !== "string") ||
-      (item.wait !== undefined && typeof item.wait !== "string") ||
-      (item.prUrl !== undefined && typeof item.prUrl !== "string") ||
-      (item.summary !== undefined && typeof item.summary !== "string") ||
-      (item.error !== undefined && typeof item.error !== "string") ||
-      (item.grant !== undefined && parseGrant(item.grant) === undefined) ||
-      (item.holds !== undefined &&
-        (!Array.isArray(item.holds) ||
-          !item.holds.every(
-            (hold: unknown) =>
-              isRecord(hold) && typeof hold.by === "string" && typeof hold.until === "string",
-          )))
-    ) {
-      throw new Error("Work item is invalid");
-    }
-    const grant = parseGrant(item.grant);
-    const waiting = parseWaiting(item.waiting);
-    return {
-      id: item.id,
-      conversationId: requireId(item.conversationId, "workItem.conversationId"),
-      ...(item.issue === undefined ? {} : { issue: requireId(item.issue, "workItem.issue") }),
-      ...(typeof item.handle === "string" ? { handle: item.handle } : {}),
-      title: item.title,
-      repo: item.repo,
-      status: item.status,
-      ...(item.question === undefined ? {} : { question: item.question }),
-      ...(item.wait === undefined ? {} : { wait: item.wait }),
-      ...(item.prUrl === undefined ? {} : { prUrl: item.prUrl }),
-      ...(item.held === true ? { held: true as const } : {}),
-      ...(Array.isArray(item.holds) && item.holds.length > 0
-        ? {
-            holds: (item.holds as Array<{ by: string; until: string }>).map(({ by, until }) => ({
-              by,
-              until,
-            })),
-          }
-        : {}),
-      ...(item.prReady === true ? { prReady: true as const } : {}),
-      ...(waiting.length === 0 ? {} : { waiting }),
-      ...(typeof item.summary === "string" ? { summary: item.summary } : {}),
-      ...(typeof item.questionKey === "string" ? { questionKey: item.questionKey } : {}),
-      ...(typeof item.error === "string" ? { error: item.error } : {}),
-      ...(grant === undefined ? {} : { grant }),
-    };
-  });
-};
-
-const parseProposals = (value: unknown): ProposalSummary[] => {
-  if (!Array.isArray(value)) throw new Error("Proposals payload is invalid");
-  return value.map((proposal: unknown) => {
-    if (
-      !isRecord(proposal) ||
-      typeof proposal.id !== "string" ||
-      typeof proposal.title !== "string" ||
-      typeof proposal.plan !== "string" ||
-      !isRecord(proposal.source)
-    ) {
-      throw new Error("Proposal is invalid");
-    }
-    const { source } = proposal;
-    if (source.kind === "slack") {
-      return {
-        id: proposal.id,
-        title: proposal.title,
-        plan: proposal.plan,
-        source: { kind: "slack" },
-      };
-    }
-    if (source.kind !== "issue") throw new Error("Proposal source is invalid");
-    return {
-      id: proposal.id,
-      title: proposal.title,
-      plan: proposal.plan,
-      source: { kind: "issue", issue: requireId(source.issue, "proposal.source.issue") },
-    };
-  });
 };
 
 export function parseClientCommand(message: string): ClientCommand {
@@ -2004,12 +1747,6 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.activity === undefined
             ? {}
             : { activity: parseActivityGraph(value.session.activity) }),
-          ...(value.session.workItems === undefined
-            ? {}
-            : { workItems: parseWorkItems(value.session.workItems) }),
-          ...(value.session.proposals === undefined
-            ? {}
-            : { proposals: parseProposals(value.session.proposals) }),
           ...(value.session.scheduled === undefined
             ? {}
             : { scheduled: parseScheduled(value.session.scheduled) }),
@@ -2035,12 +1772,6 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       return { type: value.type, library: parseLibrary(value.library) };
     case "session.forms":
       return { type: value.type, forms: parseForms(value.forms) };
-    case "session.work-items":
-      return {
-        type: value.type,
-        workItems: parseWorkItems(value.workItems),
-        proposals: parseProposals(value.proposals),
-      };
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":

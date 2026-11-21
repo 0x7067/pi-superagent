@@ -782,8 +782,8 @@ test "choosing a conversation switches the transcript on the same socket"
   expect state routed == "2"
   request GET "/test/sockets/1"
   expect text "text-3-0" == "Answer in the second conversation"
-  // Work asked for in the chat shows the handle a person says it by, not the words its title was opened with.
-  expect text "conversation-heading" == "answer-second-question"
+  // A bot's conversation is headed by the name it carries.
+  expect text "conversation-heading" == "Answer the second question"
   back
   clock settle
   tap "conversation-1"
@@ -821,232 +821,17 @@ test "a person without an Access identity is welcomed for a display name once, a
   expect tree missing "name-screen"
   expect state username == "Kim Lee"
 
-test "messages queued during a run and waiting worker requests appear in place in speaker cards"
-  at "/chat/2"
-  request POST "/test/mode" {"scenario": "s-waiting-many"}
-  reload
-  clock settle
-  clock until state live.queued.length == 3 within 15000
-  expect tree has "queued-w1"
-  expect tree has "queued-w2"
-  expect tree has "queued-w3"
-  expect text "queued-text-w1-0" == "Please mention the changelog in the pull request."
-  expect text "queued-author-w1" == "lena"
-  expect state live.queued.0.mine == false
-  expect state live.queued.1.mine == true
-  expect tree missing "queued-author-w3"
-  // The run is under way with no words its own yet, and its line says so.
-  expect state live.responding == true
-  expect tree has "live-status"
-
-test "Workspace rows keep every active work item in place (including ones in Needs you) so nothing vanishes or jumps"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 7 within 15000
-  expect state live.rows.0.id == 1
-  expect state live.rows.0.title == "Main"
-  // Waiting items lead Workspace with an amber dot AND have actionable cards in Needs you (3 shown, Show 2 more for the rest).
-  expect tree has "need-i-4"
-  expect tree missing "need-i-5"
-  expect tree has "conversation-4"
-  expect tree has "conversation-5"
-  tap "needs-more"
-  expect tree has "need-i-5"
-  expect state live.rows.1.mark == "wait"
-  expect text "row-phrase-6" == "The sandbox ran out of disk before the branch was pushed."
-  expect text "mark-6" == "Failed"
-  expect text "row-phrase-2" == "Running (Issue #12)"
-  expect text "row-phrase-3" == "Queued (Issue #13)"
-  // Completed and closed items fold neatly under Done (2).
-  expect state live.doneCount == 2
-  expect tree missing "conversation-7"
-  tap "done-toggle"
-  expect tree has "conversation-7"
-  expect tree has "conversation-8"
-  expect text "row-phrase-7" == "Issue #16 (closed)"
-
-test "a work item asked for in the chat is named by the handle a person says it by, in its row and its header"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 7 within 15000
-  // The row carries the handle, and the words its title was opened with still find it in the list.
-  expect text "row-title-6" == "tidy-chat"
-  type "search-input" "tidy the chat"
-  clock +50
-  expect state filteredRows.length == 1
-  expect state filteredRows.0.title == "tidy-chat"
-  // Opening it shows the same name in the header, while the address it copies is still the item's key.
-  tap "row-title-6"
-  clock +1
-  clock +1
-  clock until state live.active == 6 within 15000
-  expect text "conversation-heading" == "tidy-chat"
-  expect state live.itemKey == "c6"
-  expect state live.itemHref == "/w/c6"
-
-test "Done folds in place: the folded rows keep their room, so opening and closing it moves nothing above it"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.rows.length == 7 within 15000
-  // Folded, the section keeps the room its two rows take: the room is below the toggle, where they open, so the
-  // list's height, the toggle row and every row above it are the same open and closed.
-  expect state live.doneCount == 2
-  expect state doneRoom == 97
-  expect tree has "done-room"
-  expect tree missing "conversation-7"
-  expect tree missing "conversation-8"
-  // A person reads Done from the end of the list: scrolling there must not move the toggle when the fold opens.
-  tap "conversation-4" wheel 0 900
-  clock settle
-  tap "done-toggle"
-  clock settle
-  expect tree missing "done-room"
-  expect tree has "conversation-7"
-  expect tree has "conversation-8"
-  expect text "row-phrase-7" == "Issue #16 (closed)"
-  // Scrolled into the rows it opened, the reader closes it again: the rows give the room back exactly, so nothing
-  // above them is re-laid out and the reader's scroll offset stays where it was (no clamped jump, no upward growth).
-  tap "conversation-7" wheel 0 900
-  clock settle
-  tap "done-toggle"
-  clock settle
-  expect tree has "done-room"
-  expect tree missing "conversation-7"
-  expect tree missing "conversation-8"
-  expect text "attention-heading" == "Needs you (5)"
-  expect text "row-title-1" == "Main"
-  expect state live.doneCount == 2
-  // A phone folds the same section with the same room: only the sidebar's width changes.
-  resize 390x844
-  clock settle
-  expect tree has "done-room"
-  expect tree missing "conversation-7"
-
-test "Needs you cards offer 1-click Start and PR links on wide sidebars, and form a horizontal strip on phones"
-  at "/"
-  size 390x844
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.needs.length == 5 within 15000
-  expect text "attention-heading" == "Needs you (5)"
-  expect tree has "attention-strip"
-  expect tree has "need-act-p-17"
-  expect tree has "need-act-i-4"
-  // Even with 5 Needs you items on a 390x844 phone, Main chat and Workspace stay right below the horizontal strip.
-  expect text "row-title-1" == "Main"
-  // Clicking 1-click Start right on the card starts the proposal immediately!
-  tap "need-act-p-17"
-  clock until state live.active == 1 within 15000
-  request GET "/test/prompt/1/Start%20work%20on%20issue%20%2317."
-
-test "multiple proposals in Main chat show a 1 of N stepper on the Decision Card, step after Needs you card navigation, and Not now shows a 3s Undo pill"
-  at "/"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock settle
-  clock until state live.decisions.length == 2 within 15000
-  clock +5
-  expect tree has "search-shortcut"
-  expect text "decision-step-count" == "1 of 2"
-  expect text "decision-title" == "Add a limiter to the API."
-  // Tapping the second proposal card in Needs you pins it at 1 of 2 via ?decision=, and the stepper still advances across both.
-  tap "need-p-s-1"
-  clock +10
-  expect text "decision-step-count" == "1 of 2"
-  expect text "decision-title" == "Look into the report."
-  tap "decision-next"
-  expect text "decision-step-count" == "2 of 2"
-  expect text "decision-title" == "Add a limiter to the API."
-  tap "decision-prev"
-  expect text "decision-title" == "Look into the report."
-  tap "decision-later"
-  expect tree has "decision-passed"
-  expect enabled "decision-undo"
-  tap "decision-undo"
-  expect state isPassed == false
-  tap "decision-later"
-  clock +3100
-  expect text "decision-title" == "Add a limiter to the API."
-
-test "a worker's question displays cleanly on the Decision Card with inline Not now, no duplicate input, and replies directly from the main composer"
-  at "/chat/2"
-  request POST "/test/mode" {"scenario": "s-blocked"}
-  reload
-  clock settle
-  clock until state live.decisions.0.kind == "answer" within 15000
-  expect text "decision-title" == "Should the retry apply to the deploy step only, or to every step in the workflow?"
-  expect tree missing "decision-sub"
-  expect tree has "decision-later"
-  expect tree missing "decision-answer"
-  expect state composerPlaceholder == "Answer Add the retry…"
-  type "composer" "Every step."
-  tap "send"
-  clock until state live.entries.2.text == "Every step." within 15000
-  expect text "text-101-0" == "Every step."
-  request GET "/test/prompt/2/Every%20step."
-  clock until state isGone == true within 15000
-  expect tree missing "decision"
-  // A later question with a fresh key re-opens the Decision Card cleanly.
-  request POST "/test/question/next" {}
-  clock until state isGone == false within 15000
-  expect tree has "decision"
-
-test "sticky header shows Issue, PR and Copy link, and grant lives in the info popover"
-  at "/chat/2"
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 2 within 15000
-  expect text "item-issue" == "Issue #12"
-  expect text "item-pr" == "PR #40"
-  expect tree missing "status-strip"
-  tap "info-toggle"
-  expect text "item-grant" == "Asked by kim on GitHub, allowed by write access"
-
-test "a held work item surfaces its hold in the slim status strip beneath the header"
+test "a control's hold reads as a quiet machine line in a retired work item's own conversation"
   at "/chat/8"
   request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock +1
   clock +1
   clock until state live.active == 8 within 15000
-  expect text "item-hold" == "On hold for ada until the product design is settled"
-
-test "a control's hold reads as a quiet machine line in the work item's own conversation"
-  at "/chat/8"
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 8 within 15000
-  // The row reads the hold, and the worker's conversation carries the one line its control wrote.
-  expect text "item-hold" == "On hold for ada until the product design is settled"
+  // The worker's conversation, history now, carries the one line its control wrote.
   expect text "role-2" == "System"
   expect text "text-2-0" == "On hold for ada until the product design is settled."
   expect tree missing "bubble-2"
-
-test "a forked work item names the item it came from, and shows no correction"
-  at "/chat/4"
-  request POST "/test/mode" {"scenario": "s-fork"}
-  reload
-  clock settle
-  clock until state live.active == 4 within 15000
-  expect tree has "status-strip"
-  expect text "item-fork" == "From #3"
-  expect tree missing "item-corrected"
-  expect tree missing "item-hold"
 
 test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar, and background subagents show a quiet pulse"
   time-zone "UTC"
@@ -1640,9 +1425,9 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect tree has "search-input"
   expect state searchDraft == ""
   expect text "attention-heading" == "Needs you"
-  expect tree has "need-i-2"
+  expect tree has "need-a-31"
   expect text "row-title-1" == "Main"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 1
   // A phone has no sidebar toggle, and the control does not become one.
   expect tree missing "sidebar-toggle-chats"
   // A wide window shows the same control in the sidebar header, beside the repository name, and displaces no search
@@ -1654,9 +1439,9 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect tree has "need-i-2"
+  expect tree has "need-a-31"
   expect text "row-title-1" == "Main"
-  expect state live.rows.length == 3
+  expect state live.rows.length == 1
 
 test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
   at "/"
@@ -1729,7 +1514,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "new-bot" width == 44
   expect layout "workspace-menu-button" width == 32
 
-test "tapping New chat on a phone makes a conversation of its own and opens it with a composer and no work item"
+test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
   at "/"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
@@ -1742,12 +1527,12 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
-  // It opens on a fresh transcript, in a chat of its own listed under Workspace beside Main chat, and nothing is a
-  // work item: Needs you still holds only the request that was already waiting.
+  // It opens on a fresh transcript, in a chat of its own listed under Workspace beside Main chat, and Needs you still
+  // holds only the call that was already waiting.
   expect text "conversation-heading" == "New bot"
   expect enabled "composer"
   expect state live.entries.length == 0
-  expect state live.rows.length == 4
+  expect state live.rows.length == 2
   expect state live.rows.1.id == 40
   expect state live.rows.1.title == "New bot"
   expect state live.needs.length == 1
@@ -1784,13 +1569,13 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect state live.rows.length == 4
+  expect state live.rows.length == 2
   expect state live.needs.length == 1
   reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "row-title-40" == "Retry the deploy"
-  expect state live.rows.length == 4
+  expect state live.rows.length == 2
 
 test "selecting words in an agent reply offers exactly those words, and Quote lands them in the composer"
   at "/chat/1"

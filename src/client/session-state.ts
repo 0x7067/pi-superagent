@@ -31,8 +31,6 @@ import {
   type ScheduledSummary,
   type SpendSummary,
   type SecureFormSummary,
-  type ProposalSummary,
-  type WorkItemSummary,
   type QueuedInput,
   type ServerEvent,
   type VoiceNote,
@@ -147,8 +145,6 @@ export interface SessionState {
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: ActivityGraph;
-  readonly workItems: readonly WorkItemSummary[];
-  readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
   /** The week's spend against the workspace's pool; absent while it has none. */
   readonly spend?: SpendSummary;
@@ -181,8 +177,6 @@ export type SessionAction =
 export const initialSessionState: SessionState = {
   conversations: [],
   snapshots: {},
-  workItems: [],
-  proposals: [],
   scheduled: [],
   library: [],
   forms: [],
@@ -226,8 +220,6 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         conversations,
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
-        workItems: event.session.workItems ?? [],
-        proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
         ...(event.session.spend === undefined ? {} : { spend: event.session.spend }),
         library: event.session.library ?? [],
@@ -250,8 +242,6 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       return { ...state, library: event.library };
     case "session.forms":
       return { ...state, forms: event.forms };
-    case "session.work-items":
-      return { ...state, workItems: event.workItems, proposals: event.proposals };
     case "conversation.created": {
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),
