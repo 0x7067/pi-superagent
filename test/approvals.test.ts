@@ -820,29 +820,23 @@ describe("the workspace's own outward tools", () => {
 // mode runs the model's scripts, and a script's bash, write or edit that needs an answer is refused: the model must be
 // able to make that call on its own, or an Ask first rule on them, and every GitHub write from bash, asks no one.
 describe("the computer's tools under code mode", () => {
-  it("offers bash, write and edit to the model as well as to scripts, and reading to scripts alone", async () => {
+  it("are the model's own to call in a conversation a person talks to, as well as its scripts'", async () => {
     const codemodeSandbox = createInlineCodemodeSandbox();
+    const agent = createAgent({
+      mainModel: { provider: "faux", modelId: "faux-1" },
+      workerModel: { provider: "faux", modelId: "faux-1" },
+      sessionKey: "test",
+      sandboxes: new MemorySandboxes().provider,
+      codemodeSandbox,
+    });
+    const harness = await Harness.open(new MemoryStorage(), agent.options, context);
     try {
-      const agent = createAgent({
-        mainModel: { provider: "faux", modelId: "faux-1" },
-        workerModel: { provider: "faux", modelId: "faux-1" },
-        sessionKey: "test",
-        sandboxes: new MemorySandboxes().provider,
-        codemodeSandbox,
-      });
-      const callersOf = (name: string) =>
-        agent.options.registry
-          .snapshot()
-          .tools()
-          .filter(({ tool }) => tool.name === name)
-          .map(({ tool }) => tool.callers ?? ["model", "tools"]);
-      expect(agent.mainTools).toEqual(
-        expect.arrayContaining(["codemode", "bash", "write", "edit"]),
-      );
-      for (const name of ["bash", "write", "edit"])
-        expect(callersOf(name).at(-1)).toEqual(expect.arrayContaining(["model", "tools"]));
-      expect(callersOf("read").at(-1)).toEqual(["tools"]);
+      const root = await harness.root(context);
+      const offered = (await root.agent(context)).tools.map(({ name }) => name);
+      expect(offered).toEqual(expect.arrayContaining(["codemode", "bash", "write", "edit"]));
+      expect(offered).not.toContain("read");
     } finally {
+      await harness.close(context);
       await codemodeSandbox.close();
     }
   });

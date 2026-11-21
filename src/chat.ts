@@ -458,6 +458,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const computer = coding.agent(
     [guardExtension, computerExtension, skillsExtension, pages.extension],
     [...skillTools, ...pages.tools],
+    "model-and-scripts",
   );
   // The main agent's own extensions; the approvals gate is selected after them, and after the computer's, so it runs last.
   const mainExtensions = [

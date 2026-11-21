@@ -48,7 +48,19 @@ const scriptRead = wrapTool(readTool, () => ({
 export type WorkerAgent = {
   readonly extensions: readonly Extension[];
   readonly tools: readonly ToolRegistration[];
+  /** Under code mode, a worker's model is offered its scripts, not the shell and file tools they call. */
+  readonly modelTools?: { readonly remove: readonly ToolRegistration[] };
 };
+
+/**
+ * Who calls the shell and file tools under code mode. A worker's model writes scripts that call them. A conversation a
+ * person talks to also calls them itself: a call the approvals gate asks the person about parks only when the model
+ * makes it, since a script's nested call cannot wait for an answer.
+ */
+export type CodingCallers = "scripts" | "model-and-scripts";
+
+/** The tools a script calls that a worker's model is not offered under code mode. */
+const SCRIPT_TOOLS = otherCodingTools;
 
 /**
  * The coding tools of workers and subagents. `approvals`, when given, is selected after a role's own extensions, so its
@@ -77,6 +89,7 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
     agent(
       roleExtensions: readonly Extension[],
       controls: readonly ToolRegistration[],
+      callers: CodingCallers = "scripts",
     ): WorkerAgent {
       return {
         extensions: [
@@ -85,6 +98,9 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
           ...(approvals === undefined ? [] : [approvals]),
         ],
         tools: [...tools, ...controls],
+        ...(codemode !== undefined && callers === "scripts"
+          ? { modelTools: { remove: SCRIPT_TOOLS } }
+          : {}),
       };
     },
     async upgradeIdle(tx: Tx, id: ConversationId): Promise<void> {
@@ -102,6 +118,7 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
         return;
       agent.extensions.push(codemode.name);
       agent.tools.unshift(...(codemode.tools ?? []).map((tool) => tool.name));
+      agent.modelTools = { remove: SCRIPT_TOOLS.map((tool) => tool.name) };
     },
   };
 }
