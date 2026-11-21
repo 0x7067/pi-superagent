@@ -347,7 +347,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     (sdkPort ??= sdkMcpPort(
       // A server on the workspace's computer (http://localhost:<port>) is reached over its binding; any other is signed.
       computerMcpFetch(
-        () => sandboxes?.(computerId(sessionKey), "nimbus").servers,
+        () => sandboxes?.(computerId(sessionKey)).servers,
         signingFetch(
           async () =>
             (await sessionHarness()?.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [],
@@ -375,7 +375,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       : {
           computer: {
             used: () => computerUse.take(),
-            port: () => sandboxes(computerId(sessionKey), "nimbus"),
+            port: () => sandboxes(computerId(sessionKey)),
           },
         }),
   });
@@ -597,10 +597,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     env: async ({ conversationId, cwd, read }, context) => {
       if (sandboxes === undefined) return undefined;
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
-      if (assignment?.id === undefined) return undefined;
+      // A retired Linux sandbox is never opened again: the session destroys it as it opens (src/linux-erasure.ts).
+      if (assignment?.id === undefined || assignment.kind === "linux") return undefined;
       if (assignment.id === computerId(sessionKey)) computerUse?.mark();
       // No credential is put in a command's environment: a sandbox is readable by everything that runs on it.
-      return new SandboxExecutionEnv(sandboxes(assignment.id, assignment.kind), cwd, {});
+      return new SandboxExecutionEnv(sandboxes(assignment.id), cwd, {});
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined

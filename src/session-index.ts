@@ -181,6 +181,14 @@ export class SessionIndex extends DurableObject<Env> {
       .toArray();
   }
 
+  /** Every instance's id, whoever owns it: what an operator's read across all sessions walks. */
+  instanceIds(): InstanceId[] {
+    return this.#instanceDirectory()
+      .exec<{ id: InstanceId }>("SELECT id FROM instances ORDER BY created_at, id")
+      .toArray()
+      .map(({ id }) => id);
+  }
+
   #workspacesReady = false;
 
   /**
@@ -256,6 +264,14 @@ export class SessionIndex extends DurableObject<Env> {
       )
       .toArray()
       .map(workspaceSummary);
+  }
+
+  /** Every workspace's id, whoever owns it, those being erased included: what an operator's read across all walks. */
+  workspaceIds(): WorkspaceId[] {
+    return this.#workspaceDirectory()
+      .exec<{ id: WorkspaceId }>("SELECT id FROM workspaces ORDER BY created_at, id")
+      .toArray()
+      .map(({ id }) => id);
   }
 
   /** Whether a workspace with this id was created and not deleted, whoever holds it: what a public call may ask. */

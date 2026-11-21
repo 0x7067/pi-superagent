@@ -78,7 +78,13 @@ import {
 } from "./settings.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { forkFromApp, MadeForks } from "./fork.ts";
-import { retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
+import { retiredWork, retireWorkItems } from "./retired-work.ts";
+import {
+  countLinuxAssignments,
+  eraseLinuxSandboxes,
+  LINUX_RETIRED,
+  type LinuxSandboxCount,
+} from "./linux-erasure.ts";
 import {
   deleteTemplatesFrom,
   sessionIndex,
@@ -89,7 +95,7 @@ import { instanceFromSessionName, type InstanceId } from "./instances.ts";
 import { instanceModels } from "./instance-inference.ts";
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { GitHubConnection } from "./github/app.ts";
-import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
+import type { LinuxSandbox } from "./sandbox/linux.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
@@ -288,6 +294,8 @@ const computerLine = (
  * Once it is written the session opens nothing again; it goes last, with the rest of the storage (`eraseWorkspace`).
  */
 const ERASURE = "workspace-erasure";
+/** Set once the session's pass found no Linux sandbox left to destroy (src/linux-erasure.ts): later opens skip it. */
+const LINUX_SANDBOXES_ERASED = "linux-sandboxes-erased";
 /** What a deleted workspace answers, and the reason its sockets close with. */
 const ERASED = "This workspace was deleted";
 type Erasure = {
@@ -485,6 +493,8 @@ export class Session extends DurableObject<SessionEnv> {
    * point refuses, and nothing this object still holds in memory writes to its storage again.
    */
   #erased = false;
+  /** The open's pass over the retired Linux sandboxes, which a read of what remains waits for. */
+  #linuxErasure: Promise<void> = Promise.resolve();
   /** The erasure under way, which a second request for it joins. */
   #erasure: Promise<void> | undefined;
   /**
@@ -605,7 +615,7 @@ export class Session extends DurableObject<SessionEnv> {
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
     // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
-    const retired = await retiredWorkConversations(storage, BACKGROUND_CONTEXT);
+    const retired = await retiredWork(storage, BACKGROUND_CONTEXT);
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -615,13 +625,13 @@ export class Session extends DurableObject<SessionEnv> {
         JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
       );
     }
-    const sandboxes = this.#sandboxProvider(instanceGitHub);
-    const reached: SandboxProvider = (id, kind) => {
+    const sandboxes = this.#sandboxProvider();
+    const reached: SandboxProvider = (id) => {
       this.#refuseErased();
-      return this.#reach.wrap(sandboxes(id, kind));
+      return this.#reach.wrap(sandboxes(id));
     };
     this.#computer = new ComputerControls(
-      () => reached(computerId(this.ctx.id.toString()), "nimbus"),
+      () => reached(computerId(this.ctx.id.toString())),
       async (computer) =>
         this.#harness === undefined
           ? {}
@@ -745,9 +755,12 @@ export class Session extends DurableObject<SessionEnv> {
     // The work items left the core with the coding agent: what is still live of them is stopped, and the
     // conversations they ran in become history (src/retired-work.ts). First, before any call below can resume the
     // scheduler, so nothing of theirs runs again.
-    const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
-    if (retiredWork.aborted > 0 || retiredWork.stopped > 0 || retiredWork.closed > 0)
-      console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
+    const retiredItems = await retireWorkItems(harness, retired.conversations, BACKGROUND_CONTEXT);
+    if (retiredItems.aborted > 0 || retiredItems.stopped > 0 || retiredItems.closed > 0)
+      console.log(JSON.stringify({ message: "Retired the work items", ...retiredItems }));
+    // The Linux sandboxes those items ran in are destroyed behind the open, which waits for none of them
+    // (src/linux-erasure.ts).
+    this.#linuxErasure = this.#eraseLinuxSandboxes(harness, retired.linuxSandboxes);
     // A workspace being deleted reports nothing: a report is a submission, which would start its work again.
     if (requested.length > 0 && !this.#deletionBegun) {
       await harness.commit(async (tx) => {
@@ -1035,22 +1048,55 @@ export class Session extends DurableObject<SessionEnv> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** The sandboxes: the sandbox Worker's NimbusSession and LinuxSandbox objects, bound by `script_name`. */
-  #sandboxProvider(instanceGitHub: GitHubConnection | undefined): SandboxProvider {
-    const nimbus = nimbusSandboxes(
-      Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG),
-      this.env.NIMBUS_SESSION,
-    );
-    const linux = linuxSandboxes(
-      this.env.LINUX_SANDBOX,
-      instanceGitHub === undefined
-        ? undefined
-        : async () => ({
-            repo: instanceGitHub.repository.name,
-            token: await this.#instanceToken(),
-          }),
-    );
-    return (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
+  /** The sandboxes: the sandbox Worker's NimbusSession objects, bound by `script_name`. */
+  #sandboxProvider(): SandboxProvider {
+    return nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG), this.env.NIMBUS_SESSION);
+  }
+
+  /** Destroys a retired Linux sandbox: its container stops and its files go. Nothing opens one any more. */
+  #destroyLinuxSandbox(id: string, reason: string): Promise<void> {
+    return this.env.LINUX_SANDBOX.getByName(id).destroy(reason);
+  }
+
+  /** The pass that destroys the Linux sandboxes this session's records name; done for good once it found none left. */
+  async #eraseLinuxSandboxes(harness: Harness, named: readonly string[]): Promise<void> {
+    try {
+      if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) === true) return;
+      const erasure = await eraseLinuxSandboxes(
+        harness,
+        named,
+        (id) => this.#destroyLinuxSandbox(id, LINUX_RETIRED),
+        BACKGROUND_CONTEXT,
+        (id, error) => reportError(`Destroying the Linux sandbox ${id} failed`, error),
+      );
+      console.log(
+        JSON.stringify({
+          message: "Erased the Linux sandboxes",
+          session: this.ctx.id.name ?? this.ctx.id.toString(),
+          ...erasure,
+        }),
+      );
+      if (erasure.failed === 0 && erasure.remaining === 0)
+        await this.ctx.storage.put(LINUX_SANDBOXES_ERASED, true);
+    } catch (error) {
+      // The next open runs the pass again.
+      reportError("Erasing the Linux sandboxes failed", error);
+    }
+  }
+
+  /**
+   * How many records of this session still name a Linux sandbox, once the pass this open started has run: its
+   * assignments, and what a workspace being erased has still to release. `GET /api/linux-sandboxes` sums it over every
+   * session; the `LinuxSandbox` class is deleted only once that is 0.
+   */
+  async linuxSandboxes(): Promise<LinuxSandboxCount> {
+    const erasure = await this.ctx.storage.get<Erasure>(ERASURE);
+    const releasing = (erasure?.sandboxes ?? []).filter(({ kind }) => kind === "linux").length;
+    if (this.#erased) return { remaining: releasing };
+    await this.#linuxErasure;
+    return {
+      remaining: releasing + (await countLinuxAssignments(this.#harness, BACKGROUND_CONTEXT)),
+    };
   }
 
   /**
@@ -1310,7 +1356,7 @@ export class Session extends DurableObject<SessionEnv> {
       mcp: this.#agent.mcp,
       mcpPort: this.#agent.mcpPort,
       bots: () => this.#bots(),
-      computer: () => this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      computer: () => this.#sandboxes(computerId(this.ctx.id.toString())),
       slackUrl: () => this.#triggerUrl(SLACK_EVENTS_HOOK),
       context: BACKGROUND_CONTEXT,
     };
@@ -1504,7 +1550,7 @@ export class Session extends DurableObject<SessionEnv> {
     await this.#arm({ ...this.#harness.wake(), active: true });
     const delivery = await deliverEmail(
       this.#harness,
-      this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      this.#sandboxes(computerId(this.ctx.id.toString())),
       email,
       // The gate an event trigger reads: mail that arrives while the workspace may not spend is kept, not run.
       () => this.#agent.spend.work(),
@@ -1531,7 +1577,7 @@ export class Session extends DurableObject<SessionEnv> {
       {
         harness: this.#harness,
         conversation,
-        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+        computer: this.#sandboxes(computerId(this.ctx.id.toString())),
         transcribe: this.env.AI === undefined ? undefined : whisperTranscriber(this.env.AI),
       },
       note,
@@ -1564,7 +1610,7 @@ export class Session extends DurableObject<SessionEnv> {
       {
         harness: this.#harness,
         conversation,
-        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+        computer: this.#sandboxes(computerId(this.ctx.id.toString())),
       },
       input,
       BACKGROUND_CONTEXT,
@@ -1656,10 +1702,11 @@ export class Session extends DurableObject<SessionEnv> {
     // A call to the computer or the browser under way when the work stopped settles before they are released.
     await this.#reach.settled();
     const key = this.ctx.id.toString();
-    // A workspace serves no repository, so its Linux sandboxes clone nothing with an instance's token.
-    const sandboxes = this.#sandboxProvider(undefined);
-    for (const { id, kind } of erasure.sandboxes) await sandboxes(id, kind).destroy(ERASED);
-    await sandboxes(computerId(key), "nimbus").destroy(ERASED);
+    const sandboxes = this.#sandboxProvider();
+    for (const { id, kind } of erasure.sandboxes)
+      if (kind === "linux") await this.#destroyLinuxSandbox(id, ERASED);
+      else await sandboxes(id).destroy(ERASED);
+    await sandboxes(computerId(key)).destroy(ERASED);
     // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
     await this.env.BROWSER.getByName(computerId(key)).reset();
     // Last: until here the record says what is left to release.

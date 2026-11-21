@@ -80,7 +80,11 @@ export interface SandboxGit {
   push(options: { dir: string; branch: string }): Promise<void>;
 }
 
-/** `nimbus`: WebAssembly on Workers, cheap and limited. `linux`: a container, any runtime. */
+/**
+ * The kind of sandbox a stored record names. `nimbus`, WebAssembly on Workers, is the only kind opened. `linux`, a
+ * container, is retired: only the work items ran in one, and the session destroys those its records still name
+ * (src/linux-erasure.ts).
+ */
 export type SandboxKind = "nimbus" | "linux";
 
 export interface SandboxExecOptions {
@@ -106,5 +110,5 @@ export interface SandboxEntry extends SandboxStat {
   readonly name: string;
 }
 
-/** Opens the sandbox with this id, creating it on first use. `kind` defaults to `nimbus`. */
-export type SandboxProvider = (id: string, kind?: SandboxKind) => SandboxPort;
+/** Opens the Nimbus sandbox with this id, creating it on first use. */
+export type SandboxProvider = (id: string) => SandboxPort;

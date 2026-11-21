@@ -24,11 +24,6 @@ export class MemorySandboxes {
   readonly starts: (ExecCall & { readonly key: string })[] = [];
   /** What became of each keyed command, by sandbox id and key; a pending `run` keeps it running. */
   readonly #runs = new Map<string, { result?: SandboxExecResult; failed?: true }>();
-  /** Kind each sandbox id was opened as. */
-  readonly kinds = new Map<string, string>();
-  /** Clones and pushes made through the host-side git transport of Linux sandboxes. */
-  readonly gitCalls: string[] = [];
-  onGit?: (operation: "clone" | "push", sandboxId: string) => void | Promise<void>;
   /**
    * Called before a write lands: a test holds a writer here so its write lands after another's, and a rejection is a
    * write that failed and left the file as it was.
@@ -53,8 +48,7 @@ export class MemorySandboxes {
     stderr: "",
   });
 
-  readonly provider: SandboxProvider = (id, kind = "nimbus") => {
-    this.kinds.set(id, kind);
+  readonly provider: SandboxProvider = (id) => {
     const files = (): Map<string, Uint8Array> => {
       let existing = this.files.get(id);
       if (existing === undefined) this.files.set(id, (existing = new Map()));
@@ -62,22 +56,7 @@ export class MemorySandboxes {
     };
     const port: SandboxPort = {
       id: `memory:${id}`,
-      root: kind === "linux" ? "/workspace" : "/home/user",
-      ...(kind === "linux"
-        ? {
-            git: {
-              clone: async ({ repo, branch, dir }) => {
-                this.gitCalls.push(`clone ${repo} ${branch} -> ${dir}`);
-                files().set(`${dir}/.git/HEAD`, new TextEncoder().encode("ref"));
-                await this.onGit?.("clone", id);
-              },
-              push: async ({ dir, branch }) => {
-                this.gitCalls.push(`push ${branch} from ${dir}`);
-                await this.onGit?.("push", id);
-              },
-            },
-          }
-        : {}),
+      root: "/home/user",
       exec: async (command, options) => {
         const call = { sandboxId: id, command, ...options };
         this.calls.push(call);
