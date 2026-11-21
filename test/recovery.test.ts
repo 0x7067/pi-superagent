@@ -119,8 +119,10 @@ async function endSupervisor(stub: DurableObjectStub): Promise<void> {
   });
 }
 
-/** The states of the session's supervisor tasks, as the storage holds them. */
-async function supervisorStates(stub: DurableObjectStub): Promise<string[]> {
+/** The session's supervisor tasks as the storage holds them: each one's status, and while it sleeps, its next look. */
+async function supervisors(
+  stub: DurableObjectStub,
+): Promise<Array<{ readonly status: string; readonly until?: number }>> {
   return runInDurableObject(stub, async (_instance, state) => {
     const registry = createRegistry();
     registry.install(defineExtension({ name: "supervisor", tasks: [supervisor.task] }));
@@ -134,7 +136,11 @@ async function supervisorStates(stub: DurableObjectStub): Promise<string[]> {
         (tx) => tx.scanTasks({ kind: TASK_KIND.supervisor }, 10, undefined),
         context,
       );
-      return page.items.map((record) => record.state.status);
+      return page.items.map(({ state }) =>
+        state.status === "sleeping"
+          ? { status: state.status, until: state.until }
+          : { status: state.status },
+      );
     } finally {
       await harness.close(context);
     }
@@ -278,15 +284,17 @@ describe("session recovery", () => {
     // A Session opens with its next look armed, whether or not anything is watched: a supervisor asleep to its first
     // look, whose deadline the alarm carries, or an earlier heartbeat while the open still has work running.
     const first = await heartbeatAlarm(stub);
+    const [look] = await supervisors(stub);
+    expect(look).toEqual({ status: "sleeping", until: expect.any(Number) });
+    expect(look!.until).toBeLessThanOrEqual(Date.now() + SUPERVISOR_INTERVAL_MS);
     expect(first).toBeGreaterThan(opened);
-    expect(first).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
-    expect(await supervisorStates(stub)).toEqual(["sleeping"]);
+    expect(first).toBeLessThanOrEqual(look!.until!);
 
     // A restart does not push the look a whole interval out: its deadline is the one the first instance armed.
     await evictDurableObject(stub);
     const after = await heartbeatAlarm(stub);
-    expect(after).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
-    expect(await supervisorStates(stub)).toEqual(["sleeping"]);
+    expect(await supervisors(stub)).toEqual([look]);
+    expect(after).toBeLessThanOrEqual(look!.until!);
 
     // An early alarm, before the look's time: the handler reports nothing to do and re-arms the look's own deadline,
     // so the heartbeat is never left with nothing armed.
@@ -294,14 +302,16 @@ describe("session recovery", () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     const next = await heartbeatAlarm(stub);
     expect(next).toBeGreaterThan(Date.now());
-    expect(await supervisorStates(stub)).toEqual(["sleeping"]);
+    expect((await supervisors(stub)).map(({ status }) => status)).toEqual(["sleeping"]);
   });
 
   it("re-arms an early alarm to the session's next look", async () => {
     const stub = env.SESSIONS.getByName(uniqueName("early-platform-alarm"));
-    const opened = Date.now();
     // A live, idle Session: its next look is armed, and `onWake` reports nothing to do.
-    expect(await heartbeatAlarm(stub)).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    const armed = await heartbeatAlarm(stub);
+    const [look] = await supervisors(stub);
+    expect(look).toEqual({ status: "sleeping", until: expect.any(Number) });
+    expect(armed).toBeLessThanOrEqual(look!.until!);
     const early = Date.now() + 30_000;
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(early));
 
@@ -309,7 +319,7 @@ describe("session recovery", () => {
     // The handler arms a heartbeat before resuming, then re-arms from the Harness, whose next look is still ahead.
     const rearmed = await rearmedAlarm(stub, early);
     expect(rearmed).not.toBe(early);
-    expect(rearmed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
+    expect(rearmed).toBe(look!.until);
   });
 
   it("repairs a heartbeat that a fault took, when the Session opens again", async () => {
@@ -322,8 +332,11 @@ describe("session recovery", () => {
     // The next opportunity — the Session opening — arms a new heartbeat instead of going quiet.
     const opened = Date.now();
     const armed = await heartbeatAlarm(stub);
+    const tasks = await supervisors(stub);
+    expect(tasks.map(({ status }) => status).sort()).toEqual(["sleeping", "terminal"]);
+    const look = tasks.find(({ status }) => status === "sleeping")!.until!;
+    expect(look).toBeLessThanOrEqual(Date.now() + SUPERVISOR_INTERVAL_MS);
     expect(armed).toBeGreaterThan(opened);
-    expect(armed).toBeLessThanOrEqual(opened + SUPERVISOR_INTERVAL_MS + 1_000);
-    expect((await supervisorStates(stub)).sort()).toEqual(["sleeping", "terminal"]);
+    expect(armed).toBeLessThanOrEqual(look);
   });
 });
