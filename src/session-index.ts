@@ -547,13 +547,20 @@ export class SessionIndex extends DurableObject<Env> {
     this.#sessionsTable();
   }
 
-  async repositoryResetCompleted(id: string): Promise<boolean> {
-    return (await this.ctx.storage.get(`repository-reset:${id}`)) === true;
+  repositoryResetId(session: string): Promise<string | undefined> {
+    return this.ctx.storage.get<string>(`repository-reset-id:${session}`);
   }
 
-  async completeRepositoryReset(id: string): Promise<void> {
+  async repositoryResetCompleted(session: string, id: string): Promise<boolean> {
+    return (await this.ctx.storage.get(`repository-reset:${session}:${id}`)) === true;
+  }
+
+  async completeRepositoryReset(session: string, id: string): Promise<void> {
     this.ctx.storage.sql.exec("DELETE FROM sessions WHERE id = 'repo'");
-    await this.ctx.storage.put(`repository-reset:${id}`, true);
+    await this.ctx.storage.put({
+      [`repository-reset:${session}:${id}`]: true,
+      [`repository-reset-id:${session}`]: id,
+    });
   }
 
   /** Records that the session was used at `at`. The first title given stays. */

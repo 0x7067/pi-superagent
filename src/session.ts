@@ -123,6 +123,7 @@ import {
   type ScheduledRun,
   type LibraryAction,
   type LibraryItemSummary,
+  REPOSITORY_RESET_CLOSE,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
@@ -515,6 +516,7 @@ export class Session extends DurableObject<SessionEnv> {
   #erasure: Promise<void> | undefined;
   #repositoryReset: { id: string; pending: Promise<boolean> } | undefined;
   #reopenAfterReset = false;
+  #repositoryResetId?: string;
   /**
    * The workspace's deletion began before this object opened, and its erasure has not stopped it yet: it opens only to
    * be read for the erasure, and runs nothing, arms nothing and claims nothing meanwhile.
@@ -591,12 +593,12 @@ export class Session extends DurableObject<SessionEnv> {
       }
       this.#deletionBegun = state === "deleting";
     }
-    if (
-      this.#servesOwnCode &&
-      (await this.ctx.storage.get<Erasure>(ERASURE))?.resetId !== undefined
-    ) {
-      this.#erased = true;
-      return;
+    if (this.ctx.id.name?.startsWith(REPO_SESSION_PREFIX)) {
+      if ((await this.ctx.storage.get<Erasure>(ERASURE))?.resetId !== undefined) {
+        this.#erased = true;
+        return;
+      }
+      this.#repositoryResetId = await this.#index.repositoryResetId(this.ctx.id.name);
     }
     // A fallback before anything can throw: an object whose open or recovery fails is started again. A workspace being
     // deleted is woken by the erasure, not by itself.
@@ -1039,6 +1041,15 @@ export class Session extends DurableObject<SessionEnv> {
     // A socket opened with a device token carries its id, so revoking that device closes it (`closeDevice`).
     const device = request.headers.get(DEVICE_HEADER);
     this.ctx.acceptWebSocket(server, device === null || device === "" ? [] : [deviceTag(device)]);
+    // A cached web client that missed the reset cannot safely replay its outbox. Force it to reload.
+    if (
+      this.#repositoryResetId !== undefined &&
+      request.headers.has("Origin") &&
+      !query.has("resetId")
+    ) {
+      server.close(1002, REPOSITORY_RESET_CLOSE);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     const identity = request.headers.get(IDENTITY_HEADER);
     const draftPrincipal = request.headers.get(DRAFT_PRINCIPAL_HEADER);
     setConnectionState(server, {
@@ -1057,7 +1068,8 @@ export class Session extends DurableObject<SessionEnv> {
       return new Response(null, { status: 101, webSocket: client });
     }
     try {
-      await this.#connect(server, fromEntryId as EntryId | undefined);
+      const resume = (query.get("resetId") || undefined) === this.#repositoryResetId;
+      await this.#connect(server, resume ? (fromEntryId as EntryId | undefined) : undefined);
     } catch (error) {
       reportError("Session WebSocket connection failed", error);
       try {
@@ -1710,21 +1722,23 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /** An operator can erase the served repository's workspace and reopen it with its deployment defaults. */
-  resetRepository(id: string): Promise<boolean> {
-    if (!this.#servesOwnCode) return Promise.resolve(false);
+  resetRepository(repository: string, id: string): Promise<boolean> {
+    const name = this.ctx.id.name;
+    if (name === undefined || name !== repoSessionName(repository)) return Promise.resolve(false);
     const running = this.#repositoryReset;
     if (running !== undefined) return running.id === id ? running.pending : Promise.resolve(false);
-    const pending = this.#resetRepository(id).finally(() => {
+    const pending = this.#resetRepository(name, id).finally(() => {
       this.#repositoryReset = undefined;
     });
     this.#repositoryReset = { id, pending };
     return pending;
   }
 
-  async #resetRepository(id: string): Promise<boolean> {
+  async #resetRepository(name: string, id: string): Promise<boolean> {
     const erasure = await this.ctx.storage.get<Erasure>(ERASURE);
     if (erasure !== undefined && erasure.resetId !== id) return false;
-    if (erasure === undefined && (await this.#index.repositoryResetCompleted(id))) return true;
+    if (erasure === undefined && (await this.#index.repositoryResetCompleted(name, id)))
+      return true;
     if (this.#reopenAfterReset) return false;
     await this.#erase(id);
     return true;
@@ -1758,12 +1772,12 @@ export class Session extends DurableObject<SessionEnv> {
     // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
     await this.env.BROWSER.getByName(computerId(key)).reset();
     // Write the receipt first. A retry still finishes a reset whose erasure record survived.
-    if (resetId !== undefined) await this.#index.completeRepositoryReset(resetId);
+    if (resetId !== undefined) await this.#index.completeRepositoryReset(name, resetId);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     if (resetId !== undefined) {
-      this.#reopenAfterReset = true;
       await this.ctx.storage.setAlarm(Date.now() + 1000);
+      this.#reopenAfterReset = true;
     }
   }
 
@@ -1788,7 +1802,9 @@ export class Session extends DurableObject<SessionEnv> {
     this.#erased = true;
     for (const socket of this.ctx.getWebSockets()) {
       try {
-        socket.close(1000, ERASED);
+        // Older web clients discard their retry queue on a terminal protocol close.
+        if (resetId === undefined) socket.close(1000, ERASED);
+        else socket.close(1002, REPOSITORY_RESET_CLOSE);
       } catch {
         // A socket that closed on its own needs nothing.
       }
@@ -2616,6 +2632,7 @@ export class Session extends DurableObject<SessionEnv> {
       type: "session.snapshot",
       session: {
         conversations,
+        ...(this.#repositoryResetId === undefined ? {} : { resetId: this.#repositoryResetId }),
         activity: await this.#tag(this.#activity.value),
         ...(scheduled.length === 0 ? {} : { scheduled }),
         // The week's spend, only while the workspace has a pool to measure it against: no pool takes no space.

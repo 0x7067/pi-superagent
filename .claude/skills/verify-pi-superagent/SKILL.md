@@ -54,7 +54,7 @@ Use local verification for legacy single-repository and device-token checks.
 
 Deploy `pnpm sandboxes:deploy:verify --pin` first when its code or pinned image changed, then
 `pnpm run deploy:verify`. The agent deploy reads the existing Ravn policy and audience through the Cloudflare
-CLI profile `ravn`. It checks the Worker target and preserves shared mode on every redeploy.
+CLI profile `ravn`. It checks the staging Worker target and serves personal workspaces without a repository.
 
 Drive the first-run flow through [features/onboarding.md](features/onboarding.md). Clean up only the workspace the
 run creates. Keep the verification Workers and their Access rules for future runs.

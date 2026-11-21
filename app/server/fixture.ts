@@ -220,6 +220,7 @@ const mode = {
   sessions: "ok",
   socket: "ok",
   scenario: "s-alpha",
+  resetId: "",
   served: true,
   voice: "ok",
   workspaceDelete: "ok",
@@ -1600,6 +1601,7 @@ const append = (socket: Socket, conversationId: number, entry: unknown): void =>
 };
 
 const sessionOf = (socket: Socket): unknown => ({
+  ...(mode.resetId === "" ? {} : { resetId: mode.resetId }),
   conversations: [
     ...conversationsOf(socket.data.id),
     // A chat the person removed for good is gone; the rest carry the name they show and the attributes of their row.
@@ -2093,6 +2095,7 @@ const server = Bun.serve<Data>({
             deaf?: boolean;
             tokens?: string;
             scenario?: string;
+            resetId?: string;
             served?: boolean;
             voice?: string;
             machine?: string;
@@ -2124,6 +2127,10 @@ const server = Bun.serve<Data>({
             // The computer's action under way ends, or starts, as another person's would.
             if (body.machine === "" || body.machine === "recover" || body.machine === "reset")
               machine.running = body.machine;
+            if (body.resetId !== undefined) {
+              mode.resetId = body.resetId;
+              drafts.clear();
+            }
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;

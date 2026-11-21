@@ -23,6 +23,7 @@ export const ROOT_CONVERSATION_ID = 1;
  * forgets that token and asks for another rather than reconnecting with it.
  */
 export const DEVICE_SIGNED_OUT = "This device was signed out";
+export const REPOSITORY_RESET_CLOSE = "The repository workspace was reset. Reload to continue.";
 
 /**
  * A bot's picture (ADR 0001, "A bot is a chat a person keeps"): one of these characters, which every platform draws
@@ -911,6 +912,8 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
+        /** Changes only when the repository workspace is reset. */
+        readonly resetId?: string;
         readonly activity?: ActivityGraph;
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
@@ -1968,6 +1971,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         type: value.type,
         session: {
           conversations,
+          ...(typeof value.session.resetId === "string" ? { resetId: value.session.resetId } : {}),
           ...(value.session.activity === undefined
             ? {}
             : { activity: parseActivityGraph(value.session.activity) }),

@@ -134,7 +134,7 @@ export default {
       if (input?.repository !== env.GITHUB_REPO || !isWorkspaceId(input.requestId))
         return json({ error: "Confirm the exact repository and supply a UUID request ID" }, 400);
       const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-      const reset = await session.resetRepository(input.requestId);
+      const reset = await session.resetRepository(env.GITHUB_REPO, input.requestId);
       return reset
         ? json({ reset: true }, 200, { "Cache-Control": "no-store" })
         : json({ error: "Another repository reset is in progress" }, 409);

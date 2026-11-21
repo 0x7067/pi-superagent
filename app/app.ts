@@ -47,6 +47,7 @@ import {
   MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
   DEVICE_SIGNED_OUT,
+  REPOSITORY_RESET_CLOSE,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
   daysLabel,
@@ -134,6 +135,8 @@ type Runtime = {
   username: string;
   /** Each distinct draft the session reports for this person arrives once; the composer takes it once. */
   draftSeq: number;
+  workspaceResetId: string | null;
+  workspaceResetSeq: number;
   /** That draft as last seen, so a snapshot repeating it is not a new arrival. */
   draftSeen: string;
 };
@@ -885,6 +888,8 @@ const newRuntime = (conversation: number, username: string, scope: string): Runt
   username,
   draftSeq: 0,
   draftSeen: "null",
+  workspaceResetId: null,
+  workspaceResetSeq: 0,
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptRanges => {
@@ -1131,6 +1136,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   // A draft the session reports counts as one arrival when it differs from the one before it: the composer takes what
   // arrives once, and the snapshots that repeat it while the person types leave their sentence alone.
   if (parsed.type === "session.snapshot") {
+    const resetId = parsed.session.resetId ?? "";
+    if (runtime.workspaceResetId !== null && runtime.workspaceResetId !== resetId) {
+      runtime.views.clear();
+      runtime.windows.clear();
+      runtime.state = initialSessionState;
+      runtime.outbox.clear();
+      runtime.workspaceResetSeq += 1;
+    }
+    runtime.workspaceResetId = resetId;
     const seen = JSON.stringify(parsed.session.draft ?? null);
     if (seen !== runtime.draftSeen) {
       runtime.draftSeen = seen;
@@ -1229,6 +1243,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   draftConversation: 0,
   draftImages: [],
   draftSeq: 0,
+  workspaceResetSeq: 0,
   configKeys: "",
   configBy: "",
   configSince: 0,
@@ -2143,6 +2158,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       bytes: image.bytes,
     })),
     draftSeq: runtime.draftSeq,
+    workspaceResetSeq: runtime.workspaceResetSeq,
     configKeys: state.config?.keys.join(", ") ?? "",
     configBy: state.config?.by ?? "",
     configSince: state.config?.at ?? 0,
@@ -2375,6 +2391,7 @@ const follow = (
   if (token !== "") query.set("token", token);
   const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
   if (from !== undefined) query.set("fromEntryId", String(from));
+  if (scope === "") query.set("resetId", current.workspaceResetId ?? "");
   return fetch(`${socketOrigin}${scopeApi(scope)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
@@ -2407,6 +2424,7 @@ const follow = (
           was.kind === "open" && was.ending !== undefined
             ? was.ending
             : event.type === "close" &&
+                reason !== REPOSITORY_RESET_CLOSE &&
                 (terminalProtocolClose(event.code ?? 0) || signedOutClose(event.code ?? 0, reason))
               ? reason || DEFAULT_FAILURE
               : was.kind === "failed"

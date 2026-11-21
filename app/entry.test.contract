@@ -120,3 +120,28 @@ test "the repository's workspace lives under /repo, and an old link to one of it
   expect state routed == "1"
   expect text "repo-name" == "acme/web"
   expect state spaceList.length == 0
+
+test "a repository reset discards the old conversation and a prompt the app had not sent yet"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  request POST "/test/mode" {"deaf": true}
+  type "composer" "Old request"
+  tap "send"
+  clock until state sendable == false within 15000
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"resetId": "reset-one", "scenario": "s-new", "offline": false}
+  clock +2000
+  clock until state live.loaded == true within 15000
+  clock until state live.workspaceResetSeq == 1 within 15000
+  clock settle
+  expect state live.entries.length == 0
+  expect text "composer" == ""
+  request GET "/test/received/prompt.submit/0"
+  type "composer" "New request"
+  tap "send"
+  clock until state live.entries.0.text == "New request" within 15000
+  request GET "/test/received/prompt.submit/1"

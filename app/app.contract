@@ -456,6 +456,7 @@ shape Live
   draftConversation: number
   draftImages: Shot[]
   draftSeq: number
+  workspaceResetSeq: number
   configKeys: string
   configBy: string
   configSince: number
@@ -567,6 +568,7 @@ component App
   state entered = false
   // The workspace a person had open last, which `/` opens again.
   state lastSpace = "" persist
+  state handledWorkspaceReset = 0
   // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
   state deviceAfterMade = false
   state typingOn = false
@@ -887,7 +889,7 @@ component App
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive statusStripOn = live.configKeys != ""
-  derive sendable = canSend and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+  derive sendable = canSend and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   // What the composer holds, as one string. The draft is written when this changes and compared against the last one
   // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
   // and the images are in it because a reload must give them back with the words.
@@ -990,11 +992,13 @@ component App
     after(1500, stopTyping)
   // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
   // clears it in the same breath, which is why a sent message leaves no draft behind.
-  task savingDraft when started and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
+  task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
+    after(1, clearWorkspaceAfterReset)
+  task savingDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
     after(800, saveDraftNow)
   // The session's draft comes back to the composer once per arrival, and only in the conversation it was written in: a
   // link to another chat opens that chat, and the draft waits where it belongs.
-  task restoringDraft when started and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
+  task restoringDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
     after(1, restoreDraftNow)
   // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
   // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
@@ -1778,6 +1782,17 @@ component App
         if sent.length > 0
           send forgottenShots = forgetShots(sent)
         savedDraftKey = draftKey
+  action clearWorkspaceAfterReset
+    handledWorkspaceReset = live.workspaceResetSeq
+    let paths = shots.map(s => s.path)
+    message = ""
+    shots = []
+    shotError = ""
+    quoteAuthor = ""
+    quoteText = ""
+    if paths.length > 0
+      send forgottenShots = forgetShots(paths)
+    savedDraftKey = draftKey
   action saveDraftNow
     savingDraftKey = draftKey
     if message.trim() == "" and quoteText == "" and shots.length == 0
