@@ -290,7 +290,8 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       if (form.get("grant_type") === "refresh_token") {
         const token = form.get("refresh_token") ?? "";
         const grant = refresh.get(token);
-        if (grant === undefined || spent.has(token)) return oauthError("invalid_grant");
+        if (grant === undefined || grant.client !== form.get("client_id") || spent.has(token))
+          return oauthError("invalid_grant");
         // A rotating refresh token works once.
         spent.add(token);
         return issue(grant.client, grant.scope);
@@ -717,6 +718,7 @@ describe("an app's OAuth tokens", () => {
     world.later(3_550_000);
     expect((await call()).structuredContent).toEqual({ nested: [{ "[credential]": "found" }] });
     expect(world.refreshes()).toBe(refreshes + 1);
+    expect(world.network.seen.tokens.at(-1)?.get("client_id")).toBe("dcr_2");
   });
 
   it("without a refresh token work until they expire, and then the account is Disconnected", async () => {
