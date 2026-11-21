@@ -69,6 +69,7 @@ import {
   scheduleTool,
 } from "./tools.ts";
 import { memoryExtension, memoryTools } from "./memory.ts";
+import { createEmailExtension, type EmailSender } from "./email.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -176,6 +177,8 @@ export type AgentConfig = {
   readonly triggerUrl?: (id: string) => string;
   /** Where published pages and results are kept, off the computer; without it a workspace keeps none. */
   readonly pages?: PageStore;
+  /** Sends the workspace's email through Cloudflare; absent, a bot's `send_email` says the workspace cannot send. */
+  readonly sendEmail?: EmailSender;
 };
 
 export type Agent = {
@@ -261,6 +264,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const templates = createTemplateExtension({
     harness: sessionHarness,
     store: () => config.templates,
+  });
+  const email = createEmailExtension({
+    harness: sessionHarness,
+    ...(config.sendEmail === undefined ? {} : { send: config.sendEmail }),
   });
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const triggers = createTriggerExtension({ url: config.triggerUrl ?? ((id) => triggerPath(id)) });
@@ -363,6 +370,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(templates.extension);
   const browser = config.browser === undefined ? undefined : createBrowserExtension(config.browser);
   if (browser !== undefined) registry.install(browser.extension);
+  registry.install(email.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -412,6 +420,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     memoryExtension,
     handoff.extension,
     triggers.extension,
+    email.extension,
     groups.extension,
     templates.extension,
     sessionTitles.extension,
@@ -445,6 +454,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...handoff.tools,
       ...groups.tools,
       ...templates.tools,
+      ...email.tools,
       versionTool,
       ...triggers.tools,
       ...stateTools,

@@ -59,6 +59,10 @@
     "GITHUB_REPO": "0x7067/pi-superagent",
     "GITHUB_BOT_LOGIN": "0x7067-superagent",
     "SHARED_INSTANCES": "true",
+    // The domain whose mail Cloudflare Email Routing sends to this Worker's email() handler: each workspace gets one
+    // address there, shared by its bots (src/email.ts). Empty gives no workspace an address. Sending also needs the
+    // `send_email` binding named EMAIL and an onboarded sending domain (Cloudflare Email Service, Workers Paid).
+    "EMAIL_DOMAIN": "",
   },
   "exports": {
     "Session": {
@@ -148,6 +152,7 @@
         "ACCESS_AUD": "",
         "GITHUB_REPO": "0x7067/pi-superagent-local",
         "GITHUB_BOT_LOGIN": "0x7067-superagent",
+        "EMAIL_DOMAIN": "",
       },
       "observability": { "enabled": true },
     },

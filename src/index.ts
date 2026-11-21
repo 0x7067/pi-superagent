@@ -17,6 +17,7 @@ import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
 import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
+import { routeEmail } from "./email-route.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -308,5 +309,10 @@ export default {
     }
 
     return json({ error: "Not found" }, 404);
+  },
+
+  /** Mail to a workspace's address, from Cloudflare Email Routing: see src/email-route.ts. */
+  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+    await routeEmail(message, env);
   },
 } satisfies ExportedHandler<Env>;

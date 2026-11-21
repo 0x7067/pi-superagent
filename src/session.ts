@@ -25,6 +25,8 @@ import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
+import { deliverEmail, type EmailSender, type InboundEmail, WorkspaceEmail } from "./email.ts";
+import { computerId } from "./computer.ts";
 import { stopRunningSubagents, Subagents } from "./subagents.ts";
 import {
   applyChatChange,
@@ -368,7 +370,20 @@ type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER"> & 
   readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
   readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
+  /**
+   * Cloudflare Email Service's `send_email` binding, which the owner adds to wrangler.jsonc once a sending domain is
+   * onboarded (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/). Absent, bots send none.
+   */
+  readonly EMAIL?: SendEmail;
 };
+
+/** The readable part of a workspace's address: its repository's name, or `bots`. */
+const readableLocal = (repo: string): string =>
+  (repo.split("/").at(-1) ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 24) || "bots";
 
 export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
@@ -494,6 +509,7 @@ export class Session extends DurableObject<SessionEnv> {
     // spend nor says the same thing a second time.
     const spent = await this.ctx.storage.get<SpendState>(SPEND_STATE);
     this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
+    const sendEmail = this.#emailSender();
     const agent = createAgent({
       repo: this.#repo,
       templates: templateStore(this.env),
@@ -524,6 +540,7 @@ export class Session extends DurableObject<SessionEnv> {
           await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
         },
       },
+      ...(sendEmail === undefined ? {} : { sendEmail }),
       version: this.env.VERSION.tag ?? "",
       // The supervisor asks at each look, so a deploy that reaches this object without reopening it is seen.
       deployedVersion: () => this.env.VERSION.tag ?? "",
@@ -850,6 +867,7 @@ export class Session extends DurableObject<SessionEnv> {
       // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
       await this.#loadScheduled();
       await this.#restoreViews();
+      await this.#claimEmailAddress(harness);
       if (gone.size > 0 && this.#connections().length > 0) await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
@@ -1218,6 +1236,81 @@ export class Session extends DurableObject<SessionEnv> {
     // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
     // nothing") refuses the event, and the sender's retry after the pause finds it open.
     return deliverWebhook(this.#harness, call, () => this.#agent.spend.work(), BACKGROUND_CONTEXT);
+  }
+
+  /**
+   * The workspace's address, kept in its own document where every bot's prompt reads it: given once by the directory,
+   * and the same for good. Without `EMAIL_DOMAIN` the workspace has none, and its bots are told nothing of email.
+   */
+  async #claimEmailAddress(harness: Harness): Promise<void> {
+    const domain = (this.env.EMAIL_DOMAIN ?? "").toLowerCase();
+    const name = this.ctx.id.name;
+    const kept = (await harness.snapshot(WorkspaceEmail, BACKGROUND_CONTEXT))?.address;
+    // Email turned off: the bots stop giving out an address that takes no mail. The directory keeps it, so turning
+    // email on again gives the workspace the same one.
+    if (domain === "" || name === undefined) {
+      if (kept !== undefined)
+        await harness.commit(async (tx) => {
+          delete (await tx.doc(WorkspaceEmail)).address;
+        }, BACKGROUND_CONTEXT);
+      return;
+    }
+    // Given once: an open that finds it on this domain asks the directory nothing.
+    if (kept?.endsWith(`@${domain}`) === true) return;
+    const local = await sessionIndex(this.env).emailAddress(
+      name,
+      readableLocal(this.#repo),
+      Date.now(),
+    );
+    const address = `${local}@${domain}`;
+    await harness.commit(async (tx) => {
+      const stored = await tx.doc(WorkspaceEmail);
+      if (stored.address !== address) stored.address = address;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  /** Cloudflare's `send_email` binding as the bots' sender, or `undefined` while the owner has not added it. */
+  #emailSender(): EmailSender | undefined {
+    const binding = this.env.EMAIL;
+    if (binding === undefined) return undefined;
+    return async (message) => {
+      const sent = await binding.send({
+        from:
+          message.from.name === undefined
+            ? message.from.address
+            : { email: message.from.address, name: message.from.name },
+        to: [...message.to],
+        ...(message.cc.length === 0 ? {} : { cc: [...message.cc] }),
+        subject: message.subject,
+        text: message.text,
+        ...(message.inReplyTo === undefined
+          ? {}
+          : { headers: { "In-Reply-To": message.inReplyTo, References: message.inReplyTo } }),
+      });
+      return { messageId: sent.messageId };
+    };
+  }
+
+  /**
+   * A message to the workspace's address, routed by the Worker's `email()` handler (src/email-route.ts): it reaches the
+   * bot it is for, with its attachments on the workspace's computer.
+   */
+  async email(email: InboundEmail): Promise<{ readonly result: string }> {
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const delivery = await deliverEmail(
+      this.#harness,
+      this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      email,
+      // The gate an event trigger reads: mail that arrives while the workspace may not spend is kept, not run.
+      () => this.#agent.spend.work(),
+      BACKGROUND_CONTEXT,
+    );
+    return {
+      result:
+        delivery.kind === "ignored"
+          ? `ignored: ${delivery.reason}`
+          : `${delivery.duplicate ? "already delivered" : delivery.held ? "kept while the workspace may not spend" : "delivered"} to conversation ${delivery.conversationId}`,
+    };
   }
 
   /**

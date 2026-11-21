@@ -1338,6 +1338,7 @@ describe("chat application", () => {
               "post_to_group",
               "share_bot",
               "import_bot",
+              "send_email",
               "deployed_version",
               "create_trigger",
               "list_triggers",
