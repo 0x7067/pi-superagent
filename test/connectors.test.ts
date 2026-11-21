@@ -8,8 +8,10 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { review } from "../src/approvals.ts";
 import {
   addConnector,
+  connectorOutward,
   Connectors,
   createConnectorExtension,
   removeConnector,
@@ -242,5 +244,27 @@ describe("connected apps", () => {
           context,
         ),
       ).rejects.toThrow(/not a public host name/u);
+  });
+
+  it("ask before a GET that writes, as Slack's methods do, and let a GET that reads go", () => {
+    const call = (method: string, url: string) =>
+      review(
+        { name: "http_request", arguments: { method, url } },
+        { rules: [], next: 1 },
+        connectorOutward,
+      );
+    // Slack takes a write method's arguments in the query string: this posts a message as the person who connected it.
+    expect(
+      call("GET", "https://slack.com/api/chat.postMessage?channel=C1&text=hello")?.operation,
+    ).toMatchObject({ action: "http_request GET", target: "slack.com/api/chat.postMessage" });
+    expect(
+      call("GET", "https://slack.com/api/conversations.invite?channel=C1&users=U2"),
+    ).toBeDefined();
+    // Slack's reads, and a GET to any other app, ask nothing.
+    expect(call("GET", "https://slack.com/api/conversations.history?channel=C1")).toBeUndefined();
+    expect(call("GET", "https://slack.com/api/auth.test")).toBeUndefined();
+    expect(call("HEAD", "https://slack.com/api/users.info?user=U1")).toBeUndefined();
+    expect(call("GET", "https://api.github.com/repos/o/r/issues")).toBeUndefined();
+    expect(call("POST", "https://api.linear.app/graphql")).toBeDefined();
   });
 });

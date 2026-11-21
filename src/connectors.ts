@@ -379,14 +379,35 @@ export type ConnectorToolsConfig = {
 };
 
 /**
+ * Slack's Web API takes a method's arguments in a GET's query string as well as in a POST's body
+ * (https://docs.slack.dev/apis/web-api/), so on its host the method, not the HTTP verb, says whether a call writes:
+ * `GET /api/chat.postMessage?channel=…&text=…` posts. These methods only read; any other asks.
+ */
+const SLACK_READ =
+  /^\/api\/(?:auth\.test|search\.[a-z]+|[a-z]+(?:\.[a-z]+)*\.(?:list|info|history|replies|lookupByEmail|get[A-Za-z]*))$/u;
+
+/** Whether a GET or HEAD of `url` only reads: on every host but Slack's, and there for its reading methods alone. */
+function readsOnly(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // An address that does not parse reaches no app: the tool refuses it when it runs.
+    return true;
+  }
+  const slack = CONNECTOR_PRESETS.slack.hosts.includes(parsed.hostname.toLowerCase());
+  return !slack || SLACK_READ.test(parsed.pathname);
+}
+
+/**
  * `http_request` is outward when it changes something: a write acts as the person who connected the app, so the
- * approvals gate asks first. A GET or a HEAD only reads, and asks nothing.
+ * approvals gate asks first. A GET or a HEAD only reads, and asks nothing, unless its app takes writes over GET.
  */
 export const connectorOutward: Outward = {
   [HTTP_REQUEST_TOOL_NAME]: (args) => {
     const method = typeof args.method === "string" ? args.method.toUpperCase() : "";
-    if (method === "GET" || method === "HEAD") return undefined;
     const url = typeof args.url === "string" ? args.url : "";
+    if ((method === "GET" || method === "HEAD") && readsOnly(url)) return undefined;
     let target = url;
     try {
       const parsed = new URL(url);
