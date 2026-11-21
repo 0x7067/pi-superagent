@@ -1,0 +1,37 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@exact/media-capture':
+        specifier: file:.exact/checkout/packages/media-capture
+        version: file:.exact/checkout/packages/media-capture
+      '@exact/recording':
+        specifier: file:.exact/checkout/packages/recording
+        version: file:.exact/checkout/packages/recording(@exact/media-capture@file:.exact/checkout/packages/media-capture)
+
+packages:
+
+  '@exact/media-capture@file:.exact/checkout/packages/media-capture':
+    resolution: {directory: .exact/checkout/packages/media-capture, type: directory}
+
+  '@exact/recording@file:.exact/checkout/packages/recording':
+    resolution: {directory: .exact/checkout/packages/recording, type: directory}
+    peerDependencies:
+      '@exact/media-capture': 1.0.0
+    peerDependenciesMeta:
+      '@exact/media-capture':
+        optional: true
+
+snapshots:
+
+  '@exact/media-capture@file:.exact/checkout/packages/media-capture': {}
+
+  '@exact/recording@file:.exact/checkout/packages/recording(@exact/media-capture@file:.exact/checkout/packages/media-capture)':
+    optionalDependencies:
+      '@exact/media-capture': file:.exact/checkout/packages/media-capture

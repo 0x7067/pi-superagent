@@ -210,6 +210,54 @@ function userInputImages(content: unknown): ImagePart[] {
   });
 }
 
+/**
+ * A voice note a person records in the app: the recording goes to the Worker over HTTP (a socket frame is no file
+ * host), Workers AI transcribes it, and the bot receives the transcript as the person's message, with the recording
+ * kept on the workspace's computer. Five minutes is a message, not a meeting; the bytes bound holds five minutes of
+ * any codec a browser or phone records speech in (Opus near 32 kb/s, AAC near 64 kb/s) with room to spare.
+ */
+export const MAX_VOICE_SECONDS = 300;
+export const MAX_VOICE_BYTES = 4 * 1024 * 1024;
+/** The containers a recorder writes: WebM or Ogg (Opus) on the web, MP4 (AAC) on Apple and Android, and plain WAV. */
+export const VOICE_TYPES = [
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/x-m4a",
+  "audio/aac",
+  "audio/mpeg",
+  "audio/wav",
+] as const;
+export type VoiceType = (typeof VOICE_TYPES)[number];
+
+/** The media type of a recording, without its parameters (`audio/webm;codecs=opus` is `audio/webm`), or undefined. */
+export function voiceType(contentType: string | null | undefined): VoiceType | undefined {
+  const bare = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
+  return VOICE_TYPES.find((type) => type === bare);
+}
+
+/** Why a voice note cannot be sent, in a person's words: the server's refusal is the one the app shows. */
+export const VOICE_REFUSALS = {
+  type: "That recording is not audio the transcriber takes.",
+  size: `A voice note can be at most ${MAX_VOICE_BYTES / (1024 * 1024)} MB.`,
+  length: `A voice note can be at most ${MAX_VOICE_SECONDS / 60} minutes long.`,
+  empty: "That recording is empty.",
+  unavailable: "Voice notes are not set up for this workspace.",
+  failed: "The voice note could not be transcribed. Try again, or type the message.",
+} as const;
+
+/** A voice note's length as the transcript shows it: 0:42, 4:05. */
+export const voiceLength = (seconds: number): string => {
+  const whole = Math.max(0, Math.round(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+};
+
+/** What a person's message keeps of the voice note it was: its length, and where the recording is on the computer. */
+export interface VoiceNote {
+  readonly seconds: number;
+  readonly path: string;
+}
+
 /** The person's original message, separate from the worker-only instructions in model context. */
 export const PERSON_INPUT_KIND = "app.person-input";
 /** The model input for a request already recorded in the transcript. */
@@ -217,7 +265,9 @@ export const WORKER_INPUT_KIND = "app.worker-input";
 export const WORK_ITEM_FAILURE_KIND = "app.work-item-failure";
 export function personInput(
   entry: { readonly kind: string; readonly data?: unknown } | undefined,
-): { author: string; text: string; images: PromptImage[]; at?: number } | undefined {
+):
+  | { author: string; text: string; images: PromptImage[]; at?: number; voice?: VoiceNote }
+  | undefined {
   if (
     entry?.kind !== PERSON_INPUT_KIND ||
     !isRecord(entry.data) ||
@@ -231,6 +281,11 @@ export function personInput(
     // The entry is stored history: an image it holds that no longer checks is dropped from the display, not thrown.
     images: storedPromptImages(entry.data.images),
     ...(typeof entry.data.at === "number" ? { at: entry.data.at } : {}),
+    ...(isRecord(entry.data.voice) &&
+    typeof entry.data.voice.seconds === "number" &&
+    typeof entry.data.voice.path === "string"
+      ? { voice: { seconds: entry.data.voice.seconds, path: entry.data.voice.path } }
+      : {}),
   };
 }
 

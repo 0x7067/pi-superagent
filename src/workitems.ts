@@ -40,6 +40,7 @@ import {
   type TaskRuntime,
   type Tx,
   type UserInput,
+  type InputEntry,
 } from "@earendil-works/pi-durable";
 import { arr, bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -991,7 +992,12 @@ export async function recordPromptIdentity(
 export async function admitPrompt(
   harness: Harness,
   conversation: Conversation,
-  prompt: { readonly content: UserInput; readonly requestId: string },
+  prompt: {
+    readonly content: UserInput;
+    readonly requestId: string;
+    /** What the transcript shows instead of the model's input, as a voice note's transcript and length. */
+    readonly entry?: InputEntry;
+  },
   identity: string | undefined,
   context: Context,
 ): Promise<SubmissionId> {
@@ -1002,6 +1008,7 @@ export async function admitPrompt(
       type: "input",
       content: prompt.content,
       requestId: prompt.requestId,
+      ...(prompt.entry === undefined ? {} : { entry: prompt.entry }),
       // Queue behind a running turn instead of rejecting; the inbox places it after the current answer.
       whenBusy: "followUp",
     });

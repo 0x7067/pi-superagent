@@ -55,7 +55,11 @@ import {
   MAX_MESSAGE_IMAGE_BYTES,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
+  MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
+  VOICE_REFUSALS,
+  voiceLength,
+  voiceType,
   parseServerEventEnvelope,
   queuedWords,
   type ChatManageAction,
@@ -84,7 +88,8 @@ const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
 const socketOrigin = origin.replace(/^http/, "ws");
 const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid";
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data`;
+// The microphone records a voice note into app:/tmp, which the upload reads from disk (src/voice-route.ts).
+export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data\ndevice.microphone purpose.microphone`;
 
 type PendingPage = { readonly conversationId: number; readonly read: TranscriptRead };
 
@@ -1187,6 +1192,7 @@ const messagesOf = (
       quoteText,
       lines: linesOf(`m-${row.id}`, paragraphs),
       photos: photosOf(`m-${row.id}`, row.images),
+      voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
       author,
       initial: initialChar(author === "" ? who : author),
       mine: role === "user" && (author === "" || author === who),
@@ -1982,6 +1988,58 @@ const sources: Sources = {
         accepted,
       );
     });
+  },
+  /**
+   * Sends a recorded voice note: the file goes from disk as the request's body, never through JavaScript, to the
+   * Worker, which transcribes it and admits the transcript as the person's message. Its request id is made here once,
+   * so the Worker admits it once. The answer is the Worker's own words when it refuses.
+   */
+  sendVoiceNote: async ([
+    ,
+    token,
+    instance,
+    conversationId,
+    username,
+    path,
+    mimeType,
+    duration,
+    size,
+  ]) => {
+    const type = voiceType(mimeType);
+    if (type === undefined) return { ok: false, error: VOICE_REFUSALS.type };
+    // Refused here rather than after an upload the Worker would refuse anyway.
+    if (size > MAX_VOICE_BYTES) return { ok: false, error: VOICE_REFUSALS.size };
+    const query = new URLSearchParams({
+      conversationId: String(conversationId),
+      requestId: crypto.randomUUID(),
+      durationMs: String(Math.max(0, Math.round(duration))),
+      username,
+    });
+    try {
+      const response = await fetch(
+        `${origin}${instanceApi(instance)}/voice-notes?${query.toString()}`,
+        {
+          method: "POST",
+          headers: { ...authorized(token), "Content-Type": type },
+          redirect: "error",
+          exactBodyFrom: path,
+        } as RequestInit,
+      );
+      const body: unknown = await response.json().catch(() => null);
+      const error =
+        typeof body === "object" &&
+        body !== null &&
+        "error" in body &&
+        typeof body.error === "string"
+          ? body.error
+          : "";
+      if (response.status === 413) return { ok: false, error: VOICE_REFUSALS.size };
+      return response.ok
+        ? { ok: true, error: "" }
+        : { ok: false, error: error || VOICE_REFUSALS.failed };
+    } catch {
+      return { ok: false, error: "The voice note was not sent: the connection failed." };
+    }
   },
   /**
    * Forks one message: a work item's into a work item of its own, a message of any other conversation into a

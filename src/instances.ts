@@ -16,6 +16,7 @@ import {
 import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";
+import { voiceNoteRoute } from "./voice-route.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -259,6 +260,15 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
       return reply({ error: "Finish setup to open chat" }, 404);
     const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
     return triggerApi(request, env.SESSIONS.getByName(sessionName(id)), by, triggers[1]);
+  }
+  // A voice note for the instance's session, as the single-repository Worker takes one.
+  if (operation === "voice-notes") {
+    const github = await store.instanceGitHub();
+    if (github === undefined) return reply({ error: "Finish setup to open chat" }, 404);
+    // Bound to the instance's own account, as its socket's prompts are.
+    const verified = withVerifiedIdentity(request, authorization);
+    verified.headers.set(IDENTITY_HEADER, github.login);
+    return voiceNoteRoute(verified, env.SESSIONS.getByName(sessionName(id)), github.login);
   }
   if (
     request.method === "GET" &&

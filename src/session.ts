@@ -24,6 +24,13 @@ import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState } from "./model-spend.ts";
+import {
+  admitVoiceNote,
+  type RecordedNote,
+  type VoiceNoteResult,
+  whisperTranscriber,
+} from "./voice.ts";
+import { computerId } from "./computer.ts";
 import { stopRunningSubagents, Subagents } from "./subagents.ts";
 import {
   applyChatChange,
@@ -310,6 +317,11 @@ const conversationSummary = (
 type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX"> & {
   readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
+  /**
+   * Workers AI, which transcribes voice notes (src/voice.ts). The owner adds `"ai": { "binding": "AI" }` to
+   * wrangler.jsonc once the spend is approved; absent, a voice note is refused in plain words and costs nothing.
+   */
+  readonly AI?: Ai;
 };
 
 export class Session extends DurableObject<SessionEnv> {
@@ -1066,6 +1078,35 @@ export class Session extends DurableObject<SessionEnv> {
     // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
     // nothing") refuses the event, and the sender's retry after the pause finds it open.
     return deliverWebhook(this.#harness, call, () => this.#agent.spend.work(), BACKGROUND_CONTEXT);
+  }
+
+  /**
+   * A voice note a person recorded in the app (`POST /api/voice-notes`): transcribed, kept on the workspace's computer,
+   * and admitted as the person's message in a bot's conversation. A work item's conversation takes typed requests only.
+   */
+  async voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult> {
+    const conversation = await this.#sessionConversation(conversationId as ConversationId);
+    if (conversation === undefined) return { ok: false, error: "No such conversation" };
+    const workItem = Object.values(
+      (await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT))?.items ?? {},
+    ).some((item) => item.conversationId === conversation.id);
+    if (workItem)
+      return { ok: false, error: "A work item takes typed requests: type the message." };
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const result = await admitVoiceNote(
+      {
+        harness: this.#harness,
+        conversation,
+        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+        transcribe: this.env.AI === undefined ? undefined : whisperTranscriber(this.env.AI),
+      },
+      note,
+      BACKGROUND_CONTEXT,
+    );
+    // A chat a voice note starts is named after its words, as a typed first message names it.
+    if (result.ok && result.text !== undefined)
+      await this.#listPrompt(conversation.id, result.text);
+    return result;
   }
 
   /**

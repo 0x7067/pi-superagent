@@ -6,5 +6,8 @@
     "test": "node ../scripts/exact-build.mjs test",
     "start": "node ../scripts/exact-build.mjs exact serve dist"
   },
-  "dependencies": {}
+  "dependencies": {
+    "@exact/media-capture": "file:.exact/checkout/packages/media-capture",
+    "@exact/recording": "file:.exact/checkout/packages/recording"
+  }
 }

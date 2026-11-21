@@ -1,3 +1,7 @@
+// A voice note: the microphone through Exact's standard packages, recorded to an app file and sent to the Worker.
+use getUserMedia, stopTrack, MediaStream, MediaStreamTrack from "@exact/media-capture"
+use startMediaRecorder, stopMediaRecorder, mediaRecorderState, MediaRecorderInfo, RecordedMedia from "@exact/recording"
+
 font "Geist"
   400 = "assets/Geist-Regular.ttf"
   500 = "assets/Geist-Medium.ttf"
@@ -109,11 +113,18 @@ shape Queued
   lines: Line[]
   photos: Photo[]
 
+// A voice note's upload: the Worker's answer, or its refusal in a person's words.
+shape VoiceSent
+  ok: bool
+  error: string
+
 shape Message
   id: number
   entryIds: number[]
   role: string
   label: string
+  // "0:42" when the message was a voice note, else "".
+  voice: string
   detail: string
   text: string
   quoteAuthor: string
@@ -373,6 +384,13 @@ component App
   state sendingAnswer = ""
   state shots: Shot[] = []
   state shotError = ""
+  // A voice note while it is recorded: the microphone's track, the recorder, and what went wrong. Each take has a file
+  // of its own, so a late answer of one never touches the next.
+  state voiceTrack = ""
+  state voiceRecorder = ""
+  state voiceTakes = 0
+  state voiceDiscard = false
+  state voiceError = ""
   state savedDraftKey = ""
   state savingDraftKey = ""
   state restoredDraftSeq = 0
@@ -452,6 +470,12 @@ component App
   mutation archivedChat as shape Ack then afterChatArchive
   mutation deletedChat as shape Ack then afterChatDelete
   mutation submitted as shape Ack then afterSubmit
+  mutation voiceOpened as shape MediaStream then voiceArm
+  mutation voiceStarted as shape MediaRecorderInfo then voiceBegun
+  mutation voiceSaved as shape RecordedMedia then voiceFiled
+  mutation voiceEnded as shape MediaStreamTrack
+  mutation voiceSent as shape VoiceSent then afterVoiceSent
+  resource voiceRec = mediaRecorderState(recorder=voiceRecorder, interval=250) as shape MediaRecorderInfo else empty()
   mutation prepared as shape Prepared then afterPrepared
   // A draft is a write like any other: saved when the composer changes, cleared when it empties or is sent. The images
   // of a restored draft are read and freed through the same seam.
@@ -515,6 +539,11 @@ component App
   derive connectionLabel = connection == "offline" ? "Reconnecting…" : (connection == "failed" ? "Connection failed" : "")
   derive trying = started and who != "" and not pending(list) and not blocked and not noRepo and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
+  derive recordingVoice = voiceRecorder != ""
+  derive voiceBusy = pending(voiceOpened) or pending(voiceStarted) or pending(voiceSaved) or pending(voiceSent)
+  // The take's length as the recorder counts it, held at the five minutes it stops itself at.
+  derive voiceSeconds = floor(min(voiceRec.duration, 300000) / 1000)
+  derive voiceElapsed = `${floor(voiceSeconds / 60)}:${voiceSeconds % 60 < 10 ? "0" : ""}${voiceSeconds % 60}`
 
   derive mac = not onWeb and viewport.pointer == "fine"
   derive finePointer = viewport.pointer == "fine"
@@ -1027,6 +1056,66 @@ component App
       sendingAnswer = answerKind and not isPassed ? pinIdentity : ""
       haptic("impact-light")
       send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
+  // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
+  // the Worker transcribes it and the transcript arrives as the person's message.
+  action recordVoice
+    if canSend and not recordingVoice and not voiceBusy
+      voiceError = ""
+      voiceDiscard = false
+      haptic("impact-light")
+      send voiceOpened = getUserMedia(audio=true)
+  action voiceArm
+    match voiceOpened
+      case some(s)
+        voiceTrack = match s.tracks.at(0) { case some(t) => t.id, case none => "" }
+        voiceTakes = voiceTakes + 1
+        send voiceStarted = startMediaRecorder(stream=s.id, path=`app:/tmp/voice-${voiceTakes}`, maxDuration=300000)
+      case none
+        voiceTrack = ""
+  action voiceBegun
+    match voiceStarted
+      case some(r)
+        voiceRecorder = r.id
+      case none
+        voiceRecorder = ""
+  // The microphone refused, or the recorder did not start: the person reads why, and the track is let go.
+  task voiceRefused when failed(voiceOpened) key=true
+    change(voiceNoMicrophone)
+  action voiceNoMicrophone
+    voiceError = "The microphone is not available. Allow it for this app, or type the message."
+  task voiceNotStarted when failed(voiceStarted) key=true
+    change(voiceAbandon)
+  action voiceAbandon
+    voiceError = "The recording could not start."
+    if voiceTrack != ""
+      send voiceEnded = stopTrack(track=voiceTrack)
+    voiceTrack = ""
+  action sendVoice
+    if recordingVoice
+      haptic("impact-light")
+      send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+  action discardVoice
+    if recordingVoice
+      voiceDiscard = true
+      send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+  action voiceFiled
+    if voiceTrack != ""
+      send voiceEnded = stopTrack(track=voiceTrack)
+    voiceTrack = ""
+    voiceRecorder = ""
+    match voiceSaved
+      case some(m)
+        if not voiceDiscard
+          nearEnd = true
+          send voiceSent = sendVoiceNote(openId, token, instanceId, live.active, who, m.path, m.mimeType, m.duration, m.size)
+      case none
+        voiceError = "The recording could not be saved."
+  action afterVoiceSent
+    match voiceSent
+      case some(r)
+        voiceError = r.ok ? "" : r.error
+      case none
+        voiceError = "The voice note was not sent."
   // A message's own actions: the row its tap reveals, and the fork it offers.
   action revealMessage(id: number)
     revealed = revealed == id ? 0 : id
@@ -1667,6 +1756,10 @@ component App
                               column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair" testId=`quote-${m.id}`
                                 text `Quoted from ${m.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`quote-author-${m.id}`
                                 text m.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`quote-text-${m.id}`
+                            if m.voice != ""
+                              row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`voice-${m.id}`
+                                Icon(kind="mic", size=13)
+                                text `Voice note · ${m.voice}` testId=`voice-label-${m.id}`
                             if m.photos.length > 0
                               row gap=8 flex-wrap="wrap"
                                 for ph in m.photos key=ph.key
@@ -1936,17 +2029,37 @@ component App
                                   Icon(kind="x", size=12)
                         if shotError != ""
                           text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"
-                        row gap=8 align-items="flex-end"
-                          button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
-                            :hover
-                              background-color="surface.hover"
-                              color="text.primary"
-                            Icon(kind="plus", size=18)
-                          textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
-                            ::placeholder
-                              color="text.tertiary"
-                          button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
-                            Icon(kind="up", size=17)
+                        if voiceError != ""
+                          text voiceError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="voice-error"
+                        if recordingVoice or pending(voiceSaved) or pending(voiceSent)
+                          row gap=8 align-items="center" min-height=38 testId="voice-recording"
+                            button press=discardVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Discard the voice note" testId="voice-discard"
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind="x", size=16)
+                            row flex=1 min-width=0 gap=8 align-items="center" padding="0 2px" aria-live="polite"
+                              row width=8 height=8 border-radius="radius.pill" background-color=(recordingVoice ? "signal.fail" : "text.tertiary") flex-shrink=0 aria-hidden=true
+                              text (recordingVoice ? `Recording ${voiceElapsed}` : "Sending the voice note…") font-size=14 color="text.primary" font-variant-numeric="tabular-nums" testId="voice-status"
+                            button press=sendVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(recordingVoice ? "fill.accent" : "surface.chip") color=(recordingVoice ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send the voice note" testId="voice-send"
+                              Icon(kind="up", size=17)
+                        else
+                          row gap=8 align-items="flex-end"
+                            button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind="plus", size=18)
+                            textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
+                              ::placeholder
+                                color="text.tertiary"
+                            button press=recordVoice disabled=(not canSend or voiceBusy) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Record a voice note" testId="voice-record"
+                              :hover
+                                background-color="surface.hover"
+                                color="text.primary"
+                              Icon(kind="mic", size=17)
+                            button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
+                              Icon(kind="up", size=17)
                     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
 
           if routeView(e.name) == "activity"
@@ -2449,6 +2562,9 @@ component Icon
         path d="M2.5 3.5h11v9h-11zM2.5 10.5l3.2-3.2 2.4 2.4 1.6-1.6 3.8 3.8M11 6.2h.01"
       if kind == "plus"
         path d="M8 3.2v9.6M3.2 8h9.6"
+      if kind == "mic"
+        path d="M8 2.2a2 2 0 0 1 2 2v3.6a2 2 0 0 1-4 0V4.2a2 2 0 0 1 2-2z"
+        path d="M4 7.6a4 4 0 0 0 8 0M8 11.6v2.2"
       if kind == "compose"
         path d="M8.2 2.4H4.1a1.9 1.9 0 0 0-1.9 1.9v7.6a1.9 1.9 0 0 0 1.9 1.9h7.6a1.9 1.9 0 0 0 1.9-1.9V7.8"
         path d="M11.7 2.1l2.2 2.2-5 5-2.8.6.6-2.8z"

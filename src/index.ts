@@ -12,6 +12,7 @@ import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
+import { voiceNoteRoute } from "./voice-route.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -224,6 +225,16 @@ export default {
         env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
         by,
         triggers[1],
+      );
+    }
+
+    // A voice note a person recorded: its bytes come over HTTP, as no socket frame should carry them.
+    if (url.pathname === "/api/voice-notes") {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      return voiceNoteRoute(
+        verified,
+        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
+        normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
       );
     }
 
