@@ -27,9 +27,9 @@ test "Share as template asks the bot in its own chat, and Import a bot asks Main
   expect text "text-101-0" == "Share yourself as a template."
   request GET "/test/received/prompt.submit/1"
   // Import takes a code or a link in the platform's own prompt, and Main adds the bot.
-  tap "workspace-menu-button"
+  tap "new-bot"
   clock settle
-  tap "menu-import-bot"
+  tap "picker-import"
   clock settle
   type "import-bot-input" "t_abcde12345"
   tap "import-bot-confirm"

@@ -15,9 +15,14 @@ test "a group chat picks two to six bots, and a bot answers there in its own nam
   tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
-  tap "workspace-menu-button"
+  tap "new-bot"
   clock settle
-  tap "menu-new-group"
+  tap "picker-bot-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  tap "new-bot"
+  clock settle
+  tap "picker-group"
   clock settle
   // One bot is not a group: Create waits for the second.
   type "new-group-name" "Launch"
@@ -85,7 +90,7 @@ test "each trigger a bot made for a group keeps its card in the bot's own chat"
   expect tree missing "text-12-0"
 
 test "each answer in a group wears the name and picture of the bot that gave it"
-  at "/chat/41"
+  at "/repo/chat/41"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-group-chat"}
   reload
@@ -96,3 +101,16 @@ test "each answer in a group wears the name and picture of the bot that gave it"
   expect text "speaker-picture-3" == "🔭"
   expect text "speaker-name-4" == "Main"
   expect text "speaker-picture-4" == "🤖"
+
+  // Changing to a phone-sized viewport during a reload must preserve the linked group.
+  expect state routed == "41"
+  reload
+  resize 390x660
+  clock settle
+  expect state routed == "41"
+  clock until state live.status == "live" within 15000
+  clock settle
+  clock until state live.active == 41 within 15000
+  clock until state live.loaded == true within 15000
+  expect text "speaker-name-3" == "Researcher"
+  expect text "speaker-name-4" == "Main"

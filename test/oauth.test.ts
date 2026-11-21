@@ -744,19 +744,17 @@ describe("an app's OAuth tokens", () => {
     const signers = await readSigners(world.harness, context, [DOCS]);
     const oauth = signers.find((signer) => signer.sign.kind === "oauth")!;
     const before = world.refreshes();
-    const [a, b, c] = await Promise.all([
-      world.tokens.access(oauth),
-      world.tokens.access(oauth),
-      world.tokens.access(oauth),
-    ]);
+    const refreshed = await Promise.all(
+      Array.from({ length: 24 }, () => world.tokens.access(oauth)),
+    );
     expect(world.refreshes() - before).toBe(1);
-    expect(new Set([a, b, c]).size).toBe(1);
+    expect(new Set(refreshed).size).toBe(1);
     // A second refresh uses the rotated token: the spent one would be refused.
     const fresh = (await readSigners(world.harness, context, [DOCS])).find(
       (signer) => signer.sign.kind === "oauth",
     )!;
     const again = await world.tokens.access(fresh);
-    expect(again).not.toBe(a);
+    expect(again).not.toBe(refreshed[0]);
     const view = await appsOperation(world.host, { op: "view" });
     expect(view.ok && view.view.apps[0]?.status).toBe("connected");
   });

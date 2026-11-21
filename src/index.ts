@@ -17,6 +17,7 @@ import { appsApi, appsRoute } from "./workspace-apps.ts";
 import { oauthCall, oauthRoute } from "./oauth-routes.ts";
 import { workspaceApi, workspaceRoute } from "./workspace-routes.ts";
 import { devicesApi, devicesRoute } from "./device-routes.ts";
+import { conversationFromLink } from "./client/conversation-link.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -31,6 +32,9 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
  */
 const appPath = (pathname: string): string =>
   `/${pathname.replace(/^\/+/u, "").replace(/\/+$/u, "")}`;
+
+const legacyChatPath = /^\/chat\/([^/]+)$/u;
+const legacySessionPath = /^\/sessions\/[^/]+$/u;
 
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 const triggersRoute = /^\/api\/triggers(?:\/([^/]+))?\/?$/;
@@ -59,8 +63,15 @@ export default {
       // The app's router matches a path only as written, and none of its routes ends in "/": `/ws/<id>/` would open
       // no workspace. Such a path is the same page without its slash (wrangler.jsonc sends it here before the shell).
       const page = appPath(url.pathname);
-      if (page !== url.pathname)
-        return new Response(null, { status: 308, headers: { Location: page + url.search } });
+      const chat = legacyChatPath.exec(page);
+      // Old bookmarks get their canonical address before the app starts. Reloading or resizing cannot restore
+      // the legacy route while the app is still opening the conversation.
+      const legacy = chat !== null || legacySessionPath.test(page);
+      const destination = legacy
+        ? `/repo/chat/${conversationFromLink(chat?.[1] ?? url.searchParams.get("conversation")) ?? ROOT_CONVERSATION_ID}`
+        : page;
+      if (destination !== url.pathname)
+        return new Response(null, { status: 308, headers: { Location: destination + url.search } });
       return env.ASSETS.fetch(request);
     }
 
