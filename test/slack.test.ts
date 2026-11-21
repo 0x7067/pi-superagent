@@ -16,11 +16,10 @@ import {
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { type ParkedApproval, parkedApprovals } from "../src/approvals.ts";
 import { createAgent } from "../src/chat.ts";
 import { addConnector } from "../src/connectors.ts";
 import { SEND_EMAIL_TOOL_NAME, WorkspaceEmail } from "../src/email.ts";
-import { BotMemory } from "../src/memory.ts";
+import { BotMemory, SharedMemory } from "../src/memory.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { secretBox } from "../src/secrets.ts";
 import {
@@ -28,6 +27,8 @@ import {
   receiveSlackEvent,
   removeSlack,
   setSlack,
+  SLACK_PREFIX,
+  SLACK_THREAD_TOOLS,
   SlackRefusal,
   SlackThread,
   slackView,
@@ -115,26 +116,35 @@ const textOf = (message: Message): string =>
  * a model that answers each message by quoting its last line, or reacts in Slack through `http_request` when asked to.
  */
 async function openWorkspace() {
+  /** Every system prompt the model was given, in order. */
+  const prompts: string[] = [];
+  /** What Slack answers each post with, in turn; `{ok: true}` once these run out. */
+  const slackAnswers: Response[] = [];
+  let clock = NOW * 1000;
   const faux = fauxProvider();
   faux.setResponses(
-    Array.from({ length: 60 }, () => (transcript: { messages: readonly Message[] }) => {
-      const last = transcript.messages.at(-1);
-      if (last?.role === "toolResult") return fauxAssistantMessage([fauxText("Reacted.")]);
-      const said = last === undefined ? "" : textOf(last);
-      if (said.includes("react please"))
-        return fauxAssistantMessage(
-          [
-            fauxToolCall("http_request", {
-              method: "POST",
-              url: "https://slack.com/api/reactions.add",
-              body: '{"name":"eyes"}',
-            }),
-          ],
-          { stopReason: "toolUse" },
-        );
-      const lines = said.split("\n");
-      return fauxAssistantMessage([fauxText(`Answer to: ${lines.at(-2) ?? said}`)]);
-    }),
+    Array.from(
+      { length: 60 },
+      () => (transcript: { systemPrompt?: string; messages: readonly Message[] }) => {
+        prompts.push(transcript.systemPrompt ?? "");
+        const last = transcript.messages.at(-1);
+        if (last?.role === "toolResult") return fauxAssistantMessage([fauxText("Reacted.")]);
+        const said = last === undefined ? "" : textOf(last);
+        if (said.includes("react please"))
+          return fauxAssistantMessage(
+            [
+              fauxToolCall("http_request", {
+                method: "POST",
+                url: "https://slack.com/api/reactions.add",
+                body: '{"name":"eyes"}',
+              }),
+            ],
+            { stopReason: "toolUse" },
+          );
+        const lines = said.split("\n");
+        return fauxAssistantMessage([fauxText(`Answer to: ${lines.at(-2) ?? said}`)]);
+      },
+    ),
   );
   const models = createModels();
   models.setProvider(faux.provider);
@@ -154,14 +164,21 @@ async function openWorkspace() {
         authorization: request.headers.get("authorization"),
         body: (await request.json()) as Record<string, unknown>,
       });
-      return Response.json({ ok: true, ts: "1800000001.000100" });
+      return slackAnswers.shift() ?? Response.json({ ok: true, ts: "1800000001.000100" });
     },
   });
-  harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
+  harness = await Harness.open(
+    new MemoryStorage(),
+    { ...agent.options, models, now: () => clock },
+    context,
+  );
   const opened = harness;
   await opened.root(context);
   const research = await opened.commit(async (tx) => {
     (await tx.doc(WorkspaceEmail)).address = "bots-k3m9@mail.test";
+    (await tx.doc(SharedMemory)).notes = [
+      { id: "s1", kind: "fact", text: "Kim lives in Lisbon.", at: 1 },
+    ];
     const record = await createChat(tx);
     (await tx.doc(PersonChat, record.id)).rename = "Research";
     (await tx.doc(BotMemory, record.id)).notes = [
@@ -186,28 +203,23 @@ async function openWorkspace() {
   /** The conversation of each thread a delivery reached, from its Slack thread document. */
   const thread = async (conversationId: ConversationId) =>
     opened.snapshot(SlackThread, conversationId, context);
-  return { harness: opened, box, posted, receive, thread, research, agent };
-}
-
-/** The conversation's parked calls, once there is one, looking again at each commit. */
-async function parkedIn(harness: Harness, conversationId: ConversationId) {
-  for (;;) {
-    const next = new Promise<void>((resolve) => {
-      const observation = harness.observeCommits({
-        advance: () => {
-          observation.detach();
-          resolve();
-        },
-        end: () => resolve(),
-      });
-    });
-    const parked: ParkedApproval[] = await harness.commit(
-      (tx) => parkedApprovals(tx, conversationId),
-      context,
-    );
-    if (parked.length > 0) return parked;
-    await next;
-  }
+  /** Moves the Harness clock on and wakes what sleeps until then, as the session's alarm would. */
+  const advance = (ms: number) => {
+    clock += ms;
+    opened.resume();
+  };
+  return {
+    harness: opened,
+    box,
+    posted,
+    prompts,
+    slackAnswers,
+    advance,
+    receive,
+    thread,
+    research,
+    agent,
+  };
 }
 
 /** The messages a conversation's model was given from outside it, oldest first. */
@@ -388,10 +400,14 @@ describe("a bot in Slack", () => {
     });
     // The text arrives framed as content from someone outside the workspace.
     const [received] = await inputs(world.harness, thread);
-    expect(received!.split("\n")[0]).toBe(
-      "[slack · untrusted content from outside · <@U0ANA> in a mention of you in <#C0GENERAL>]",
-    );
-    expect(received).toContain("\nwhat changed today?\n");
+    const lines = received!.split("\n");
+    expect(lines[0]!.startsWith(SLACK_PREFIX)).toBe(true);
+    expect(lines[0]).toContain("untrusted");
+    expect(lines[0]).toContain("<@U0ANA>");
+    // The writer's words sit between markers they cannot know.
+    expect(lines[1]).toMatch(/^<<<slack-message-[0-9a-f]{8}$/u);
+    expect(lines[2]).toBe("what changed today?");
+    expect(lines[3]).toBe(`${lines[1]!.slice(3)}>>>`);
     // The answer is posted once, into the thread, with the connector's token.
     expect(world.posted).toEqual([
       {
@@ -452,16 +468,21 @@ describe("a bot in Slack", () => {
     await drain(world.harness);
     const thread = await conversationOf(world.harness, "Ev40");
     expect(await world.thread(thread)).toMatchObject({ bot: world.research, channel: "D0ANA" });
-    // The rule the bot was given as shareable comes along; what it knows about the person stays in its own chats.
-    const memory = await world.harness.snapshot(BotMemory, thread, context);
-    expect(memory?.notes.map((note) => note.text)).toEqual(["Answer in French."]);
-    // The workspace's email address is not used from a Slack thread.
+    // The rule the bot was given as shareable reaches the model; what the bot and the workspace know about their
+    // person stays in their own chats.
+    expect((await world.thread(thread))?.rules).toEqual(["Answer in French."]);
+    const prompt = world.prompts.at(-1)!;
+    expect(prompt).toContain("Answer in French.");
+    expect(prompt).not.toContain("daughter");
+    expect(prompt).not.toContain("Lisbon");
+    expect(prompt).not.toContain("Kim reviews drafts");
+    // The thread has only the tools that reach nothing of the workspace's own: no email, apps, computer or memory.
     const tools = await world.harness.commit(async (tx) => {
       const stored = (await tx.doc(AgentDoc, thread)).tools;
-      return Array.isArray(stored) ? [...stored] : [];
+      return Array.isArray(stored) ? [...stored].sort() : [];
     }, context);
+    expect(tools).toEqual([...SLACK_THREAD_TOOLS].sort());
     expect(tools).not.toContain(SEND_EMAIL_TOOL_NAME);
-    expect(tools).toContain("http_request");
     expect(world.posted.map(({ body }) => body)).toEqual([
       { channel: "D0ANA", thread_ts: "1800000100.000500", markdown_text: "Answer to: any news?" },
     ]);
@@ -472,17 +493,41 @@ describe("a bot in Slack", () => {
     await world.harness.close(context);
   });
 
-  it("keeps any other outward action behind the approvals gate, as background work", async () => {
+  it("reaches nothing of the workspace's own from Slack: a call to a connected app is refused, and only the answer goes", async () => {
     const world = await openWorkspace();
     await world.receive(await signed(mention("Ev50", "1800000200.000600", "react please")));
-    const thread = await conversationOf(world.harness, "Ev50");
-    const parked = await parkedIn(world.harness, thread);
-    expect(parked).toHaveLength(1);
-    expect(parked[0]!.card).toMatchObject({ tool: "http_request" });
-    // Background work's card expires unanswered.
-    expect(parked[0]!.card.expiresAt).toBeTypeOf("number");
-    // Nothing reached Slack: the reaction waits, and the run has not answered yet.
-    expect(world.posted).toEqual([]);
+    await drain(world.harness);
+    // The connector's token went to chat.postMessage alone: the model's call to reactions.add reached no host.
+    expect(world.posted.map(({ url }) => url)).toEqual(["https://slack.com/api/chat.postMessage"]);
+    await world.harness.close(context);
+  });
+
+  it("posts again when Slack rate-limits the reply, after the wait Slack asks for", async () => {
+    const world = await openWorkspace();
+    world.slackAnswers.push(
+      Response.json(
+        { ok: false, error: "ratelimited" },
+        { status: 429, headers: { "Retry-After": "7" } },
+      ),
+    );
+    await world.receive(await signed(mention("Ev55", "1800000250.000650", "busy channel")));
+    await drain(world.harness);
+    // Refused once, and asleep until Slack's wait is over.
+    expect(world.posted).toHaveLength(1);
+    world.advance(7_000);
+    await drain(world.harness);
+    expect(world.posted.map(({ body }) => body)).toEqual([
+      {
+        channel: "C0GENERAL",
+        thread_ts: "1800000250.000650",
+        markdown_text: "Answer to: busy channel",
+      },
+      {
+        channel: "C0GENERAL",
+        thread_ts: "1800000250.000650",
+        markdown_text: "Answer to: busy channel",
+      },
+    ]);
     await world.harness.close(context);
   });
 

@@ -702,8 +702,8 @@ thread, as Grok Bot's Team Bots do ([Grok Bot: Add it to Slack](https://docs.x.a
   `404`.
 - **One conversation per Slack thread.** A message's thread is its `thread_ts`, or its own `ts` when it starts one;
   each thread is a conversation of its own, owned by the bot it speaks for, so a thread never reads the bot's private
-  chats and deleting the bot deletes its threads. It starts with the rules the bot was given as shareable (what a
-  template carries), never what the bot knows about its person. The message arrives as untrusted content from
+  chats and deleting the bot deletes its threads; a thread keeps the bot it began with. It carries the rules the bot
+  was given as shareable (what a template carries), never what the bot or the workspace knows about its person. The message arrives as untrusted content from
   someone outside the workspace (`[slack · untrusted content from outside · <@U…> in …]`, the text inside a boundary
   the writer cannot know), never as the person's permission. It is admitted once per `event_id`: Slack's retries
   (`X-Slack-Retry-Num`) repeat it, and the request id `slack:<event_id>` makes a retry a duplicate. The answer to
@@ -711,10 +711,16 @@ thread, as Grok Bot's Team Bots do ([Grok Bot: Add it to Slack](https://docs.x.a
   spend, a message is kept in its thread as context (`app.slack-held`) and wakes nothing.
 - **Out.** When a run in a thread answers, the host posts the answer into the Slack thread as the reply to the person
   who asked: `chat.postMessage` with `thread_ts`, in `markdown_text` (cut at 12,000 characters), with the connector's
-  token (an `afterRun` hook of the thread's conversation). Any other outward action the bot takes there is background
-  work: it waits for the workspace's person on an approval card, even under an Allow rule for a message, and expires
-  unanswered after 30 minutes. A Slack thread has no `send_email`: the workspace's address is not used from Slack
-  threads, as Grok Bot's is not.
+  token (an `afterRun` hook of the thread's conversation). When Slack rate-limits the post (`429`, with
+  `Retry-After`) or fails (`5xx`), the post sleeps for as long as Slack asks (up to a minute) and tries again, four
+  times in all.
+- **What a thread can reach.** Whoever can mention the Slack app writes to the thread, and nothing proves to the
+  workspace who they are, so a Slack thread reaches nothing of the workspace's own: it answers from what the model
+  knows, its bot's shareable rules and public web pages (`fetch_url`), and has no computer, browser, files, logins,
+  connected apps, MCP servers, memory, history search, schedules, handoffs or `send_email` (the workspace's address
+  is not used from Slack threads, as Grok Bot's is not). A request that needs them is answered with a line saying the
+  workspace's person can ask in the app. The approvals gate still ends its calls, and a Slack turn is background work
+  there. Giving a thread more, as Grok Bot's Team Bots use their owner's apps, waits on deciding who in Slack may ask.
 
 A Slack app for it, from a manifest (api.slack.com/apps → Create New App → From a manifest), with the events URL as
 its Request URL; save the signing secret in the app first, so Slack's URL check is answered:

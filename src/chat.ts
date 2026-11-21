@@ -96,7 +96,7 @@ import {
   triggerEmailAddress,
 } from "./email.ts";
 import { personOfTurn } from "./prompt-identity.ts";
-import { createSlackExtension } from "./slack.ts";
+import { createSlackExtension, SLACK_THREAD_TOOLS } from "./slack.ts";
 
 /**
  * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
@@ -230,11 +230,11 @@ export type Agent = {
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
   /**
-   * Gives a Slack thread's conversation the main agent as a Slack thread runs it (src/slack.ts): with the hook that
-   * posts its answers into the thread, and without the workspace's email address, which a Slack thread does not use.
+   * Gives a Slack thread's conversation the agent a Slack thread runs (src/slack.ts): the hook that posts its answers
+   * into the thread, and only the tools that reach nothing of the workspace's own (`SLACK_THREAD_TOOLS`).
    */
   configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
-  /** Names of the tools a Slack thread's conversation gets: the main agent's, without email. */
+  /** Names of the tools a Slack thread's conversation gets. */
   readonly slackThreadTools: readonly string[];
   /** Names the session after its first request, once. */
   readonly sessionTitles: SessionTitles;
@@ -545,15 +545,23 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     await configure(tx, id, { ...mainAgent, tools: [...mainAgent.tools, ...mcp.tools()] });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
-  /** A Slack thread: the main agent without email, with the hook that posts its answers, before the gate that ends it. */
-  const emailTools = new Set(email.tools.map((tool) => tool.name));
+  /**
+   * A Slack thread speaks with people outside the workspace, whose words are never its person's permission: it gets
+   * the main agent's model and the chat's own sections, the hook that posts its answers, the gate last, and only the
+   * tools that reach nothing of the workspace's own. No computer, browser, files, logins, connected apps, MCP servers,
+   * memory, history search, schedules, handoffs or email: each would hand a Slack reader the workspace's private data
+   * or act as its person. Widening this waits on a decision about who in Slack may ask (README "Slack").
+   */
+  const slackTools = [nothingToReportTool, fetchUrlTool].filter((tool) =>
+    SLACK_THREAD_TOOLS.includes(tool.name),
+  );
   const configureSlackThread = async (tx: Tx, id: ConversationId): Promise<void> => {
     await configure(tx, id, {
-      ...mainAgent,
-      extensions: [slack, ...mainAgent.extensions.filter((each) => each !== email.extension)],
-      tools: [...mainAgent.tools, ...mcp.tools()].filter((tool) => !emailTools.has(tool.name)),
+      model: defaultAgent.model,
+      thinkingLevel: defaultAgent.thinkingLevel,
+      extensions: [chatExtension, slack, approvals.extension],
+      tools: slackTools,
     });
-    if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
 
   const options: HarnessOptions = {
@@ -594,9 +602,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     spend,
     configureMain,
     configureSlackThread,
-    slackThreadTools: mainAgent.tools
-      .map((tool) => tool.name)
-      .filter((name) => !emailTools.has(name)),
+    slackThreadTools: slackTools.map((tool) => tool.name),
     mcp,
     mcpPort,
     secrets,

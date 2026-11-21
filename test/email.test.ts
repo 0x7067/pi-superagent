@@ -499,7 +499,7 @@ describe("a bot's email", () => {
     await world.harness.close(context);
   });
 
-  it("waits from a routine's run, an email or a trigger even under an Allow rule a person's turn passes", async () => {
+  it("waits from a routine's run, an email, a trigger or a Slack message even under an Allow rule a person's turn passes", async () => {
     const identity = "kim@example.com";
     const allowEmail = async (world: Awaited<ReturnType<typeof openWorkspace>>) =>
       world.harness.commit(async (tx) => {
@@ -531,7 +531,7 @@ describe("a bot's email", () => {
     await mine.harness.close(context);
 
     // The host's background turns, even with the same person's identity bound: the call parks, and nothing goes.
-    for (const requestId of ["schedule:lunch-1", "email:abc", "trigger:lunch:1"]) {
+    for (const requestId of ["schedule:lunch-1", "email:abc", "trigger:lunch:1", "slack:Ev1"]) {
       const world = await openWorkspace(draftsLunch([]));
       await allowEmail(world);
       await world.harness.commit(
