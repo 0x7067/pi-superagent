@@ -34,6 +34,12 @@
         "class_name": "NimbusSession",
         "script_name": "pi-superagent-sandboxes",
       },
+      {
+        // The workspace's browser, in the sandbox Worker: one container per session, its screen and its profile.
+        "name": "BROWSER",
+        "class_name": "BrowserComputer",
+        "script_name": "pi-superagent-sandboxes",
+      },
     ],
     // A deploy takes effect in the session at once: its work waits durably and survives a reset, and the sandboxes,
     // whose builds and pushes would not, are another Worker with its own strategy.
@@ -110,6 +116,11 @@
           {
             "name": "NIMBUS_SESSION",
             "class_name": "NimbusSession",
+            "script_name": "pi-superagent-sandboxes-verify",
+          },
+          {
+            "name": "BROWSER",
+            "class_name": "BrowserComputer",
             "script_name": "pi-superagent-sandboxes-verify",
           },
         ],

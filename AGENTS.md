@@ -93,8 +93,8 @@ deploy checks itself and rolls back when its version does not answer.
   here can prove: the pull request names that in one line, what was not proven and the exact steps a person follows on
   a device to confirm it. The change is ready for review when the logic is green and that line is written, it is never
   described as fully proven, and a pull request that touches such a path without the line fails review.
-- A change to `sandbox/Dockerfile` rebuilds the sandbox image on deploy, and a rollback leaves the new image in
-  place. A change to a Durable Object class in `wrangler.jsonc` or `wrangler.sandboxes.jsonc` (a migration) cannot be
+- A change to `sandbox/Dockerfile` or `browser/` rebuilds that image on deploy, and a rollback leaves the new image
+  in place. The browser image links x264 (GPL): never push it anywhere but Cloudflare's private registry. A change to a Durable Object class in `wrangler.jsonc` or `wrangler.sandboxes.jsonc` (a migration) cannot be
   rolled back. Say so in the pull request for either.
 - The sandboxes are a Worker of their own (`wrangler.sandboxes.jsonc`), deployed only when what it ships changes, so
   a deploy of the agent never resets a build or a push in a sandbox. Code the sandboxes run belongs in

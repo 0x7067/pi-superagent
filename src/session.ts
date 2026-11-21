@@ -79,6 +79,8 @@ import {
   type WorkItemsState,
 } from "./workitems.ts";
 import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
+import type { BrowserComputer } from "./sandbox/browser.ts";
+import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
@@ -362,8 +364,9 @@ const conversationSummary = (
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX"> & {
+type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER"> & {
   readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
+  readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
 };
 
@@ -531,6 +534,15 @@ export class Session extends DurableObject<SessionEnv> {
       sessionKey: this.ctx.id.toString(),
       sandboxes,
       pages: this.#pages,
+      // The computer's browser half, one per workspace like the Nimbus computer, named after the same session key.
+      browser: {
+        browser: browserPort(this.env.BROWSER, this.ctx.id.toString()),
+        // On the origin people reach this session at, as a trigger's URL is (#noteOrigin).
+        takeOverUrl: async () => {
+          const origin = this.#origin ?? "";
+          return `${origin}${this.#instance === undefined ? "/api/" : `/api/instances/${this.#instance}/`}${BROWSER_PATH}`;
+        },
+      },
       conversations: {
         closeWorkItem: async (conversationId, context) => {
           const closed = await closeWorkItem(
@@ -1097,7 +1109,10 @@ export class Session extends DurableObject<SessionEnv> {
     return { ok: true };
   }
 
-  /** Keeps the origin a request through the Worker named, so a trigger made by a bot can say its full URL. */
+  /**
+   * Keeps the origin a request through the Worker named, so a trigger made by a bot, and the browser's take-over link,
+   * can say its full URL.
+   */
   async #noteOrigin(url: string): Promise<void> {
     const origin = new URL(url).origin;
     if (origin === this.#origin) return;

@@ -18,6 +18,8 @@ import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";
 import { spendRoute } from "./spend-route.ts";
 import { grantRedirect } from "./pages.ts";
+import { BROWSER_PATH, browserRoute } from "./browser.ts";
+import type { BrowserComputer } from "./sandbox/browser.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -44,7 +46,8 @@ function ravnOwner(authorization: Authorization): InstanceOwner | undefined {
 const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
-type SharedEnv = AuthEnv & Pick<Env, "SESSION_INDEX" | "SESSIONS" | "VERSION" | "GITHUB_REPO">;
+type SharedEnv = AuthEnv &
+  Pick<Env, "SESSION_INDEX" | "SESSIONS" | "VERSION" | "GITHUB_REPO" | "BROWSER">;
 
 const setupRoute = /^\/setup(?:\/([^/]+))?\/?$/u;
 const instanceRoute = /^\/api\/instances(?:\/([^/]+)(?:\/(.+))?)?\/?$/u;
@@ -177,6 +180,17 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     request.headers.get("Origin") !== url.origin
   )
     return reply({ error: "Cross-origin request" }, 403);
+  // The instance's browser: its owner watches the screen and takes it over (src/browser.ts).
+  if (operation === BROWSER_PATH.slice(0, -1))
+    return new Response(null, { status: 308, headers: { Location: `${url.pathname}/` } });
+  if (operation?.startsWith(BROWSER_PATH)) {
+    return browserRoute(
+      request,
+      env.BROWSER as DurableObjectNamespace<BrowserComputer>,
+      env.SESSIONS.idFromName(sessionName(id)).toString(),
+      operation.slice(BROWSER_PATH.length),
+    );
+  }
   if (operation?.startsWith("github/")) {
     return configureGitHub(request, store, id, operation.slice(7), env.GITHUB_REPO);
   }

@@ -37,6 +37,7 @@ import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { assignComputer, computerExtension } from "./computer.ts";
 import { skillsExtension, skillTools } from "./skills.ts";
 import { createPagesExtension, type PageStore } from "./pages.ts";
+import { type BrowserToolsOptions, createBrowserExtension } from "./browser.ts";
 import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -137,6 +138,8 @@ export type AgentConfig = {
   readonly sessionKey: string;
   /** Where subagent tools run; without it subagents have no files or shell. */
   readonly sandboxes: SandboxProvider | undefined;
+  /** The workspace's browser, beside its computer; without it the computer has none. */
+  readonly browser?: BrowserToolsOptions;
   /** Where worker scripts run, separate from the coding tools' workspace. */
   readonly codemodeSandbox?: CodemodeSandboxBase;
   /** Minimum time between progress reports delivered per subagent. */
@@ -358,6 +361,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(handoff.extension);
   registry.install(groups.extension);
   registry.install(templates.extension);
+  const browser = config.browser === undefined ? undefined : createBrowserExtension(config.browser);
+  if (browser !== undefined) registry.install(browser.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -417,6 +422,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     ...(lifecycle === undefined ? [] : [lifecycle.extension]),
     ...(withGitHub ? [repository.extension] : []),
   ];
+  // The computer's browser half, a container of its own the bots share (src/browser.ts).
+  const browserParts =
+    browser === undefined
+      ? { extensions: [], tools: [] }
+      : { extensions: [browser.extension], tools: browser.tools };
   const defaultAgent = {
     model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,
@@ -448,9 +458,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const computerAgent = hasComputer
     ? {
         ...defaultAgent,
-        // `computer.extensions` ends with the approvals gate (createWorkerCoding).
-        extensions: [...mainExtensions, ...computer.extensions],
-        tools: [...defaultAgent.tools, ...computer.tools],
+        // The browser comes before the computer's extensions, which end with the approvals gate (createWorkerCoding).
+        extensions: [...mainExtensions, ...browserParts.extensions, ...computer.extensions],
+        tools: [...defaultAgent.tools, ...computer.tools, ...browserParts.tools],
       }
     : defaultAgent;
   const agentOf = (id: ConversationId) =>

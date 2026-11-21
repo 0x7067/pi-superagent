@@ -45,7 +45,8 @@ export const COMPUTER_GUIDE =
   "You have a computer of your own: a persistent Nimbus machine shared by every conversation of this workspace, " +
   "which keeps its files between conversations, restarts and days. Your home directory is /home/user, and relative " +
   "paths resolve against it. It has a shell with the usual Unix commands, node, bun, npm, git, python, ruby and " +
-  "clang; it has no browser, no Docker and no apt. Use it for quick work with files, commands and code. Put work " +
+  "clang; it has no Docker, no apt and no browser of its own: the browser_ tools reach the workspace's browser. " +
+  "Use it for quick work with files, commands and code. Put work " +
   "that is long or can run in parallel in a subagent instead, which gets a sandbox of its own. Never store a " +
   "password, token or key on it: anything on it is readable by every conversation of the workspace.";
 

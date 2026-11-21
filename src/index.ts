@@ -15,6 +15,8 @@ import { spendRoute } from "./spend-route.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
 import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
+import { BROWSER_PATH, browserRoute } from "./browser.ts";
+import type { BrowserComputer } from "./sandbox/browser.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -25,6 +27,8 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
 
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 const triggersRoute = /^\/api\/triggers(?:\/([^/]+))?\/?$/;
+/** The served repository's workspace browser: its take-over page, screen and recovery (src/browser.ts). */
+const browserPrefix = `/api/${BROWSER_PATH}`;
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -161,6 +165,26 @@ export default {
       const template = await templatePreview(templateStore(env), templateMatch[1]!);
       if (template === undefined) return json({ error: "No template has this code" }, 404);
       return json({ code: templateMatch[1], template }, 200);
+    }
+    if (url.pathname === browserPrefix.slice(0, -1))
+      return new Response(null, { status: 308, headers: { Location: browserPrefix } });
+    if (url.pathname.startsWith(browserPrefix)) {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      // Access adds its assertion to a request another site's page makes with a person's cookie, too: what changes
+      // the browser, and its stream, answer only this origin's own page. A token is never sent by a browser on its own.
+      if (
+        authorization.via === "access" &&
+        (request.method !== "GET" ||
+          request.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
+        request.headers.get("Origin") !== url.origin
+      )
+        return json({ error: "Cross-origin request" }, 403);
+      return browserRoute(
+        verified,
+        env.BROWSER as DurableObjectNamespace<BrowserComputer>,
+        env.SESSIONS.idFromName(repoSessionName(env.GITHUB_REPO)).toString(),
+        url.pathname.slice(browserPrefix.length),
+      );
     }
 
     // Lets the chat name a signed-in person without asking: the part of their Access email before the @.

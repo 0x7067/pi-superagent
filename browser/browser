@@ -1,0 +1,96 @@
+#!/bin/sh
+# What the Durable Object runs in the container (src/sandbox/browser.ts), with `ctx.container.exec`:
+#   browser start      start Chrome on the profile, unless it runs; returns once its DevTools port answers
+#   browser save       close Chrome cleanly, then write the profile, without its caches, to stdout as a tar.gz
+#   browser restore    replace the profile with the tar.gz on stdin (Chrome must not be running)
+#   browser ab ARGS    run agent-browser on the running Chrome
+# exec passes no environment but PATH, so everything this needs is set here.
+set -eu
+export DISPLAY=:1 HOME=/root
+PROFILE=/home/browser/profile
+CDP=http://127.0.0.1:9222
+
+# Bounded, so a Chrome that hangs reads as down instead of holding the caller.
+cdp_up() { curl -sf --max-time 2 "$CDP/json/version" >/dev/null 2>&1; }
+chrome_running() { pgrep -u browser -f "user-data-dir=$PROFILE" >/dev/null 2>&1; }
+
+# Chrome writes cookie changes to disk about every 30 s; only a clean exit writes the rest. A signal loses them, and
+# with them a sign-in made just before (docs/research/voxl-spike.md), so the close goes over CDP.
+close_chrome() {
+  if cdp_up; then
+    ws=$(curl -sf --max-time 2 "$CDP/json/version" | sed -n 's/.*"webSocketDebuggerUrl": *"\([^"]*\)".*/\1/p')
+    echo '{"id":1,"method":"Browser.close"}' | timeout 10 websocat -1 "$ws" >/dev/null 2>&1 || true
+  fi
+  i=0
+  while chrome_running && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done
+  if chrome_running; then
+    echo "browser: Chrome did not close in 20 s; killed it" >&2
+    pkill -KILL -u browser || true
+  fi
+}
+
+case "${1:-}" in
+  start)
+    i=0
+    until [ -e /tmp/.X11-unix/X1 ] && curl -sf --max-time 2 http://127.0.0.1:6901/healthz >/dev/null 2>&1; do
+      [ $i -lt 300 ] || { echo "browser: the screen did not start" >&2; exit 1; }
+      sleep 0.1; i=$((i + 1))
+    done
+    cdp_up && exit 0
+    # A Chrome that runs is not started twice: one that is still starting gets its 30 s, one that hangs is for
+    # Restart to close.
+    if chrome_running; then
+      i=0
+      until cdp_up; do
+        [ $i -lt 300 ] || { echo "browser: Chrome runs but does not answer; restart it" >&2; exit 1; }
+        sleep 0.1; i=$((i + 1))
+      done
+      exit 0
+    fi
+    mkdir -p "$PROFILE"
+    # A profile saved by another container carries that host's lock.
+    rm -f "$PROFILE"/Singleton*
+    chown -R browser:browser /home/browser
+    setsid runuser -u browser -- env DISPLAY=:1 HOME=/home/browser google-chrome \
+      --user-data-dir="$PROFILE" --no-first-run --no-default-browser-check --disable-gpu \
+      --disable-dev-shm-usage --password-store=basic --hide-crash-restore-bubble \
+      --window-position=0,0 --window-size=1280,800 --start-maximized \
+      --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
+      </dev/null >/tmp/chrome.log 2>&1 &
+    i=0
+    until cdp_up; do
+      if [ $i -ge 300 ]; then
+        echo "browser: Chrome did not open its DevTools port in 30 s" >&2
+        tail -n 20 /tmp/chrome.log >&2
+        exit 1
+      fi
+      sleep 0.1; i=$((i + 1))
+    done
+    ;;
+  save)
+    close_chrome
+    mkdir -p "$PROFILE"
+    # What makes a sign-in last (cookies, local storage, preferences) without what Chrome fetches or rebuilds itself.
+    tar -C "$PROFILE" -czf - \
+      --exclude=Cache --exclude='Code Cache' --exclude=GPUCache --exclude=GrShaderCache \
+      --exclude=GraphiteDawnCache --exclude=ShaderCache --exclude=DawnGraphiteCache --exclude=DawnWebGPUCache \
+      --exclude=CacheStorage --exclude=ScriptCache --exclude=component_crx_cache --exclude=extensions_crx_cache \
+      --exclude=WasmTtsEngine --exclude=OptimizationGuidePredictionModels --exclude=optimization_guide_model_store \
+      --exclude='Safe Browsing' --exclude=Crashpad --exclude='BrowserMetrics*' --exclude='Singleton*' .
+    ;;
+  restore)
+    if chrome_running; then echo "browser: Chrome is running; save it first" >&2; exit 1; fi
+    rm -rf "$PROFILE"
+    mkdir -p "$PROFILE"
+    tar -xzf - -C "$PROFILE"
+    chown -R browser:browser /home/browser
+    ;;
+  ab)
+    shift
+    exec agent-browser --cdp 9222 "$@"
+    ;;
+  *)
+    echo "usage: browser start|save|restore|ab ARGS" >&2
+    exit 2
+    ;;
+esac

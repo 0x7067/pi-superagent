@@ -1,0 +1,234 @@
+/**
+ * The workspace's browser, apart from Cloudflare (ADR 0001): a Chrome in a container that stops when nobody uses it,
+ * whose profile (sign-ins, cookies, local storage) outlives the container because this object keeps it.
+ *
+ * A container's disk is ephemeral: "When a Container instance goes to sleep, the next time it starts, it uses a fresh
+ * disk from the container image" (https://developers.cloudflare.com/containers/concepts/architecture/#use-snapshots).
+ * So every stop is a save: Chrome is closed over CDP first, which writes the cookies it holds in memory (a signal
+ * loses the last ~30 s of them, docs/research/voxl-spike.md), then its profile, without caches, is read out and kept in
+ * this object's storage. Every start puts it back before Chrome starts. Snapshots (`snapshotContainer`) would keep the
+ * whole disk, but they are tied to the image they came from, expire after 30 days and cannot be deleted
+ * (https://developers.cloudflare.com/containers/guides/snapshots/), so a reset or an image update would lose or keep
+ * the wrong thing.
+ */
+
+/** A browser nobody has used, or watched, for this long is stopped, as the Linux sandbox is. */
+export const BROWSER_IDLE_STOP_MS = 10 * 60_000;
+
+export interface BrowserExecResult {
+  readonly exitCode: number;
+  readonly stdout: Uint8Array;
+  readonly stderr: string;
+}
+
+/** Where the saved profile is kept: this object's storage. */
+export interface ProfileStore {
+  /** The saved profile, in the chunks it is stored in; `undefined` when none is kept. */
+  read(): readonly Uint8Array[] | undefined;
+  write(profile: Uint8Array, at: number): void;
+  clear(): void;
+  /** When it was last written, and its size; `undefined` when none is kept. */
+  saved(): { readonly at: number; readonly bytes: number } | undefined;
+}
+
+/** What the browser needs from its Durable Object and its container. */
+export interface BrowserHost {
+  now(): number;
+  setAlarm(at: number): Promise<void>;
+  running(): boolean;
+  /** Starts the container; it runs the screen and Voxl, and Chrome once `browser start` says so. */
+  start(): Promise<void>;
+  /** Stops the container: SIGTERM, then a hard stop if it is still running after a while. */
+  stop(): Promise<void>;
+  /** Runs the image's `browser` script, or another command, in the running container. */
+  exec(command: readonly string[], stdin?: readonly Uint8Array[]): Promise<BrowserExecResult>;
+  /** A request to Voxl, on the container's port 6901. */
+  screen(request: Request): Promise<Response>;
+  readonly profile: ProfileStore;
+}
+
+export type BrowserStatus = {
+  readonly running: boolean;
+  /** The saved profile: when, and how large. */
+  readonly saved?: { readonly at: number; readonly bytes: number };
+};
+
+const decoder = new TextDecoder();
+
+function check(result: BrowserExecResult, what: string): BrowserExecResult {
+  if (result.exitCode !== 0)
+    throw new Error(
+      `${what} failed (exit ${result.exitCode}): ${result.stderr || decoder.decode(result.stdout)}`.trim(),
+    );
+  return result;
+}
+
+export class BrowserCore {
+  readonly #host: BrowserHost;
+  /** Starts, saves, stops and resets, one at a time. */
+  #lifecycle: Promise<unknown> = Promise.resolve();
+  #using = 0;
+  #lastUsed = 0;
+
+  constructor(host: BrowserHost) {
+    this.#host = host;
+  }
+
+  #serial<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.#lifecycle.then(operation, operation);
+    this.#lifecycle = result.catch(() => undefined);
+    return result;
+  }
+
+  /** The container running, the profile restored and Chrome open. Runs inside `#serial`. */
+  async #ensure({ chrome }: { readonly chrome: boolean } = { chrome: true }): Promise<void> {
+    if (!this.#host.running()) {
+      await this.#host.start();
+      const saved = this.#host.profile.read();
+      if (saved !== undefined) {
+        try {
+          check(await this.#host.exec(["browser", "restore"], saved), "Restoring the profile");
+        } catch (error) {
+          // A container that did not take the saved profile must not run on: its next save would put an empty
+          // profile in place of the saved sign-ins. The next use starts a new container and restores again.
+          await this.#host.stop();
+          throw error;
+        }
+      }
+    }
+    // On every use, not once per container: a person can close Chrome from the screen. It starts Chrome only when
+    // Chrome is not running, and answers at once when it is.
+    if (chrome) check(await this.#host.exec(["browser", "start"]), "Starting Chrome");
+  }
+
+  /** Runs `work` on the open browser; it is not stopped meanwhile, and its idle clock restarts afterwards. */
+  #use<T>(work: () => Promise<T>): Promise<T> {
+    return this.#touch(async () => {
+      await this.#serial(() => this.#ensure());
+      return work();
+    });
+  }
+
+  /** Counts `work` as use: the idle stop waits for it, and its clock restarts afterwards. */
+  async #touch<T>(work: () => Promise<T>): Promise<T> {
+    this.#using++;
+    try {
+      return await work();
+    } finally {
+      this.#using--;
+      this.#lastUsed = this.#host.now();
+      await this.#host.setAlarm(this.#lastUsed + BROWSER_IDLE_STOP_MS);
+    }
+  }
+
+  /** Closes Chrome cleanly and keeps its profile. Runs inside `#serial`, on a running container. */
+  async #save(): Promise<void> {
+    const result = check(await this.#host.exec(["browser", "save"]), "Saving the profile");
+    this.#host.profile.write(result.stdout, this.#host.now());
+  }
+
+  /** Runs agent-browser on the open browser: its output, and whether it succeeded. */
+  run(args: readonly string[]): Promise<{ exitCode: number; output: string }> {
+    return this.#use(async () => {
+      const result = await this.#host.exec(["browser", "ab", ...args]);
+      const output = [decoder.decode(result.stdout), result.stderr].filter(Boolean).join("\n");
+      return { exitCode: result.exitCode, output: output.trim() };
+    });
+  }
+
+  /** The whole screen as a person sees it, browser frame included, as a PNG. */
+  screenshot(): Promise<Uint8Array> {
+    return this.#use(async () => {
+      const response = await this.#host.screen(new Request("http://localhost/screenshot"));
+      if (!response.ok) throw new Error(`The screenshot failed: HTTP ${response.status}`);
+      return new Uint8Array(await response.arrayBuffer());
+    });
+  }
+
+  /**
+   * A request of Voxl's viewer: its page, its scripts and its stream (a WebSocket). The screen does not wait for
+   * Chrome: a person opens it to see what went wrong, a Chrome that hangs or was closed included, and recovers it
+   * with Restart. Opening the page does start a Chrome that is not running.
+   */
+  view(request: Request): Promise<Response> {
+    return this.#touch(async () => {
+      await this.#serial(() => this.#ensure({ chrome: false }));
+      if (new URL(request.url).pathname === "/") {
+        const started = await this.#host.exec(["browser", "start"]);
+        if (started.exitCode !== 0)
+          console.warn(`The screen opens without Chrome: ${started.stderr.trim()}`);
+      }
+      return this.#host.screen(request);
+    });
+  }
+
+  /** Closes Chrome, keeping its profile, and opens it again: the way out of a page or a browser that hangs. */
+  restart(): Promise<void> {
+    return this.#touch(() =>
+      this.#serial(async () => {
+        if (this.#host.running()) await this.#save();
+        await this.#ensure();
+      }),
+    );
+  }
+
+  /** Saves the profile and stops the container. The next use starts it again, signed in as before. */
+  stop(): Promise<void> {
+    return this.#serial(async () => {
+      if (!this.#host.running()) return;
+      try {
+        await this.#save();
+      } finally {
+        // A save that failed keeps the profile saved before it; the container stops all the same, so a browser that
+        // cannot be saved does not run, and cost, forever.
+        await this.#host.stop();
+      }
+    });
+  }
+
+  /** Forgets every sign-in: stops the container without saving and deletes the saved profile. */
+  reset(): Promise<void> {
+    return this.#serial(async () => {
+      if (this.#host.running()) await this.#host.stop();
+      this.#host.profile.clear();
+    });
+  }
+
+  status(): BrowserStatus {
+    const saved = this.#host.profile.saved();
+    return { running: this.#host.running(), ...(saved === undefined ? {} : { saved }) };
+  }
+
+  /** Stops a browser nobody used or watched for `BROWSER_IDLE_STOP_MS`. */
+  async alarm(): Promise<void> {
+    if (!this.#host.running()) return;
+    const now = this.#host.now();
+    if (this.#using > 0 || now - this.#lastUsed < BROWSER_IDLE_STOP_MS) {
+      await this.#host.setAlarm(Math.max(now, this.#lastUsed) + BROWSER_IDLE_STOP_MS);
+      return;
+    }
+    // A person watching the screen is use too, though they send this object nothing while the stream runs.
+    if ((await this.#viewers()) > 0) {
+      this.#lastUsed = now;
+      await this.#host.setAlarm(now + BROWSER_IDLE_STOP_MS);
+      return;
+    }
+    await this.stop();
+  }
+
+  async #viewers(): Promise<number> {
+    try {
+      const response = await this.#host.screen(new Request("http://localhost/stats"));
+      if (!response.ok) return 0;
+      const stats: unknown = await response.json();
+      const clients =
+        typeof stats === "object" && stats !== null
+          ? (stats as { clients?: unknown }).clients
+          : undefined;
+      return Array.isArray(clients) ? clients.length : 0;
+    } catch {
+      // A screen that does not answer has nobody watching it.
+      return 0;
+    }
+  }
+}

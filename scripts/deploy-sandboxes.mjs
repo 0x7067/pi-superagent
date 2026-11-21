@@ -57,15 +57,15 @@ const inputs = workingTree([
   "vite.sandboxes.config.ts",
   "pnpm-lock.yaml",
   "sandbox",
+  "browser",
 ]);
 const digest = createHash("sha256");
 digest.update(`${name}\0`);
 for (const [path, hash] of Object.entries(inputs)) {
-  // Pinned, the image is the registry's image of the committed sandbox/ (pin-sandbox-image.mjs tags it by
-  // HEAD:sandbox); otherwise wrangler builds sandbox/ as it is on disk, uncommitted edits included.
-  digest.update(
-    `${path}\0${path === "sandbox" && pin ? run("git", ["rev-parse", "HEAD:sandbox"]) : hash}\0`,
-  );
+  // Pinned, an image is the registry's image of its committed directory (pin-sandbox-image.mjs tags it by
+  // HEAD:<dir>); otherwise wrangler builds the directory as it is on disk, uncommitted edits included.
+  const image = path === "sandbox" || path === "browser";
+  digest.update(`${path}\0${image && pin ? run("git", ["rev-parse", `HEAD:${path}`]) : hash}\0`);
 }
 const tag = digest.digest("hex").slice(0, 12);
 
