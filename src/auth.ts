@@ -169,20 +169,21 @@ export async function verifyPersonToken(
 }
 
 /**
- * The ids of device tokens this isolate saw refused. A refusal never turns into an admission (a revoked id stays
- * revoked, and an id the directory does not know was never issued), so a refused device that keeps calling, as an app
- * reconnecting every second does, is answered here without asking the directory. Admissions are never remembered:
- * each one asks the directory, so a revocation holds on the next request in every isolate.
+ * The device tokens this isolate saw refused, by person and id. A refusal never turns into an admission (a revoked id
+ * stays revoked, an id the directory does not know was never issued, and an id issued to another person stays theirs),
+ * so a refused device that keeps calling, as an app reconnecting every second does, is answered here without asking
+ * the directory. Admissions are never remembered: each one asks the directory, so a revocation holds on the next
+ * request in every isolate.
  */
 const refusedDevices = new Set<string>();
 const REFUSALS_KEPT = 4096;
 
-const rememberRefusal = (id: string): void => {
+const rememberRefusal = (key: string): void => {
   if (refusedDevices.size >= REFUSALS_KEPT) {
     const oldest = refusedDevices.values().next();
     if (oldest.done !== true) refusedDevices.delete(oldest.value);
   }
-  refusedDevices.add(id);
+  refusedDevices.add(key);
 };
 
 /** Whether the device directory still admits a device token whose signature and expiry checked out. */
@@ -193,11 +194,13 @@ async function deviceAdmitted(
   nowMs: number,
 ): Promise<boolean> {
   if (env.SESSION_INDEX === undefined) return false;
-  if (claims.id !== undefined && refusedDevices.has(claims.id)) return false;
+  const person = devicePerson(claims.email);
+  const refusal = claims.id === undefined ? undefined : `${person}\n${claims.id}`;
+  if (refusal !== undefined && refusedDevices.has(refusal)) return false;
   const expiresAt = claims.expiresAt * 1000;
   const admitted = await deviceDirectory({ SESSION_INDEX: env.SESSION_INDEX }).admitDevice(
     {
-      person: devicePerson(claims.email),
+      person,
       ...(claims.id === undefined ? {} : { id: claims.id }),
       expiresAt,
       issuedAt: expiresAt - PERSON_TOKEN_TTL_SECONDS * 1000,
@@ -205,7 +208,7 @@ async function deviceAdmitted(
     },
     nowMs,
   );
-  if (!admitted && claims.id !== undefined) rememberRefusal(claims.id);
+  if (!admitted && refusal !== undefined) rememberRefusal(refusal);
   return admitted;
 }
 

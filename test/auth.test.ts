@@ -298,8 +298,8 @@ describe("per-person tokens", () => {
     ).toEqual({ ok: false, reason: "This device was signed out" });
   });
 
-  it("refuses a token whose id another person's token was issued under", async () => {
-    const { id } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
+  it("refuses a token whose id another person's token was issued under, and still admits theirs", async () => {
+    const { token, id } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
     const borrowed = await signedPersonToken(PERSON_SECRET, {
       email: "mallory@example.com",
       exp: NOW_SECONDS + 60,
@@ -308,6 +308,9 @@ describe("per-person tokens", () => {
     expect(
       await authorize(request({ Authorization: `Bearer ${borrowed}` }), DEVICES, { now: NOW }),
     ).toEqual({ ok: false, reason: "This device was signed out" });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${token}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: true, via: "person", email: "alice@example.com", device: id });
   });
 
   it("still accepts the admin token while person tokens are enabled", async () => {
