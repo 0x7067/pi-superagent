@@ -48,6 +48,8 @@ class FakeContainer {
   alarm: number | undefined;
   saved: { profile: Uint8Array; at: number } | undefined;
   failRestore = false;
+  /** Chrome runs and does not answer. */
+  hung = false;
   readonly commands: string[] = [];
 
   readonly host: BrowserHost = {
@@ -123,6 +125,8 @@ class FakeContainer {
       return ok();
     }
     if (action === "start") {
+      if (this.hung)
+        return { exitCode: 1, stdout: new Uint8Array(), stderr: "Chrome runs but does not answer" };
       this.chrome ??= [...(this.disk ?? [])];
       return ok();
     }
@@ -244,6 +248,17 @@ describe("the workspace's browser", () => {
 
     expect(await browser.run(["cookies"])).toEqual({ exitCode: 0, output: "session=tomsmith" });
     expect(container.starts).toBe(1);
+  });
+
+  it("shows the screen while Chrome hangs, so a person can see it and restart it", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    await browser.run(["cookies"]);
+    container.hung = true;
+
+    await expect(browser.run(["cookies"])).rejects.toThrow(/does not answer/);
+    const screen = await browser.view(new Request("http://localhost/"));
+    expect(await screen.text()).toBe("viewer /");
   });
 
   it("stops even when the save fails, and keeps the profile saved before", async () => {

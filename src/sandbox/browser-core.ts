@@ -81,7 +81,7 @@ export class BrowserCore {
   }
 
   /** The container running, the profile restored and Chrome open. Runs inside `#serial`. */
-  async #ensure(): Promise<void> {
+  async #ensure({ chrome }: { readonly chrome: boolean } = { chrome: true }): Promise<void> {
     if (!this.#host.running()) {
       await this.#host.start();
       const saved = this.#host.profile.read();
@@ -98,7 +98,7 @@ export class BrowserCore {
     }
     // On every use, not once per container: a person can close Chrome from the screen. It starts Chrome only when
     // Chrome is not running, and answers at once when it is.
-    check(await this.#host.exec(["browser", "start"]), "Starting Chrome");
+    if (chrome) check(await this.#host.exec(["browser", "start"]), "Starting Chrome");
   }
 
   /** Runs `work` on the open browser; it is not stopped meanwhile, and its idle clock restarts afterwards. */
@@ -145,9 +145,21 @@ export class BrowserCore {
     });
   }
 
-  /** A request of Voxl's viewer: its page, its scripts and its stream (a WebSocket). */
+  /**
+   * A request of Voxl's viewer: its page, its scripts and its stream (a WebSocket). The screen does not wait for
+   * Chrome: a person opens it to see what went wrong, a Chrome that hangs or was closed included, and recovers it
+   * with Restart. Opening the page does start a Chrome that is not running.
+   */
   view(request: Request): Promise<Response> {
-    return this.#use(() => this.#host.screen(request));
+    return this.#touch(async () => {
+      await this.#serial(() => this.#ensure({ chrome: false }));
+      if (new URL(request.url).pathname === "/") {
+        const started = await this.#host.exec(["browser", "start"]);
+        if (started.exitCode !== 0)
+          console.warn(`The screen opens without Chrome: ${started.stderr.trim()}`);
+      }
+      return this.#host.screen(request);
+    });
   }
 
   /** Closes Chrome, keeping its profile, and opens it again: the way out of a page or a browser that hangs. */
