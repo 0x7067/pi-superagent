@@ -329,6 +329,14 @@ export function signingFetch(
 const TEXT =
   /^(?:text\/|application\/(?:[\w.+-]*\+)?(?:json|xml|x-www-form-urlencoded|graphql|yaml)\b)/u;
 
+/** Text with every echo of the credential in it replaced: a service may answer with what it was sent. */
+const scrubbed = (text: string, credential: string | undefined): string =>
+  credential !== undefined && credential.length >= 8
+    ? text.replaceAll(credential, "[credential]")
+    : text;
+
+const encoder = new TextEncoder();
+
 /** A body as the model reads it: text cut at the bound, the credential never in it, and anything else named. */
 async function readableBody(response: Response, credential: string | undefined): Promise<string> {
   const type = response.headers.get("content-type") ?? "";
@@ -337,17 +345,19 @@ async function readableBody(response: Response, credential: string | undefined):
     await response.body.cancel();
     return `[a ${type} body, not shown]`;
   }
+  // Read past the bound by the credential's length: an echo that begins before the cut is then whole when it is
+  // replaced, and the cut cannot leave the head of one for the model.
+  const limit =
+    MAX_FETCH_BYTES + (credential === undefined ? 0 : encoder.encode(credential).length);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  let cut = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     chunks.push(value);
     size += value.byteLength;
-    if (size > MAX_FETCH_BYTES) {
-      cut = true;
+    if (size > limit) {
       await reader.cancel();
       break;
     }
@@ -358,11 +368,12 @@ async function readableBody(response: Response, credential: string | undefined):
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  let text = new TextDecoder().decode(bytes.subarray(0, MAX_FETCH_BYTES));
   // A service that echoes the credential back (an error page, a debug endpoint) does not hand it to the model.
-  if (credential !== undefined && credential.length >= 8)
-    text = text.replaceAll(credential, "[credential]");
-  return cut ? `${text}\n…[cut at ${MAX_FETCH_BYTES} bytes]` : text;
+  const clean = encoder.encode(
+    scrubbed(new TextDecoder().decode(bytes.subarray(0, limit)), credential),
+  );
+  const text = new TextDecoder().decode(clean.subarray(0, MAX_FETCH_BYTES));
+  return clean.length > MAX_FETCH_BYTES ? `${text}\n…[cut at ${MAX_FETCH_BYTES} bytes]` : text;
 }
 
 /** Headers a model may not set on a request: the connector's own, and the ones the platform decides. */
@@ -507,7 +518,9 @@ export function createHttpRequestTool(config: ConnectorToolsConfig): ToolRegistr
       const head = [
         `HTTP ${response.status}${response.statusText === "" ? "" : ` ${response.statusText}`} from ${connector.label}`,
         ...(type === null ? [] : [`content-type: ${type}`]),
-        ...(location === null ? [] : [`location: ${location} (not followed)`]),
+        ...(location === null
+          ? []
+          : [`location: ${scrubbed(location, header.credential)} (not followed)`]),
       ].join("\n");
       return {
         output: [{ type: "text" as const, text: body === "" ? head : `${head}\n\n${body}` }],
