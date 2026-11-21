@@ -794,6 +794,7 @@ component App
   resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
   derive spaceList = spaces.workspaces
   derive spaceRepo = spaces.repository
+  derive missingWorkspace = scopeId != "" and noRepo and spaces.state == "ok" and not spaceList.map(w => w.id).includes(scopeId.slice(3))
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
   derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
   derive who = username != "" ? username : identity.name
@@ -904,8 +905,10 @@ component App
   task entering when started and atEntry and not oldLink and not entered and not blocked and not pending(spaces) and spaces.state == "ok" key="entering"
     after(1, enter)
   // In a workspace, from a link or from `/`: `/` lists the workspaces from now on, and opens this one next time.
-  task arriving when not atEntry and (not entered or (scopeId.startsWith("ws:") and lastSpace != scopeId.slice(3))) key=`arrive-${scopeId}`
+  task arriving when not atEntry and not missingWorkspace and (not entered or (scopeId.startsWith("ws:") and lastSpace != scopeId.slice(3))) key=`arrive-${scopeId}`
     after(1, arrive)
+  task recoveringWorkspace when started and missingWorkspace key=`missing-${scopeId}`
+    after(1, recoverWorkspace)
   task reconnect when down and (not pending(live) or stalled) key=`${attempt}`
     every(1000, retry)
   task handshake when trying key=`${attempt}`
@@ -1022,6 +1025,9 @@ component App
     entered = true
     if scopeId.startsWith("ws:")
       lastSpace = scopeId.slice(3)
+  action recoverWorkspace
+    entered = false
+    nav = open(nav, "/")
   action landOnMain
     landed = true
     if routed == "" and routeView(top(nav).name) == "home"

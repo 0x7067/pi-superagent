@@ -61,6 +61,7 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   expect state lastSpace == "ws-a"
   // The Delete button is reachable on a short phone; the root lists the remaining workspaces after deletion.
   resize 390x660
+  back
   clock settle
   tap "workspace-menu-button"
   tap "menu-config"
@@ -77,6 +78,8 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   expect text "workspace-repo-entry" == "acme/web"
   // Opened afresh, the root finds the one it remembered gone, and opens the newest left.
   reload
+  clock until state spaces.state == "ok" within 15000
+  clock +5
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-b"
