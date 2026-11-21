@@ -1323,7 +1323,7 @@ component App
   action editGroupName(v: string)
     groupName = v
   action toggleGroupBot(id: number)
-    groupPick = groupPick.includes(`|${id}|`) ? groupPick.replace(`|${id}|`, "|") : `${groupPick}${id}|`
+    groupPick = groupPick.includes(`|${id}|`) ? groupPick.replaceAll(`|${id}|`, "|") : `${groupPick}${id}|`
   action createGroup
     if live.status == "live" and not pending(made) and groupPicked.length >= 2 and groupPicked.length <= 6
       send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
