@@ -17,6 +17,7 @@ import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";
 import { spendRoute } from "./spend-route.ts";
+import { grantRedirect } from "./pages.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -57,6 +58,7 @@ export const isInstanceRoute = (url: URL): boolean =>
 
 const namePrefix = "instance:";
 const sessionName = (id: InstanceId) => namePrefix + id;
+export const instanceSessionName = sessionName;
 export function instanceFromSessionName(name?: string): InstanceId | undefined {
   const id = name?.startsWith(namePrefix) ? name.slice(namePrefix.length) : undefined;
   return isInstanceId(id) ? id : undefined;
@@ -307,6 +309,13 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
       username: normalizeUsername(url.searchParams.get("username") ?? "") || github.login,
     }).toString();
     return env.SESSIONS.getByName(sessionName(id)).fetch(new Request(socketUrl, { headers }));
+  }
+  // A Library item, opened by a signed-in owner: the grant that shows it on the public pages path.
+  const pageItem = /^pages\/([^/]+)$/u.exec(operation ?? "")?.[1];
+  if (pageItem !== undefined && request.method === "GET") {
+    const github = await store.instanceGitHub();
+    if (github === undefined) return reply({ error: "Finish setup to open chat" }, 404);
+    return grantRedirect(await env.SESSIONS.getByName(sessionName(id)).pageGrant(pageItem));
   }
   if (operation !== undefined) return reply({ error: "Not found" }, 404);
   if (request.method !== "GET")

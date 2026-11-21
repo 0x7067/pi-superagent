@@ -783,6 +783,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   activityLoaded: false,
   work: [],
   scheduled: [],
+  library: [],
   pulseLabel: "",
 });
 
@@ -1906,6 +1907,17 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         label: runLabelOf(run),
       })),
     })),
+    // The Worker's paths, on the backend the app talks to: opening one needs the person's sign-in, a shared one none.
+    library: state.library.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      bot: item.bot,
+      conversationId: item.conversationId,
+      at: item.updatedAt,
+      open: `${origin}${item.open}`,
+      shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
+    })),
     pulseLabel: pulseOf(activity.units),
   };
 };
@@ -2296,6 +2308,20 @@ const sources: Sources = {
       type: pause ? "schedule.pause" : "schedule.resume",
       requestId: crypto.randomUUID(),
       scheduleId,
+    });
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  // A person shares a Library item, stops sharing it or removes it: the session sends the Library after the change.
+  manageLibrary: ([id, itemId, action]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (action !== "share" && action !== "unshare" && action !== "remove")
+      return ack(false, `Unknown Library action: ${action}`);
+    const sent = sendFrame(runtime, {
+      type: "library.manage",
+      requestId: crypto.randomUUID(),
+      itemId,
+      action,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },

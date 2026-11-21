@@ -264,6 +264,18 @@ shape Run
   outcome: string
   label: string
 
+// A row of the Library: a page or a file a bot made. `open` needs the person's sign-in; `shared` is the public link
+// while they share it, "" while they do not.
+shape Lib
+  id: string
+  kind: string
+  title: string
+  bot: string
+  conversationId: number
+  at: number
+  open: string
+  shared: string
+
 shape Work
   id: number
   kind: string
@@ -354,6 +366,7 @@ shape Live
   activityLoaded: bool
   work: Work[]
   scheduled: Sched[]
+  library: Lib[]
   pulseLabel: string
 
 keyframes fadein
@@ -382,6 +395,7 @@ routes nav
     work "/w/:item"
     session "/sessions/:session"
     activity "/activity"
+    library "/library"
     device "/device"
     profile "/profile"
     config "/config"
@@ -389,6 +403,7 @@ routes nav
       instanceChat "/i/:instance/chat/:id"
       instanceWork "/i/:instance/w/:item"
       instanceActivity "/i/:instance/activity"
+      instanceLibrary "/i/:instance/library"
       instanceProfile "/i/:instance/profile"
       instanceConfig "/i/:instance/config"
 
@@ -477,6 +492,9 @@ component App
   state scheduleAimedPaused = false
   // The routine whose recent runs are open under its row in Activity; none while "".
   state runsOpen = ""
+  // The Library item whose menu is open, and the one whose shared link was copied last.
+  state libraryAimed = ""
+  state libraryCopied = ""
   state clock = 0
   // What the Activity sheet showed last, kept through a momentary gap in the session's tasks so the tab never blanks.
   state heldWork: Work[] = []
@@ -515,6 +533,7 @@ component App
   mutation typed as shape Ack queue
   mutation cancelled as shape Ack
   mutation pausedSchedule as shape Ack
+  mutation libraryManaged as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -599,6 +618,7 @@ component App
   derive workingWork = sheetWork.filter(w => w.section == "working")
   derive waitingWork = sheetWork.filter(w => w.section == "waiting")
   derive pulse = live.pulseLabel != "" ? live.pulseLabel : heldPulse
+  derive aimedShared = live.library.filter(l => l.id == libraryAimed and l.shared != "").length > 0
 
   derive searchTerm = searchDraft.trim()
   derive searchLower = searchTerm.toLowerCase()
@@ -673,6 +693,8 @@ component App
     after(1, showFold)
   task uncopying when copiedKey != "" key=copiedKey
     after(2000, clearCopied)
+  task uncopyingShared when libraryCopied != "" key=`lib-${libraryCopied}`
+    after(2000, clearLibraryCopied)
   task uncopyingReply when copiedReply != 0 key=`reply-${copiedReply}`
     after(2000, clearCopiedReply)
   task untokenCopying when tokenCopied key="tok-copy"
@@ -970,6 +992,22 @@ component App
     if scheduleAimed != ""
       send pausedSchedule = pauseSchedule(openId, scheduleAimed, not scheduleAimedPaused)
       scheduleAimed = ""
+  action openLibrary
+    nav = push(nav, instancePath(instanceId, "/library"))
+  // A Library row's long press (a right click elsewhere) opens its menu: share by link, stop sharing, or remove.
+  action aimLibrary(id: string)
+    libraryAimed = id
+  action manageAimed(what: string)
+    if libraryAimed != ""
+      send libraryManaged = manageLibrary(openId, libraryAimed, what)
+      libraryAimed = ""
+  action copyShared(id: string, url: string)
+    if url != ""
+      copyText(url)
+      libraryCopied = id
+      haptic("success")
+  action clearLibraryCopied
+    libraryCopied = ""
   action openDevice
     shownToken = ""
     mintFailure = ""
@@ -1077,7 +1115,7 @@ component App
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
-    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config"
+    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config"
     let base = inModal ? back(nav) : nav
     let onDetail = routeView(top(base).name) == "chat" or routeView(top(base).name) == "work"
     nav = onDetail and (url.startsWith(instancePath(instanceId, "/chat/")) or url.startsWith(instancePath(instanceId, "/w/"))) ? replace(base, url) : go(base, url)
@@ -1501,6 +1539,8 @@ component App
               column id="workspace-menu" popover="auto" role="menu" aria-label=`Signed in as ${who}`
                 button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-activity"
                   text "Activity & schedules"
+                button press=openLibrary popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-library"
+                  text "Library"
                 if instanceId == ""
                   button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="create-token"
                     text "Connect another device"
@@ -2176,6 +2216,43 @@ component App
                 button press=cancelScheduled destructive=true popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-cancel"
                   text "Cancel instruction"
 
+          if routeView(e.name) == "library"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="library-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="library-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                text "Library" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1 testId="library-title"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="library-close"
+                  image "symbol:close"
+              scroll id="library-list" flex=1 min-height=0 padding="12px 16px 24px"
+                column gap=6 max-width="38rem" width="100%" margin="0 auto"
+                  if live.library.length == 0
+                    text "Pages and files your bots make appear here. Ask a bot for a report, a dashboard or a file." color="text.secondary" testId="library-empty"
+                  for l in live.library key=l.id
+                    row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimLibrary(l.id) contextPopover="library-menu" testId=`library-${l.id}`
+                      link href=l.open target="_blank" display="flex" flex=1 min-width=0 gap=12 align-items="center" color="text.primary" aria-label=`Open ${l.title}` testId=`library-open-${l.id}`
+                        row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                          Icon(kind=l.kind, size=16)
+                        column flex=1 min-width=0 gap=2
+                          text l.title font-weight=500 testId=`library-name-${l.id}`
+                          row gap=6 font-size=12 color="text.secondary" align-items="center" flex-wrap="wrap"
+                            text l.bot testId=`library-bot-${l.id}`
+                            text "·" aria-hidden=true
+                            Stamp(at=l.at, day=today, offset=time.utcOffset, dateId=`library-date-${l.id}`, timeId=`library-time-${l.id}`, seconds=false)
+                      if l.shared != ""
+                        button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`library-copy-${l.id}`
+                          Icon(kind=(libraryCopied == l.id ? "check" : "link"), size=12)
+                          text (libraryCopied == l.id ? "Copied" : "Shared") testId=`library-copy-label-${l.id}`
+              // The row's own menu: a long press on iOS, a right click elsewhere. Sharing makes a link anyone can open;
+              // stopping ends that link at once, and sharing again makes a new one.
+              column id="library-menu" popover="auto" role="menu" aria-label="Library item"
+                if aimedShared
+                  button press=manageAimed("unshare") popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-unshare"
+                    text "Stop sharing"
+                else
+                  button press=manageAimed("share") popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-share"
+                    text "Share by link"
+                button press=manageAimed("remove") destructive=true popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-remove"
+                  text "Remove"
+
           if routeView(e.name) == "device"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="device-screen"
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
@@ -2658,6 +2735,10 @@ component Icon
         path d="M6.8 9.2l2.4-2.4M5.6 11.2l-1.1 1.1a2.4 2.4 0 0 1-3.4-3.4l1.8-1.8a2.4 2.4 0 0 1 3.4 0M10.4 4.8l1.1-1.1a2.4 2.4 0 0 1 3.4 3.4l-1.8 1.8a2.4 2.4 0 0 1-3.4 0"
       if kind == "x"
         path d="M4 4l8 8M12 4l-8 8"
+      if kind == "page"
+        path d="M3 3.5h10v9H3zM3 6h10M5.5 8.5h5M5.5 10.5h3"
+      if kind == "file"
+        path d="M4 1.8h5.2l2.8 2.8v9.6H4zM9.2 1.8v2.8H12"
       if kind == "check"
         path d="M3.5 8.4l3 3 6-6.6"
       if kind == "clock"

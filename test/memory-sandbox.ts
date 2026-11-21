@@ -106,6 +106,25 @@ export class MemorySandboxes {
           ? { kind: "directory", size: 0, mtimeMs: 1 }
           : null;
       },
+      list: async (path) => {
+        const prefix = `${path}/`;
+        const names = new Map<string, "file" | "directory">();
+        for (const file of files().keys()) {
+          if (!file.startsWith(prefix)) continue;
+          const rest = file.slice(prefix.length);
+          const slash = rest.indexOf("/");
+          if (slash === -1) names.set(rest, names.get(rest) ?? "file");
+          else names.set(rest.slice(0, slash), "directory");
+        }
+        // A directory exists here while a file is under it; the root always does.
+        if (names.size === 0 && path !== "/home/user" && path !== "/workspace") return null;
+        return [...names].map(([name, kind]) => ({
+          name,
+          kind,
+          size: kind === "file" ? (files().get(`${prefix}${name}`)?.byteLength ?? 0) : 0,
+          mtimeMs: 1,
+        }));
+      },
       destroy: async () => {
         this.files.delete(id);
         this.destroyed.push(id);

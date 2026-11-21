@@ -80,6 +80,18 @@ request. Where requests come from, and the kinds without an issue, are under [St
   at once and which a call rerun after an eviction finds and does not repeat. The file is then written from the newest
   save, so a slower or rerun call never puts an older save over a newer one, and a skill's listed description moves on
   only to a save whose file was written: a write that fails leaves it describing what the file still holds.
+- **Pages and the Library.** A bot publishes a report or dashboard it built on the workspace's computer with
+  `publish_page` (one HTML file, or a directory with `index.html` and the files it links by relative paths), and a
+  file it made for the person with `save_result` ([`src/pages.ts`](src/pages.ts)). A publish copies the files into the
+  session's own SQLite ([`src/pages-store.ts`](src/pages-store.ts)), so the page outlives the computer and a shared
+  link shows what the bot published; publishing again with the item's id replaces it and keeps its link. The Library
+  (Library in the workspace menu) lists every item, newest first, with the bot that made it. Opening one goes through
+  `/api/pages/<id>` (the person's sign-in), which answers with a grant good for twelve hours on
+  `/api/p/<workspace>/<grant>/`; a person who shares an item gets `/api/p/<workspace>/<token>/`, a 256-bit link
+  anyone opens until they stop sharing it (a new share is a new link) or remove the item. Every file is served with
+  `Content-Security-Policy: sandbox` without `allow-same-origin`, so a page's scripts run in an opaque origin: they
+  read no cookie or storage of the app, and the app's authorization refuses their requests (`Origin: null`).
+  Nothing is cached, and the link stays out of other sites' `Referer`.
 - **Handoffs between bots.** The main conversation and every chat a person keeps are the workspace's bots
   ([`src/handoff.ts`](src/handoff.ts), [ADR 0001](docs/adr/0001-bots.md)). `bots` lists them, and `message_bot` hands
   one a self-contained request: an input to its conversation, queued behind what it is doing, admitted once under the
@@ -819,7 +831,10 @@ Put Cloudflare Access in front of the agent Worker:
    Add `<hostname>/api/hooks` to the bypassed paths too: an event trigger's sender presents the trigger's bearer key,
    which the Worker checks (see [Event triggers](#event-triggers)). Managing triggers (`/api/triggers`) stays behind
    the first application.
-4. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
+4. One more for `<hostname>/api/p`, with a bypass policy for everyone: a bot's page opens there by its link alone, a
+   share token or a short-lived grant the signed-in `/api/pages/<id>` hands out, which the Worker checks. A page's
+   own files load from a sandboxed page that carries no cookie, so Access must not stand in front of them.
+5. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
 ### Shared Ravn deployment

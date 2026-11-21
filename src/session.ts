@@ -91,9 +91,24 @@ import {
   type ClientCommand,
   type ConversationSummary,
   type ScheduledRun,
+  type LibraryAction,
+  type LibraryItemSummary,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
+import {
+  Library,
+  LIBRARY_KIND,
+  type LibraryItem,
+  type LibraryKind,
+  newShareToken,
+  type PageStore,
+  resolveCapability,
+  signGrant,
+  snapshotPath,
+} from "./pages.ts";
+import { sqlitePageStore } from "./pages-store.ts";
+import { listBots } from "./handoff.ts";
 import {
   cancelInstruction,
   DeliverScheduledInstruction,
@@ -338,6 +353,7 @@ export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
   #agent!: Agent;
   #sandboxes!: SandboxProvider;
+  #pages!: PageStore;
   #activity!: WatchHandle<TaskGraph>;
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
   #tagger!: ActivityTagger;
@@ -448,6 +464,8 @@ export class Session extends DurableObject<SessionEnv> {
           }),
     );
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
+    // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
+    this.#pages = sqlitePageStore(this.ctx.storage);
     const github = this.#github();
     const slack = this.#slack();
     const codeNamespace = this.env.CODEMODE_SANDBOX;
@@ -493,6 +511,7 @@ export class Session extends DurableObject<SessionEnv> {
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
       sandboxes,
+      pages: this.#pages,
       conversations: {
         closeWorkItem: async (conversationId, context) => {
           const closed = await closeWorkItem(
@@ -714,6 +733,7 @@ export class Session extends DurableObject<SessionEnv> {
       harness.observeCommits({
         advance: (publication) => {
           let scheduledChanged = false;
+          let libraryChanged = false;
           for (const change of publication.changes) {
             if (
               change.type === "task" &&
@@ -760,6 +780,11 @@ export class Session extends DurableObject<SessionEnv> {
                 }
                 continue;
               }
+              // A bot published to the Library, or a person shared, unshared or removed an item.
+              if (change.record.kind === LIBRARY_KIND) {
+                libraryChanged = true;
+                continue;
+              }
               if (change.record.kind !== WORK_ITEMS_KIND) continue;
               // The value of this kind is the document `WorkItems` defines.
               const state = change.value as unknown as WorkItemsState;
@@ -781,6 +806,12 @@ export class Session extends DurableObject<SessionEnv> {
               type: "session.scheduled",
               scheduled: this.#scheduled.list(),
             });
+          }
+          if (libraryChanged) {
+            void this.#library().then(
+              (library) => this.#broadcast({ type: "session.library", library }),
+              (error: unknown) => reportError("Sending the Library failed", error),
+            );
           }
         },
         end: () => {},
@@ -1533,6 +1564,17 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "library.manage": {
+        // A person's own decision: only the app shares an item, and the item's bot is never asked.
+        await this.#manageLibrary(command.itemId, command.action);
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
       case "draft.save": {
         // What the person is writing, kept where a reload or their other device finds it. It is the person's own
         // document, so nobody else's snapshot carries it; nothing is broadcast, because only they can see it.
@@ -1913,6 +1955,7 @@ export class Session extends DurableObject<SessionEnv> {
     const proposals = proposalSummaries(state);
     const scheduled = this.#scheduled.list();
     const spend = this.#agent.spend.usage();
+    const library = await this.#library();
     const override = await this.#configOverride();
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
@@ -1929,6 +1972,7 @@ export class Session extends DurableObject<SessionEnv> {
         ...(scheduled.length === 0 ? {} : { scheduled }),
         // The week's spend, only while the workspace has a pool to measure it against: no pool takes no space.
         ...(spend.poolUsd === undefined ? {} : { spend }),
+        ...(library.length === 0 ? {} : { library }),
         // The repair in force, so the app says so wherever a person looks: its keys, who set it and since when.
         ...(override === undefined
           ? {}
@@ -1945,6 +1989,87 @@ export class Session extends DurableObject<SessionEnv> {
         ...(draft === undefined ? {} : { draft }),
       },
     };
+  }
+
+  /** The workspace in the paths of its pages: `repo`, or the instance's id. */
+  get #workspace(): string {
+    return this.#instance ?? REPO_SESSION_ID;
+  }
+
+  /** The Library as the app lists it: newest first, each item with its bot's name and the paths that open it. */
+  async #library(): Promise<LibraryItemSummary[]> {
+    const items = (await this.#harness.snapshot(Library, BACKGROUND_CONTEXT))?.items ?? [];
+    if (items.length === 0) return [];
+    const bots = new Map(
+      (await listBots(this.#harness, BACKGROUND_CONTEXT)).map((bot) => [
+        bot.id as number,
+        bot.name,
+      ]),
+    );
+    const open =
+      this.#instance === undefined ? "/api/pages" : `/api/instances/${this.#instance}/pages`;
+    return items
+      .toSorted((left, right) => right.updatedAt - left.updatedAt)
+      .map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        title: item.title,
+        conversationId: item.conversationId,
+        bot: bots.get(item.conversationId) ?? `Chat ${item.conversationId}`,
+        at: item.at,
+        updatedAt: item.updatedAt,
+        open: `${open}/${item.id}`,
+        ...(item.share === undefined ? {} : { shared: `/api/p/${this.#workspace}/${item.share}/` }),
+      }));
+  }
+
+  async #manageLibrary(id: string, action: LibraryAction): Promise<void> {
+    const removed = await this.#harness.commit(async (tx) => {
+      const library = await tx.doc(Library);
+      const index = library.items.findIndex((item) => item.id === id);
+      const item = library.items[index];
+      if (item === undefined) throw new InvalidClientCommand(`The Library has no item ${id}`);
+      if (action === "share") item.share ??= newShareToken();
+      // A new share after this one gets a new token, so the link given out before stays dead.
+      if (action === "unshare") delete item.share;
+      if (action === "remove") library.items.splice(index, 1);
+      return action === "remove";
+    }, BACKGROUND_CONTEXT);
+    if (removed) await this.#pages.prune(id);
+  }
+
+  /**
+   * The path a signed-in person opens an item at: a grant on the public pages path, good for a few hours, so the
+   * page's own files load without the app's credentials. The caller has checked the person's sign-in.
+   */
+  async pageGrant(id: string): Promise<string | undefined> {
+    const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
+    if (library === undefined || library.key === "") return undefined;
+    if (!library.items.some((item) => item.id === id)) return undefined;
+    return `/api/p/${this.#workspace}/${await signGrant(library.key, id, Date.now())}/`;
+  }
+
+  /** One file of the item a share token or a grant opens, or `undefined` for a link that opens nothing. */
+  async pageFile(
+    capability: string,
+    rest: string,
+  ): Promise<
+    | {
+        readonly kind: LibraryKind;
+        readonly title: string;
+        readonly path: string;
+        readonly type: string;
+        readonly bytes: Uint8Array;
+      }
+    | undefined
+  > {
+    const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
+    const item: LibraryItem | undefined = await resolveCapability(library, capability, Date.now());
+    if (item === undefined) return undefined;
+    const path = snapshotPath(rest, item.entry);
+    if (path === undefined) return undefined;
+    const file = await this.#pages.get(item.id, item.version, path);
+    return file === undefined ? undefined : { kind: item.kind, title: item.title, ...file };
   }
 
   async #sessionSnapshot(): Promise<readonly ConversationSummary[]> {

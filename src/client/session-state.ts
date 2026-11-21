@@ -26,6 +26,7 @@ import {
   workItemFailure,
   workItemNote,
   type ConversationSummary,
+  type LibraryItemSummary,
   type ScheduledSummary,
   type SpendSummary,
   type ProposalSummary,
@@ -144,6 +145,8 @@ export interface SessionState {
   readonly scheduled: readonly ScheduledSummary[];
   /** The week's spend against the workspace's pool; absent while it has none. */
   readonly spend?: SpendSummary;
+  /** What the bots made, newest first. */
+  readonly library: readonly LibraryItemSummary[];
   /**
    * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
@@ -172,6 +175,7 @@ export const initialSessionState: SessionState = {
   workItems: [],
   proposals: [],
   scheduled: [],
+  library: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -216,6 +220,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
         ...(event.session.spend === undefined ? {} : { spend: event.session.spend }),
+        library: event.session.library ?? [],
         // One line an override sets, one line clearing it clears: every snapshot says what is in force.
         config: event.session.config,
         // The person's draft arrives with their snapshot and leaves with it: a snapshot without one means they have
@@ -230,6 +235,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       const { spend: _spend, ...rest } = state;
       return event.spend.poolUsd === undefined ? rest : { ...rest, spend: event.spend };
     }
+    case "session.library":
+      return { ...state, library: event.library };
     case "session.work-items":
       return { ...state, workItems: event.workItems, proposals: event.proposals };
     case "conversation.created": {

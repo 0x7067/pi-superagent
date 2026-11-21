@@ -241,9 +241,13 @@ export async function authorize(
   // same signed token, verified the same way.
   const header = request.headers.get("Cf-Access-Jwt-Assertion");
   const assertion = header ?? accessCookie(request.headers.get("Cookie"));
-  // A browser attaches the cookie by itself, also to a request another site's page makes. Such a page cannot read a
-  // fetch's answer, but it could hold a WebSocket open, so a cookie counts only from this origin's own pages.
-  if (header === null && assertion !== null && !sameOrigin(request)) {
+  // A browser attaches the cookie by itself, also to a request another site's page makes: Access's application cookie
+  // is `SameSite=None` unless an admin narrows it, and Access then adds its header to that request as to any other. Such
+  // a page cannot read a fetch's answer, but it could hold a WebSocket open, so a sign-in counts only from this origin's
+  // own pages, whichever form it arrives in. A bot's page runs in an opaque origin (`Origin: null`) for this reason.
+  const named = request.headers.get("Origin");
+  const foreign = named !== null && named !== new URL(request.url).origin;
+  if (assertion !== null && (header === null ? !sameOrigin(request) : foreign)) {
     return { ok: false, reason: "cross-origin request" };
   }
   if (

@@ -1,4 +1,9 @@
-import { Nimbus, type NimbusConfig, type NimbusSandbox } from "@nimbus-sh/sdk/sandbox";
+import {
+  Nimbus,
+  type NimbusConfig,
+  type NimbusFileStat,
+  type NimbusSandbox,
+} from "@nimbus-sh/sdk/sandbox";
 import type { SandboxExecOptions, SandboxPort, SandboxProvider, SandboxStat } from "./port.ts";
 import { fileRuns } from "./runs.ts";
 
@@ -46,12 +51,19 @@ export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
         if (parent !== "") await files.mkdir(parent);
         await files.write(path, content);
       },
-      stat: async (path) => {
-        const stat = await open().files.stat(path);
-        if (stat === null) return null;
-        const kind: SandboxStat["kind"] =
-          stat.type === "directory" ? "directory" : stat.type === "symlink" ? "symlink" : "file";
-        return { kind, size: stat.size, mtimeMs: stat.mtime };
+      stat: async (path) => statOf(await open().files.stat(path)),
+      list: async (path) => {
+        const files = open().files;
+        if ((await files.stat(path))?.type !== "directory") return null;
+        const entries = await files.list(path);
+        const listed = await Promise.all(
+          entries.map(async ({ name }) => {
+            // lstat, so a link is listed as one and nothing outside the directory is read through it.
+            const stat = statOf(await files.lstat(`${path === "/" ? "" : path}/${name}`));
+            return stat === null ? [] : [{ name, ...stat }];
+          }),
+        );
+        return listed.flat();
       },
       destroy: async (reason) => {
         await open().destroy({ reason });
@@ -71,6 +83,13 @@ export function nimbusSandboxes(nimbus: Nimbus): SandboxProvider {
     };
   };
 }
+
+const statOf = (stat: NimbusFileStat | null): SandboxStat | null => {
+  if (stat === null) return null;
+  const kind: SandboxStat["kind"] =
+    stat.type === "directory" ? "directory" : stat.type === "symlink" ? "symlink" : "file";
+  return { kind, size: stat.size, mtimeMs: stat.mtime };
+};
 
 const execOptions = (options: SandboxExecOptions | undefined) => ({
   ...(options?.cwd === undefined ? {} : { cwd: options.cwd }),

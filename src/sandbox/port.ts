@@ -11,6 +11,11 @@ export interface SandboxPort {
   write(path: string, content: string | Uint8Array): Promise<void>;
   /** `null` when the path does not exist. */
   stat(path: string): Promise<SandboxStat | null>;
+  /**
+   * The entries of a directory, one level deep and without following a symbolic link; `null` when the directory does
+   * not exist. A sandbox without it cannot list its files.
+   */
+  list?(path: string): Promise<readonly SandboxEntry[] | null>;
   /** Releases the sandbox and its disk. Safe to call again. */
   destroy(reason: string): Promise<void>;
   /**
@@ -72,6 +77,11 @@ export interface SandboxStat {
   readonly kind: "file" | "directory" | "symlink";
   readonly size: number;
   readonly mtimeMs: number;
+}
+
+/** One entry of a directory: its name and what `stat` would say of it. */
+export interface SandboxEntry extends SandboxStat {
+  readonly name: string;
 }
 
 /**

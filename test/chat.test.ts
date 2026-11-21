@@ -1350,6 +1350,8 @@ describe("chat application", () => {
               "bash",
               "save_skill",
               "remove_skill",
+              "publish_page",
+              "save_result",
             ],
           },
         },
