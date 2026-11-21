@@ -201,3 +201,56 @@ test "a refused bot creation explains the failure and leaves the original chat o
   tap "chat-error-close"
   clock settle
   expect state chatError == ""
+
+test "replacing the primary bot changes the workspace's default and keeps explicit Main links"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-new", "served": false}
+  request POST "/api/workspaces" {"id": "ws-primary"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-primary" within 15000
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  tap "starter-bot"
+  clock settle
+  type "new-bot-input" "Daily notes"
+  tap "new-bot-create"
+  clock until state live.active == 40 within 15000
+  clock settle
+  back
+  clock settle
+  tap "workspace-menu-button"
+  tap "menu-primary-bot"
+  clock settle
+  expect layout "primary-picker" width <= 390
+  tap "primary-choice-40"
+  tap "primary-confirm"
+  clock until state live.primaryBot == 40 within 15000
+  clock settle
+  expect tree has "row-primary"
+  tap "workspace-menu-button"
+  tap "menu-new-workspace"
+  clock settle
+  clock until state spaceList.length == 2 within 15000
+  clock until state live.status == "live" within 15000
+  back
+  clock settle
+  tap "workspace-menu-button"
+  tap "menu-workspace-ws-primary"
+  clock settle
+  clock until state scopeId == "ws:ws-primary" within 15000
+  expect state routed == "40"
+  clock until state live.status == "live" within 15000
+  clock settle
+  clock until state live.active == 40 within 15000
+  back
+  clock settle
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state live.primaryBot == 40
+  expect state live.active == 1

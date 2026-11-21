@@ -221,6 +221,44 @@ const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> 
   };
 };
 
+/** Resolve the default only when opening a workspace. Explicit chat URLs keep their conversation ids. */
+const workspacePrimary = async (token: string, id: string): Promise<Result<"workspacePrimary">> => {
+  let conversationId: number = ROOT_CONVERSATION_ID;
+  try {
+    const response = await fetch(`${origin}${scopeApi(`ws:${id}`)}/primary-bot`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const choice = response.ok ? recordOf(await response.text()).conversationId : undefined;
+    if (typeof choice === "number" && Number.isSafeInteger(choice) && choice > 0)
+      conversationId = choice;
+  } catch {
+    // Opening Main still gives the person a workspace if the preference could not be read.
+  }
+  return { id, conversationId };
+};
+
+const changePrimaryBot = async (
+  token: string,
+  scope: string,
+  conversationId: number,
+): Promise<Result<"changePrimaryBot">> => {
+  const fallback = "Could not change the primary bot.";
+  try {
+    const response = await fetch(`${origin}${scopeApi(scope)}/primary-bot`, {
+      method: "PUT",
+      headers: { ...authorized(token), "content-type": "application/json" },
+      body: JSON.stringify({ conversationId }),
+      redirect: "error",
+    });
+    if (response.ok) return { ok: true, error: "" };
+    const stated = recordOf(await response.text().catch(() => "")).error;
+    return { ok: false, error: typeof stated === "string" ? stated : fallback };
+  } catch {
+    return { ok: false, error: fallback };
+  }
+};
+
 /** Creates a workspace that serves no repository. The client names it, so a repeated request makes one. */
 const createWorkspace = async (token: string): Promise<Result<"createWorkspace">> => {
   const generic = "Could not create a workspace.";
@@ -1493,6 +1531,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   retryMs: 0,
   error: "",
   active: 0,
+  primaryBot: ROOT_CONVERSATION_ID,
   activeTitle: "",
   activeLabel: "Conversation",
   chat: false,
@@ -2561,6 +2600,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
     active: activeId,
+    primaryBot: state.primaryBot,
     loaded: active !== undefined,
     entries: messages,
     newest: messages.at(-1)?.id ?? 0,
@@ -2897,6 +2937,9 @@ const sources: Sources = {
   listSessions: ([token, scope]) => listSessions(token, scope),
   listWorkspaces: ([token]) => listWorkspaces(token),
   createWorkspace: ([token]) => createWorkspace(token),
+  workspacePrimary: ([token, id]) => workspacePrimary(token, id),
+  changePrimaryBot: ([token, scope, conversationId]) =>
+    changePrimaryBot(token, scope, conversationId),
   deleteWorkspace: ([token, scope]) => deleteWorkspace(token, scope),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   readConfig: ([token, scope]) => readConfig(token, scope),

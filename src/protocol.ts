@@ -981,6 +981,8 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
+        /** Chosen primary bot, omitted while Main has that role. */
+        readonly primaryBot?: number;
         /** Changes only when the repository workspace is reset. */
         readonly resetId?: string;
         readonly activity?: ActivityGraph;
@@ -2072,6 +2074,11 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         type: value.type,
         session: {
           conversations,
+          ...(typeof value.session.primaryBot === "number" &&
+          Number.isSafeInteger(value.session.primaryBot) &&
+          value.session.primaryBot > ROOT_CONVERSATION_ID
+            ? { primaryBot: value.session.primaryBot }
+            : {}),
           ...(typeof value.session.resetId === "string" ? { resetId: value.session.resetId } : {}),
           ...(value.session.activity === undefined
             ? {}

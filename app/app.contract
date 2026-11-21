@@ -37,6 +37,10 @@ shape WorkspaceMade
   id: string
   error: string
 
+shape WorkspaceOpened
+  id: string
+  conversationId: number
+
 // What deleting a workspace answered: `ok` once it is gone from every route, a deletion already done included.
 shape WorkspaceDeleted
   ok: bool
@@ -540,6 +544,7 @@ shape Live
   retryMs: number
   error: string
   active: number
+  primaryBot: number
   activeTitle: string
   activeLabel: string
   chat: bool
@@ -730,6 +735,8 @@ component App
   // The name a person types for a new bot, in the platform's own prompt.
   state newBotDraft = ""
   state focusedBotSetup = false
+  state primaryPick = 1
+  state primaryError = ""
   // A new group chat: its name and the bots picked for it, as `|id|` marks.
   state groupName = ""
   state groupPick = "|"
@@ -980,6 +987,8 @@ component App
   mutation checked as shape Watch then afterChecked
   mutation decided as shape Ack then afterDecided
   mutation workspaceMade as shape WorkspaceMade then afterWorkspaceMade
+  mutation workspaceOpened as shape WorkspaceOpened then afterWorkspaceOpen
+  mutation primaryChanged as shape Ack then afterPrimaryChange
   mutation spacesAgain as shape Ack refreshes spaces
   mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
   mutation labelledChat as shape Ack then afterChatLabel
@@ -1157,7 +1166,7 @@ component App
 
   task opening mount
     after(1, start)
-  task landing when started and not atEntry and not landed and wide and routed == "" and not blocked and not askName key="landing"
+  task landing when started and not atEntry and not landed and wide and routed == "" and not blocked and not askName and (scopeId == "" or live.status == "live") key="landing"
     after(1, landOnMain)
   // `/` opens the person's own bots once per load: the workspace they had open last, else their newest, else a new one
   // with its first bot. Back at `/` afterwards, it lists their workspaces.
@@ -1306,7 +1315,7 @@ component App
     // The device sheet belongs to no workspace: reloaded, it opens again over the one the app opens.
     let device = top(nav).name == "device"
     if target != ""
-      nav = device ? push(open(nav, path("workspaceChat", target, "1")), "/device") : open(nav, path("workspaceChat", target, "1"))
+      openWorkspace(target)
     else if not pending(workspaceMade)
       deviceAfterMade = device
       send workspaceMade = createWorkspace(token)
@@ -1320,7 +1329,7 @@ component App
   action landOnMain
     landed = true
     if routed == "" and routeView(top(nav).name) == "home"
-      nav = go(nav, scopePath(scopeId, "/chat/1"))
+      nav = go(nav, scopePath(scopeId, `/chat/${live.primaryBot}`))
   action back
     nav = back(nav)
   action showOfflineNow
@@ -2515,6 +2524,38 @@ component App
       tokenCopied = false
       send minted = createToken()
   // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
+  action openWorkspace(id: string)
+    if not pending(workspaceOpened)
+      send workspaceOpened = workspacePrimary(token, id)
+  action afterWorkspaceOpen
+    match workspaceOpened
+      case some(r)
+        let target = path("workspaceChat", r.id, `${r.conversationId}`)
+        if top(nav).name == "device"
+          nav = push(open(nav, target), "/device")
+        else
+          follow(target)
+      case none
+        entered = false
+  action askPrimaryBot
+    primaryPick = live.primaryBot
+    primaryError = ""
+    showModal("primary-bot")
+  action pickPrimaryBot(id: number)
+    primaryPick = id
+  action savePrimaryBot
+    if scopeId != "" and not pending(primaryChanged) and groupCandidates.filter(r => r.id == primaryPick).length > 0
+      primaryError = ""
+      send primaryChanged = changePrimaryBot(token, scopeId, primaryPick)
+  action afterPrimaryChange
+    match primaryChanged
+      case some(r)
+        if r.ok
+          close("primary-bot")
+        else
+          primaryError = r.error
+      case none
+        primaryError = "Could not change the primary bot."
   action retrySpaces
     send spacesAgain = retryList()
   action newWorkspace
@@ -2803,7 +2844,7 @@ component App
           else if spaceList.length == 0 and spaceRepo == ""
             text "A workspace holds your bots, their chats and their computer. Make one to start." color="text.secondary" testId="no-repo"
           for w in spaceList key=w.id
-            link href=`/ws/${w.id}/chat/1` min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
+            button press=openWorkspace(w.id) disabled=pending(workspaceOpened) appearance="none" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
               text w.title line-clamp=1
           if spaceRepo != ""
             link href="/repo/chat/1" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId="workspace-repo-entry"
@@ -2889,13 +2930,16 @@ component App
                 button press=openMachine popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-machine"
                   text "Computer settings"
                 hr
+                if scopeId != "" and live.status == "live"
+                  button press=askPrimaryBot popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-primary-bot"
+                    text "Replace primary bot"
                 // Every workspace of the person's, the repository's first, and a new one: where a person switches.
                 if spaceRepo != "" and scopeId != ""
                   link href="/repo/chat/1" testId="workspace-repo"
                     text spaceRepo
                 for w in spaceList key=w.id
                   if scopeId != `ws:${w.id}`
-                    link href=`/ws/${w.id}/chat/1` testId=`menu-workspace-${w.id}`
+                    button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceOpened) testId=`menu-workspace-${w.id}`
                       text w.title
                 button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
                   text "New workspace"
@@ -2984,12 +3028,12 @@ component App
                       if r.manageable
                         // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
                         // be done to it. Nothing of the four verbs shows until that is tapped.
-                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
+                        ChatRow(r=r, primary=(r.id == live.primaryBot), selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         link href=scopePath(scopeId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
                             background-color="surface.hover"
-                          ConversationRow(r=r, selected=(r.id == live.active and wide))
+                          ConversationRow(r=r, primary=(r.id == live.primaryBot), selected=(r.id == live.active and wide))
                   // A conversation a person forked from a message: named by its first request, and its own row.
                   if filteredForks.length > 0
                     column gap=3 testId="forks"
@@ -2998,7 +3042,7 @@ component App
                         link href=scopePath(scopeId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
                             background-color="surface.hover"
-                          ConversationRow(r=r, selected=(r.id == live.active and wide))
+                          ConversationRow(r=r, primary=false, selected=(r.id == live.active and wide))
                   // The chats a person archived: out of the active list, in a fold of their own, still readable and
                   // still answering at their address, and back in the list when they are unarchived.
                   if filteredArchived.length > 0
@@ -3011,7 +3055,7 @@ component App
                         text `Hidden bots (${filteredArchived.length})` flex=1 text-align="left"
                       if archivedOpen
                         for r in filteredArchived key=r.id
-                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
+                          ChatRow(r=r, primary=false, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
               // Connect apps, at the sidebar's foot as Grok Bot has it, with how many apps work.
@@ -4298,6 +4342,24 @@ component App
                     button press=saveLogin buttonStyle="bordered-prominent" align-self="flex-start" disabled=(addName.trim() == "" or addHost.trim() == "" or addSecret == "" or not appsReady) testId="apps-add-submit"
                       text "Save login"
 
+      dialog id="primary-bot" aria-label="Replace primary bot" padding=20 border-radius="radius.float" max-width="26rem" width="calc(100% - 28px)" box-sizing="border-box" testId="primary-picker"
+        column gap=12
+          text "Replace primary bot" font-size=17 font-weight=600 role="heading" aria-level=2
+          text "This is the bot that opens when you enter this workspace." font-size=13 color="text.secondary"
+          scroll max-height=260 aria-label="Active bots"
+            column gap=4
+              for r in groupCandidates key=r.id
+                button press=pickPrimaryBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 background-color=(primaryPick == r.id ? "surface.selected" : "transparent") aria-pressed=(primaryPick == r.id) testId=`primary-choice-${r.id}`
+                  text r.picture aria-hidden=true
+                  text r.title min-width=0 overflow-wrap="anywhere"
+          if primaryError != ""
+            text primaryError role="alert" color="signal.fail" font-size=13 testId="primary-error"
+          row gap=8 justify-content="flex-end"
+            button commandfor="primary-bot" command="close" buttonStyle="bordered" min-height=44
+              text "Cancel"
+            button press=savePrimaryBot disabled=(primaryPick == live.primaryBot or pending(primaryChanged)) buttonStyle="bordered-prominent" min-height=44 testId="primary-confirm"
+              text "Confirm"
+
       // One picker reaches a bot already on the roster, a new bot, a group, or an imported template.
       dialog id="new-bot" aria-label=(focusedBotSetup ? "Create a bot" : "Start a chat") padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
         column gap=12
@@ -4615,6 +4677,7 @@ component Skeleton
 component ConversationRow
   props
     r: Row
+    primary: bool
     selected: bool
   view
     row gap=10 align-items="center" flex=1 min-width=0
@@ -4627,7 +4690,7 @@ component ConversationRow
       column flex=1 min-width=0 gap=1
         row gap=5 align-items="center" min-width=0
           text r.title font-size=14 font-weight=(selected ? 650 : 500) color="text.primary" line-clamp=1 testId=`row-title-${r.id}` min-width=0
-          if r.id == 1 and r.kind == "chat"
+          if primary and r.kind == "chat"
             text "★" aria-label="Primary bot" font-size=11 color="text.secondary" flex-shrink=0 testId="row-primary"
           if r.label != ""
             text r.label font-size=10 line-clamp=1 max-width="45%" color="text.secondary" background-color="surface.chip" border-radius="radius.tag" padding="1px 5px" testId=`row-label-${r.id}`
@@ -4636,6 +4699,7 @@ component ConversationRow
 component ChatRow
   props
     r: Row
+    primary: bool
     selected: bool
     phone: bool
     scope: string
@@ -4654,7 +4718,7 @@ component ChatRow
       link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected flex=1 min-width=0 display="flex" border-radius="radius.row" padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
         :hover
           background-color="surface.hover"
-        ConversationRow(r=r, selected=selected)
+        ConversationRow(r=r, primary=primary, selected=selected)
       // The row's own menu: the platform's pull-down, holding the four things a person may do to this chat.
       button popovertarget=`chat-menu-${r.id}` appearance="none" box-sizing="border-box" width=(phone ? 44 : 26) height=(phone ? 44 : 26) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" flex-shrink=0 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label=`Manage ${r.title}` testId=`row-actions-${r.id}`
         :hover

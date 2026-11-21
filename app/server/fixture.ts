@@ -490,6 +490,7 @@ function revokePhone() {
 }
 /** The workspaces the person made in this run, newest first. */
 const workspaces: Array<{ id: string; title: string }> = [];
+const workspacePrimaryBots = new Map<string, number>();
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
 
@@ -926,6 +927,7 @@ const resulting = (
 
 type Data = {
   id: string;
+  workspace: string;
   username: string;
   fromEntryId: number | undefined;
   entries: Map<number, number>;
@@ -2046,6 +2048,9 @@ const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
 };
 
 const sessionOf = (socket: Socket): unknown => ({
+  ...(workspacePrimaryBots.has(socket.data.workspace)
+    ? { primaryBot: workspacePrimaryBots.get(socket.data.workspace) }
+    : {}),
   ...(mode.resetId === "" ? {} : { resetId: mode.resetId }),
   conversations: [
     ...conversationsOf(socket.data.id).map((row) => {
@@ -2925,11 +2930,32 @@ const server = Bun.serve<Data>({
       if (mode.workspaceDelete === "refused")
         return json({ error: "The workspace could not be deleted right now." }, 500);
       workspaces.splice(at, 1);
+      workspacePrimaryBots.delete(deleting[1]!);
       return json({ deleted: true });
     }
     const space = /^\/api\/workspaces\/([^/]+)(\/.*)$/u.exec(url.pathname);
     if (space !== null && !workspaces.some((each) => each.id === space[1]))
       return json({ error: "Not found" }, 404);
+    if (space !== null && space[2] === "/primary-bot") {
+      const scope = space[1]!;
+      if (request.method === "GET")
+        return json({ conversationId: workspacePrimaryBots.get(scope) ?? 1 });
+      if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
+      return request.json().then(({ conversationId }) => {
+        const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
+        if (
+          conversationId !== 1 &&
+          (bot === undefined || bot.archived || bot.members !== undefined)
+        )
+          return json({ ok: false, error: "Choose an active bot from this workspace." }, 400);
+        if (conversationId === 1) workspacePrimaryBots.delete(scope);
+        else workspacePrimaryBots.set(scope, conversationId);
+        for (const socket of sockets)
+          if (socket.data.workspace === scope)
+            send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+        return json({ ok: true, conversationId });
+      });
+    }
     if (space !== null && space[2] === "/sessions")
       return json({
         sessions: [{ id: "repo", title: "New workspace", repo: "", activeAt: 2000 }],
@@ -3129,6 +3155,7 @@ const server = Bun.serve<Data>({
         srv.upgrade(request, {
           data: {
             id: mode.scenario,
+            workspace: space?.[1] ?? "",
             username,
             fromEntryId: Number(url.searchParams.get("fromEntryId")) || undefined,
             entries: new Map(),

@@ -64,6 +64,8 @@ import {
   PERSON_CHAT_KIND,
   type PersonChatValue,
   pictureOf,
+  PrimaryBot,
+  releasePrimaryBot,
 } from "./person-chat.ts";
 import { forgetSharedNotesOf } from "./memory.ts";
 import { readGroup, sayInGroup } from "./group.ts";
@@ -1213,6 +1215,47 @@ export class Session extends DurableObject<SessionEnv> {
         await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
       },
     };
+  }
+
+  /** The bot this personal workspace opens by default. Repository links keep their Main. */
+  async primaryBot(): Promise<number> {
+    this.#refuseErased();
+    if (this.#workspace === undefined) return ROOT_CONVERSATION_ID;
+    const choice = (await this.#harness.snapshot(PrimaryBot, BACKGROUND_CONTEXT))?.conversationId;
+    if (choice === undefined || this.#deleting.has(choice)) return ROOT_CONVERSATION_ID;
+    const chat = await this.#harness.snapshot(PersonChat, choice, BACKGROUND_CONTEXT);
+    return chat?.chat === true && chat.members === undefined && chat.archived !== true
+      ? choice
+      : ROOT_CONVERSATION_ID;
+  }
+
+  async choosePrimaryBot(
+    conversationId: number,
+  ): Promise<{ ok: true; conversationId: number } | { ok: false; error: string }> {
+    this.#refuseErased();
+    const id = conversationId as ConversationId;
+    const chosen = await this.#harness.commit(async (tx) => {
+      if (id !== ROOT_CONVERSATION_ID) {
+        const row = await tx.conversation(id);
+        if (
+          row === undefined ||
+          row.owner !== undefined ||
+          row.parent !== undefined ||
+          this.#deleting.has(id)
+        )
+          return false;
+        const chat = await tx.doc(PersonChat, id);
+        if (chat.chat !== true || chat.members !== undefined || chat.archived === true)
+          return false;
+      }
+      const primary = await tx.doc(PrimaryBot);
+      if (id === ROOT_CONVERSATION_ID) delete primary.conversationId;
+      else primary.conversationId = id;
+      return true;
+    }, BACKGROUND_CONTEXT);
+    if (!chosen) return { ok: false, error: "Choose an active bot from this workspace." };
+    await this.#broadcastSessionSnapshot();
+    return { ok: true, conversationId };
   }
 
   /** The workspace's settings as a person set them; absent while they set none. */
@@ -2521,9 +2564,13 @@ export class Session extends DurableObject<SessionEnv> {
       return;
     }
     if (action.kind !== "delete") {
-      await this.#harness.commit(async (tx) => {
+      const released = await this.#harness.commit(async (tx) => {
         applyChatChange(await tx.doc(PersonChat, id), action, Date.now());
+        return this.#workspace !== undefined && action.kind === "archive" && action.archived
+          ? await releasePrimaryBot(tx, id)
+          : false;
       }, BACKGROUND_CONTEXT);
+      if (released) await this.#broadcastSessionSnapshot();
       answer(true);
       return;
     }
@@ -2543,6 +2590,7 @@ export class Session extends DurableObject<SessionEnv> {
     // document of its conversation, and goes with the conversation's rows.
     const { children, routines } = await this.#harness.commit(async (tx) => {
       await forgetSharedNotesOf(tx, id);
+      if (this.#workspace !== undefined) await releasePrimaryBot(tx, id);
       return {
         children: await stopRunningSubagents(tx, id),
         routines: await liveDeliveries(tx, id),
@@ -2688,6 +2736,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   async #sessionSnapshotEvent(draftPrincipal?: string): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
+    const primaryBot = await this.primaryBot();
     const scheduled = this.#scheduled.list();
     const spend = this.#agent.spend.usage();
     const library = await this.#library();
@@ -2704,6 +2753,7 @@ export class Session extends DurableObject<SessionEnv> {
       type: "session.snapshot",
       session: {
         conversations,
+        ...(primaryBot === ROOT_CONVERSATION_ID ? {} : { primaryBot }),
         ...(this.#repositoryResetId === undefined ? {} : { resetId: this.#repositoryResetId }),
         activity: await this.#tag(this.#activity.value),
         ...(scheduled.length === 0 ? {} : { scheduled }),
