@@ -1,0 +1,30 @@
+// A bot's row in the sidebar says one line of the last thing it said, as Grok Bot's roster shows "one line of the last
+// message" (docs/research/grok-bot-reference.md, "The list"): as plain text, never the Markdown that draws it, and from
+// the session's list alone, so a reload shows it before any chat is opened.
+
+test "a bot's row reads the last thing it said, as plain text, after a reload"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-said"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect text "row-phrase-1" == "Deployed to staging, see the notes."
+  expect text "row-phrase-2" == "Release notes v2 is ready: fixes and features."
+
+test "a row takes the line of a bot's new answer as it is said"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-said"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  type "composer" "Ship the fix"
+  tap "send"
+  clock until state live.entries.length == 4 within 15000
+  clock settle
+  expect text "row-phrase-1" == "Shipped the fix, see the PR."
+  // The bot it was not said to keeps its own line.
+  expect text "row-phrase-2" == "Release notes v2 is ready: fixes and features."

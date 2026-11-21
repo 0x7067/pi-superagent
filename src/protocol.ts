@@ -587,6 +587,11 @@ export interface ConversationSummary {
   readonly picture?: BotPicture;
   /** A group chat's bots, by conversation id: present only on a group. */
   readonly members?: readonly number[];
+  /**
+   * One line of the last thing the conversation's bot said, as plain text (src/said.ts): what its row shows under its
+   * name. Absent while it has said nothing, and on a conversation no row shows.
+   */
+  readonly said?: string;
 }
 
 /** What a person asked for one of their bots, as the app sends it: one of the verbs on a chat of their own. */
@@ -962,6 +967,12 @@ export type ServerEvent =
   | {
       readonly type: "conversation.created";
       readonly conversation: ConversationSummary;
+    }
+  | {
+      /** A bot said something in a conversation: the line its row shows now (`ConversationSummary.said`). */
+      readonly type: "conversation.said";
+      readonly conversationId: number;
+      readonly said: string;
     }
   | {
       readonly type: "session.activity";
@@ -1403,6 +1414,10 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   if (value.members !== undefined) {
     if (!Array.isArray(value.members)) throw new Error("Conversation members are invalid");
     summary.members = value.members.map((id) => requireId(id, "conversation.members"));
+  }
+  if (value.said !== undefined) {
+    if (typeof value.said !== "string") throw new Error("Conversation said is invalid");
+    if (value.said !== "") summary.said = value.said;
   }
   return summary;
 };
@@ -1998,6 +2013,11 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       return { type: value.type, forms: parseForms(value.forms) };
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
+    case "conversation.said": {
+      const conversationId = requireId(value.conversationId, "conversationId");
+      if (typeof value.said !== "string") throw new Error("Conversation said is invalid");
+      return { type: value.type, conversationId, said: value.said };
+    }
     case "session.activity":
       return { type: value.type, activity: parseActivityGraph(value.activity) };
     case "conversation.view": {

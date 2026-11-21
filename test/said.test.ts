@@ -1,0 +1,88 @@
+import { describe, expect, it } from "vitest";
+import { BOT_POST_KIND, PERSON_INPUT_KIND } from "../src/protocol.ts";
+import { entrySaid, lastSaid, plainText, SAID_CHARACTERS, saidLine } from "../src/said.ts";
+
+// A chat's row shows "one line of the last message" (Grok Bot's roster, docs/research/grok-bot-reference.md): the
+// bot's own words, as a person reads them, never the Markdown that draws them.
+
+const answer = (id: number, text: string, calls = false) => ({
+  id,
+  kind: "pi.assistant",
+  model: [
+    {
+      role: "assistant",
+      content: [
+        ...(text === "" ? [] : [{ type: "text", text }]),
+        ...(calls ? [{ type: "toolCall", id: "c1", name: "read", arguments: {} }] : []),
+      ],
+    },
+  ],
+});
+
+describe("the last thing a bot said, as its row reads it", () => {
+  it.each([
+    ["## Status\nAll green.", "Status All green."],
+    ["**Done.** The deploy is _live_ now.", "Done. The deploy is live now."],
+    ["See [the pull request](https://github.com/acme/app/pull/12).", "See the pull request."],
+    ["![chart](https://x.example/c.png) Weekly signups", "chart Weekly signups"],
+    ["- first\n- second\n1. third\n- [x] fourth", "first second third fourth"],
+    ["> quoted words\n\nmine", "quoted words mine"],
+    ["Run `fix_login.ts` with `--dry_run`", "Run fix_login.ts with --dry_run"],
+    ["```ts\nconst a = 1;\n```\nThen ship.", "const a = 1; Then ship."],
+    ["| Name | State |\n|---|---|\n| api | up |", "Name State api up"],
+    ["Keep snake_case_names and 2*3*4 as they are", "Keep snake_case_names and 2*3*4 as they are"],
+    ["~~old~~ new, \\*literal\\*", "old new, *literal*"],
+    ["Above\n\n---\n\nBelow", "Above Below"],
+    [
+      "Mail <mailto:kim@acme.example> or <https://acme.example>",
+      "Mail mailto:kim@acme.example or https://acme.example",
+    ],
+  ])("reads %j as %j", (markdown, plain) => {
+    expect(plainText(markdown)).toBe(plain);
+  });
+
+  it("is one line, cut with an ellipsis where a row could never show more", () => {
+    const line = saidLine(`${"word ".repeat(100)}\n\nend`);
+    expect(line).not.toContain("\n");
+    expect(line.length).toBeLessThanOrEqual(SAID_CHARACTERS);
+    expect(line.endsWith("…")).toBe(true);
+    expect(saidLine("Short.")).toBe("Short.");
+  });
+
+  it("is a bot's answer or its post in a group, and never a person's message, a tool's result or a bare call", () => {
+    expect(entrySaid(answer(3, "**Fixed** it."))).toBe("Fixed it.");
+    expect(
+      entrySaid({
+        kind: BOT_POST_KIND,
+        data: { from: 4, name: "Scout", picture: "🦊", text: "Found _three_ leads.", at: 1 },
+      }),
+    ).toBe("Found three leads.");
+    expect(
+      entrySaid({ kind: PERSON_INPUT_KIND, data: { author: "kim", text: "Fix it", images: [] } }),
+    ).toBeUndefined();
+    expect(
+      entrySaid({ kind: "pi.user", model: [{ role: "user", content: "[kim]\nFix it" }] }),
+    ).toBeUndefined();
+    expect(
+      entrySaid({
+        kind: "pi.tool-result",
+        model: [{ role: "toolResult", toolCallId: "c1", toolName: "read", content: [] }],
+      }),
+    ).toBeUndefined();
+    expect(entrySaid(answer(5, "", true))).toBeUndefined();
+    expect(entrySaid(answer(6, "Reading first.", true))).toBe("Reading first.");
+  });
+
+  it("is the newest of a transcript's, past the work and the person's words after it", () => {
+    expect(
+      lastSaid([
+        answer(2, "Older words."),
+        answer(3, "*Newest* words."),
+        answer(4, "", true),
+        { kind: "pi.tool-result", model: [{ role: "toolResult", content: [] }] },
+        { kind: PERSON_INPUT_KIND, data: { author: "kim", text: "Thanks", images: [] } },
+      ]),
+    ).toBe("Newest words.");
+    expect(lastSaid([])).toBe("");
+  });
+});

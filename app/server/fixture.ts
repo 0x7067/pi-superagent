@@ -71,6 +71,9 @@
 // trigger's email address.
 // s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
+// s-said holds Main and a bot, "Release notes", that each answered in Markdown: the snapshot lists each with one line
+// of the last thing it said, as plain text, as the Worker lists it (src/said.ts). A message to Main there is answered in
+// Markdown, and every socket is sent conversation.said with that answer's line, as the Worker sends it.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
 // prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -879,6 +882,16 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(3, 4, "I retried the charge in the webhook handler."),
     ];
   }
+  if (socket.data.id === "s-said" && conversationId === 1)
+    entries = [
+      user(2, 1, "[kim]\nWhere is the deploy?"),
+      assistant(3, 1, "**Deployed** to [staging](https://staging.example), see the _notes_."),
+    ];
+  if (socket.data.id === "s-said" && conversationId === 2)
+    entries = [
+      user(2, 2, "[kim]\nDraft the release notes"),
+      assistant(3, 2, "## Release notes\n- `v2` is ready: **fixes** and features."),
+    ];
   if (socket.data.id === "s-people" && conversationId === 1) {
     // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
     entries = [
@@ -1276,7 +1289,9 @@ const botsOf = (id: string): Readonly<Record<number, string>> =>
       ? { 2: "Free the runner's disk" }
       : id === "s-multi"
         ? { 2: "Answer the second question" }
-        : {};
+        : id === "s-said"
+          ? { 2: "Release notes" }
+          : {};
 
 const conversationsOf = (id: string): ConversationRow[] => {
   // A busy session's six pieces of work: four bots' conversations, a subagent's, and the one a second subagent takes
@@ -1290,7 +1305,7 @@ const conversationsOf = (id: string): ConversationRow[] => {
           ? [1, 5, 6, 7, 8, 9]
           : id === "s-fork"
             ? [1, 2, 4]
-            : ["s-multi", "s-quiet", "s-people"].includes(id)
+            : ["s-multi", "s-quiet", "s-people", "s-said"].includes(id)
               ? [1, 2]
               : [1];
   const bots = botsOf(id);
@@ -1596,9 +1611,20 @@ const append = (socket: Socket, conversationId: number, entry: unknown): void =>
   });
 };
 
+/** One line of the last thing each bot said, as plain text, as the Worker lists it with the bot's row. */
+const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+  "s-said": {
+    1: "Deployed to staging, see the notes.",
+    2: "Release notes v2 is ready: fixes and features.",
+  },
+};
+
 const sessionOf = (socket: Socket): unknown => ({
   conversations: [
-    ...conversationsOf(socket.data.id),
+    ...conversationsOf(socket.data.id).map((row) => {
+      const said = SAID[socket.data.id]?.[row.id];
+      return said === undefined ? row : { ...row, said };
+    }),
     // A chat the person removed for good is gone; the rest carry the name they show and the attributes of their row.
     ...personChats
       .filter(({ id }) => !deletedChats.has(id))
@@ -2000,6 +2026,27 @@ const handle = (socket: Socket, raw: string): void => {
       command.conversationId,
       user(100 + socket.data.next, command.conversationId, content),
     );
+    // s-said's Main answers in Markdown, and every client's row of it reads the answer's line, as plain text.
+    if (socket.data.id === "s-said" && command.conversationId === 1) {
+      append(
+        socket,
+        1,
+        assistant(
+          200 + socket.data.next,
+          1,
+          "**Shipped** the _fix_, see [the PR](https://x.example/9).",
+        ),
+      );
+      for (const each of sockets)
+        if (each.data.id === socket.data.id)
+          send(each, {
+            type: "conversation.said",
+            conversationId: 1,
+            said: "Shipped the fix, see the PR.",
+          });
+      send(socket, { ...result, ok: true, submissionId: 1 });
+      return;
+    }
     // A group chat runs no agent: its first bot answers in the group in its own name and picture, as post_to_group
     // writes it.
     const grouped = personChats.find(({ id }) => id === command.conversationId)?.members;
@@ -2018,6 +2065,11 @@ const handle = (socket: Socket, raw: string): void => {
           at: stamp(300),
         },
       });
+      send(socket, {
+        type: "conversation.said",
+        conversationId: command.conversationId,
+        said: "I can take this one.",
+      });
       send(socket, { ...result, ok: true, conversationId: command.conversationId });
       return;
     }
@@ -2031,6 +2083,11 @@ const handle = (socket: Socket, raw: string): void => {
         if (each.data.id === socket.data.id)
           send(each, { type: "session.snapshot", session: sessionOf(each) });
       append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
+      send(socket, {
+        type: "conversation.said",
+        conversationId: command.conversationId,
+        said: "On it.",
+      });
     }
     send(socket, { ...result, ok: true, submissionId: 1 });
   } else if (command.type === "fork.submit") {

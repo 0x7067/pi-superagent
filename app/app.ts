@@ -1843,11 +1843,6 @@ const detailsOf = (
 
 type Row = Result<"follow">["rows"][number];
 
-const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
-  const entry = snapshot?.entries.findLast((each) => each.role === "assistant" && each.text !== "");
-  return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
-};
-
 /**
  * Where a chat sorts among the person's own: pinned chats first, in the order they were pinned, then the rest newest
  * first. Unpinning puts a chat back where its id places it, and a change to another row moves nothing pinned.
@@ -1889,7 +1884,9 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     // Main is the workspace's primary bot, with or without a repository: the person's first point of contact.
-    const phrase = lastSaid(state.snapshots[main.id]) || "Ask it anything, or hand it a job";
+    // A row says one line of the last thing its bot said, as plain text, which the Worker lists with the row
+    // (src/said.ts) and sends again whenever the bot says something.
+    const phrase = main.said ?? "Ask it anything, or hand it a job";
     rows.push({
       id: main.id,
       kind: "chat",
@@ -1919,9 +1916,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
           ? "New group"
           : "New bot"
         : chat.title;
-    const phrase =
-      lastSaid(state.snapshots[chat.id]) ||
-      (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
+    const phrase = chat.said ?? (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
     const row: Row = {
       id: chat.id,
       kind: "chat",
@@ -1943,7 +1938,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   for (const conversation of state.conversations) {
     if (conversation.title === undefined || conversation.owner === undefined) continue;
     const title = conversationLabel(conversation, true);
-    const phrase = lastSaid(state.snapshots[conversation.id]) || "Forked conversation";
+    const phrase = conversation.said ?? "Forked conversation";
     forks.push({
       id: conversation.id,
       kind: "fork",
