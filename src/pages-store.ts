@@ -13,7 +13,7 @@ export function sqlitePageStore(storage: DurableObjectStorage): PageStore {
   sql.exec(
     `CREATE TABLE IF NOT EXISTS page_files (
       item TEXT NOT NULL,
-      version TEXT NOT NULL,
+      version INTEGER NOT NULL,
       path TEXT NOT NULL,
       chunk INTEGER NOT NULL,
       type TEXT NOT NULL,
@@ -62,9 +62,9 @@ export function sqlitePageStore(storage: DurableObjectStorage): PageStore {
       }
       return { path, type: rows[0]!.type, bytes } satisfies PageFile;
     },
-    prune: async (item, keep) => {
-      if (keep === undefined) sql.exec(`DELETE FROM page_files WHERE item = ?`, item);
-      else sql.exec(`DELETE FROM page_files WHERE item = ? AND version != ?`, item, keep);
+    prune: async (item, below) => {
+      if (below === undefined) sql.exec(`DELETE FROM page_files WHERE item = ?`, item);
+      else sql.exec(`DELETE FROM page_files WHERE item = ? AND version < ?`, item, below);
     },
   };
 }

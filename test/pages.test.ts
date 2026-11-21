@@ -172,6 +172,40 @@ describe("a bot's pages", () => {
     await world.harness.close(context);
   });
 
+  it("lets a later publish of the same page stand over an older call that commits after it", async () => {
+    const results: string[] = [];
+    let id = "";
+    const world = await openWorkspace([
+      call("publish_page", { title: "Quotes", path: "quotes.html" }),
+      fauxAssistantMessage([fauxText("Published.")]),
+      () => call("publish_page", { title: "Quotes, stale", path: "quotes.html", item: id }),
+      reading(results),
+    ]);
+    world.computer("quotes.html", "<p>first</p>");
+    await say(world.root, "Make a page comparing the quotes.");
+    const [first] = await world.library();
+    id = first!.id;
+    // A publish from a later call committed while this one was reading the computer: its version is newer.
+    const later = first!.version + 1_000;
+    await world.pages.put(id, later, [
+      { path: "quotes.html", type: "text/html; charset=utf-8", bytes: encode("<p>later</p>") },
+    ]);
+    await world.harness.commit(async (tx) => {
+      const item = (await tx.doc(Library)).items[0]!;
+      item.version = later;
+    }, context);
+
+    await say(world.root, "Update the page.");
+    expect(results[0]).toBe(
+      `Not published: ${id} was published again since this call began; that version stands.`,
+    );
+    const [kept] = await world.library();
+    expect(kept).toMatchObject({ version: later, title: "Quotes" });
+    // Only the standing version's files remain.
+    expect([...world.pages.versions.keys()]).toEqual([`${id} ${later}`]);
+    await world.harness.close(context);
+  });
+
   it("refuses what is not a page and keeps nothing of it", async () => {
     const results: string[] = [];
     const world = await openWorkspace([
@@ -225,7 +259,7 @@ describe("a page's links", () => {
         conversationId: 1,
         source: "/home/user/report",
         entry: "index.html",
-        version: "p7:7",
+        version: 7,
         files: 1,
         bytes: 10,
         at: 0,

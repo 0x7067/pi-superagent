@@ -4,17 +4,19 @@ import type { PageFile, PageStore } from "../src/pages.ts";
 export class MemoryPages implements PageStore {
   readonly versions = new Map<string, Map<string, PageFile>>();
 
-  async put(item: string, version: string, files: readonly PageFile[]): Promise<void> {
+  async put(item: string, version: number, files: readonly PageFile[]): Promise<void> {
     this.versions.set(`${item} ${version}`, new Map(files.map((file) => [file.path, file])));
   }
 
-  async get(item: string, version: string, path: string): Promise<PageFile | undefined> {
+  async get(item: string, version: number, path: string): Promise<PageFile | undefined> {
     return this.versions.get(`${item} ${version}`)?.get(path);
   }
 
-  async prune(item: string, keep?: string): Promise<void> {
+  async prune(item: string, below?: number): Promise<void> {
     for (const key of [...this.versions.keys()]) {
-      if (key.startsWith(`${item} `) && key !== `${item} ${keep}`) this.versions.delete(key);
+      const [owner, version] = key.split(" ");
+      if (owner === item && (below === undefined || Number(version) < below))
+        this.versions.delete(key);
     }
   }
 }

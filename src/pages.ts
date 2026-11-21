@@ -34,8 +34,11 @@ export type LibraryItem = {
   source: string;
   /** The file its link opens, relative to the snapshot: `index.html` for a page, the file's name for a file. */
   entry: string;
-  /** The snapshot the link serves, `<id>:<tool task id>`. */
-  version: string;
+  /**
+   * The snapshot the link serves: the id of the tool task that published it. Task ids grow, so a larger version is a
+   * later publish, and an older call run again after a restart never puts its files back over a newer one.
+   */
+  version: number;
   files: number;
   bytes: number;
   readonly at: number;
@@ -72,10 +75,13 @@ export type PageFile = {
 /** Where snapshots live: outside the computer, so they outlive it. The session keeps them in its own SQLite. */
 export interface PageStore {
   /** Stores `files` as `version` of `item`, replacing whatever that version held: a replayed publish writes the same. */
-  put(item: string, version: string, files: readonly PageFile[]): Promise<void>;
-  get(item: string, version: string, path: string): Promise<PageFile | undefined>;
-  /** Removes every version of `item` but `keep`; without `keep`, all of them. */
-  prune(item: string, keep?: string): Promise<void>;
+  put(item: string, version: number, files: readonly PageFile[]): Promise<void>;
+  get(item: string, version: number, path: string): Promise<PageFile | undefined>;
+  /**
+   * Removes the versions of `item` older than `below`; without it, all of them. A newer version a publish still in
+   * flight stored stays for that publish to commit.
+   */
+  prune(item: string, below?: number): Promise<void>;
 }
 
 export const MAX_LIBRARY_ITEMS = 500;
@@ -255,7 +261,7 @@ async function publish(options: PublishOptions) {
   if (!collected.ok) return text(`Not published: ${collected.reason}`);
 
   const id = existing?.id ?? `p${api.taskId}`;
-  const version = `${id}:${api.taskId}`;
+  const version = Number(api.taskId);
   // Stored before the Library points at it: a crash in between leaves a version nothing serves, which the next
   // publish of the item, or its removal, prunes.
   await store.put(id, version, collected.files);
@@ -281,6 +287,8 @@ async function publish(options: PublishOptions) {
       });
       return "new" as const;
     }
+    // A later publish of the item committed first: this one, older, gives way to it.
+    if (item.version > version) return { stale: item.version };
     item.title = title;
     item.source = collected.source;
     item.entry = collected.entry;
@@ -294,6 +302,12 @@ async function publish(options: PublishOptions) {
     await store.prune(id);
     return text(
       `Not published: the Library holds ${MAX_LIBRARY_ITEMS} items. Ask the person to remove some.`,
+    );
+  }
+  if (typeof outcome === "object") {
+    await store.prune(id, outcome.stale);
+    return text(
+      `Not published: ${id} was published again since this call began; that version stands.`,
     );
   }
   await store.prune(id, version);
