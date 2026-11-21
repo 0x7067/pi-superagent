@@ -32,20 +32,6 @@ const textOf = (message: Message): string =>
     ? message.content
     : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 
-/** The prompt a request carries in effect: each section's latest text, as pi-durable sends only what changed. */
-const effectivePrompt = (messages: readonly Message[]): string => {
-  const sections = new Map<string, string>();
-  for (const message of messages) {
-    if ((message.role as string) !== "system") continue;
-    const system = message as Extract<Message, { role: "system" }>;
-    for (const [key, text] of Object.entries(system.sections ?? {})) {
-      if (text === null) sections.delete(key);
-      else sections.set(key, text);
-    }
-  }
-  return [...sections.values()].join("\n");
-};
-
 async function openWorkspace(script: FauxResponseStep[], storage: Storage = new MemoryStorage()) {
   const faux = fauxProvider();
   faux.setResponses(script);
@@ -116,30 +102,39 @@ const weeklyOf = (v: string) =>
   skillFile("weekly-summary", version(v).description, version(v).instructions);
 
 describe("a workspace's skills", () => {
-  it("saves a skill as a file on the computer, and every bot's prompt lists it", async () => {
-    let otherPrompt = "";
+  it("saves a skill as a file on the computer, which another bot reads and follows", async () => {
+    let read = "";
     const world = await openWorkspace([
       save("weekly-support-summary"),
       fauxAssistantMessage([fauxText("Saved.")]),
+      fauxAssistantMessage(
+        [fauxToolCall("read", { path: "skills/weekly-support-summary/SKILL.md" })],
+        { stopReason: "toolUse" },
+      ),
       (request) => {
-        otherPrompt = effectivePrompt(request.messages);
-        return fauxAssistantMessage([fauxText("I can run weekly-support-summary.")]);
+        read = textOf(request.messages.findLast((message) => message.role === "toolResult")!);
+        return fauxAssistantMessage([fauxText("Reading the week's support email.")]);
       },
     ]);
     await say(world.root, "Save how you did that as a skill.");
     const other = await world.chat();
-    await say(other, "What can you do?");
+    await say(other, "Do the weekly support summary.");
 
-    const file = world.sandboxes.files
-      .get(computerId("test"))
-      ?.get("/home/user/skills/weekly-support-summary/SKILL.md");
-    expect(new TextDecoder().decode(file)).toBe(
+    expect(
+      world.sandboxes.text(computer, "/home/user/skills/weekly-support-summary/SKILL.md"),
+    ).toBe(
       '---\nname: weekly-support-summary\ndescription: "Summarize the week\'s support email every Friday"\n---\n\n' +
         "1. Read the week's support email.\n2. Post a summary in #support.\n",
     );
-    expect(otherPrompt).toContain(
-      "- weekly-support-summary (skills/weekly-support-summary/SKILL.md): Summarize the week's support email every Friday",
-    );
+    // The other bot reaches the skill through the computer, and what it reads is the saved instructions.
+    expect(read).toContain("1. Read the week's support email.\n2. Post a summary in #support.");
+    expect((await world.harness.snapshot(SkillLibrary, context))?.skills).toEqual([
+      {
+        name: "weekly-support-summary",
+        description: "Summarize the week's support email every Friday",
+        at: expect.any(Number),
+      },
+    ]);
     await world.harness.close(context);
   });
 
