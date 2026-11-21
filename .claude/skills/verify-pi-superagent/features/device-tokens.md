@@ -24,4 +24,4 @@ signature never matches; changing the last character can leave the signature's b
 Pass: `{"username":"ada"} 200`; `200`; `401` for the tampered token; `401` for the one issued 100 days ago; `403` for
 minting with a device token and `403` with the admin token. The script prints `session repo`, the prompt, and
 `[main] assistant: ok`. Chat prompts are labelled by the `?username=` query (`[verify]`); the verified email travels in
-a header and shows in work item grants ([grant.md](grant.md)).
+a header and names the person a turn answers.
