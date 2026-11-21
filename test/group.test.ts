@@ -23,7 +23,7 @@ import { listBots } from "../src/handoff.ts";
 import { createChat } from "../src/person-chat.ts";
 import { conversationSnapshot } from "../src/client/session-state.ts";
 import { personInput } from "../src/protocol.ts";
-import { lastSaid } from "../src/said.ts";
+import { lastSaidBack } from "../src/said.ts";
 import { drain } from "./drain.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -144,13 +144,26 @@ async function say(conversation: Conversation, content: string): Promise<void> {
   expect(settled.status).toBe("done");
 }
 
-/** The line a conversation's row shows: the last thing its bot said there, as the Worker reads it. */
+/**
+ * The line a conversation's row shows: the last thing its bot said there, read from the newest entry back as the Worker
+ * reads it, one entry a page, so every turn's opener lies past a page's edge.
+ */
 async function rowLine(harness: Harness, conversation: number): Promise<string> {
-  const page = await harness.commit(
-    (tx) => tx.scanEntries({ conversationId: conversation as ConversationId }, 200),
-    context,
-  );
-  return lastSaid(page.items.toReversed());
+  return harness.commit(async (tx) => {
+    let cursor: Parameters<typeof tx.scanEntries>[2];
+    let done = false;
+    return lastSaidBack(async () => {
+      if (done) return undefined;
+      const page = await tx.scanEntries(
+        { conversationId: conversation as ConversationId, order: "descending" },
+        1,
+        cursor,
+      );
+      cursor = page.next;
+      done = cursor === undefined;
+      return page.items[0];
+    });
+  }, context);
 }
 
 const post = (group: number, message: string) =>
