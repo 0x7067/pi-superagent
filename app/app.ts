@@ -1662,7 +1662,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   const archived: Row[] = [];
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
-    const phrase = lastSaid(state.snapshots[main.id]) || "Talk with the agent about the repository";
+    // Main is the workspace's primary bot, with or without a repository: the person's first point of contact.
+    const phrase = lastSaid(state.snapshots[main.id]) || "Ask it anything, or hand it a job";
     rows.push({
       id: main.id,
       kind: "chat",
