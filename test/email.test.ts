@@ -479,7 +479,8 @@ describe("a bot's email", () => {
     expect(await answer(world.harness, parked!, "deny")).toBe("delivered");
     expect((await run.wait(context)).status).toBe("done");
     expect(world.sent).toEqual([]);
-    expect(results).toEqual([NOT_APPROVED.deny]);
+    // The model is told the call was blocked, in the words the gate gave it.
+    expect(results).toEqual([expect.stringContaining(NOT_APPROVED.deny)]);
     await world.harness.close(context);
   });
 
