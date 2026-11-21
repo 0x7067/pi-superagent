@@ -174,6 +174,8 @@ export class DemonstrationRecorder {
   readonly #inWindow = new Set<string>();
   /** Tabs whose window was asked for, once each. */
   readonly #asked = new Set<string>();
+  /** Tabs already open beside the screen whose page no step names yet: it is named with the first action there. */
+  readonly #unnamed = new Set<string>();
   #next = 1;
   readonly #waiting = new Map<number, (message: unknown) => void>();
   /** Pages by target id, with the address their last step was recorded at. */
@@ -297,6 +299,8 @@ export class DemonstrationRecorder {
         const sessionId = text(field(message, "sessionId"));
         const targetId = [...this.#sessions].find(([, each]) => each === sessionId)?.[0];
         const page = targetId === undefined ? undefined : this.#pages.get(targetId);
+        if (page !== undefined && this.#unnamed.delete(page.targetId) && /^https?:/u.test(page.url))
+          this.#step({ kind: "page", at: this.#now(), url: page.url, title: page.title });
         this.#action(text(field(params, "payload")), page?.url ?? "");
         return;
       }
@@ -330,6 +334,7 @@ export class DemonstrationRecorder {
       void this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true });
     // A page the person reached: a new address, not a title that changed on the same one.
     if (known?.url === target.url || !/^https?:/u.test(target.url)) return;
+    this.#unnamed.delete(target.targetId);
     this.#step({ kind: "page", at: this.#now(), url: target.url, title: target.title });
     this.#later(() => void this.#capture(target.targetId, target.url), FRAME_DELAY_MS);
   }
@@ -350,9 +355,10 @@ export class DemonstrationRecorder {
     const [its, screens] = await Promise.all([windowOf(targetId), windowOf(screen)]);
     if (typeof its !== "number" || its !== screens) return;
     this.#inWindow.add(targetId);
-    // Recorded from its next page on: a tab already open beside the screen is no page the person reached yet.
+    // Named once the person acts in it or it moves on: a tab already open beside the screen is no page they reached yet.
     const target = this.#pages.get(targetId);
     if (target !== undefined) return;
+    this.#unnamed.add(targetId);
     this.#pages.set(targetId, {
       targetId,
       type: "page",

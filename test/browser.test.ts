@@ -1711,8 +1711,13 @@ describe("teaching a task on a bot's screen", () => {
     const browser = new BrowserCore(container.host);
     await browser.run(2, ["open", "https://shop.example/"]);
     await browser.run(1, ["open", "https://teach.example/"]);
-    // A tab already open beside the screen is no page the person reached.
+    // A tab already open beside the screen is no page the person reached, until they act in it.
     container.openTab("https://sibling.example/", undefined, container.screenOf(1).window);
+    const used = container.openTab(
+      "https://invoice.example/",
+      undefined,
+      container.screenOf(1).window,
+    );
     await browser.record(1);
     expect(browser.status().recording?.bot).toBe(1);
     await settle();
@@ -1738,6 +1743,7 @@ describe("teaching a task on a bot's screen", () => {
     await settle();
     chrome.act("T97", { kind: "click", target: { tag: "button", label: "Person's new tab" } });
     chrome.act("T96", { kind: "click", target: { tag: "button", label: "Bot's new tab" } });
+    chrome.act(used, { kind: "click", target: { tag: "button", label: "Person's filter" } });
     await settle();
     chrome.act("T98", { kind: "click", target: { tag: "button", label: "Bot's popup" } });
     await settle();
@@ -1745,7 +1751,18 @@ describe("teaching a task on a bot's screen", () => {
     const demonstration = await browser.stopRecording();
     expect(
       demonstration?.steps.map((step) => (step.kind === "click" ? step.target.label : step.kind)),
-    ).toEqual(["page", "Person's export", "Person's download", "Person's new tab"]);
+    ).toEqual([
+      "page",
+      "Person's export",
+      "Person's download",
+      "Person's new tab",
+      "page",
+      "Person's filter",
+    ]);
+    expect(demonstration?.steps[4]).toMatchObject({
+      kind: "page",
+      url: "https://invoice.example/",
+    });
     expect(demonstration?.steps[0]).toMatchObject({ kind: "page", url: "https://teach.example/" });
   });
 
