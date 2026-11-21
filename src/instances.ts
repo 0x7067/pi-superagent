@@ -21,6 +21,7 @@ import { grantRedirect } from "./pages.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
+import { appsApi } from "./workspace-apps.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -297,6 +298,15 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     const verified = withVerifiedIdentity(request, authorization);
     verified.headers.set(IDENTITY_HEADER, github.login);
     return voiceNoteRoute(verified, env.SESSIONS.getByName(sessionName(id)), github.login);
+  }
+
+  // The instance's connected apps, MCP servers and vault, managed as the single-repository Worker's are.
+  if (operation === "apps" || operation?.startsWith("apps/") === true) {
+    const github = await store.instanceGitHub();
+    if (github === undefined || (await store.setupResult()) === undefined)
+      return reply({ error: "Finish setup to open chat" }, 404);
+    const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
+    return appsApi(request, env.SESSIONS.getByName(sessionName(id)), by, operation.slice(4));
   }
   if (
     request.method === "GET" &&

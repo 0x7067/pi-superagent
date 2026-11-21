@@ -1226,6 +1226,44 @@ domain (Email Service's Email Sending, a Workers Paid beta) with a `send_email` 
 (`"send_email": [{ "name": "EMAIL" }]`). Without `EMAIL_DOMAIN` no workspace has an address and no bot is told of
 email.
 
+## Connected apps, MCP servers and the vault
+
+A workspace keeps the credentials its bots work with, and every bot of the workspace uses them, as Grok Bot's apps
+and Vault are shared by an account's Bots ([Grok Bot: Connect an app](https://docs.x.ai/grok-bot/computer-and-apps#connect-an-app),
+[Vault](https://docs.x.ai/grok-bot/vault)). A person manages them under **Connected apps & vault** in the workspace
+menu, or at `/api/apps` (`/api/instances/<uuid>/apps` on a shared instance). Each credential is sealed in the
+session's storage with AES-256-GCM under a key derived from `SECRETS_KEY` and the workspace, bound to the record it
+belongs to ([`src/secrets.ts`](src/secrets.ts)). None is ever on the computer or in a model's context: the Worker
+opens one on the way out and drops it. Rotating `SECRETS_KEY` makes every stored credential unreadable; connect them
+again.
+
+- **Connected apps** ([`src/connectors.ts`](src/connectors.ts)) are a credential bound to the hosts it signs: GitHub
+  (`api.github.com`, `uploads.github.com`) and Slack (`slack.com`) take a token alone, and any other API takes a
+  name, its host, an optional header (`Authorization` with `Bearer ` by default) and its key. A bot calls one with
+  `http_request`: an HTTPS URL on a connected host, which the Worker signs (`signRequest`, the one place a credential
+  meets a request); a host no connector signs is refused, a redirect is answered and never followed, and a credential
+  a service echoes back is cut from the answer. `POST /api/apps/connectors {"kind": "github", "credential": "…"}` or
+  `{"kind": "http", "label": "Linear", "host": "api.linear.app", "credential": "…"}` adds one, `DELETE
+  /api/apps/connectors/<id>` removes it.
+- **MCP servers** ([`src/mcp.ts`](src/mcp.ts)) are added by URL: `POST /api/apps/mcp {"name": "linear", "url":
+  "https://mcp.linear.app/mcp", "token": "…"}`. The Worker is the client, over Streamable HTTP, with the official SDK
+  (`@modelcontextprotocol/client`); the token becomes a connector of the server's host. The server's tools are listed
+  once and kept, and become deferred tools named `mcp__<server>__<tool>` of one `mcp` extension, replaced in the
+  registry in place whenever the list changes and enabled in every bot; a bot finds them with `tool_search`. A call
+  goes from the Session to the server and back. `POST /api/apps/mcp/<id>/refresh` lists a server's tools again. A
+  server started by a command (stdio) is not served yet (`McpTransportKind` says what it needs).
+- **The vault** ([`src/vault.ts`](src/vault.ts)) keeps logins: a site, a username, a password and an optional TOTP
+  seed (`POST /api/apps/logins`). A bot opens a site's sign-in page in the workspace's browser and calls
+  `use_login(site)`, which answers only `filled` or `no login for that site`: the host types the username, the
+  password and the one-time code into the page over the browser's DevTools protocol (`fillLogin`), and only on that
+  site or its subdomains. The browser computer hands the host a CDP session through `LoginBrowser`; until it does,
+  `use_login` says the workspace has no browser.
+- **Secure Forms**: when the vault lacks a login, or an API needs a key no app holds, a bot calls `request_secret`. The
+  call parks; the app shows the form above the composer of that bot's chat, and under **Waiting for you** in the
+  sheet. The person's answer goes over HTTPS to `POST /api/apps/forms/<id>`, never over the session's socket, into
+  the vault (a login) or a connected app of the host (a key), and the call wakes knowing only that it was saved, or
+  that the person declined. A form waits a day.
+
 ## Configuration
 
 | Name                               | Kind   | Purpose                                                                                                         |
@@ -1240,6 +1278,7 @@ email.
 | `GITHUB_REPO`, `GITHUB_BOT_LOGIN`  | var    | The one repository this deployment serves (`owner/name`) and the bot's login.                                   |
 | `SLACK_SIGNING_SECRET`             | secret | Verifies Slack's events to `/api/slack/events`.                                                                 |
 | `SLACK_BOT_TOKEN`                  | secret | The Slack bot's token; without it Slack events are ignored.                                                     |
+| `SECRETS_KEY`                      | secret | Seals the workspace's connected apps, MCP tokens and vault logins at rest. Without it none can be kept.         |
 | `SLACK_API_URL`                    | var    | Optional base URL standing in for `https://slack.com/api`, for tests and stand-in endpoints.                    |
 | `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of workers; both think at `high`.                                 |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                             |

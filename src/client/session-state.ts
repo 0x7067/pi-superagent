@@ -30,6 +30,7 @@ import {
   type LibraryItemSummary,
   type ScheduledSummary,
   type SpendSummary,
+  type SecureFormSummary,
   type ProposalSummary,
   type WorkItemSummary,
   type QueuedInput,
@@ -153,6 +154,8 @@ export interface SessionState {
   readonly spend?: SpendSummary;
   /** What the bots made, newest first. */
   readonly library: readonly LibraryItemSummary[];
+  /** The Secure Forms waiting for a person. */
+  readonly forms: readonly SecureFormSummary[];
   /**
    * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
@@ -182,6 +185,7 @@ export const initialSessionState: SessionState = {
   proposals: [],
   scheduled: [],
   library: [],
+  forms: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -227,6 +231,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         scheduled: event.session.scheduled ?? [],
         ...(event.session.spend === undefined ? {} : { spend: event.session.spend }),
         library: event.session.library ?? [],
+        forms: event.session.forms ?? [],
         // One line an override sets, one line clearing it clears: every snapshot says what is in force.
         config: event.session.config,
         // The person's draft arrives with their snapshot and leaves with it: a snapshot without one means they have
@@ -243,6 +248,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     }
     case "session.library":
       return { ...state, library: event.library };
+    case "session.forms":
+      return { ...state, forms: event.forms };
     case "session.work-items":
       return { ...state, workItems: event.workItems, proposals: event.proposals };
     case "conversation.created": {

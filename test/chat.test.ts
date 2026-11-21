@@ -1343,6 +1343,11 @@ describe("chat application", () => {
               "create_trigger",
               "list_triggers",
               "delete_trigger",
+              // Connected apps, the vault and the search that loads MCP servers' tools: every bot's.
+              "http_request",
+              "use_login",
+              "request_secret",
+              "tool_search",
               "gh",
               "ci_runs",
               "deploy_state",

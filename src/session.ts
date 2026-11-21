@@ -151,6 +151,16 @@ import {
   triggerPath,
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
+import { secretBox } from "./secrets.ts";
+import { McpServers } from "./mcp.ts";
+import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
+import {
+  type AppsAnswer,
+  type AppsHost,
+  appsOperation,
+  type AppsRequest,
+  syncMcp,
+} from "./workspace-apps.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { decideApproval, dismissApprovals, selectApprovals } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
@@ -543,6 +553,8 @@ export class Session extends DurableObject<SessionEnv> {
       // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
       harness: () => this.#harness,
       triggerUrl: (id) => this.#triggerUrl(id),
+      // Connected apps, MCP tokens and vault logins, sealed with the Worker's secret under this workspace's own key.
+      secrets: secretBox(this.env.SECRETS_KEY, this.ctx.id.toString()),
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
       // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: {
@@ -706,6 +718,9 @@ export class Session extends DurableObject<SessionEnv> {
     // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
     // callbacks, where a second document write can collide with the Harness's own commit.
     await harness.root(BACKGROUND_CONTEXT);
+    // The MCP servers' tools are in the registry before any bot is configured or runs, built from the lists the
+    // servers answered when they were added: no server is asked at a start.
+    agent.mcp.refresh((await harness.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? []);
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
     const conversations = await harness.commit(async (tx) => {
@@ -844,6 +859,12 @@ export class Session extends DurableObject<SessionEnv> {
                 libraryChanged = true;
                 continue;
               }
+              // A Secure Form asked for, answered or withdrawn: the app shows the ones still waiting.
+              if (change.record.kind === VAULT_KIND) {
+                const vault = change.value as unknown as { forms: readonly SecureForm[] };
+                this.#broadcast({ type: "session.forms", forms: vault.forms.map(formSummary) });
+                continue;
+              }
               if (change.record.kind !== WORK_ITEMS_KIND) continue;
               // The value of this kind is the document `WorkItems` defines.
               const state = change.value as unknown as WorkItemsState;
@@ -875,6 +896,8 @@ export class Session extends DurableObject<SessionEnv> {
         },
         end: () => {},
       });
+      // Bots configured before a server was added, or by an older version, get its tools' names.
+      await syncMcp(this.#apps());
       // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
       await this.#loadScheduled();
       await this.#restoreViews();
@@ -1180,6 +1203,26 @@ export class Session extends DurableObject<SessionEnv> {
       if (await this.#isBot(record.id)) bots.push(record.id);
     }
     return bots;
+  }
+
+  /** What the workspace's apps need of this session: its Harness, its sealed box, its MCP registry and its bots. */
+  #apps(): AppsHost {
+    return {
+      harness: this.#harness,
+      secrets: this.#agent.secrets,
+      mcp: this.#agent.mcp,
+      mcpPort: this.#agent.mcpPort,
+      bots: () => this.#bots(),
+      context: BACKGROUND_CONTEXT,
+    };
+  }
+
+  /**
+   * A person's Settings screen: the workspace's connected apps, MCP servers and vault, and the answer to a Secure Form.
+   * Answers with what the screen shows after the change, never a credential.
+   */
+  async apps(request: AppsRequest): Promise<AppsAnswer> {
+    return appsOperation(this.#apps(), request);
   }
 
   /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
@@ -2208,6 +2251,9 @@ export class Session extends DurableObject<SessionEnv> {
     const scheduled = this.#scheduled.list();
     const spend = this.#agent.spend.usage();
     const library = await this.#library();
+    const forms = ((await this.#harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms ?? []).map(
+      formSummary,
+    );
     const override = await this.#configOverride();
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
@@ -2225,6 +2271,7 @@ export class Session extends DurableObject<SessionEnv> {
         // The week's spend, only while the workspace has a pool to measure it against: no pool takes no space.
         ...(spend.poolUsd === undefined ? {} : { spend }),
         ...(library.length === 0 ? {} : { library }),
+        ...(forms.length === 0 ? {} : { forms }),
         // The repair in force, so the app says so wherever a person looks: its keys, who set it and since when.
         ...(override === undefined
           ? {}

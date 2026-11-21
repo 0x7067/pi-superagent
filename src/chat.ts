@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
@@ -25,6 +26,16 @@ import { answersBackgroundTurn, createApprovals } from "./approvals.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
 import { createTemplateExtension, type TemplateStore } from "./templates.ts";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
+import {
+  Connectors,
+  createConnectorExtension,
+  type FetchLike,
+  signingFetch,
+} from "./connectors.ts";
+import { type McpPort, type McpRegistry, mcpRegistry, sdkMcpPort } from "./mcp.ts";
+import { type SecretBox, secretBox } from "./secrets.ts";
+import { createVaultExtension, type LoginBrowser } from "./vault.ts";
 import { createHandoffExtension } from "./handoff.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
 import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
@@ -179,6 +190,20 @@ export type AgentConfig = {
   readonly pages?: PageStore;
   /** Sends the workspace's email through Cloudflare; absent, a bot's `send_email` says the workspace cannot send. */
   readonly sendEmail?: EmailSender;
+  /**
+   * The box the workspace's credentials are sealed in (connected apps, MCP tokens, vault logins); absent, one with no
+   * key, which refuses to keep any credential and says so.
+   */
+  readonly secrets?: SecretBox;
+  /** The Worker's own network for connected apps and MCP servers; tests pass a stub. */
+  readonly fetch?: FetchLike;
+  /** How the session reaches MCP servers; absent, the MCP SDK over {@link fetch}, signed by the connectors. */
+  readonly mcp?: McpPort;
+  /**
+   * The workspace's browser as the vault fills a login into it; absent while the workspace has none. Named apart from
+   * `browser`, the browser tools' options.
+   */
+  readonly loginBrowser?: () => LoginBrowser | undefined;
 };
 
 export type Agent = {
@@ -207,6 +232,12 @@ export type Agent = {
   readonly sessionTitles: SessionTitles;
   /** Names a chat a person started after its first message, once. */
   readonly personChats: PersonChatTitles;
+  /** The workspace's MCP servers in the registry: replaced in place when the list changes. */
+  readonly mcp: McpRegistry;
+  /** How the session reaches MCP servers. */
+  readonly mcpPort: () => McpPort;
+  /** The box the workspace's credentials are sealed in. */
+  readonly secrets: SecretBox;
 };
 
 export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): HarnessOptions {
@@ -283,6 +314,29 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     name: "deployed-version",
     tools: [versionTool],
   });
+  // Connected apps, MCP servers and the vault (docs/adr/0001-bots.md): every bot's, with credentials the Worker holds
+  // and adds on the way out, never on the computer and never in a model's context.
+  const secrets = config.secrets ?? secretBox(undefined, sessionKey);
+  const connectors = createConnectorExtension({
+    box: () => secrets,
+    ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
+  });
+  const vault = createVaultExtension({
+    box: () => secrets,
+    ...(config.loginBrowser === undefined ? {} : { browser: config.loginBrowser }),
+  });
+  const toolSearch = createToolSearchExtension();
+  let sdkPort: McpPort | undefined;
+  const mcpPort = (): McpPort =>
+    config.mcp ??
+    (sdkPort ??= sdkMcpPort(
+      signingFetch(
+        async () =>
+          (await sessionHarness()?.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [],
+        secrets,
+        config.fetch,
+      ),
+    ));
   /**
    * The session's one gh runner: the read-only command path the `gh` tool, the state tools below and the
    * supervisor's deploy watch all go through, so every read of CI, checks and deploys is one seam, and a fix or a
@@ -385,6 +439,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(repositoryStateExtension);
   registry.install(conversationSearchExtension);
   registry.install(triggers.extension);
+  registry.install(connectors.extension);
+  registry.install(vault.extension);
+  registry.install(toolSearch);
+  // Installed empty here; the session installs it again with its servers once its storage is open.
+  const mcp = mcpRegistry(registry, mcpPort);
   registry.install(subagents.parent);
   for (const extension of coding.extensions) registry.install(extension);
   registry.install(subagents.worker);
@@ -428,6 +487,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     memoryExtension,
     handoff.extension,
     triggers.extension,
+    connectors.extension,
+    vault.extension,
+    toolSearch,
+    mcp.extension(),
     email.extension,
     groups.extension,
     templates.extension,
@@ -465,6 +528,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...email.tools,
       versionTool,
       ...triggers.tools,
+      ...connectors.tools,
+      ...vault.tools,
+      ...(toolSearch.tools ?? []),
       ...stateTools,
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
@@ -490,7 +556,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     id: ConversationId = ROOT_CONVERSATION_ID,
   ): Promise<void> => {
     const agent = agentOf(id);
-    await configure(tx, id, agent);
+    // Every bot gets the MCP servers' tools as they are installed now; a change of the list enables its new ones.
+    await configure(tx, id, { ...agent, tools: [...agent.tools, ...mcp.tools()] });
     if (agent === computerAgent && hasComputer) await assignComputer(tx, id, sessionKey);
   };
 
@@ -547,5 +614,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     upgradeIdleWorker: coding.upgradeIdle,
     spend,
     configureMain,
+    mcp,
+    mcpPort,
+    secrets,
   };
 }

@@ -701,6 +701,22 @@ export type LibraryAction = (typeof LIBRARY_ACTIONS)[number];
 
 /** The longest item id `library.manage` takes. */
 export const MAX_LIBRARY_ID_CHARACTERS = 100;
+/**
+ * A Secure Form a bot asked the person to fill (src/vault.ts): what it asks for and why, never a value. The app shows
+ * it beside the bot's conversation and posts the answer over HTTPS, never over the session's socket, so a value
+ * cannot enter a transcript.
+ */
+export interface SecureFormSummary {
+  readonly id: string;
+  /** A login for a site, or an API key for a host. */
+  readonly kind: "login" | "secret";
+  readonly conversationId: number;
+  readonly label: string;
+  readonly reason: string;
+  /** The site the login is for, or the host the key signs. */
+  readonly host: string;
+  readonly askedAt: number;
+}
 
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
@@ -906,6 +922,8 @@ export type ServerEvent =
         readonly spend?: SpendSummary;
         /** What the bots made, newest first; absent while the Library is empty. */
         readonly library?: readonly LibraryItemSummary[];
+        /** The Secure Forms waiting for a person; absent while none waits. */
+        readonly forms?: readonly SecureFormSummary[];
         /**
          * The commit the session's own code runs, its version's tag. A deploy can leave a working session on its old
          * code for a while, so this, not `/api/sessions`'s `version` (the Worker's), says what the session runs. Absent
@@ -939,6 +957,11 @@ export type ServerEvent =
       /** The Library after a bot published to it or a person changed it. */
       readonly type: "session.library";
       readonly library: readonly LibraryItemSummary[];
+    }
+  | {
+      /** The Secure Forms waiting for a person, after one was asked for, answered or withdrawn. */
+      readonly type: "session.forms";
+      readonly forms: readonly SecureFormSummary[];
     }
   | {
       /** The session's work items and proposals after one of them changed. */
@@ -1448,6 +1471,33 @@ const parseLibrary = (value: unknown): LibraryItemSummary[] => {
       updatedAt: item.updatedAt,
       open: item.open,
       ...(item.shared === undefined ? {} : { shared: item.shared }),
+    };
+  });
+};
+
+const parseForms = (value: unknown): SecureFormSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Forms payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      (item.kind !== "login" && item.kind !== "secret") ||
+      typeof item.conversationId !== "number" ||
+      typeof item.label !== "string" ||
+      typeof item.reason !== "string" ||
+      typeof item.host !== "string" ||
+      typeof item.askedAt !== "number"
+    ) {
+      throw new Error("Form is invalid");
+    }
+    return {
+      id: item.id,
+      kind: item.kind,
+      conversationId: item.conversationId,
+      label: item.label,
+      reason: item.reason,
+      host: item.host,
+      askedAt: item.askedAt,
     };
   });
 };
@@ -1967,6 +2017,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.library === undefined
             ? {}
             : { library: parseLibrary(value.session.library) }),
+          ...(value.session.forms === undefined ? {} : { forms: parseForms(value.session.forms) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
           ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
@@ -1982,6 +2033,8 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       return { type: value.type, spend: parseSpend(value.spend) };
     case "session.library":
       return { type: value.type, library: parseLibrary(value.library) };
+    case "session.forms":
+      return { type: value.type, forms: parseForms(value.forms) };
     case "session.work-items":
       return {
         type: value.type,

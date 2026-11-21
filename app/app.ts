@@ -346,6 +346,164 @@ const dollarsOf = (text: string): number | undefined => {
   const usd = trimmed === "" ? Number.NaN : Number(trimmed);
   return Number.isFinite(usd) ? usd : undefined;
 };
+/** The workspace's apps as the Settings sheet lists them (src/workspace-apps.ts): names and hosts, never a credential. */
+type AppsView = Result<"readApps">;
+
+const emptyApps = (error = ""): AppsView => ({
+  ok: false,
+  error,
+  ready: true,
+  connectors: [],
+  servers: [],
+  logins: [],
+});
+
+const recordsOf = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value)
+    ? value.filter(
+        (each): each is Record<string, unknown> => typeof each === "object" && each !== null,
+      )
+    : [];
+
+const appsOf = (body: unknown): AppsView => {
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  return {
+    ok: true,
+    error: "",
+    ready: record.ready !== false,
+    connectors: recordsOf(record.connectors).map((each) => ({
+      id: textOf(each.id),
+      title: textOf(each.label),
+      detail: listOf(each.hosts),
+    })),
+    servers: recordsOf(record.mcp).map((each) => {
+      const tools = Array.isArray(each.tools) ? each.tools.length : 0;
+      return {
+        id: textOf(each.id),
+        title: textOf(each.name),
+        detail: `${textOf(each.url)} · ${tools === 1 ? "1 tool" : `${tools} tools`}`,
+      };
+    }),
+    logins: recordsOf(record.logins).map((each) => ({
+      id: textOf(each.id),
+      title: textOf(each.site),
+      detail: `${textOf(each.username)}${each.totp === true ? " · one-time code" : ""}`,
+    })),
+  };
+};
+
+/** One call of the apps API, answered with the sheet's new state or the Worker's refusal in its own words. */
+const appsCall = async (
+  token: string,
+  instance: string,
+  path: string,
+  init: { method: "GET" | "POST" | "DELETE"; body?: Record<string, string | boolean | undefined> },
+): Promise<AppsView> => {
+  try {
+    const response = await fetch(`${origin}${instanceApi(instance)}/apps${path}`, {
+      method: init.method,
+      headers: {
+        ...authorized(token),
+        ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok) {
+      const error =
+        typeof body === "object" && body !== null
+          ? textOf((body as { error?: unknown }).error)
+          : "";
+      return emptyApps(error || "The Worker refused that.");
+    }
+    return appsOf(body);
+  } catch {
+    return emptyApps("Could not reach the session.");
+  }
+};
+
+const blankless = (value: string): string | undefined => (value.trim() === "" ? undefined : value);
+
+/**
+ * A change the sheet asks for: `what` is the kind being added (github, slack, http, mcp, login), or a removal or a
+ * refresh with the item's id in `first`.
+ */
+const changeApps = (
+  token: string,
+  instance: string,
+  what: string,
+  first: string,
+  second: string,
+  secret: string,
+  extra: string,
+): Promise<AppsView> => {
+  switch (what) {
+    case "github":
+    case "slack":
+      return appsCall(token, instance, "/connectors", {
+        method: "POST",
+        body: { kind: what, credential: secret },
+      });
+    case "http":
+      return appsCall(token, instance, "/connectors", {
+        method: "POST",
+        body: {
+          kind: "http",
+          label: first,
+          host: second,
+          credential: secret,
+          header: blankless(extra),
+        },
+      });
+    case "mcp":
+      return appsCall(token, instance, "/mcp", {
+        method: "POST",
+        body: { name: first, url: second, token: blankless(secret) },
+      });
+    case "login":
+      return appsCall(token, instance, "/logins", {
+        method: "POST",
+        body: { site: first, username: second, password: secret, totp: blankless(extra) },
+      });
+    case "remove-connector":
+      return appsCall(token, instance, `/connectors/${encodeURIComponent(first)}`, {
+        method: "DELETE",
+      });
+    case "remove-mcp":
+      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}`, { method: "DELETE" });
+    case "remove-login":
+      return appsCall(token, instance, `/logins/${encodeURIComponent(first)}`, {
+        method: "DELETE",
+      });
+    case "refresh-mcp":
+      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}/refresh`, {
+        method: "POST",
+      });
+    default:
+      return Promise.resolve(emptyApps(`Nothing to add as ${what}.`));
+  }
+};
+
+/** A Secure Form's answer: a login's fields, a key, or a refusal. It goes over HTTPS, never into the chat. */
+const answerForm = (
+  token: string,
+  instance: string,
+  id: string,
+  kind: string,
+  first: string,
+  second: string,
+  third: string,
+): Promise<AppsView> =>
+  appsCall(token, instance, `/forms/${encodeURIComponent(id)}`, {
+    method: "POST",
+    body:
+      kind === "decline"
+        ? { decline: true }
+        : kind === "login"
+          ? { username: first, password: second, totp: blankless(third) }
+          : { value: second },
+  });
 
 const createToken = async (): Promise<Result<"createToken">> => {
   const generic = "Could not create a device token.";
@@ -793,6 +951,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   work: [],
   scheduled: [],
   library: [],
+  forms: [],
   pulseLabel: "",
 });
 
@@ -1948,6 +2107,14 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       open: `${origin}${item.open}`,
       shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
     })),
+    forms: state.forms.map((form) => ({
+      id: form.id,
+      kind: form.kind,
+      conversation: form.conversationId,
+      label: form.label,
+      reason: form.reason,
+      host: form.host,
+    })),
     pulseLabel: pulseOf(activity.units),
   };
 };
@@ -2105,6 +2272,11 @@ const sources: Sources = {
       : writeSpend(token, scope, usd);
   },
   clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
+  readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
+  changeApps: ([token, scope, what, first, second, secret, extra]) =>
+    changeApps(token, scope, what, first, second, secret, extra),
+  answerForm: ([token, scope, id, kind, first, second, third]) =>
+    answerForm(token, scope, id, kind, first, second, third),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);
