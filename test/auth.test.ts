@@ -483,11 +483,21 @@ describe("Ravn instance ownership", () => {
     const { workspace } = (await made.json()) as { workspace: { id: string; url: string } };
     expect(workspace.url).toBe(`/ws/${workspace.id}/chat/1`);
     expect(await (await call("/api/workspaces", { headers: alice })).json()).toEqual({
-      workspaces: [expect.objectContaining({ id: workspace.id, url: workspace.url })],
+      workspaces: [expect.objectContaining({ id: workspace.id, title: "Staging check" })],
     });
     expect(
       await (await call(`/api/workspaces/${workspace.id}/sessions`, { headers: alice })).json(),
     ).toMatchObject({ sessions: [{ id: "repo", repo: "", url: workspace.url }] });
+    // A body reaches the workspace's routes through the Worker: its settings are written and read back.
+    const written = await call(`/api/workspaces/${workspace.id}/config`, {
+      method: "PUT",
+      headers: { ...alice, Origin: origin },
+      body: JSON.stringify({ text: "maxDailySpend: 5" }),
+    });
+    expect(written.status).toBe(200);
+    expect(
+      await (await call(`/api/workspaces/${workspace.id}/config`, { headers: alice })).json(),
+    ).toMatchObject({ override: { text: "maxDailySpend: 5" } });
     // No repository is served: its list is empty, and the instances keep their own router.
     expect(await (await call("/api/sessions", { headers: alice })).json()).toMatchObject({
       sessions: [],

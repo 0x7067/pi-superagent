@@ -55,8 +55,9 @@ export default {
     const verified = withVerifiedIdentity(request, authorization);
 
     // The workspaces a person creates, which serve no repository: listed, created and reached under their own path.
+    // `verified` holds the request's body now: the request it was made from has none left to read.
     const workspace = workspaceRoute.exec(url.pathname);
-    if (workspace !== null) return workspaceApi(request, env, authorization, workspace);
+    if (workspace !== null) return workspaceApi(verified, env, authorization, workspace);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
       if (request.method !== "GET") {
