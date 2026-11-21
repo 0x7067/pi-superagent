@@ -9,6 +9,8 @@ export interface SandboxPort {
   readBytes(path: string): Promise<Uint8Array | null>;
   /** Creates missing parent directories. */
   write(path: string, content: string | Uint8Array): Promise<void>;
+  /** Makes a directory and its missing parents; `mode` is the new directory's permission bits, as mkdir(2) takes them. */
+  mkdir(path: string, mode: number): Promise<void>;
   /** `null` when the path does not exist. */
   stat(path: string): Promise<SandboxStat | null>;
   /**

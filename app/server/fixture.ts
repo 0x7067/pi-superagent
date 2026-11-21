@@ -8,9 +8,12 @@
 //   GET | PUT | DELETE /api/spend   the workspace's weekly pool of model spend ("s-config" opens with $50 of it and $12.40
 //                                    used), set by PUT {"usd": 80} and cleared by DELETE as the Worker does: each write
 //                                    sends every socket session.spend, and a pool out of range answers 400 with its message.
-//   GET | POST | DELETE /api/apps…  the workspace's connected apps, MCP servers, vault logins and Secure Forms
+//   GET | POST | DELETE /api/apps…  the workspace's apps, the catalog, vault logins and Secure Forms
 //                                    (src/workspace-apps.ts), kept here in memory. s-form opens with one Secure Form for
-//                                    conversation 1 asking for a Linear API key; answering it adds that connector.
+//                                    conversation 1 asking for a Linear API key; answering it adds that app. s-apps opens
+//                                    with Linear connected as two accounts, Notion disconnected and a command server.
+//                                    A sign-in answers a provider's page and waits until /test/mode {"signIn": "finish"}
+//                                    connects it (as ana@example.com), or {"signIn": "refuse"} drops it.
 //   GET /api/machine, POST /api/machine/recover | reset  the workspace's computer (src/computer-route.ts): 2.4 GB of
 //                                    10 GB used; s-machine-full opens 93% full; s-machine-busy opens with a reset
 //                                    running, so every action answers 409 until /test/mode {"machine": ""} ends it.
@@ -72,6 +75,15 @@
 // trigger's email address.
 // s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
+// s-said holds Main and a bot, "Release notes", that each answered in Markdown: the snapshot lists each with one line
+// of the last thing it said, as plain text, as the Worker lists it (src/said.ts). A message to Main there is answered in
+// Markdown, and every socket is sent Main's row with that answer's line (conversation.created), as the Worker sends it.
+// s-group-chat holds a group, Launch, of Main and the person's bot Researcher (40), where each answered the person.
+// s-group-member holds Main's own chat after it took a turn for a group: the group's message reached it as its input
+// (app.group-relay) and it answered there, between two exchanges with the person, which are all its chat shows.
+// s-group-triggers holds Main's own chat after two of a group's turns, each of which made a trigger.
+// s-script-image holds a turn whose script took a screenshot and showed it with image(): the result carries the image,
+// as code mode gives it to the model, and the bot says it is above.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
 // prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -116,6 +128,17 @@
 // Library: s-library holds three things the bots made, newest first: a page the main bot shares by link, a page another
 // bot keeps private, and a file. library.manage changes them as the Worker does and sends session.library after it.
 //   GET  /test/library/<id>/<action>        200 only when the last library.manage did that to that item.
+// Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
+// two, Planning (chat 41). Main and Research each have a
+// routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
+// s-library, and Main's turn that hands the person the browser's screen. Its browser answers as the Worker's does:
+//   GET  /api/triggers, DELETE /api/triggers/<id>   the workspace's webhook routines (src/trigger-routes.ts).
+//   GET  /api/computer/still?chat=<n>     a still of that bot's screen; 204 while POST /test/mode {"computer":
+//                                         "asleep"} says the browser is not running.
+//   GET  /api/computer/screen/            the live screen's page; POST show, record, record/stop, record/cancel and
+//                                         GET status as src/browser.ts answers them.
+//   GET  /test/computer/<call>            200 only when the last browser call was that one, such as `show-40` or
+//                                         `record-stop-40` (with ?description=<words>, only when it carried them).
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
@@ -188,15 +211,120 @@ type FixtureForm = {
   readonly host: string;
   readonly askedAt: number;
 };
+type FixtureAccount = { id: string; label: string; who: string; status: string };
+type FixtureApp = {
+  id: string;
+  name: string;
+  title: string;
+  catalog?: string;
+  type: string;
+  line: string;
+  site: string;
+  signIn: "oauth" | "token" | "none";
+  many: boolean;
+  tokenHint?: string;
+  url?: string;
+  command?: string;
+  accounts: FixtureAccount[];
+  tools: { name: string; description: string; on: boolean }[];
+};
+/** The catalog, as src/catalog.ts lists entries: GitHub and Slack take a token, the rest sign in with OAuth. */
+const CATALOG = [
+  {
+    id: "github",
+    title: "GitHub",
+    line: "Repositories, issues and pull requests",
+    category: "Engineering",
+    featured: true,
+    many: false,
+    signIn: "token" as const,
+    tokenHint: "Personal access token (ghp_…)",
+  },
+  {
+    id: "slack",
+    title: "Slack",
+    line: "Read and post in your Slack",
+    category: "Communication",
+    featured: true,
+    many: false,
+    signIn: "token" as const,
+    tokenHint: "Bot token (xoxb-…)",
+  },
+  {
+    id: "linear",
+    title: "Linear",
+    line: "Issues, projects and cycles",
+    category: "Engineering",
+    featured: true,
+    many: true,
+    signIn: "oauth" as const,
+  },
+  {
+    id: "notion",
+    title: "Notion",
+    line: "Pages and databases",
+    category: "Productivity",
+    featured: true,
+    many: true,
+    signIn: "oauth" as const,
+  },
+  {
+    id: "sentry",
+    title: "Sentry",
+    line: "Errors and performance",
+    category: "Engineering",
+    featured: false,
+    many: true,
+    signIn: "oauth" as const,
+  },
+  {
+    id: "todoist",
+    title: "Todoist",
+    line: "Tasks and projects",
+    category: "Productivity",
+    featured: false,
+    many: false,
+    signIn: "oauth" as const,
+  },
+];
+const MCP_TOOLS = [
+  { name: "search", description: "Search everything", on: true },
+  { name: "read", description: "Read one item", on: true },
+];
 const apps = {
   seq: 0,
-  connectors: [] as { id: string; kind: string; label: string; hosts: string[] }[],
-  mcp: [] as { id: string; name: string; url: string; tools: string[] }[],
+  installed: [] as FixtureApp[],
   logins: [] as { id: string; site: string; username: string; totp: boolean }[],
   forms: [] as FixtureForm[],
   /** Slack (src/slack.ts): whether a signing secret is kept, and the bot that answers. */
   slack: { configured: false, bot: 1 },
+  /** The sign-in a provider's page holds open: its app, the account it signs in again, and a new one's label. */
+  signIn: undefined as { app: string; account: string; label: string } | undefined,
 };
+/** An app as a catalog entry adds it: Needs auth until an account signs in. */
+const fromCatalog = (id: string, entry: (typeof CATALOG)[number]): FixtureApp => ({
+  id,
+  name: entry.id,
+  title: entry.title,
+  catalog: entry.id,
+  type: "catalog",
+  line: entry.line,
+  site: `https://${entry.id}.example`,
+  signIn: entry.signIn,
+  many: entry.many,
+  ...(entry.signIn === "token" ? { tokenHint: entry.tokenHint } : {}),
+  accounts: [],
+  tools: entry.signIn === "oauth" ? MCP_TOOLS.map((tool) => ({ ...tool })) : [],
+});
+/** Grok Bot's statuses: Connected while an account works, Disconnected when all were refused, else Needs auth. */
+const statusOf = (app: FixtureApp): string =>
+  app.signIn === "none"
+    ? "connected"
+    : app.accounts.some((each) => each.status === "connected")
+      ? "connected"
+      : app.accounts.length > 0
+        ? "disconnected"
+        : "needs-auth";
 /** The bots the Slack section offers, as src/slack.ts lists them: the main bot first. */
 const SLACK_BOTS = [
   { id: 1, name: "Main" },
@@ -225,6 +353,7 @@ const mode = {
   voice: "ok",
   workspaceDelete: "ok",
   devices: "ok",
+  computer: "ok",
 };
 /** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
 const EMPTY_ANSWER_NUDGE =
@@ -281,8 +410,26 @@ const personChats: {
   archived?: boolean;
   pinnedAt?: number;
   picture?: string;
+  label?: string;
   members?: number[];
 }[] = [];
+/** The webhook routines of s-details, as the Worker lists them; a DELETE takes one away for the rest of the test. */
+const hooksDetails = () => [
+  {
+    id: "40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    conversationId: 40,
+    instruction: "Triage the new Sentry issue",
+    createdAt: 1_700_000_000_000,
+    by: "kim",
+    url: "https://agent.example/api/hooks/40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  },
+];
+let hooks: ReturnType<typeof hooksDetails> = [];
+/** The last call the app made to the browser, and the recording under way. */
+let lastComputer = "";
+let lastTaught = "";
+let recordingAt = 0;
+let recordingBot = 0;
 const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
@@ -351,21 +498,56 @@ const cors = {
   "access-control-allow-headers": "authorization, content-type",
   "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
-/** The sheet's state as the Worker answers it: names and hosts, never a credential. */
-const appsView = () => ({
+/** The sheet's state as the Worker answers it: names and statuses, never a credential. */
+const appsView = (signIn?: { id: string; url: string }) => ({
   ready: true,
-  connectors: apps.connectors,
-  mcp: apps.mcp,
+  apps: apps.installed.map((app) => ({ ...app, status: statusOf(app) })),
+  catalog: CATALOG.map((entry) => {
+    const added = apps.installed.find((app) => app.catalog === entry.id)?.id;
+    return {
+      id: entry.id,
+      title: entry.title,
+      line: entry.line,
+      category: entry.category,
+      site: `https://${entry.id}.example`,
+      featured: entry.featured,
+      many: entry.many,
+      signIn: entry.signIn,
+      ...(added === undefined ? {} : { added }),
+    };
+  }),
   logins: apps.logins,
   forms: apps.forms,
   slack: {
     url: "https://agent.example/api/hooks/slack",
     configured: apps.slack.configured,
-    replies: apps.connectors.some((each) => each.hosts.includes("slack.com")),
+    replies: apps.installed.some(
+      (app) => app.catalog === "slack" && app.accounts.some((each) => each.status === "connected"),
+    ),
     bot: apps.slack.bot,
     bots: SLACK_BOTS,
   },
+  ...(signIn === undefined ? {} : { signIn }),
 });
+
+/** The provider's page said yes (as ana@example.com) or no: the sign-in it held ends. */
+function endSignIn(outcome: "finish" | "refuse") {
+  const pending = apps.signIn;
+  apps.signIn = undefined;
+  if (pending === undefined || outcome === "refuse") return;
+  const app = apps.installed.find((each) => each.id === pending.app);
+  if (app === undefined) return;
+  const again = app.accounts.find((each) => each.id === pending.account);
+  if (again !== undefined) again.status = "connected";
+  else if (app.many || app.accounts.length === 0)
+    app.accounts.push({
+      id: `acc_${++apps.seq}`,
+      label: pending.label,
+      who: "ana@example.com",
+      status: "connected",
+    });
+  else app.accounts[0] = { ...app.accounts[0]!, who: "ana@example.com", status: "connected" };
+}
 
 /** The Worker's /api/apps, from memory: adds, removes and answers a form as src/workspace-apps.ts does. */
 async function appsAnswer(request: Request, path: string): Promise<Response> {
@@ -401,41 +583,94 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
     }
     return json(appsView());
   }
-  if (request.method === "DELETE" && id !== undefined) {
-    const list =
-      collection === "connectors" ? apps.connectors : collection === "mcp" ? apps.mcp : apps.logins;
-    const index = list.findIndex((each) => each.id === id);
-    if (index === -1) return json({ error: "No such app" }, 404);
-    list.splice(index, 1);
+  if (collection === "logins" && request.method === "DELETE" && id !== undefined) {
+    const index = apps.logins.findIndex((each) => each.id === id);
+    if (index === -1) return json({ error: "No such login" }, 404);
+    apps.logins.splice(index, 1);
     return json(appsView());
   }
+  const app = apps.installed.find((each) => each.id === collection);
+  if (app !== undefined) {
+    if (id === undefined && request.method === "DELETE") {
+      apps.installed = apps.installed.filter((each) => each !== app);
+      return json(appsView());
+    }
+    if (id === "accounts" && action !== undefined && request.method === "DELETE") {
+      app.accounts = app.accounts.filter((each) => each.id !== action);
+      return json(appsView());
+    }
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    if (id === "refresh") return json(appsView());
+    if (id === "tools") {
+      const off = Array.isArray(body.off) ? (body.off as string[]) : [];
+      for (const tool of app.tools) tool.on = !off.includes(tool.name);
+      return json(appsView());
+    }
+    if (id === "accounts") {
+      if (text("token") !== "") {
+        if (app.signIn !== "token")
+          return json({ error: `${app.title} signs in with its provider, not a token` }, 400);
+        const replaced = text("account") || (app.many ? "" : (app.accounts[0]?.id ?? ""));
+        const account = {
+          id: replaced || `acc_${++apps.seq}`,
+          label: text("label"),
+          who: app.catalog === "github" ? "octocat" : "",
+          status: "connected",
+        };
+        const index = app.accounts.findIndex((each) => each.id === replaced);
+        if (index === -1) app.accounts.push(account);
+        else app.accounts[index] = account;
+        return json(appsView());
+      }
+      if (app.signIn !== "oauth")
+        return json({ error: `${app.title} takes a token, not a sign-in` }, 400);
+      apps.signIn = { app: app.id, account: text("account"), label: text("label") };
+      const signIn = {
+        id: `sgn_${++apps.seq}`,
+        url: `https://auth.example/authorize?app=${app.name}`,
+      };
+      return json(appsView(signIn));
+    }
+    return json({ error: "Not found" }, 404);
+  }
+  if (request.method === "DELETE") return json({ error: "No such app" }, 404);
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (collection === "connectors") {
-    const kind = text("kind");
-    if (text("credential") === "")
-      return json({ error: "A connector needs its token or key" }, 400);
-    apps.connectors.push({
-      id: next("con"),
-      kind,
-      label: kind === "github" ? "GitHub" : kind === "slack" ? "Slack" : text("label"),
-      hosts:
-        kind === "github"
-          ? ["api.github.com", "uploads.github.com"]
-          : kind === "slack"
-            ? ["slack.com"]
-            : [text("host")],
-    });
+  if (collection === "catalog" && id !== undefined) {
+    const entry = CATALOG.find((each) => each.id === id);
+    if (entry === undefined) return json({ error: `No catalog app is called ${id}` }, 404);
+    if (apps.installed.some((each) => each.catalog === id))
+      return json({ error: `${entry.title} is already added` }, 400);
+    apps.installed.push(fromCatalog(`app_${String(++apps.seq).padStart(16, "0")}`, entry));
     return json(appsView());
   }
-  if (collection === "mcp" && id !== undefined && action === "refresh") return json(appsView());
-  if (collection === "mcp") {
-    if (!text("url").startsWith("https://"))
+  if (collection === "custom") {
+    const name = text("name").trim();
+    if (name === "")
+      return json(
+        { error: "Add a custom connector with a name and a Remote HTTPS server URL, or a command" },
+        400,
+      );
+    const command = text("type") === "command";
+    if (!command && !text("url").startsWith("https://"))
       return json({ error: `"${text("url")}" is not a full https:// URL of an MCP server` }, 400);
-    apps.mcp.push({
-      id: next("mcp"),
-      name: text("name"),
-      url: text("url"),
-      tools: ["search", "read"],
+    const args = Array.isArray(body.arguments) ? (body.arguments as string[]) : [];
+    // A server that answers 401 signs in with OAuth (Needs auth); one with a header, or a command, lists its tools.
+    const headers = Array.isArray(body.headers) ? body.headers : [];
+    const oauth = !command && headers.length === 0;
+    apps.installed.push({
+      id: `app_${String(++apps.seq).padStart(16, "0")}`,
+      name: name.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+      title: name,
+      type: command ? "command" : "remote",
+      line: "",
+      site: "",
+      signIn: oauth ? "oauth" : "none",
+      many: oauth,
+      ...(command
+        ? { command: [text("command"), ...args].join(" "), url: "http://localhost:8700/mcp" }
+        : { url: text("url") }),
+      accounts: [],
+      tools: MCP_TOOLS.map((tool) => ({ ...tool })),
     });
     return json(appsView());
   }
@@ -453,11 +688,17 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
     if (form === undefined) return json({ error: "No form waits under that id" }, 400);
     if (body.decline !== true) {
       if (form.kind === "secret")
-        apps.connectors.push({
-          id: next("con"),
-          kind: "http",
-          label: form.label,
-          hosts: [form.host],
+        apps.installed.push({
+          id: `app_${String(++apps.seq).padStart(16, "0")}`,
+          name: form.label.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+          title: form.label,
+          type: "api",
+          line: form.host,
+          site: "",
+          signIn: "token",
+          many: false,
+          accounts: [{ id: `acc_${++apps.seq}`, label: "", who: "", status: "connected" }],
+          tools: [],
         });
       else
         apps.logins.push({
@@ -516,7 +757,25 @@ function selectScenario(scenario: string) {
   forkedConversations.clear();
   forkSeq = 0;
   personChats.length = 0;
+  // s-group-chat keeps a bot of the person's and a group of it with Main, where both answered.
+  if (scenario === "s-group-chat")
+    personChats.push(
+      { id: 40, title: "Researcher", picture: "🔭" },
+      { id: 41, title: "Launch", members: [1, 40] },
+    );
   deletedChats.clear();
+  // s-details: a bot of the person's own, labelled, with its routines, its webhook and its Library.
+  if (scenario === "s-details")
+    personChats.push(
+      { id: 40, title: "", rename: "Research", label: "Analyst", picture: "🔭" },
+      // A group of both bots, which has no screen of its own.
+      { id: 41, title: "", rename: "Planning", members: [1, 40] },
+    );
+  hooks = scenario === "s-details" ? hooksDetails() : [];
+  lastComputer = "";
+  lastTaught = "";
+  recordingAt = 0;
+  mode.computer = "ok";
   // s-config's snapshot also carries the week's model spend against a $50 pool, as the Worker sends it while the
   // workspace has one.
   spendPool = mode.scenario === "s-config" ? 50 : null;
@@ -529,10 +788,41 @@ function selectScenario(scenario: string) {
   phoneRevoked = false;
   machine.used = mode.scenario === "s-machine-full" ? 9_300_000_000 : 2_400_000_000;
   machine.running = mode.scenario === "s-machine-busy" ? "reset" : "";
-  apps.connectors = [];
   apps.slack = { configured: false, bot: 1 };
-  apps.mcp = [];
+  apps.signIn = undefined;
   apps.logins = [];
+  apps.installed =
+    mode.scenario === "s-apps"
+      ? [
+          {
+            ...fromCatalog("app_00000000000000a1", CATALOG[2]!),
+            accounts: [
+              { id: "acc_work", label: "work", who: "ana@work.example", status: "connected" },
+              { id: "acc_home", label: "home", who: "ana@example.com", status: "connected" },
+            ],
+          },
+          {
+            ...fromCatalog("app_00000000000000a2", CATALOG[3]!),
+            accounts: [
+              { id: "acc_notion", label: "", who: "ana@example.com", status: "disconnected" },
+            ],
+          },
+          {
+            id: "app_00000000000000a3",
+            name: "everything",
+            title: "everything",
+            type: "command",
+            line: "",
+            site: "",
+            signIn: "none",
+            many: false,
+            command: "npx -y @modelcontextprotocol/server-everything",
+            url: "http://localhost:8700/mcp",
+            accounts: [],
+            tools: MCP_TOOLS.map((tool) => ({ ...tool })),
+          },
+        ]
+      : [];
   apps.forms =
     mode.scenario === "s-form"
       ? [
@@ -883,6 +1173,121 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(3, 4, "I retried the charge in the webhook handler."),
     ];
   }
+  if (socket.data.id === "s-said" && conversationId === 1)
+    entries = [
+      user(2, 1, "[kim]\nWhere is the deploy?"),
+      assistant(3, 1, "**Deployed** to [staging](https://staging.example), see the _notes_."),
+    ];
+  if (socket.data.id === "s-said" && conversationId === 2)
+    entries = [
+      user(2, 2, "[kim]\nDraft the release notes"),
+      assistant(3, 2, "## Release notes\n- `v2` is ready: **fixes** and features."),
+    ];
+  if (socket.data.id === "s-group-chat" && conversationId === 41) {
+    const posted = (id: number, from: number, name: string, picture: string, text: string) => ({
+      id,
+      conversationId,
+      kind: "app.bot-post",
+      data: { from, name, picture, text, at: stamp(id) },
+    });
+    entries = [
+      {
+        id: 2,
+        conversationId,
+        kind: "app.person-input",
+        data: { author: "kim", text: "Plan the launch post.", images: [], at: stamp(2) },
+      },
+      posted(
+        3,
+        40,
+        "Researcher",
+        "🔭",
+        "Three sources found: the changelog, the beta notes and the pricing page.",
+      ),
+      posted(4, 1, "Main", "🤖", "I will draft from those and share it here."),
+    ];
+  }
+  if (socket.data.id === "s-group-member" && conversationId === 1) {
+    const relayed = "[group Launch · id 41 · hop 1] kim:\nPlan the launch post.";
+    entries = [
+      user(2, 1, "[kim]\nMorning."),
+      assistant(3, 1, "Morning, kim."),
+      {
+        id: 4,
+        conversationId: 1,
+        kind: "app.group-relay",
+        data: { group: 41, hop: 1, from: "kim", text: "Plan the launch post." },
+        model: [{ role: "user", content: relayed, timestamp: stamp(4) }],
+      },
+      assistant(5, 1, "Posted my plan in the group."),
+      user(6, 1, "[kim]\nAnything new?"),
+      assistant(7, 1, "Nothing since this morning."),
+    ];
+  }
+  if (socket.data.id === "s-group-triggers" && conversationId === 1) {
+    // Two of the group's turns each made a trigger: the cards stay in Main's own chat, and the group's words and the
+    // other calls beside them do not.
+    const relay = (id: number, hop: number, text: string) => ({
+      id,
+      conversationId: 1,
+      kind: "app.group-relay",
+      data: { group: 41, hop, from: "kim", text },
+      model: [
+        {
+          role: "user",
+          content: `[group Launch · id 41 · hop ${hop}] kim:\n${text}`,
+          timestamp: stamp(id),
+        },
+      ],
+    });
+    const made = (id: number, call: string, name: string, key: string) =>
+      resulting(id, { id: call, name: "create_trigger" }, `Made trigger ${name}.`, {
+        details: {
+          id: name,
+          url: `https://agent.example/api/hooks/${name}`,
+          key,
+          emailAlias: "",
+          email: "",
+          instruction: "Post the deploy",
+        },
+      });
+    entries = [
+      user(2, 1, "[kim]\nMorning."),
+      assistant(3, 1, "Morning, kim."),
+      relay(4, 1, "Make a webhook for staging deploys."),
+      requesting(5, "Making the staging webhook for Launch.", [
+        { id: "t1", name: "create_trigger", arguments: { instruction: "Post the deploy" } },
+        { id: "r1", name: "read", arguments: { path: "deploy.md" } },
+      ]),
+      made(6, "t1", "1-staging", "pst_staging"),
+      resulting(7, { id: "r1", name: "read" }, "Deploys go out at noon."),
+      assistant(8, 1, "Posted the staging webhook in Launch."),
+      relay(9, 2, "And one for production."),
+      requesting(10, "", [
+        { id: "t2", name: "create_trigger", arguments: { instruction: "Post the deploy" } },
+      ]),
+      made(11, "t2", "1-production", "pst_production"),
+      assistant(12, 1, "Posted the production webhook in Launch."),
+    ];
+  }
+  if (socket.data.id === "s-script-image" && conversationId === 1) {
+    const script = {
+      id: "s1",
+      name: "codemode",
+      arguments: { code: "image(await tools.browser_screenshot({}));" },
+    };
+    const ran = resulting(3, script, "Script completed");
+    entries = [
+      user(2, 1, "[kim]\nShow me the page in a script."),
+      requesting(3, "", [script]),
+      {
+        ...ran,
+        id: 4,
+        model: [{ ...ran.model[0]!, content: [...ran.model[0]!.content, image()] }],
+      },
+      assistant(5, 1, "The screenshot is above."),
+    ];
+  }
   if (socket.data.id === "s-people" && conversationId === 1) {
     // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
     entries = [
@@ -945,7 +1350,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "Point Sentry's webhook at the URL, and copy the key from the card."),
     ];
   }
-  if (socket.data.id === "s-computer" && conversationId === 1) {
+  if ((socket.data.id === "s-computer" || socket.data.id === "s-details") && conversationId === 1) {
     // The bot hands the person the browser's screen for a sign-in it cannot do, and says so.
     entries = [
       user(2, 1, "[kim]\nBook a table at Nopa for Friday."),
@@ -1280,7 +1685,9 @@ const botsOf = (id: string): Readonly<Record<number, string>> =>
       ? { 2: "Free the runner's disk" }
       : id === "s-multi"
         ? { 2: "Answer the second question" }
-        : {};
+        : id === "s-said"
+          ? { 2: "Release notes" }
+          : {};
 
 const conversationsOf = (id: string): ConversationRow[] => {
   // A busy session's six pieces of work: four bots' conversations, a subagent's, and the one a second subagent takes
@@ -1294,7 +1701,7 @@ const conversationsOf = (id: string): ConversationRow[] => {
           ? [1, 5, 6, 7, 8, 9]
           : id === "s-fork"
             ? [1, 2, 4]
-            : ["s-multi", "s-quiet", "s-people"].includes(id)
+            : ["s-multi", "s-quiet", "s-people", "s-said"].includes(id)
               ? [1, 2]
               : [1];
   const bots = botsOf(id);
@@ -1331,8 +1738,18 @@ const scheduledTwo = (): unknown[] => [
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
     runs: routineRuns(),
+    // Research's routine, in its whole words.
+    conversationId: 40,
+    instruction: "Dependency check\nRun pnpm outdated and list what has a security fix.",
   },
-  { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000, routine: "sch2" },
+  {
+    id: "sch2",
+    title: "Water the plants",
+    nextAt: 1_700_100_000_000,
+    routine: "sch2",
+    conversationId: 1,
+    instruction: "Water the plants",
+  },
 ];
 
 /** The instructions a person cancelled in this test, as the Worker would drop them from the list. */
@@ -1600,10 +2017,21 @@ const append = (socket: Socket, conversationId: number, entry: unknown): void =>
   });
 };
 
+/** One line of the last thing each bot said, as plain text, as the Worker lists it with the bot's row. */
+const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+  "s-said": {
+    1: "Deployed to staging, see the notes.",
+    2: "Release notes v2 is ready: fixes and features.",
+  },
+};
+
 const sessionOf = (socket: Socket): unknown => ({
   ...(mode.resetId === "" ? {} : { resetId: mode.resetId }),
   conversations: [
-    ...conversationsOf(socket.data.id),
+    ...conversationsOf(socket.data.id).map((row) => {
+      const said = SAID[socket.data.id]?.[row.id];
+      return said === undefined ? row : { ...row, said };
+    }),
     // A chat the person removed for good is gone; the rest carry the name they show and the attributes of their row.
     ...personChats
       .filter(({ id }) => !deletedChats.has(id))
@@ -1615,6 +2043,7 @@ const sessionOf = (socket: Socket): unknown => ({
           ...(name === "" ? {} : { title: name }),
           ...(chat.archived === true ? { archived: true } : {}),
           ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
+          ...(chat.label === undefined ? {} : { label: chat.label }),
           // Every bot wears a picture: the one the person picked, or its own, as the Worker gives it. A group wears
           // its members instead.
           ...(chat.members === undefined
@@ -1645,10 +2074,24 @@ const sessionOf = (socket: Socket): unknown => ({
     : {}),
   // The week's model spend against the workspace's pool, while it has one.
   ...(spendPool === null ? {} : { spend: spendUsage() }),
-  ...(socket.data.id === "s-library" && library.length > 0 ? { library } : {}),
+  ...((socket.data.id === "s-library" || socket.data.id === "s-details") && library.length > 0
+    ? { library }
+    : {}),
+  ...(socket.data.id === "s-details" ? { scheduled: scheduledLeft() } : {}),
   // The person's own draft: what they were writing, and no one else's.
   ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
 });
+
+/** A bot said something: every socket of the scenario is sent the bot's row with the line, as the Worker sends it. */
+const sayInRow = (socket: Socket, conversationId: number, said: string): void => {
+  for (const each of sockets) {
+    if (each.data.id !== socket.data.id) continue;
+    const { conversations } = sessionOf(each) as { conversations: { id: number }[] };
+    const row = conversations.find(({ id }) => id === conversationId);
+    if (row !== undefined)
+      send(each, { type: "conversation.created", conversation: { ...row, said } });
+  }
+};
 
 let lostPage: { type: string; command: string; requestId: string } | undefined;
 const connect = (socket: Socket): void => {
@@ -1908,9 +2351,16 @@ const handle = (socket: Socket, raw: string): void => {
       archived?: boolean;
       pinned?: boolean;
       picture?: string;
+      label?: string;
     };
     if (action.kind === "picture" && isBotPicture(action.picture)) {
       chat.picture = action.picture;
+    } else if (action.kind === "label") {
+      const label = String(action.label ?? "")
+        .trim()
+        .slice(0, 40);
+      if (label === "") delete chat.label;
+      else chat.label = label;
     } else if (action.kind === "rename") {
       const name = String(action.title ?? "")
         .trim()
@@ -2005,6 +2455,21 @@ const handle = (socket: Socket, raw: string): void => {
       command.conversationId,
       user(100 + socket.data.next, command.conversationId, content),
     );
+    // s-said's Main answers in Markdown, and every client's row of it reads the answer's line, as plain text.
+    if (socket.data.id === "s-said" && command.conversationId === 1) {
+      append(
+        socket,
+        1,
+        assistant(
+          200 + socket.data.next,
+          1,
+          "**Shipped** the _fix_, see [the PR](https://x.example/9).",
+        ),
+      );
+      sayInRow(socket, 1, "Shipped the fix, see the PR.");
+      send(socket, { ...result, ok: true, submissionId: 1 });
+      return;
+    }
     // A group chat runs no agent: its first bot answers in the group in its own name and picture, as post_to_group
     // writes it.
     const grouped = personChats.find(({ id }) => id === command.conversationId)?.members;
@@ -2023,6 +2488,7 @@ const handle = (socket: Socket, raw: string): void => {
           at: stamp(300),
         },
       });
+      sayInRow(socket, command.conversationId, "I can take this one.");
       send(socket, { ...result, ok: true, conversationId: command.conversationId });
       return;
     }
@@ -2036,6 +2502,7 @@ const handle = (socket: Socket, raw: string): void => {
         if (each.data.id === socket.data.id)
           send(each, { type: "session.snapshot", session: sessionOf(each) });
       append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
+      sayInRow(socket, command.conversationId, "On it.");
     }
     send(socket, { ...result, ok: true, submissionId: 1 });
   } else if (command.type === "fork.submit") {
@@ -2075,6 +2542,59 @@ const handle = (socket: Socket, raw: string): void => {
   }
 };
 
+/** A still of a bot's screen: the chart s-images attaches, as a page the bot has open. */
+const STILL = Uint8Array.from(atob(CHART), (character) => character.charCodeAt(0));
+
+/** The workspace's browser as src/browser.ts answers it: a bot's still, the live screen and Teach a task. */
+async function computerAnswer(request: Request, path: string): Promise<Response> {
+  const rest = path.slice("/api/computer/".length);
+  const body = async (): Promise<Record<string, unknown>> =>
+    ((await request.json().catch(() => ({}))) as Record<string, unknown>) ?? {};
+  if (rest === "still" && request.method === "GET")
+    return mode.computer === "asleep"
+      ? new Response(null, { status: 204, headers: cors })
+      : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
+  if (rest.startsWith("screen/"))
+    return new Response("<!doctype html><title>Screen</title><p>The bot's screen</p>", {
+      headers: { ...cors, "Content-Type": "text/html; charset=utf-8" },
+    });
+  if (rest === "status" && request.method === "GET")
+    return json({
+      running: mode.computer !== "asleep",
+      ...(recordingAt === 0
+        ? {}
+        : { recording: { startedAt: recordingAt, steps: 0, bot: recordingBot } }),
+    });
+  if (request.method !== "POST") return json({ error: "Not found" }, 404);
+  const sent = await body();
+  const chat = typeof sent.chat === "number" ? sent.chat : 1;
+  if (rest === "show") {
+    lastComputer = `show-${chat}`;
+    return json({ ok: true });
+  }
+  if (rest === "record") {
+    lastComputer = `record-${chat}`;
+    recordingAt = Date.now();
+    recordingBot = chat;
+    return json({ startedAt: recordingAt });
+  }
+  if (rest === "record/stop") {
+    if (recordingAt === 0 || sent.startedAt !== recordingAt)
+      return json({ ok: false, error: "That recording is no longer there to save" }, 404);
+    lastComputer = `record-stop-${chat}`;
+    lastTaught = typeof sent.description === "string" ? sent.description : "";
+    recordingAt = 0;
+    return json({ ok: true, conversationId: chat, steps: 4 });
+  }
+  if (rest === "record/cancel") {
+    if (sent.startedAt !== recordingAt) return json({ ok: true });
+    lastComputer = `record-cancel-${chat}`;
+    recordingAt = 0;
+    return json({ ok: true });
+  }
+  return json({ error: "Not found" }, 404);
+}
+
 const server = Bun.serve<Data>({
   hostname: "127.0.0.1",
   port: PORT,
@@ -2099,6 +2619,7 @@ const server = Bun.serve<Data>({
             served?: boolean;
             voice?: string;
             machine?: string;
+            signIn?: string;
             workspaceDelete?: string;
             devices?: string;
           }) => {
@@ -2124,6 +2645,7 @@ const server = Bun.serve<Data>({
               libraryShares = 0;
               selectScenario(body.scenario);
             }
+            if (body.computer === "ok" || body.computer === "asleep") mode.computer = body.computer;
             // The computer's action under way ends, or starts, as another person's would.
             if (body.machine === "" || body.machine === "recover" || body.machine === "reset")
               machine.running = body.machine;
@@ -2131,6 +2653,8 @@ const server = Bun.serve<Data>({
               mode.resetId = body.resetId;
               drafts.clear();
             }
+            // The provider's page answers the sign-in it holds.
+            if (body.signIn === "finish" || body.signIn === "refuse") endSignIn(body.signIn);
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;
@@ -2146,6 +2670,14 @@ const server = Bun.serve<Data>({
     if (url.pathname === "/test/revoke-phone" && request.method === "POST") {
       revokePhone();
       return json({ ok: true });
+    }
+    const computerCall = /^\/test\/computer\/(.+)$/u.exec(url.pathname);
+    if (computerCall !== null) {
+      const description = url.searchParams.get("description");
+      return computerCall[1] === lastComputer &&
+        (description === null || description === lastTaught)
+        ? json({ ok: true })
+        : json({ last: lastComputer, description: lastTaught }, 409);
     }
     if (url.pathname === "/test/typing" && request.method === "POST") {
       return request.json().then((body: { usernames: string[] }) => {
@@ -2503,6 +3035,17 @@ const server = Bun.serve<Data>({
     }
     if (apiPath === "/api/apps" || apiPath.startsWith("/api/apps/"))
       return appsAnswer(request, apiPath);
+    // The workspace's webhook routines, as src/trigger-routes.ts lists and deletes them.
+    if (apiPath === "/api/triggers" && request.method === "GET") return json({ triggers: hooks });
+    const hookPath = /^\/api\/triggers\/([^/]+)$/u.exec(apiPath);
+    if (hookPath !== null && request.method === "DELETE") {
+      const before = hooks.length;
+      hooks = hooks.filter((each) => each.id !== decodeURIComponent(hookPath[1]!));
+      return hooks.length < before
+        ? json({ deleted: true })
+        : json({ error: "No such trigger" }, 404);
+    }
+    if (apiPath.startsWith("/api/computer/")) return computerAnswer(request, apiPath);
     if (apiPath === "/api/machine" || apiPath.startsWith("/api/machine/"))
       return machineAnswer(request, apiPath);
     if (apiPath === "/api/identity") {

@@ -683,6 +683,8 @@ const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummar
   return {
     id: input.id,
     title: titleOf(input),
+    conversationId: input.conversationId,
+    instruction: input.instruction,
     nextAt: input.runAt,
     ...(cadence === undefined
       ? {}

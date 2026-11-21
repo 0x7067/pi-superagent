@@ -6,6 +6,7 @@ import {
   type ModelImageType,
 } from "./image.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
+import { UserEntry } from "@earendil-works/pi-durable/entries";
 import type {
   BlockedReason,
   ConversationView,
@@ -64,6 +65,9 @@ export const MAX_GROUP_BOTS = 6;
 
 /** How long a bot's name may be: a name, not a paragraph. The list draws one line of it. */
 export const MAX_BOT_NAME_CHARACTERS = 80;
+
+/** How long a bot's label may be: a role in a few words, such as `Bookkeeper`, drawn on one line under its name. */
+export const MAX_BOT_LABEL_CHARACTERS = 40;
 
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
@@ -505,6 +509,52 @@ export function botPost(
 }
 
 /**
+ * A group's message as a member bot reads it (src/group.ts): its input in the bot's own conversation, which starts the
+ * bot's turn for the group. The person reads the group, so the bot's own chat shows neither it nor that turn.
+ */
+export const GROUP_RELAY_KIND = "app.group-relay";
+
+/**
+ * Whether an entry opens a turn, and whose: `"group"` for a group's message to a member bot, `"chat"` for an input
+ * that asks the bot to answer in its own chat (a person's message, a scheduled instruction, a handoff), and `undefined`
+ * for what goes on inside a turn: an answer, a tool's result, a compaction's summary, the host's lines and its nudge
+ * after an empty answer. A group's message stored before it had a kind of its own is told by its first line.
+ */
+export function turnOpener(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+  readonly model?: readonly unknown[];
+}): "group" | "chat" | undefined {
+  if (entry.kind === GROUP_RELAY_KIND) return "group";
+  const person = personInput(entry);
+  if (person !== undefined) return person.author === "" ? undefined : "chat";
+  if (entry.kind !== UserEntry.kind) return undefined;
+  const first = entry.model?.[0];
+  if (!isRecord(first) || first.role !== "user") return undefined;
+  const text =
+    typeof first.content === "string"
+      ? first.content
+      : Array.isArray(first.content)
+        ? first.content
+            .map((part: unknown) =>
+              isRecord(part) && typeof part.text === "string" ? part.text : "",
+            )
+            .join("")
+        : "";
+  if (text === EMPTY_ANSWER_NUDGE) return undefined;
+  return LEGACY_GROUP_RELAY.test(text) ? "group" : "chat";
+}
+
+/** A group's message as a member read it before it had a kind of its own: its first line (src/group.ts `header`). */
+const LEGACY_GROUP_RELAY = /^\[group [^\n]* · id \d+ · hop \d+\] /u;
+
+/**
+ * Tools whose result carries a card only the person acts on: the browser handed to them, and a trigger's key. A bot
+ * that calls one in a turn it takes for a group shows the card in its own chat, where the person can reach it.
+ */
+export const PERSON_CARD_TOOLS: readonly string[] = ["browser_take_over", "create_trigger"];
+
+/**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
  * item, such as putting it on hold. A passive entry, so it starts nothing and enters no model context.
  */
@@ -553,7 +603,13 @@ export interface QueuedInput {
 export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInput[] {
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
-    if (item.mode === "write" || item.entry?.kind === WORKER_INPUT_KIND) continue;
+    // A group's message to a member bot is the group's: the bot's own chat does not show it waiting either.
+    if (
+      item.mode === "write" ||
+      item.entry?.kind === WORKER_INPUT_KIND ||
+      item.entry?.kind === GROUP_RELAY_KIND
+    )
+      continue;
     const person = personInput(item.entry);
     const content =
       person === undefined
@@ -586,14 +642,22 @@ export interface ConversationSummary {
   readonly pinnedAt?: number;
   /** A bot's picture: present on every chat a person keeps that is a bot. */
   readonly picture?: BotPicture;
+  /** A bot's label: its role in a few words, which the person gave it; absent while it has none. */
+  readonly label?: string;
   /** A group chat's bots, by conversation id: present only on a group. */
   readonly members?: readonly number[];
+  /**
+   * One line of the last thing the conversation's bot said, as plain text (src/said.ts): what its row shows under its
+   * name. Absent while it has said nothing, and on a conversation no row shows.
+   */
+  readonly said?: string;
 }
 
 /** What a person asked for one of their bots, as the app sends it: one of the verbs on a chat of their own. */
 export type ChatManageAction =
   | { readonly kind: "rename"; readonly title: string }
   | { readonly kind: "picture"; readonly picture: BotPicture }
+  | { readonly kind: "label"; readonly label: string }
   | { readonly kind: "archive"; readonly archived: boolean }
   | { readonly kind: "pin"; readonly pinned: boolean }
   | { readonly kind: "delete" };
@@ -616,6 +680,10 @@ export interface ScheduledSummary {
   readonly id: string;
   /** The instruction, shortened to a line. */
   readonly title: string;
+  /** The bot it runs in: the conversation it is delivered to. Absent from an older Worker. */
+  readonly conversationId?: number;
+  /** The whole instruction, as its bot reads it at each run. Absent from an older Worker. */
+  readonly instruction?: string;
   /** When it is delivered next, in Unix milliseconds. */
   readonly nextAt: number;
   /** For a recurring instruction: its cadence, such as `day` or `2 weeks`, or for one on chosen days `weekday`. */
@@ -1403,9 +1471,17 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
     if (!isBotPicture(value.picture)) throw new Error("Conversation picture is invalid");
     summary.picture = value.picture;
   }
+  if (value.label !== undefined) {
+    if (typeof value.label !== "string") throw new Error("Conversation label is invalid");
+    if (value.label !== "") summary.label = value.label;
+  }
   if (value.members !== undefined) {
     if (!Array.isArray(value.members)) throw new Error("Conversation members are invalid");
     summary.members = value.members.map((id) => requireId(id, "conversation.members"));
+  }
+  if (value.said !== undefined) {
+    if (typeof value.said !== "string") throw new Error("Conversation said is invalid");
+    if (value.said !== "") summary.said = value.said;
   }
   return summary;
 };
@@ -1514,7 +1590,12 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       (item.time !== undefined && typeof item.time !== "string") ||
       (item.timezone !== undefined && typeof item.timezone !== "string") ||
       (item.paused !== undefined && item.paused !== true) ||
-      (item.routine !== undefined && typeof item.routine !== "string")
+      (item.routine !== undefined && typeof item.routine !== "string") ||
+      (item.conversationId !== undefined &&
+        (typeof item.conversationId !== "number" ||
+          !Number.isSafeInteger(item.conversationId) ||
+          item.conversationId < 1)) ||
+      (item.instruction !== undefined && typeof item.instruction !== "string")
     ) {
       throw new Error("Scheduled item is invalid");
     }
@@ -1522,6 +1603,8 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
     return {
       id: item.id,
       title: item.title,
+      ...(item.conversationId === undefined ? {} : { conversationId: item.conversationId }),
+      ...(item.instruction === undefined ? {} : { instruction: item.instruction }),
       nextAt: item.nextAt,
       ...(item.every === undefined ? {} : { every: item.every }),
       ...(item.days === undefined ? {} : { days: item.days }),
@@ -1643,6 +1726,7 @@ export function parseClientCommand(message: string): ClientCommand {
             archived?: unknown;
             pinned?: unknown;
             picture?: unknown;
+            label?: unknown;
           }
         | undefined;
       if (!isRecord(action)) throw new InvalidClientCommand("action must be an object");
@@ -1665,6 +1749,16 @@ export function parseClientCommand(message: string): ClientCommand {
           requestId,
           conversationId,
           action: { kind: "picture", picture: action.picture },
+        };
+      }
+      if (action.kind === "label") {
+        if (typeof action.label !== "string")
+          throw new InvalidClientCommand("label must be a string");
+        return {
+          type: value.type,
+          requestId,
+          conversationId,
+          action: { kind: "label", label: action.label },
         };
       }
       if (action.kind === "archive" || action.kind === "pin") {

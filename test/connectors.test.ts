@@ -9,12 +9,12 @@ import {
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { review } from "../src/approvals.ts";
+import { addConnector, removeConnector } from "../src/app-actions.ts";
+import { Apps } from "../src/apps.ts";
 import {
-  addConnector,
   connectorOutward,
-  Connectors,
   createConnectorExtension,
-  removeConnector,
+  readSigners,
   signRequest,
 } from "../src/connectors.ts";
 import { MAX_FETCH_BYTES } from "../src/fetch.ts";
@@ -127,7 +127,7 @@ describe("connected apps", () => {
       context,
     );
     // The document holds the token sealed only.
-    expect(JSON.stringify(await world.harness.snapshot(Connectors, context))).not.toContain(TOKEN);
+    expect(JSON.stringify(await world.harness.snapshot(Apps, context))).not.toContain(TOKEN);
     world.faux.setResponses([
       fauxAssistantMessage(
         [
@@ -181,11 +181,10 @@ describe("connected apps", () => {
     expect(world.service.seen).toEqual([]);
 
     expect(await removeConnector(world.harness, github.id, context)).toBe(true);
-    const connectors = (await world.harness.snapshot(Connectors, context))?.connectors ?? [];
     const request = await signRequest(
       new Request("https://api.github.com/user"),
-      connectors,
-      world.box,
+      await readSigners(world.harness, context),
+      { box: world.box },
     );
     expect(request.headers.get("authorization")).toBeNull();
   });

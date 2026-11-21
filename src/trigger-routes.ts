@@ -71,13 +71,25 @@ async function boundedText(request: Request, limit: number): Promise<string | un
   return new TextDecoder().decode(bytes);
 }
 
-type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
+export type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
 
 /**
  * The workspace a trigger call names: a workspace a person created (`?workspace=`), or the served repository's.
  */
 async function workspace(env: HookEnv, url: URL) {
   const created = url.searchParams.get("workspace");
+  return workspaceSession(
+    env,
+    created !== null ? { kind: "workspace", id: created } : { kind: "repo" },
+  );
+}
+
+/** The Session of the workspace a selector names, once it exists; undefined for one nobody made. */
+export async function workspaceSession(
+  env: HookEnv,
+  selector: { readonly kind: "repo" } | { readonly kind: "workspace"; readonly id: string },
+) {
+  const created = selector.kind === "workspace" ? selector.id : null;
   if (created !== null) {
     // A workspace exists once the directory holds it; an id nobody created opens no session.
     if (!isWorkspaceId(created) || !(await workspaceDirectory(env).hasWorkspace(created)))

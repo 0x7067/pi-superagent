@@ -1075,14 +1075,22 @@ describe("the list of scheduled instructions", () => {
       {
         id: "schedule:a",
         title: "Check the oven",
+        instruction: "Check the oven",
         nextAt: NOW + 1_000,
         every: "day",
         routine: "schedule:a",
       },
-      { id: "schedule:b", title: "Check the oven", nextAt: NOW + 2_000, routine: "schedule:b" },
+      {
+        id: "schedule:b",
+        title: "Check the oven",
+        instruction: "Check the oven",
+        nextAt: NOW + 2_000,
+        routine: "schedule:b",
+      },
       {
         id: "schedule:c",
         title: "Check the oven",
+        instruction: "Check the oven",
         nextAt: NOW + 3_000,
         every: "2 weeks",
         routine: "schedule:c",
@@ -1983,6 +1991,9 @@ describe("routines: limits, pause and resume, and the run history", () => {
       {
         id: "schedule:a",
         title: "Check the oven",
+        // The paused instruction's own record: the bot it runs in, and its words.
+        conversationId: 0,
+        instruction: "Check the oven",
         nextAt: NOW + 1_000,
         paused: true,
         routine: "schedule:a",
@@ -1990,6 +2001,7 @@ describe("routines: limits, pause and resume, and the run history", () => {
       {
         id: "schedule:b-3",
         title: "Water the plants",
+        instruction: "Water the plants",
         nextAt: NOW + 2_000,
         every: "day",
         routine: "schedule:b",
@@ -2000,6 +2012,7 @@ describe("routines: limits, pause and resume, and the run history", () => {
     expect(list.list()[0]).toEqual({
       id: "schedule:a",
       title: "Check the oven",
+      instruction: "Check the oven",
       nextAt: NOW + 1_000,
       routine: "schedule:a",
     });
@@ -2506,6 +2519,7 @@ describe("routines on chosen days of the week", () => {
       {
         id: "schedule:old",
         title: "Check the oven",
+        instruction: "Check the oven",
         nextAt: NOW,
         every: "day",
         routine: "schedule:old",
@@ -2513,6 +2527,7 @@ describe("routines on chosen days of the week", () => {
       {
         id: "schedule:new",
         title: "Post the watch list",
+        instruction: "Post the watch list",
         nextAt: at("2026-11-23T08:00:00Z"),
         // A client that predates days still reads "Every weekday".
         every: "weekday",

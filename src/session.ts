@@ -11,6 +11,8 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
+  type EntryRecord,
+  type Page,
   type Storage,
   type EntryId,
   Harness,
@@ -178,8 +180,15 @@ import {
 import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
-import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
-import { McpServers } from "./mcp.ts";
+import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
+import { migrateApps, readApps, serversOf } from "./apps.ts";
+import { CATALOG } from "./catalog.ts";
+import {
+  type Callback,
+  type CallbackOutcome,
+  openSignIn,
+  type WorkspaceSelector,
+} from "./oauth.ts";
 import { restoreComputer } from "./computer-restore.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
@@ -187,6 +196,8 @@ import {
   type AppsHost,
   appsOperation,
   type AppsRequest,
+  completeSignIn,
+  oauthHostOf,
   syncMcp,
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
@@ -201,6 +212,7 @@ import {
   selectApprovals,
 } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
+import { entrySaid, lastSaidBack } from "./said.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -228,6 +240,12 @@ const reportError = (
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 const HEARTBEAT_MS = 60_000;
 const CONVERSATION_PAGE_SIZE = 100;
+/**
+ * How a row's last line is found: the newest entries a page at a time, and no further back than this many, since a
+ * bot's words are seldom more than one turn of work behind its last entry.
+ */
+const SAID_PAGE_SIZE = 20;
+const SAID_SCAN_LIMIT = 200;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
 
 /** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
@@ -421,6 +439,7 @@ type RowAttributes = {
   readonly archived?: true;
   readonly pinnedAt?: number;
   readonly picture?: BotPicture;
+  readonly label?: string;
   readonly members?: readonly number[];
 };
 
@@ -431,6 +450,7 @@ type RowAttributes = {
 const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
   title: chatName(chat),
   ...(chat.members === undefined ? { picture: pictureOf(chat, id) } : { members: chat.members }),
+  ...(chat.label === undefined ? {} : { label: chat.label }),
   ...(chat.archived === true ? { archived: true as const } : {}),
   ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
 });
@@ -448,6 +468,7 @@ const conversationSummary = (
   ...(row.archived === true ? { archived: true as const } : {}),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
   ...(row.picture === undefined ? {} : { picture: row.picture }),
+  ...(row.label === undefined ? {} : { label: row.label }),
   ...(row.members === undefined ? {} : { members: row.members }),
 });
 
@@ -801,9 +822,14 @@ export class Session extends DurableObject<SessionEnv> {
     // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
     // callbacks, where a second document write can collide with the Harness's own commit.
     await harness.root(BACKGROUND_CONTEXT);
-    // The MCP servers' tools are in the registry before any bot is configured or runs, built from the lists the
+    // Today's connectors and MCP servers become the workspace's apps once (docs/adr/0002-connectors.md), before
+    // anything signs a request or lists a tool.
+    const migrated = await migrateApps(harness, BACKGROUND_CONTEXT);
+    if (migrated > 0)
+      console.log(JSON.stringify({ message: "Moved connectors into apps", migrated }));
+    // The apps' MCP tools are in the registry before any bot is configured or runs, built from the lists the
     // servers answered when they were added: no server is asked at a start.
-    agent.mcp.refresh((await harness.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? []);
+    agent.mcp.refresh(serversOf(await readApps(harness, BACKGROUND_CONTEXT), CATALOG));
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
     const conversations = await harness.commit(async (tx) => {
@@ -971,6 +997,15 @@ export class Session extends DurableObject<SessionEnv> {
                 this.#broadcast({ type: "session.forms", forms: vault.forms.map(formSummary) });
                 continue;
               }
+              continue;
+            }
+            // A bot said something: its row shows its last line now, on every client. A line it said in a turn for a
+            // group is the group's, so the row reads its own chat for the line.
+            if (change.type === "entry") {
+              if (entrySaid(change.value) !== undefined)
+                void this.#sayInRow(change.value.conversationId).catch((error: unknown) =>
+                  reportError("Sending a row's last line failed", error),
+                );
               continue;
             }
             if (change.type !== "conversation" || change.value.owner === undefined) continue;
@@ -1396,8 +1431,38 @@ export class Session extends DurableObject<SessionEnv> {
       bots: () => this.#bots(),
       computer: () => this.#sandboxes(computerId(this.ctx.id.toString())),
       slackUrl: () => this.#triggerUrl(SLACK_EVENTS_HOOK),
+      selector: this.#selector(),
+      origin: () => this.#origin,
+      clientDocument: this.env.OAUTH_CLIENT_DOCUMENT ?? "",
       context: BACKGROUND_CONTEXT,
     };
+  }
+
+  /** Which workspace this is, as a sign-in's link and state name it. */
+  #selector(): WorkspaceSelector {
+    return this.#workspace !== undefined
+      ? { kind: "workspace", id: this.#workspace }
+      : { kind: "repo" };
+  }
+
+  /**
+   * A sign-in's start link opened in a browser (`/api/hooks/oauth/start/<id>`): the provider's page to send it to, and
+   * the cookie that binds that browser to the sign-in.
+   */
+  async oauthStart(
+    id: string,
+  ): Promise<{ readonly location: string; readonly cookie: string } | { readonly error: string }> {
+    this.#refuseErased();
+    return openSignIn(oauthHostOf(this.#apps()), id);
+  }
+
+  /**
+   * The provider sent the browser back (`/api/hooks/oauth/callback`): the account is signed in, its server's tools are
+   * listed with it and enabled in every bot, or the provider's words say why not.
+   */
+  async oauthCallback(callback: Callback): Promise<CallbackOutcome> {
+    this.#refuseErased();
+    return completeSignIn(this.#apps(), callback, reportError);
   }
 
   /**
@@ -1438,9 +1503,13 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async signEgress(url: string, method: string): Promise<EgressAnswer> {
     this.#refuseErased();
-    const connectors =
-      (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
-    return egressAnswer(connectors, this.#agent.secrets, url, method);
+    const signers = await readSigners(this.#harness, BACKGROUND_CONTEXT);
+    return egressAnswer(
+      signers,
+      { box: this.#agent.secrets, tokens: this.#agent.tokens },
+      url,
+      method,
+    );
   }
 
   /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
@@ -2768,16 +2837,81 @@ export class Session extends DurableObject<SessionEnv> {
       if (this.#deleting.has(record.id)) continue;
       const chat = await this.#harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
       if (!inSession(record) && chat?.chat !== true) continue;
-      conversations.push(
-        conversationSummary(
-          record,
-          chat?.chat === true
-            ? chatSummary(chat, record.id)
-            : { title: forkTitles[String(record.id)] },
-        ),
+      const summary = conversationSummary(
+        record,
+        chat?.chat === true
+          ? chatSummary(chat, record.id)
+          : { title: forkTitles[String(record.id)] },
       );
+      // A row shows the last thing its bot said: Main, a person's chat or group, and a fork. A subagent's has no row.
+      const shown =
+        record.id === ROOT_CONVERSATION_ID ||
+        chat?.chat === true ||
+        forkTitles[String(record.id)] !== undefined;
+      const said = shown ? await this.#lastSaid(record.id) : "";
+      conversations.push(said === "" ? summary : { ...summary, said });
     }
     return conversations;
+  }
+
+  /**
+   * Sends a row the last thing its bot said, as the row it is: every attribute it lists with, and the line. A row change
+   * is the frame every client takes (`conversation.created`), whatever version it runs. A conversation no row shows, a
+   * subagent's, sends nothing.
+   */
+  async #sayInRow(conversationId: ConversationId): Promise<void> {
+    if (this.#deleting.has(conversationId)) return;
+    const { record, forkTitle } = await this.#harness.commit(
+      async (tx) => ({
+        record: await tx.conversation(conversationId),
+        forkTitle: (await tx.doc(MadeForks)).forks[String(conversationId)]?.title,
+      }),
+      BACKGROUND_CONTEXT,
+    );
+    if (record === undefined) return;
+    const chat = await this.#harness.snapshot(PersonChat, conversationId, BACKGROUND_CONTEXT);
+    const row: RowAttributes | undefined =
+      chat?.chat === true
+        ? chatSummary(chat, conversationId)
+        : conversationId === ROOT_CONVERSATION_ID
+          ? {}
+          : forkTitle === undefined
+            ? undefined
+            : { title: forkTitle };
+    if (row === undefined) return;
+    const said = await this.#lastSaid(conversationId);
+    if (said === "") return;
+    this.#broadcast({
+      type: "conversation.created",
+      conversation: { ...conversationSummary(record, row), said },
+    });
+  }
+
+  /**
+   * The last thing a conversation's bot said in its own chat, as its row shows it, from the newest entries back; ""
+   * for nothing (src/said.ts).
+   */
+  async #lastSaid(conversationId: ConversationId): Promise<string> {
+    return this.#harness.commit(async (tx) => {
+      let page: Page<EntryRecord, Cursor> | undefined;
+      let index = 0;
+      let read = 0;
+      return lastSaidBack(async () => {
+        if (page === undefined || index === page.items.length) {
+          if (read >= SAID_SCAN_LIMIT || (page !== undefined && page.next === undefined))
+            return undefined;
+          page = await tx.scanEntries(
+            { conversationId, order: "descending" },
+            SAID_PAGE_SIZE,
+            page?.next,
+          );
+          index = 0;
+          read += page.items.length;
+          if (page.items.length === 0) return undefined;
+        }
+        return page.items[index++];
+      });
+    }, BACKGROUND_CONTEXT);
   }
 
   async #watchConversation(

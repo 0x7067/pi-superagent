@@ -15,7 +15,7 @@ import {
   section,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { connectorFor, Connectors, credentialHeader, type FetchLike } from "./connectors.ts";
+import { type FetchLike, openSigner, readSigners, type Signer, signerFor } from "./connectors.ts";
 import { listBots } from "./handoff.ts";
 import { BotMemory } from "./memory.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -469,11 +469,11 @@ export async function slackView(
   context: Context,
 ): Promise<SlackView> {
   const setup = (await harness.snapshot(SlackSetup, context)) ?? {};
-  const connectors = (await harness.snapshot(Connectors, context))?.connectors ?? [];
+  const signers = await readSigners(harness, context);
   return {
     url,
     configured: setup.signingSecret !== undefined,
-    replies: connectorFor(connectors, new URL(CHAT_POST_MESSAGE)) !== undefined,
+    replies: signerFor(signers, new URL(CHAT_POST_MESSAGE)) !== undefined,
     bot: await answeringBot(harness, context),
     bots: (await listBots(harness, context)).map(({ id, name }) => ({ id, name })),
     ...(setup.by === undefined ? {} : { by: setup.by }),
@@ -553,20 +553,21 @@ export type SlackRepliesConfig = {
  */
 export async function postSlackReply(
   config: SlackRepliesConfig,
-  connectors: Parameters<typeof connectorFor>[0],
+  signers: readonly Signer[],
   thread: Required<Pick<SlackThreadValue, "channel" | "threadTs">>,
   answer: string,
 ): Promise<
   | { readonly ok: true }
   | { readonly ok: false; readonly error: string; readonly retryAfterMs?: number }
 > {
-  const connector = connectorFor(connectors, new URL(CHAT_POST_MESSAGE));
-  if (connector === undefined)
+  const signer = signerFor(signers, new URL(CHAT_POST_MESSAGE));
+  if (signer === undefined)
     return {
       ok: false,
       error: "no connected app signs slack.com: connect Slack with its bot token",
     };
-  const header = await credentialHeader(config.box(), connector);
+  const [header] = (await openSigner(signer, { box: config.box() })).headers;
+  if (header === undefined) return { ok: false, error: "the Slack app's token did not open" };
   const text =
     answer.length > MAX_SLACK_REPLY_CHARACTERS
       ? `${answer.slice(0, MAX_SLACK_REPLY_CHARACTERS - 40)}\n\n…[the rest of the answer was cut]`
@@ -645,10 +646,10 @@ export function createSlackExtension(config: SlackRepliesConfig) {
         const entry = await runtime.entry(task.input.answer as EntryId, context);
         const answer = textOf(entry?.model?.[0] as AssistantMessage | undefined).trim();
         if (thread?.channel !== undefined && thread.threadTs !== undefined && answer !== "") {
-          const connectors = (await runtime.snapshot(Connectors, context))?.connectors ?? [];
+          const signers = await readSigners(runtime, context);
           const posted = await postSlackReply(
             config,
-            connectors,
+            signers,
             { channel: thread.channel, threadTs: thread.threadTs },
             answer,
           ).catch((error: unknown) => ({

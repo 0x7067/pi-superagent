@@ -20,6 +20,7 @@ import {
   MAIN_BOT_PICTURE,
   MAX_GROUP_BOTS,
   MIN_GROUP_BOTS,
+  GROUP_RELAY_KIND,
   PERSON_INPUT_KIND,
   ROOT_CONVERSATION_ID,
   botPost,
@@ -119,6 +120,9 @@ async function relay(
       {
         type: "input",
         content: `${header(group, hop, from)}\n${text}`,
+        // The bot reads the group's message in its own conversation; the person reads it in the group, and the bot's
+        // own chat shows neither it nor the turn it starts (src/client/session-state.ts).
+        entry: { kind: GROUP_RELAY_KIND, data: { group: group.id, hop, from, text } },
         whenBusy: "followUp",
         requestId: relayId(hop, group.id, entry, member),
       },

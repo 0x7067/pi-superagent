@@ -561,16 +561,211 @@ const controlMachine = async (
   }
 };
 
-/** The workspace's apps as the Settings sheet lists them (src/workspace-apps.ts): names and hosts, never a credential. */
+/** The workspace's webhook routines as a bot's details list them (src/trigger-routes.ts): never a key. */
+type HooksView = Result<"readHooks">;
+
+const hooksOf = (body: unknown): HooksView["hooks"] => {
+  const listed = (body as { triggers?: unknown } | undefined)?.triggers;
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((each: unknown) => {
+    const hook = typeof each === "object" && each !== null ? (each as Record<string, unknown>) : {};
+    return typeof hook.id === "string" &&
+      typeof hook.conversationId === "number" &&
+      typeof hook.instruction === "string" &&
+      typeof hook.url === "string"
+      ? [
+          {
+            id: hook.id,
+            conversation: hook.conversationId,
+            instruction: hook.instruction,
+            url: hook.url,
+            at: typeof hook.createdAt === "number" ? hook.createdAt : 0,
+          },
+        ]
+      : [];
+  });
+};
+
+/** The workspace's webhook routines; `id` deletes that one first, and the list answers as it is after. */
+const hooksCall = async (token: string, scope: string, id?: string): Promise<HooksView> => {
+  const failed = (error: string): HooksView => ({ ok: false, error, hooks: [] });
+  try {
+    if (id !== undefined) {
+      const deleted = await fetch(
+        `${origin}${scopeApi(scope)}/triggers/${encodeURIComponent(id)}`,
+        { method: "DELETE", headers: authorized(token), redirect: "error" },
+      );
+      const body: unknown = await deleted.json().catch(() => undefined);
+      if (!deleted.ok && deleted.status !== 404)
+        return failed(
+          textOf((body as { error?: unknown })?.error) || "The routine was not deleted.",
+        );
+    }
+    const response = await fetch(`${origin}${scopeApi(scope)}/triggers`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok)
+      return failed(textOf((body as { error?: unknown })?.error) || "Could not read the routines.");
+    return { ok: true, error: "", hooks: hooksOf(body) };
+  } catch {
+    return failed("Could not reach the session.");
+  }
+};
+
+/** Bytes as base64, a chunk at a time so a large picture does not overflow the call stack. */
+const base64Of = (bytes: Uint8Array): string => {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(binary);
+};
+
+/**
+ * A still of the bot's screen for its details panel, as a picture the app shows inline: read with the person's own
+ * sign-in, so a device token reaches it as a cookie does. The Worker answers 204 while the screen shows nothing, and
+ * the read never starts the browser (src/browser.ts).
+ */
+const readStill = async (
+  token: string,
+  scope: string,
+  chat: number,
+): Promise<Result<"readStill">> => {
+  try {
+    const response = await fetch(`${computerBase(scope)}still?chat=${chat}`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (response.status === 204 || !response.ok) return { ok: response.ok, src: "" };
+    const type = response.headers.get("Content-Type") ?? "image/jpeg";
+    return {
+      ok: true,
+      src: `data:${type};base64,${base64Of(new Uint8Array(await response.arrayBuffer()))}`,
+    };
+  } catch {
+    return { ok: false, src: "" };
+  }
+};
+
+/** A POST to the workspace's browser, with the person's sign-in: its JSON answer, or why it failed. */
+const browserPost = async (
+  token: string,
+  scope: string,
+  path: string,
+  body: unknown,
+): Promise<{ readonly ok: boolean; readonly body: Record<string, unknown> }> => {
+  const response = await fetch(`${computerBase(scope)}${path}`, {
+    method: "POST",
+    headers: { ...authorized(token), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+  });
+  const answer: unknown = await response.json().catch(() => undefined);
+  return {
+    ok: response.ok,
+    body: typeof answer === "object" && answer !== null ? (answer as Record<string, unknown>) : {},
+  };
+};
+
+/**
+ * The live screen as it opens on a bot: its screen put in front, so the person never acts on another bot's page, and
+ * a demonstration under way read back, so Teach a task picks up where it is.
+ */
+const openScreen = async (
+  token: string,
+  scope: string,
+  chat: number,
+): Promise<Result<"openScreen">> => {
+  const failed = (error: string): Result<"openScreen"> => ({
+    ok: false,
+    error,
+    recordingAt: 0,
+    recordingBot: 0,
+  });
+  try {
+    const shown = await browserPost(token, scope, "show", { chat });
+    if (!shown.ok) return failed(textOf(shown.body.error) || "The screen did not open.");
+    const status = await fetch(`${computerBase(scope)}status`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const recording = (
+      (await status.json().catch(() => undefined)) as {
+        recording?: { startedAt?: unknown; bot?: unknown };
+      }
+    )?.recording;
+    return {
+      ok: true,
+      error: "",
+      recordingAt: typeof recording?.startedAt === "number" ? recording.startedAt : 0,
+      recordingBot: typeof recording?.bot === "number" ? recording.bot : 0,
+    };
+  } catch {
+    return failed("Could not reach the computer.");
+  }
+};
+
+/**
+ * Teach a task on a bot's screen (src/teach.ts): `start` records, `stop` hands the recording to the bot with what the
+ * person said it shows, and `cancel` drops it unhanded.
+ */
+const teachTask = async (
+  token: string,
+  scope: string,
+  chat: number,
+  what: string,
+  description: string,
+  startedAt: number,
+): Promise<Result<"teach">> => {
+  const answer = (fields: Partial<Result<"teach">>): Result<"teach"> => ({
+    ok: true,
+    error: "",
+    startedAt: 0,
+    steps: 0,
+    ...fields,
+  });
+  const path =
+    what === "start"
+      ? "record"
+      : what === "stop"
+        ? "record/stop"
+        : what === "cancel"
+          ? "record/cancel"
+          : "";
+  if (path === "") return answer({ ok: false, error: "Start, stop or cancel a recording." });
+  try {
+    const sent = await browserPost(
+      token,
+      scope,
+      path,
+      what === "start" ? { chat } : { chat, description, startedAt },
+    );
+    if (!sent.ok)
+      return answer({
+        ok: false,
+        error: textOf(sent.body.error) || "That did not work. Try again.",
+      });
+    return answer({
+      startedAt: typeof sent.body.startedAt === "number" ? sent.body.startedAt : 0,
+      steps: typeof sent.body.steps === "number" ? sent.body.steps : 0,
+    });
+  } catch {
+    return answer({ ok: false, error: "Could not reach the computer." });
+  }
+};
+
+/** The workspace's apps as Connect apps lists them (src/workspace-apps.ts): names and statuses, never a credential. */
 type AppsView = Result<"readApps">;
 
 const emptyApps = (error = ""): AppsView => ({
   ok: false,
   error,
   ready: true,
-  connectors: [],
-  servers: [],
+  installed: [],
+  catalog: [],
   logins: [],
+  signInUrl: "",
   slackUrl: "",
   slackConfigured: false,
   slackReplies: false,
@@ -585,34 +780,58 @@ const recordsOf = (value: unknown): Record<string, unknown>[] =>
       )
     : [];
 
+const objectOf = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+
 const appsOf = (body: unknown): AppsView => {
-  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-  const slack =
-    typeof record.slack === "object" && record.slack !== null
-      ? (record.slack as Record<string, unknown>)
-      : {};
+  const record = objectOf(body);
+  const slack = objectOf(record.slack);
   return {
     ok: true,
     error: "",
     ready: record.ready !== false,
-    connectors: recordsOf(record.connectors).map((each) => ({
+    installed: recordsOf(record.apps).map((each) => ({
       id: textOf(each.id),
-      title: textOf(each.label),
-      detail: listOf(each.hosts),
+      name: textOf(each.name),
+      title: textOf(each.title),
+      catalog: textOf(each.catalog),
+      type: textOf(each.type),
+      line: textOf(each.line),
+      site: textOf(each.site),
+      status: textOf(each.status),
+      signIn: textOf(each.signIn),
+      many: each.many === true,
+      tokenHint: textOf(each.tokenHint),
+      url: textOf(each.url),
+      command: textOf(each.command),
+      accounts: recordsOf(each.accounts).map((account) => ({
+        id: textOf(account.id),
+        label: textOf(account.label),
+        who: textOf(account.who),
+        status: textOf(account.status),
+      })),
+      tools: recordsOf(each.tools).map((tool) => ({
+        name: textOf(tool.name),
+        description: textOf(tool.description),
+        on: tool.on !== false,
+      })),
     })),
-    servers: recordsOf(record.mcp).map((each) => {
-      const tools = Array.isArray(each.tools) ? each.tools.length : 0;
-      return {
-        id: textOf(each.id),
-        title: textOf(each.name),
-        detail: `${textOf(each.url)} · ${tools === 1 ? "1 tool" : `${tools} tools`}`,
-      };
-    }),
+    catalog: recordsOf(record.catalog).map((each) => ({
+      id: textOf(each.id),
+      title: textOf(each.title),
+      line: textOf(each.line),
+      category: textOf(each.category),
+      featured: each.featured === true,
+      many: each.many === true,
+      signIn: textOf(each.signIn),
+      added: textOf(each.added),
+    })),
     logins: recordsOf(record.logins).map((each) => ({
       id: textOf(each.id),
       title: textOf(each.site),
       detail: `${textOf(each.username)}${each.totp === true ? " · one-time code" : ""}`,
     })),
+    signInUrl: textOf(objectOf(record.signIn).url),
     // Slack (src/slack.ts): the events URL, whether it is set up, and the bot that answers, by id as text.
     slackUrl: textOf(slack.url),
     slackConfigured: slack.configured === true,
@@ -626,15 +845,17 @@ const appsOf = (body: unknown): AppsView => {
   };
 };
 
+type AppsBody = Record<
+  string,
+  string | number | boolean | undefined | readonly string[] | readonly Record<string, string>[]
+>;
+
 /** One call of the apps API, answered with the sheet's new state or the Worker's refusal in its own words. */
 const appsCall = async (
   token: string,
   scope: string,
   path: string,
-  init: {
-    method: "GET" | "POST" | "DELETE";
-    body?: Record<string, string | number | boolean | undefined>;
-  },
+  init: { method: "GET" | "POST" | "DELETE"; body?: AppsBody },
 ): Promise<AppsView> => {
   try {
     const response = await fetch(`${origin}${scopeApi(scope)}/apps${path}`, {
@@ -648,10 +869,7 @@ const appsCall = async (
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
-      const error =
-        typeof body === "object" && body !== null
-          ? textOf((body as { error?: unknown }).error)
-          : "";
+      const error = textOf(objectOf(body).error);
       return emptyApps(error || "The Worker refused that.");
     }
     return appsOf(body);
@@ -663,8 +881,44 @@ const appsCall = async (
 const blankless = (value: string): string | undefined => (value.trim() === "" ? undefined : value);
 
 /**
- * A change the sheet asks for: `what` is the kind being added (github, slack, http, mcp, login), or a removal or a
- * refresh with the item's id in `first`; for Slack, its signing secret in `secret` or the answering bot's id in `first`.
+ * A sign-in opens the provider's page in a new tab. The tab opens while the press is still the browser's user
+ * activation, before the Worker answers, and goes to the provider's page once it does; a host that opens no tab (or a
+ * blocker) leaves the sheet's **Reopen** link.
+ */
+const signInTab = (): { go(url: string): void; close(): void } => {
+  type Tab = { location: { href: string }; opener: unknown; close(): void };
+  const open = (globalThis as { open?: (url: string, target: string) => Tab | null }).open;
+  const tab = typeof open === "function" ? open.call(globalThis, "about:blank", "_blank") : null;
+  if (tab !== null) tab.opener = null;
+  return {
+    go: (url) => {
+      if (tab !== null) tab.location.href = url;
+    },
+    close: () => tab?.close(),
+  };
+};
+
+const signIn = async (
+  token: string,
+  scope: string,
+  app: string,
+  account: string,
+  label: string,
+): Promise<AppsView> => {
+  const tab = signInTab();
+  const answer = await appsCall(token, scope, `/${encodeURIComponent(app)}/accounts`, {
+    method: "POST",
+    body: { account: blankless(account), label: blankless(label) },
+  });
+  if (answer.ok && answer.signInUrl !== "") tab.go(answer.signInUrl);
+  else tab.close();
+  return answer;
+};
+
+/**
+ * A change the sheet asks for: `what` names it, `first` the app (or a catalog entry, a login's site, a Slack bot) and
+ * `second` an account; `secret` carries a token, a password or Slack's signing secret, and `extra` a label, a
+ * one-time code seed or the tools left off, one per line.
  */
 const changeApps = (
   token: string,
@@ -675,28 +929,31 @@ const changeApps = (
   secret: string,
   extra: string,
 ): Promise<AppsView> => {
+  const app = `/${encodeURIComponent(first)}`;
   switch (what) {
-    case "github":
-    case "slack":
-      return appsCall(token, scope, "/connectors", {
+    case "install":
+      return appsCall(token, scope, `/catalog/${encodeURIComponent(first)}`, {
         method: "POST",
-        body: { kind: what, credential: secret },
       });
-    case "http":
-      return appsCall(token, scope, "/connectors", {
+    case "sign-in":
+      return signIn(token, scope, first, second, extra);
+    case "save-token":
+      return appsCall(token, scope, `${app}/accounts`, {
         method: "POST",
-        body: {
-          kind: "http",
-          label: first,
-          host: second,
-          credential: secret,
-          header: blankless(extra),
-        },
+        body: { token: secret, account: blankless(second), label: blankless(extra) },
       });
-    case "mcp":
-      return appsCall(token, scope, "/mcp", {
+    case "remove-account":
+      return appsCall(token, scope, `${app}/accounts/${encodeURIComponent(second)}`, {
+        method: "DELETE",
+      });
+    case "remove-app":
+      return appsCall(token, scope, app, { method: "DELETE" });
+    case "refresh-app":
+      return appsCall(token, scope, `${app}/refresh`, { method: "POST" });
+    case "set-tools":
+      return appsCall(token, scope, `${app}/tools`, {
         method: "POST",
-        body: { name: first, url: second, token: blankless(secret) },
+        body: { off: extra.split("\n").filter((name) => name !== "") },
       });
     case "login":
       return appsCall(token, scope, "/logins", {
@@ -712,24 +969,50 @@ const changeApps = (
       return appsCall(token, scope, "/slack", { method: "POST", body: { bot: Number(first) } });
     case "remove-slack":
       return appsCall(token, scope, "/slack", { method: "DELETE" });
-    case "remove-connector":
-      return appsCall(token, scope, `/connectors/${encodeURIComponent(first)}`, {
-        method: "DELETE",
-      });
-    case "remove-mcp":
-      return appsCall(token, scope, `/mcp/${encodeURIComponent(first)}`, { method: "DELETE" });
     case "remove-login":
       return appsCall(token, scope, `/logins/${encodeURIComponent(first)}`, {
         method: "DELETE",
       });
-    case "refresh-mcp":
-      return appsCall(token, scope, `/mcp/${encodeURIComponent(first)}/refresh`, {
-        method: "POST",
-      });
     default:
-      return Promise.resolve(emptyApps(`Nothing to add as ${what}.`));
+      return Promise.resolve(emptyApps(`Nothing to do as ${what}.`));
   }
 };
+
+/** Splits a command's arguments as a shell would for plain words and quoted strings. */
+const argumentsOf = (line: string): string[] =>
+  [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)].map(
+    (match) => match[1] ?? match[2] ?? match[3] ?? "",
+  );
+
+/** **Add a custom connector**: a Remote HTTPS server (with one optional header and OAuth client) or a command. */
+const addCustom = (
+  token: string,
+  scope: string,
+  name: string,
+  type: string,
+  url: string,
+  headerName: string,
+  headerValue: string,
+  clientId: string,
+  clientSecret: string,
+  command: string,
+  args: string,
+): Promise<AppsView> =>
+  appsCall(token, scope, "/custom", {
+    method: "POST",
+    body:
+      type === "command"
+        ? { name: name.trim(), type, command: command.trim(), arguments: argumentsOf(args) }
+        : {
+            name: name.trim(),
+            type: "remote",
+            url: url.trim(),
+            headers:
+              headerName.trim() === "" ? [] : [{ name: headerName.trim(), value: headerValue }],
+            clientId: blankless(clientId),
+            clientSecret: blankless(clientSecret),
+          },
+  });
 
 /** A Secure Form's answer: a login's fields, a key, or a refusal. It goes over HTTPS, never into the chat. */
 const answerForm = (
@@ -1212,10 +1495,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   activeLabel: "Conversation",
   chat: false,
   loaded: false,
-  model: "",
-  thinking: "",
-  tokens: "",
-  cost: "",
+  computerBase: "",
   entries: [],
   newest: 0,
   earlier: false,
@@ -1626,8 +1906,9 @@ const messagesOf = (
     const relayStrings: string[] = [];
     // The bot handed the person the browser's screen: the row offers Take over, with what to do there.
     let takeOver: string | undefined;
-    // A trigger the bot made: its URL, and the key and email address the result's details carry for the person alone.
-    let trigger: { readonly url: string; readonly key: string; readonly email: string } | undefined;
+    // The triggers the bot made: each one's URL, and the key and email address its result's details carry for the person
+    // alone.
+    const triggers: Result<"follow">["entries"][number]["triggers"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1637,7 +1918,13 @@ const messagesOf = (
     if (row.turnStart === true) turnId = row.id;
     const tools: Result<"follow">["entries"][number]["tools"] = [];
     for (const execution of row.executions) {
-      const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
+      const {
+        time: _time,
+        paragraphs: outParagraphs,
+        diagnostics: execDiags,
+        images: shown,
+        ...rest
+      } = execution;
       const args = recordOf(execution.args);
       if (isRelay(execution)) {
         relayStrings.push(execution.name === "work_item_message" ? "worker" : "subagent");
@@ -1648,11 +1935,12 @@ const messagesOf = (
       if (execution.name === CREATE_TRIGGER_TOOL && execution.status === "completed") {
         const made = recordOf(execution.details);
         if (typeof made.url === "string" && typeof made.key === "string" && made.key !== "")
-          trigger ??= {
+          triggers.push({
+            card: `${row.id}-${triggers.length}`,
             url: made.url,
             key: made.key,
             email: typeof made.email === "string" ? made.email : "",
-          };
+          });
       }
       const idx = tools.length;
       const summary = toolTarget(args);
@@ -1664,6 +1952,7 @@ const messagesOf = (
         idx,
         verb: stepVerb(execution.name, execution.status, summary),
         lines: linesOf(`t-${row.id}-${idx}`, outParagraphs),
+        photos: photosOf(`t-${row.id}-${idx}`, shown),
         diagnostics: execDiags.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
         summary,
         reason: execution.status === "failed" ? reason : "",
@@ -1699,6 +1988,8 @@ const messagesOf = (
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
       author,
+      speakerName: row.speaker?.name ?? "",
+      speakerPicture: row.speaker?.picture ?? "",
       initial: initialChar(author === "" ? who : author),
       mine: role === "user" && (author === "" || author === who),
       tools,
@@ -1726,7 +2017,7 @@ const messagesOf = (
         !carriesWords(row) &&
         row.turn === undefined &&
         takeOver === undefined &&
-        trigger === undefined,
+        triggers.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -1743,9 +2034,7 @@ const messagesOf = (
       forkable,
       takeOver: takeOver !== undefined,
       takeOverReason: takeOver ?? "",
-      triggerUrl: trigger?.url ?? "",
-      triggerKey: trigger?.key ?? "",
-      triggerEmail: trigger?.email ?? "",
+      triggers,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -1784,8 +2073,10 @@ const CREATE_TRIGGER_TOOL = "create_trigger";
  * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot. It
  * opens on the screen of the chat open in the app, as each bot browses in a window of its own.
  */
-const computerUrl = (scope: string, chat: number): string =>
-  `${origin}${scopeApi(scope)}/computer/?chat=${chat}`;
+const computerUrl = (scope: string, chat: number): string => `${computerBase(scope)}?chat=${chat}`;
+
+/** The workspace's browser on the Worker: its take-over page, and beside it the screen, its stills and Teach a task. */
+const computerBase = (scope: string): string => `${origin}${scopeApi(scope)}/computer/`;
 
 const costFormatter = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -1830,36 +2121,7 @@ const pulseOf = (units: readonly ActivityUnit[]): string => {
   return `${background.length} background tasks active`;
 };
 
-const detailsOf = (
-  active: ConversationSnapshot | undefined,
-): Pick<Result<"follow">, "model" | "thinking" | "tokens" | "cost"> => {
-  if (active === undefined) return { model: "", thinking: "", tokens: "", cost: "" };
-  const agent = active.agent;
-  let tokens = 0;
-  let cost = 0;
-  for (const bucket of [active.usage?.models ?? {}, active.usage?.tools ?? {}]) {
-    for (const value of Object.values(bucket)) {
-      tokens += value.totalTokens;
-      cost += value.cost.total;
-    }
-  }
-  return {
-    model:
-      agent?.model === undefined
-        ? "Provider default"
-        : `${agent.model.provider}/${agent.model.modelId}`,
-    thinking: agent?.thinkingLevel ?? "off",
-    tokens: tokens.toLocaleString(),
-    cost: costFormatter.format(cost),
-  };
-};
-
 type Row = Result<"follow">["rows"][number];
-
-const lastSaid = (snapshot: ConversationSnapshot | undefined): string => {
-  const entry = snapshot?.entries.findLast((each) => each.role === "assistant" && each.text !== "");
-  return entry === undefined ? "" : firstLine(entry.text.replace(/\s+/g, " "), 90);
-};
 
 /**
  * Where a chat sorts among the person's own: pinned chats first, in the order they were pinned, then the rest newest
@@ -1902,7 +2164,9 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
   if (main !== undefined) {
     // Main is the workspace's primary bot, with or without a repository: the person's first point of contact.
-    const phrase = lastSaid(state.snapshots[main.id]) || "Ask it anything, or hand it a job";
+    // A row says one line of the last thing its bot said, as plain text, which the Worker lists with the row
+    // (src/said.ts) and sends again whenever the bot says something.
+    const phrase = main.said ?? "Ask it anything, or hand it a job";
     rows.push({
       id: main.id,
       kind: "chat",
@@ -1914,6 +2178,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       archived: false,
       picture: MAIN_BOT_PICTURE,
       group: false,
+      label: "",
     });
   }
   // A chat a person started is a bot of their own: it keeps its own row under Main, wearing its picture, named by the
@@ -1932,15 +2197,13 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
           ? "New group"
           : "New bot"
         : chat.title;
-    const phrase =
-      lastSaid(state.snapshots[chat.id]) ||
-      (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
+    const phrase = chat.said ?? (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
     const row: Row = {
       id: chat.id,
       kind: "chat",
       title,
       phrase,
-      searchText: `${title} ${phrase} chat bot`.toLowerCase(),
+      searchText: `${title} ${chat.label ?? ""} ${phrase} chat bot`.toLowerCase(),
       // The four things a person may do to a chat of their own reach this row and no other: the main chat and a fork
       // belong to the session and the task that owns them.
       manageable: true,
@@ -1948,6 +2211,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       archived: chat.archived === true,
       picture: group ? GROUP_PICTURE : (chat.picture ?? defaultBotPicture(chat.id)),
       group,
+      label: chat.label ?? "",
     };
     (row.archived ? archived : rows).push(row);
   }
@@ -1956,7 +2220,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   for (const conversation of state.conversations) {
     if (conversation.title === undefined || conversation.owner === undefined) continue;
     const title = conversationLabel(conversation, true);
-    const phrase = lastSaid(state.snapshots[conversation.id]) || "Forked conversation";
+    const phrase = conversation.said ?? "Forked conversation";
     forks.push({
       id: conversation.id,
       kind: "fork",
@@ -1968,6 +2232,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       archived: false,
       picture: "",
       group: false,
+      label: "",
     });
   }
   return { rows, forks, archivedRows: archived };
@@ -2113,8 +2378,8 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       activeSummary !== undefined &&
       activeId !== ROOT_CONVERSATION_ID &&
       activeSummary.owner === undefined,
-    ...detailsOf(active),
     computerUrl: computerUrl(runtime.scope, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
+    computerBase: computerBase(runtime.scope),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
@@ -2178,6 +2443,8 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       zone: zoneOf(each.timezone === undefined ? undefined : canonicalZone(each.timezone)),
       paused: each.paused === true,
       routine: each.routine,
+      conversation: each.conversationId ?? 0,
+      instruction: each.instruction ?? each.title,
       runs: (each.runs ?? []).map((run) => ({
         id: run.id,
         at: run.at,
@@ -2465,10 +2732,42 @@ const sources: Sources = {
   },
   clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
   readMachine: ([token, scope]) => readMachine(token, scope),
+  readHooks: ([token, scope]) => hooksCall(token, scope),
+  deleteHook: ([token, scope, id]) => hooksCall(token, scope, id),
+  readStill: ([token, scope, chat]) => readStill(token, scope, chat),
+  openScreen: ([token, scope, chat]) => openScreen(token, scope, chat),
+  teach: ([token, scope, chat, what, description, startedAt]) =>
+    teachTask(token, scope, chat, what, description, startedAt),
   controlMachine: ([token, scope, action]) => controlMachine(token, scope, action),
   readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
   changeApps: ([token, scope, what, first, second, secret, extra]) =>
     changeApps(token, scope, what, first, second, secret, extra),
+  addCustom: ([
+    token,
+    scope,
+    name,
+    type,
+    url,
+    headerName,
+    headerValue,
+    clientId,
+    clientSecret,
+    command,
+    args,
+  ]) =>
+    addCustom(
+      token,
+      scope,
+      name,
+      type,
+      url,
+      headerName,
+      headerValue,
+      clientId,
+      clientSecret,
+      command,
+      args,
+    ),
   answerForm: ([token, scope, id, kind, first, second, third]) =>
     answerForm(token, scope, id, kind, first, second, third),
   retryList: () => ack(true),
@@ -2798,6 +3097,9 @@ const sources: Sources = {
     manage(runtimes.get(id), conversationId, { kind: "archive", archived }),
   pinChat: ([id, conversationId, pinned]) =>
     manage(runtimes.get(id), conversationId, { kind: "pin", pinned }),
+  // A bot's label: its role in a few words; empty words take it away.
+  labelChat: ([id, conversationId, label]) =>
+    manage(runtimes.get(id), conversationId, { kind: "label", label }),
   // A bot's picture is one of the set the Worker accepts; the menu offers no other.
   pictureChat: ([id, conversationId, picture]) =>
     isBotPicture(picture)
