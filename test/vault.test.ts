@@ -323,6 +323,7 @@ describe("the vault", () => {
         mcpPort: () => {
           throw new Error("no MCP server in this test");
         },
+        slackUrl: () => "/api/hooks/slack",
         bots: async () => [world.root.id],
         context,
       },

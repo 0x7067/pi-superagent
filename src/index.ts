@@ -7,7 +7,7 @@ import { templatePreview } from "./templates.ts";
 import { normalizeUsername } from "./identity.ts";
 import { spendRoute } from "./spend-route.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
-import { hookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
+import { hookRoute, slackCall, slackHookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
 import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
@@ -34,6 +34,8 @@ export default {
 
     // A trigger's caller presents its bearer key, never an Access sign-in: Access must let this path through, as it
     // does the webhooks below. It serves the repository's workspace and, with `?instance=`, a shared instance's.
+    // Slack's Events API signs its calls with the Slack app's signing secret, which the workspace checks (src/slack.ts).
+    if (slackHookRoute.test(url.pathname)) return slackCall(request, env);
     const hook = hookRoute.exec(url.pathname);
     if (hook !== null) return triggerCall(request, env, hook[1]!);
     // A published page's link opens it by itself: a share token or a grant, never the app's sign-in.

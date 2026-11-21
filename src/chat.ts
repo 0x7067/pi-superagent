@@ -96,6 +96,7 @@ import {
   triggerEmailAddress,
 } from "./email.ts";
 import { personOfTurn } from "./prompt-identity.ts";
+import { createSlackExtension, SLACK_THREAD_TOOLS } from "./slack.ts";
 
 /**
  * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
@@ -228,6 +229,13 @@ export type Agent = {
   readonly spend: SpendWatch;
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
+  /**
+   * Gives a Slack thread's conversation the agent a Slack thread runs (src/slack.ts): the hook that posts its answers
+   * into the thread, and only the tools that reach nothing of the workspace's own (`SLACK_THREAD_TOOLS`).
+   */
+  configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
+  /** Names of the tools a Slack thread's conversation gets. */
+  readonly slackThreadTools: readonly string[];
   /** Names the session after its first request, once. */
   readonly sessionTitles: SessionTitles;
   /** Names a chat a person started after its first message, once. */
@@ -430,6 +438,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const browser = config.browser === undefined ? undefined : createBrowserExtension(config.browser);
   if (browser !== undefined) registry.install(browser.extension);
   registry.install(email.extension);
+  const slack = createSlackExtension({
+    box: () => secrets,
+    ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
+  });
+  registry.install(slack);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -532,6 +545,24 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     await configure(tx, id, { ...mainAgent, tools: [...mainAgent.tools, ...mcp.tools()] });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
+  /**
+   * A Slack thread speaks with people outside the workspace, whose words are never its person's permission: it gets
+   * the main agent's model and the chat's own sections, the hook that posts its answers, the gate last, and only the
+   * tools that reach nothing of the workspace's own. No computer, browser, files, logins, connected apps, MCP servers,
+   * memory, history search, schedules, handoffs or email: each would hand a Slack reader the workspace's private data
+   * or act as its person. Widening this waits on a decision about who in Slack may ask (README "Slack").
+   */
+  const slackTools = [nothingToReportTool, fetchUrlTool].filter((tool) =>
+    SLACK_THREAD_TOOLS.includes(tool.name),
+  );
+  const configureSlackThread = async (tx: Tx, id: ConversationId): Promise<void> => {
+    await configure(tx, id, {
+      model: defaultAgent.model,
+      thinkingLevel: defaultAgent.thinkingLevel,
+      extensions: [chatExtension, slack, approvals.extension],
+      tools: slackTools,
+    });
+  };
 
   const options: HarnessOptions = {
     // Every model call of every conversation passes the watch, which is the one place a provider's refusal and the
@@ -570,6 +601,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     upgradeIdleWorker: coding.upgradeIdle,
     spend,
     configureMain,
+    configureSlackThread,
+    slackThreadTools: slackTools.map((tool) => tool.name),
     mcp,
     mcpPort,
     secrets,

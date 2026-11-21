@@ -7,15 +7,31 @@ import {
   type AppsView,
 } from "../src/workspace-apps.ts";
 
-const VIEW: AppsView = { ready: true, connectors: [], mcp: [], logins: [], forms: [] };
+const VIEW: AppsView = {
+  ready: true,
+  connectors: [],
+  mcp: [],
+  logins: [],
+  forms: [],
+  slack: {
+    url: "https://agent.example/api/hooks/slack",
+    configured: false,
+    replies: false,
+    bot: 1,
+    bots: [],
+  },
+};
 
 /** A Session that records the requests the route made of it and answers with `answer`. */
 function session(answer: AppsAnswer = { ok: true, view: VIEW }) {
   const asked: AppsRequest[] = [];
+  const origins: string[] = [];
   return {
     asked,
-    apps: async (request: AppsRequest) => {
+    origins,
+    apps: async (request: AppsRequest, origin: string) => {
       asked.push(request);
+      origins.push(origin);
       return answer;
     },
   };
@@ -100,6 +116,21 @@ describe("the apps route", () => {
         "/forms/form_7",
         { op: "answer-form", id: "form_7", by: "ada", answer: { decline: true } },
       ],
+      [
+        call("POST", "/slack", { signingSecret: "8f742231b10e8888abcd99yyyzzz85a5" }),
+        "/slack",
+        {
+          op: "set-slack",
+          by: "ada",
+          input: { signingSecret: "8f742231b10e8888abcd99yyyzzz85a5" },
+        },
+      ],
+      [
+        call("POST", "/slack", { bot: 3 }),
+        "/slack",
+        { op: "set-slack", by: "ada", input: { bot: 3 } },
+      ],
+      [call("DELETE", "/slack"), "/slack", { op: "remove-slack" }],
     ];
     for (const [request, path] of cases) {
       const response = await appsApi(request, workspace, "ada", path);
@@ -108,6 +139,8 @@ describe("the apps route", () => {
       expect(await response.json()).toEqual(VIEW);
     }
     expect(workspace.asked).toEqual(cases.map(([, , asked]) => asked));
+    // The Slack events URL the screen shows is on the origin the person reached the workspace at.
+    expect(new Set(workspace.origins)).toEqual(new Set(["https://agent.example"]));
   });
 
   it("refuses a request it cannot read without asking the Session, and says the Session's refusal", async () => {
@@ -118,6 +151,9 @@ describe("the apps route", () => {
       [call("POST", "/mcp", { url: "https://mcp.docs.example/mcp" }), "/mcp", 400],
       [call("POST", "/logins", { site: "github.com" }), "/logins", 400],
       [call("POST", "/forms/form_7", {}), "/forms/form_7", 400],
+      [call("POST", "/slack", {}), "/slack", 400],
+      [call("POST", "/slack", { bot: "main" }), "/slack", 400],
+      [call("GET", "/slack"), "/slack", 405],
       [call("PUT", "/connectors"), "/connectors", 405],
       [call("POST", "/elsewhere", {}), "/elsewhere", 404],
     ] as const) {

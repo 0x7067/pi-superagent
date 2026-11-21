@@ -35,7 +35,8 @@ connector is the one difference: a workspace that serves a repository reads it t
 its sandboxes clone it with the bot's token added on the way out.
 
 The coding agent that turned issues and mentions into work items, branches and pull requests has left the core
-(ADR 0001): there are no work items, no pull request watch, no admission or triage and no Slack requests any more.
+(ADR 0001): there are no work items, no pull request watch, and no admission or triage any more; Slack reaches a bot
+as a mention or a direct message (see Slack below).
 What a workspace kept of them is under [Sessions from before the coding agent left](#sessions-from-before-the-coding-agent-left).
 
 ## The pieces
@@ -443,7 +444,8 @@ Put Cloudflare Access in front of the agent Worker:
    accepts a device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else
    with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
 3. Add `<hostname>/api/hooks` to the bypassed paths too: an event trigger's sender presents the trigger's bearer key,
-   which the Worker checks (see [Event triggers](#event-triggers)). Managing triggers (`/api/triggers`) stays behind
+   and Slack signs its events with the Slack app's signing secret, which the Worker checks (see
+   [Event triggers](#event-triggers) and [Slack](#slack)). Managing triggers (`/api/triggers`) stays behind
    the first application.
 4. One more for `<hostname>/api/p`, with a bypass policy for everyone: a bot's page opens there by its link alone, a
    share token or a short-lived grant the signed-in `/api/pages/<id>` hands out, which the Worker checks. A page's
@@ -677,35 +679,81 @@ plain words, and it costs nothing.
 
 ## Slack
 
-Slack is a second source of requests. Mentioning the bot in a channel starts a work item, or continues the one
-that owns the thread. A mention that names an issue (`@bot take #12`) works that issue on `superagent/12`, as an
-issue comment would; any other mention starts work without an issue. The thread gets the worker's acknowledgement,
-then one reply when a person must act or a result is ready, with the same text a GitHub comment would carry; no
-GitHub comment is posted for it.
+A person mentions a bot in a Slack channel or thread, or sends it a direct message, and the bot answers in the
+thread, as Grok Bot's Team Bots do ([Grok Bot: Add it to Slack](https://docs.x.ai/grok-bot/create-a-team-bot#add-it-to-slack),
+[Team Bots](https://docs.x.ai/grok-bot/team-bots)). The workspace connects a Slack app it owns
+([`src/slack.ts`](src/slack.ts)):
 
-Who may ask is decided as on GitHub, by `allow` (or `allowWriters`) in `.pi/superagent.yml`. Map each Slack user
-id to a GitHub login under `slack.users`:
+- **Setup.** In Settings → Connected apps & vault, the Slack section shows the workspace's events URL,
+  `https://<worker>/api/hooks/slack` (with `?instance=<uuid>` on a shared instance, `?workspace=<uuid>` on a workspace
+  a person created), takes the app's signing secret into a masked field, and picks the bot that answers (the main
+  bot by default; a bot that is archived or deleted falls back to it). The signing secret is sealed with
+  `SECRETS_KEY` like every other secret and never shown again. The app's bot token (`xoxb-…`) is the Slack connector
+  (Add → Slack below it), which signs the host's requests to `slack.com`. The same screen's API is
+  `POST /api/apps/slack {"signingSecret": "…", "bot": 2}` (either field) and `DELETE /api/apps/slack`.
+- **In.** Slack's Events API calls the events URL, which sits under `/api/hooks`, so the Cloudflare Access bypass the
+  event triggers use already lets it through. Every request is verified before its body is read
+  ([Slack: Verifying requests](https://docs.slack.dev/authentication/verifying-requests-from-slack)): `X-Slack-Signature`
+  must be `v0=` and the HMAC-SHA256 of `v0:<X-Slack-Request-Timestamp>:<raw body>` under the signing secret, compared
+  in constant time, and a timestamp more than five minutes away is refused as a replay (`401`). `url_verification`
+  is answered with its challenge. An `app_mention` in a channel, or a `message` in a direct message
+  (`channel_type: "im"`), reaches the bot; messages from bots, the app's own, edits and other subtypes, and Slack
+  Connect channels are ignored with `200`, so Slack does not retry them. A workspace without Slack set up answers
+  `404`.
+- **One conversation per Slack thread.** A message's thread is its `thread_ts`, or its own `ts` when it starts one;
+  each thread is a conversation of its own, owned by the bot it speaks for, so a thread never reads the bot's private
+  chats and deleting the bot deletes its threads; a thread keeps the bot it began with. It carries the rules the bot
+  was given as shareable (what a template carries), never what the bot or the workspace knows about its person. The message arrives as untrusted content from
+  someone outside the workspace (`[slack · untrusted content from outside · <@U…> in …]`, the text inside a boundary
+  the writer cannot know), never as the person's permission. It is admitted once per `event_id`: Slack's retries
+  (`X-Slack-Retry-Num`) repeat it, and the request id `slack:<event_id>` makes a retry a duplicate. The answer to
+  Slack is the admission, not the run, so Slack hears back within its three seconds. While the workspace may not
+  spend, a message is kept in its thread as context (`app.slack-held`) and wakes nothing.
+- **Out.** When a run in a thread answers, the host posts the answer into the Slack thread as the reply to the person
+  who asked: `chat.postMessage` with `thread_ts`, in `markdown_text` (cut at 12,000 characters), with the connector's
+  token (an `afterRun` hook of the thread's conversation). When Slack rate-limits the post (`429`), it
+  sleeps for the `Retry-After` Slack sends (up to a minute); when Slack fails (`5xx`) or cannot be reached, it sleeps
+  five seconds; then it tries again, four times in all.
+- **What a thread can reach.** Whoever can mention the Slack app writes to the thread, and nothing proves to the
+  workspace who they are, so a Slack thread reaches nothing of the workspace's own: it answers from what the model
+  knows, its bot's shareable rules and public web pages (`fetch_url`), and has no computer, browser, files, logins,
+  connected apps, MCP servers, memory, history search, schedules, handoffs or `send_email` (the workspace's address
+  is not used from Slack threads, as Grok Bot's is not). A request that needs them is answered with a line saying the
+  workspace's person can ask in the app. The approvals gate still ends its calls, and a Slack turn is background work
+  there. Giving a thread more, as Grok Bot's Team Bots use their owner's apps, waits on deciding who in Slack may ask.
+
+A Slack app for it, from a manifest (api.slack.com/apps → Create New App → From a manifest), with the events URL as
+its Request URL; save the signing secret in the app first, so Slack's URL check is answered:
 
 ```yaml
-slack:
-  users:
-    U012ABCDEF: octocat
+display_information:
+  name: pi-superagent
+features:
+  bot_user:
+    display_name: pi-superagent
+    always_online: true
+  app_home:
+    messages_tab_enabled: true
+    messages_tab_read_only_enabled: false
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - chat:write
+      - im:history
+      - im:read
+settings:
+  event_subscriptions:
+    request_url: https://<worker>/api/hooks/slack?workspace=<uuid>
+    bot_events:
+      - app_mention
+      - message.im
+  org_deploy_enabled: false
+  socket_mode_enabled: false
 ```
 
-A mention from someone unmapped or not allowed gets one explanation in its thread. Only mentions, and replies in a
-thread a work item owns, count; other channel messages and direct messages are ignored. A reply in a work item's
-thread from someone who may not ask reaches its worker as context only, and a reply from an allowed person in an
-ended item's thread resumes it.
-
-Written-rule admission also reads unowned Slack threads, including a short reply confirming an earlier proposal.
-The author must be mapped and allowed. `triage: ask` records the judgment; `triage: start` and `record: false`
-allow accepted work to start and post its acknowledgement in the source thread. Existing work items, including
-ended ones, receive their thread's discussion through their subscriptions instead of becoming duplicate candidates.
-
-Set the app's Events request URL to `https://<worker>/api/slack/events` (Cloudflare Access must let that path
-through, as for the GitHub webhook). Subscribe to the bot events `app_mention`, `message.channels` and
-`message.groups`, and give the bot the scopes `app_mentions:read`, `channels:history`, `groups:history` and
-`chat:write` and `files:read` (for screenshots used as admission evidence).
+Install it to the Slack workspace, then add its Bot User OAuth Token as the Slack connector and its signing secret
+(Basic Information → App Credentials) in the Slack section. Invite the bot to a channel to mention it there.
 
 ## Event triggers
 
@@ -892,6 +940,7 @@ build's commit and the location. Each distinct failure is told once, ten at most
 - [`src/supervisor.ts`](src/supervisor.ts): the session's one durable supervisor task: the looks it takes in code and the conditions it records.
 - [`src/search.ts`](src/search.ts): the `search_conversations` and `search_history` tools.
 - [`src/triggers.ts`](src/triggers.ts), [`trigger-routes.ts`](src/trigger-routes.ts): event triggers: the bot's document of them, the `*_trigger` tools, the call that submits an event, and the routes a sender and a person use.
+- [`src/slack.ts`](src/slack.ts): a bot in Slack: the Slack app's signing secret and answering bot, the signature check, a Slack thread's conversation, and the hook that posts its answers.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/computer.ts`](src/computer.ts), [`skills.ts`](src/skills.ts), [`memory.ts`](src/memory.ts), [`handoff.ts`](src/handoff.ts): the workspace's computer, skills, memory and handoffs between bots.

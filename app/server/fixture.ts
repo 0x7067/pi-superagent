@@ -132,7 +132,14 @@ const apps = {
   mcp: [] as { id: string; name: string; url: string; tools: string[] }[],
   logins: [] as { id: string; site: string; username: string; totp: boolean }[],
   forms: [] as FixtureForm[],
+  /** Slack (src/slack.ts): whether a signing secret is kept, and the bot that answers. */
+  slack: { configured: false, bot: 1 },
 };
+/** The bots the Slack section offers, as src/slack.ts lists them: the main bot first. */
+const SLACK_BOTS = [
+  { id: 1, name: "Main" },
+  { id: 2, name: "Research" },
+];
 
 /** The keys a document names, as the Worker's own parse reads them: one per line, before its colon. */
 const overrideKeys = (text: string): string[] =>
@@ -232,6 +239,13 @@ const appsView = () => ({
   mcp: apps.mcp,
   logins: apps.logins,
   forms: apps.forms,
+  slack: {
+    url: "https://agent.example/api/hooks/slack",
+    configured: apps.slack.configured,
+    replies: apps.connectors.some((each) => each.hosts.includes("slack.com")),
+    bot: apps.slack.bot,
+    bots: SLACK_BOTS,
+  },
 });
 
 /** The Worker's /api/apps, from memory: adds, removes and answers a form as src/workspace-apps.ts does. */
@@ -245,6 +259,29 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
     typeof body[key] === "string" ? (body[key] as string) : "";
   const next = (prefix: string): string => `${prefix}_${++apps.seq}`;
   if (collection === undefined && request.method === "GET") return json(appsView());
+  if (collection === "slack" && id === undefined) {
+    if (request.method === "DELETE") {
+      apps.slack = { configured: false, bot: 1 };
+      return json(appsView());
+    }
+    if (typeof body.bot === "number") {
+      if (!SLACK_BOTS.some((bot) => bot.id === body.bot))
+        return json({ error: `No bot of this workspace has id ${body.bot}` }, 400);
+      apps.slack.bot = body.bot;
+    }
+    if (typeof body.signingSecret === "string") {
+      if (/\s/u.test(body.signingSecret.trim()) || body.signingSecret.trim() === "")
+        return json(
+          {
+            error:
+              "That is not a signing secret: copy it from your Slack app's Basic Information page",
+          },
+          400,
+        );
+      apps.slack.configured = true;
+    }
+    return json(appsView());
+  }
   if (request.method === "DELETE" && id !== undefined) {
     const list =
       collection === "connectors" ? apps.connectors : collection === "mcp" ? apps.mcp : apps.logins;
@@ -370,6 +407,7 @@ function selectScenario(scenario: string) {
       ? { text: "record: true", by: "kim", at: 1_700_000_000_000 }
       : null;
   apps.connectors = [];
+  apps.slack = { configured: false, bot: 1 };
   apps.mcp = [];
   apps.logins = [];
   apps.forms =

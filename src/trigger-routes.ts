@@ -3,6 +3,7 @@ import { isWorkspaceId, repoSessionName, workspaceSessionName } from "./workspac
 import { sessionIndex, workspaceDirectory } from "./session-index.ts";
 import type { Session } from "./session.ts";
 import { MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
+import { SLACK_EVENTS_HOOK, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
 
 /**
  * The HTTP side of event triggers: the public route a sender calls, and the signed-in route a person manages a
@@ -17,6 +18,9 @@ const reply = (body: unknown, status: number, headers?: HeadersInit): Response =
  * `?workspace=<uuid>` for a workspace a person created.
  */
 export const hookRoute = /^\/api\/hooks\/([^/]+)\/?$/u;
+
+/** The public path Slack's Events API calls (src/slack.ts), with the same workspace selector as a trigger's. */
+export const slackHookRoute = new RegExp(`^/api/hooks/${SLACK_EVENTS_HOOK}/?$`, "u");
 
 /**
  * The headers a sender names its delivery with, which its own retry repeats, in the order they are read. The generic
@@ -152,6 +156,61 @@ export async function triggerCall(
     console.error(
       JSON.stringify({
         message: "Trigger call failed",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return reply({ error: "event not taken" }, 500);
+  }
+}
+
+/** What the Slack route reaches of a workspace's Session. */
+type SlackSession = { slackEvent(request: SlackRequest): Promise<SlackEventOutcome> };
+
+/**
+ * Slack's Events API calling the workspace (https://docs.slack.dev/apis/events-api/). The Session verifies the
+ * signature with the Slack app's signing secret before it reads the body. 200 answers a `url_verification` with its
+ * challenge, and every event the workspace took or chose to ignore, so Slack does not retry it; 401 a missing, wrong or
+ * stale signature; 404 a workspace without Slack set up; 413 a body over the bound. A failure before the event was
+ * admitted answers 500, so Slack retries, and the event's id makes the retry land once. Nothing waits for the bot's
+ * run: Slack hears back well within its three seconds.
+ */
+export async function slackCall(
+  request: Request,
+  env: HookEnv,
+  find: (env: HookEnv, url: URL) => Promise<SlackSession | undefined> = workspace,
+): Promise<Response> {
+  if (request.method !== "POST")
+    return reply({ error: "Method not allowed" }, 405, { Allow: "POST" });
+  const session = await find(env, new URL(request.url));
+  if (session === undefined) return reply({ error: "No such workspace" }, 404);
+  const body = await boundedText(request, MAX_TRIGGER_PAYLOAD_BYTES);
+  if (body === undefined)
+    return reply({ error: `The body is over ${MAX_TRIGGER_PAYLOAD_BYTES} bytes` }, 413);
+  try {
+    const outcome = await session.slackEvent({
+      body,
+      timestamp: request.headers.get("X-Slack-Request-Timestamp"),
+      signature: request.headers.get("X-Slack-Signature"),
+    });
+    switch (outcome.kind) {
+      case "unconfigured":
+        return reply({ error: "Slack is not set up for this workspace" }, 404);
+      case "unauthorized":
+        return reply(
+          { error: outcome.reason === "stale" ? "The request is too old" : "Invalid signature" },
+          401,
+        );
+      case "challenge":
+        return reply({ challenge: outcome.challenge }, 200);
+      case "ignored":
+        return reply({ result: "ignored" }, 200);
+      case "accepted":
+        return reply({ result: outcome.duplicate ? "duplicate" : "accepted" }, 200);
+    }
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "Slack event failed",
         error: error instanceof Error ? error.message : String(error),
       }),
     );
