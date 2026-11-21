@@ -9,7 +9,12 @@ import {
   type Harness,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { type BotPicture, defaultBotPicture, MAX_BOT_NAME_CHARACTERS } from "./protocol.ts";
+import {
+  type BotPicture,
+  defaultBotPicture,
+  MAX_BOT_LABEL_CHARACTERS,
+  MAX_BOT_NAME_CHARACTERS,
+} from "./protocol.ts";
 import { sessionTitleFromAnswer, sessionTitleInstruction } from "./session-title.ts";
 import { BACKGROUND, textOf } from "./subagents.ts";
 
@@ -35,6 +40,8 @@ export type PersonChatValue = {
   pinnedAt?: number;
   /** The bot's picture. A chat an older version made has none and shows `defaultBotPicture` of its id. */
   picture?: BotPicture;
+  /** The bot's label: its role in a few words, which the person gave it, shown under its name. Absent while it has none. */
+  label?: string;
   /** The template the bot started from; absent for the general bot, which is the default template. */
   template?: string;
   /**
@@ -95,6 +102,7 @@ export const chatName = (chat: PersonChatValue): string => (chat.rename ?? chat.
 export type ChatChange =
   | { readonly kind: "rename"; readonly title: string }
   | { readonly kind: "picture"; readonly picture: BotPicture }
+  | { readonly kind: "label"; readonly label: string }
   | { readonly kind: "archive"; readonly archived: boolean }
   | { readonly kind: "pin"; readonly pinned: boolean };
 
@@ -116,6 +124,13 @@ export function applyChatChange(chat: PersonChatValue, change: ChatChange, now: 
     case "picture":
       chat.picture = change.picture;
       return;
+    case "label": {
+      // Empty words take the label away: the bot shows none until it is given another.
+      const label = change.label.trim().slice(0, MAX_BOT_LABEL_CHARACTERS);
+      if (label !== "") chat.label = label;
+      else delete chat.label;
+      return;
+    }
     case "archive":
       if (change.archived) chat.archived = true;
       else delete chat.archived;

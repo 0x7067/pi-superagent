@@ -561,6 +561,199 @@ const controlMachine = async (
   }
 };
 
+/** The workspace's webhook routines as a bot's details list them (src/trigger-routes.ts): never a key. */
+type HooksView = Result<"readHooks">;
+
+const hooksOf = (body: unknown): HooksView["hooks"] => {
+  const listed = (body as { triggers?: unknown } | undefined)?.triggers;
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((each: unknown) => {
+    const hook = typeof each === "object" && each !== null ? (each as Record<string, unknown>) : {};
+    return typeof hook.id === "string" &&
+      typeof hook.conversationId === "number" &&
+      typeof hook.instruction === "string" &&
+      typeof hook.url === "string"
+      ? [
+          {
+            id: hook.id,
+            conversation: hook.conversationId,
+            instruction: hook.instruction,
+            url: hook.url,
+            at: typeof hook.createdAt === "number" ? hook.createdAt : 0,
+          },
+        ]
+      : [];
+  });
+};
+
+/** The workspace's webhook routines; `id` deletes that one first, and the list answers as it is after. */
+const hooksCall = async (token: string, instance: string, id?: string): Promise<HooksView> => {
+  const failed = (error: string): HooksView => ({ ok: false, error, hooks: [] });
+  try {
+    if (id !== undefined) {
+      const deleted = await fetch(
+        `${origin}${instanceApi(instance)}/triggers/${encodeURIComponent(id)}`,
+        { method: "DELETE", headers: authorized(token), redirect: "error" },
+      );
+      const body: unknown = await deleted.json().catch(() => undefined);
+      if (!deleted.ok && deleted.status !== 404)
+        return failed(
+          textOf((body as { error?: unknown })?.error) || "The routine was not deleted.",
+        );
+    }
+    const response = await fetch(`${origin}${instanceApi(instance)}/triggers`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok)
+      return failed(textOf((body as { error?: unknown })?.error) || "Could not read the routines.");
+    return { ok: true, error: "", hooks: hooksOf(body) };
+  } catch {
+    return failed("Could not reach the session.");
+  }
+};
+
+/** Bytes as base64, a chunk at a time so a large picture does not overflow the call stack. */
+const base64Of = (bytes: Uint8Array): string => {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(binary);
+};
+
+/**
+ * A still of the bot's screen for its details panel, as a picture the app shows inline: read with the person's own
+ * sign-in, so a device token reaches it as a cookie does. The Worker answers 204 while the screen shows nothing, and
+ * the read never starts the browser (src/browser.ts).
+ */
+const readStill = async (
+  token: string,
+  instance: string,
+  chat: number,
+): Promise<Result<"readStill">> => {
+  try {
+    const response = await fetch(`${computerBase(scope)}still?chat=${chat}`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (response.status === 204 || !response.ok) return { ok: response.ok, src: "" };
+    const type = response.headers.get("Content-Type") ?? "image/jpeg";
+    return {
+      ok: true,
+      src: `data:${type};base64,${base64Of(new Uint8Array(await response.arrayBuffer()))}`,
+    };
+  } catch {
+    return { ok: false, src: "" };
+  }
+};
+
+/** A POST to the workspace's browser, with the person's sign-in: its JSON answer, or why it failed. */
+const browserPost = async (
+  token: string,
+  instance: string,
+  path: string,
+  body: unknown,
+): Promise<{ readonly ok: boolean; readonly body: Record<string, unknown> }> => {
+  const response = await fetch(`${computerBase(scope)}${path}`, {
+    method: "POST",
+    headers: { ...authorized(token), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+  });
+  const answer: unknown = await response.json().catch(() => undefined);
+  return {
+    ok: response.ok,
+    body: typeof answer === "object" && answer !== null ? (answer as Record<string, unknown>) : {},
+  };
+};
+
+/**
+ * The live screen as it opens on a bot: its screen put in front, so the person never acts on another bot's page, and
+ * a demonstration under way read back, so Teach a task picks up where it is.
+ */
+const openScreen = async (
+  token: string,
+  instance: string,
+  chat: number,
+): Promise<Result<"openScreen">> => {
+  const failed = (error: string): Result<"openScreen"> => ({
+    ok: false,
+    error,
+    recordingAt: 0,
+    recordingBot: 0,
+  });
+  try {
+    const shown = await browserPost(token, instance, "show", { chat });
+    if (!shown.ok) return failed(textOf(shown.body.error) || "The screen did not open.");
+    const status = await fetch(`${computerBase(scope)}status`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const recording = (
+      (await status.json().catch(() => undefined)) as {
+        recording?: { startedAt?: unknown; bot?: unknown };
+      }
+    )?.recording;
+    return {
+      ok: true,
+      error: "",
+      recordingAt: typeof recording?.startedAt === "number" ? recording.startedAt : 0,
+      recordingBot: typeof recording?.bot === "number" ? recording.bot : 0,
+    };
+  } catch {
+    return failed("Could not reach the computer.");
+  }
+};
+
+/**
+ * Teach a task on a bot's screen (src/teach.ts): `start` records, `stop` hands the recording to the bot with what the
+ * person said it shows, and `cancel` drops it unhanded.
+ */
+const teachTask = async (
+  token: string,
+  instance: string,
+  chat: number,
+  what: string,
+  description: string,
+): Promise<Result<"teach">> => {
+  const answer = (fields: Partial<Result<"teach">>): Result<"teach"> => ({
+    ok: true,
+    error: "",
+    startedAt: 0,
+    steps: 0,
+    ...fields,
+  });
+  const path =
+    what === "start"
+      ? "record"
+      : what === "stop"
+        ? "record/stop"
+        : what === "cancel"
+          ? "record/cancel"
+          : "";
+  if (path === "") return answer({ ok: false, error: "Start, stop or cancel a recording." });
+  try {
+    const sent = await browserPost(
+      token,
+      instance,
+      path,
+      what === "stop" ? { chat, description } : { chat },
+    );
+    if (!sent.ok)
+      return answer({
+        ok: false,
+        error: textOf(sent.body.error) || "That did not work. Try again.",
+      });
+    return answer({
+      startedAt: typeof sent.body.startedAt === "number" ? sent.body.startedAt : 0,
+      steps: typeof sent.body.steps === "number" ? sent.body.steps : 0,
+    });
+  } catch {
+    return answer({ ok: false, error: "Could not reach the computer." });
+  }
+};
+
 /** The workspace's apps as the Settings sheet lists them (src/workspace-apps.ts): names and hosts, never a credential. */
 type AppsView = Result<"readApps">;
 
@@ -1212,10 +1405,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   activeLabel: "Conversation",
   chat: false,
   loaded: false,
-  model: "",
-  thinking: "",
-  tokens: "",
-  cost: "",
+  computerBase: "",
   entries: [],
   newest: 0,
   earlier: false,
@@ -1786,1169 +1976,5 @@ const CREATE_TRIGGER_TOOL = "create_trigger";
  * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot. It
  * opens on the screen of the chat open in the app, as each bot browses in a window of its own.
  */
-const computerUrl = (scope: string, chat: number): string =>
-  `${origin}${scopeApi(scope)}/computer/?chat=${chat}`;
-
-const costFormatter = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 6,
-});
-
-const tokensFormatter = new Intl.NumberFormat();
-
-const workOf = (
-  unit: ActivityUnit,
-  conversations: readonly ConversationSummary[],
-): Result<"follow">["work"][number] => {
-  const summary = conversations.find(({ id }) => id === unit.conversationId);
-  const title =
-    unit.conversationId === ROOT_CONVERSATION_ID
-      ? MAIN_BOT_NAME
-      : unit.role === "subagent"
-        ? unit.label === ""
-          ? "Subagent"
-          : `Subagent: ${unit.label}`
-        : summary === undefined
-          ? `Conversation ${unit.conversationId}`
-          : conversationLabel(summary, true);
-  return {
-    id: unit.conversationId,
-    kind: "chat",
-    title,
-    doing: unit.doing,
-    section: unit.section,
-    wakeAt: unit.wakeAt,
-  };
-};
-
-const pulseOf = (units: readonly ActivityUnit[]): string => {
-  const background = units.filter((unit) => unit.section === "working" && unit.role === "subagent");
-  if (background.length === 0) return "";
-  const first = background[0]!;
-  if (background.length === 1)
-    return first.label === "" ? "Subagent working…" : `Subagent: ${first.label}`;
-  return `${background.length} background tasks active`;
-};
-
-const detailsOf = (
-  active: ConversationSnapshot | undefined,
-): Pick<Result<"follow">, "model" | "thinking" | "tokens" | "cost"> => {
-  if (active === undefined) return { model: "", thinking: "", tokens: "", cost: "" };
-  const agent = active.agent;
-  let tokens = 0;
-  let cost = 0;
-  for (const bucket of [active.usage?.models ?? {}, active.usage?.tools ?? {}]) {
-    for (const value of Object.values(bucket)) {
-      tokens += value.totalTokens;
-      cost += value.cost.total;
-    }
-  }
-  return {
-    model:
-      agent?.model === undefined
-        ? "Provider default"
-        : `${agent.model.provider}/${agent.model.modelId}`,
-    thinking: agent?.thinkingLevel ?? "off",
-    tokens: tokens.toLocaleString(),
-    cost: costFormatter.format(cost),
-  };
-};
-
-type Row = Result<"follow">["rows"][number];
-
-/**
- * Where a chat sorts among the person's own: pinned chats first, in the order they were pinned, then the rest newest
- * first. Unpinning puts a chat back where its id places it, and a change to another row moves nothing pinned.
- */
-const chatOrder = (left: ConversationSummary, right: ConversationSummary): number => {
-  if (left.pinnedAt !== undefined && right.pinnedAt !== undefined)
-    return left.pinnedAt - right.pinnedAt;
-  if (left.pinnedAt !== undefined) return -1;
-  if (right.pinnedAt !== undefined) return 1;
-  return right.id - left.id;
-};
-
-/**
- * A conversation's label: "Chat" for the main conversation of a workspace (`inWorkspace`), where a person talks to the
- * agent; the name its first request gave a chat or a fork; else its place in the session.
- */
-const conversationLabel = (
-  { id, owner, title }: ConversationSummary,
-  inWorkspace: boolean,
-): string => {
-  if (id === ROOT_CONVERSATION_ID) return inWorkspace ? "Chat" : `Main conversation (id: ${id})`;
-  // A chat a person started is named after its first message; one nobody has named yet reads "New bot".
-  if (title !== undefined && title !== "") return title;
-  if (owner === undefined) return inWorkspace ? "New bot" : `Conversation (id: ${id})`;
-  return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
-};
-
-/** What a group chat's row draws where a bot draws its picture. */
-const GROUP_PICTURE = "👥";
-
-/**
- * Stable sidebar list: Main, the primary bot, first, then the person's own bots, then the forks, then the archived
- * chats in a section folded under its own toggle.
- */
-const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows: Row[] } => {
-  const rows: Row[] = [];
-  const forks: Row[] = [];
-  const archived: Row[] = [];
-  const main = state.conversations.find(({ id }) => id === ROOT_CONVERSATION_ID);
-  if (main !== undefined) {
-    // Main is the workspace's primary bot, with or without a repository: the person's first point of contact.
-    // A row says one line of the last thing its bot said, as plain text, which the Worker lists with the row
-    // (src/said.ts) and sends again whenever the bot says something.
-    const phrase = main.said ?? "Ask it anything, or hand it a job";
-    rows.push({
-      id: main.id,
-      kind: "chat",
-      title: MAIN_BOT_NAME,
-      phrase,
-      searchText: `${MAIN_BOT_NAME} main chat bot ${phrase}`.toLowerCase(),
-      manageable: false,
-      pinned: false,
-      archived: false,
-      picture: MAIN_BOT_PICTURE,
-      group: false,
-    });
-  }
-  // A chat a person started is a bot of their own: it keeps its own row under Main, wearing its picture, named by the
-  // person or by the agent after its first message (a bot with no name yet reads "New bot"). A pinned
-  // chat sorts above the rest, in the order it was pinned; an archived one leaves this list for the folded section of
-  // its own, so a chat that is both pinned and archived reads there, and unarchiving restores its pinned place.
-  const chats = state.conversations
-    .filter(({ id, owner }) => id !== ROOT_CONVERSATION_ID && owner === undefined)
-    .sort(chatOrder);
-  for (const chat of chats) {
-    // A group chat of bots is a chat of the person's too: it wears its bots' count where a bot wears its picture.
-    const group = chat.members !== undefined;
-    const title =
-      chat.title === undefined || chat.title === ""
-        ? group
-          ? "New group"
-          : "New bot"
-        : chat.title;
-    const phrase = chat.said ?? (group ? `${chat.members?.length ?? 0} bots` : "Give it its job");
-    const row: Row = {
-      id: chat.id,
-      kind: "chat",
-      title,
-      phrase,
-      searchText: `${title} ${phrase} chat bot`.toLowerCase(),
-      // The four things a person may do to a chat of their own reach this row and no other: the main chat and a fork
-      // belong to the session and the task that owns them.
-      manageable: true,
-      pinned: chat.pinnedAt !== undefined,
-      archived: chat.archived === true,
-      picture: group ? GROUP_PICTURE : (chat.picture ?? defaultBotPicture(chat.id)),
-      group,
-    };
-    (row.archived ? archived : rows).push(row);
-  }
-  // A conversation a person forked from a message keeps a row of its own, named by the request that opened it, so a
-  // person can open it again after leaving it. A subagent's conversation carries no such name and stays in Activity.
-  for (const conversation of state.conversations) {
-    if (conversation.title === undefined || conversation.owner === undefined) continue;
-    const title = conversationLabel(conversation, true);
-    const phrase = conversation.said ?? "Forked conversation";
-    forks.push({
-      id: conversation.id,
-      kind: "fork",
-      title,
-      phrase,
-      searchText: `${title} ${phrase}`.toLowerCase(),
-      manageable: false,
-      pinned: false,
-      archived: false,
-      picture: "",
-      group: false,
-    });
-  }
-  return { rows, forks, archivedRows: archived };
-};
-
-/** A call parked at the approvals gate, as the activity graph carries it, oldest first. */
-type ParkedCall = {
-  readonly taskId: number;
-  readonly conversationId: number;
-  readonly card: ApprovalCard;
-};
-
-const parkedCalls = (activity: ActivityGraph | undefined): ParkedCall[] =>
-  Object.values(activity?.tasks ?? {})
-    .flatMap((task) =>
-      task.approval === undefined
-        ? []
-        : [
-            {
-              taskId: task.id as number,
-              conversationId: task.conversationId as number,
-              card: task.approval,
-            },
-          ],
-    )
-    .toSorted((a, b) => a.taskId - b.taskId);
-
-/** What a card's heading says: a message is a draft that waits to be sent, anything else an action that waits. */
-const approvalHeading = (card: ApprovalCard): string =>
-  card.kind === "message"
-    ? "Needs approval · Draft"
-    : card.kind === "settings"
-      ? "Change Auto Review"
-      : "Needs approval";
-
-/** What waits on a person's OK: the work behind each is stopped until they answer. */
-const needsOf = (parked: readonly ParkedCall[]): Result<"follow">["needs"] =>
-  parked.map(({ taskId, conversationId, card }) => ({
-    key: `a-${taskId}`,
-    sentence: card.title,
-    sub: approvalHeading(card),
-    conversationId,
-    searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
-  }));
-
-/** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
-const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
-  key: `a-${taskId}`,
-  identity: `a-${taskId}`,
-  title: card.title,
-  taskId,
-  heading: approvalHeading(card),
-  inputs: card.inputs.map(({ label, value }, index) => ({
-    key: `${taskId}-${index}`,
-    label,
-    value,
-  })),
-  bodyLabel: card.body?.label ?? "",
-  body: card.body?.text ?? "",
-  editable: card.body !== undefined,
-  offerAlways: card.offerAlways,
-  allowLabel: card.kind === "message" ? "Send" : card.offerAlways ? "Allow once" : "Allow",
-  denyLabel: card.kind === "message" ? "Discard" : "Deny",
-  expiresAt: card.expiresAt ?? 0,
-});
-
-/** The calls of the open conversation waiting for the person's OK: its work is stopped until they answer. */
-const decisionsOf = (
-  activeId: number,
-  parked: readonly ParkedCall[],
-): Result<"follow">["decisions"] =>
-  parked.filter(({ conversationId }) => conversationId === activeId).map(approvalDecision);
-
-/** An amount of US dollars as a person reads it: `$12.40`. */
-const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
-
-/** A scheduled row's cadence: `Once`, `Every 2 weeks`, or a routine on chosen days, `Weekdays at 08:00`. */
-const cadenceOf = ({ every, days, time }: ScheduledSummary): string =>
-  days !== undefined && time !== undefined
-    ? `${daysLabel(days)} at ${time}`
-    : every === undefined
-      ? "Once"
-      : `Every ${every}`;
-
-/**
- * The words that name a routine's timezone after its time, `Lisbon time` or `New York time`, shown when it is not the
- * viewer's own; empty for an instruction with no such time.
- */
-const zoneOf = (timezone: string | undefined): string =>
-  timezone === undefined
-    ? ""
-    : `${(timezone.split("/").at(-1) ?? timezone).replaceAll("_", " ")} time`;
-
-/**
- * A routine's timezone as this host's own Intl spells it (`Asia/Calcutta` or `Asia/Kolkata`), so it compares with the
- * viewer's `time.timeZone` here rather than as the Worker spelled it; empty for an instruction with none.
- */
-const canonicalZone = (timezone: string | undefined): string => {
-  if (timezone === undefined) return "";
-  try {
-    return new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone;
-  } catch {
-    return timezone;
-  }
-};
-
-/** How a run went, in the words its row shows: a failed run says why. */
-const runLabelOf = (run: ScheduledRun): string =>
-  run.outcome === "running"
-    ? "Running"
-    : run.outcome === "succeeded"
-      ? "Succeeded"
-      : run.reason === undefined || run.reason === ""
-        ? "Failed"
-        : `Failed: ${run.reason}`;
-
-const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
-  if (runtime === undefined) return emptyLive("connecting");
-  const state = runtime.state;
-  const activeId = state.activeConversationId ?? 0;
-  const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
-  const { messages, gapEnd, runningTurn, runningVerb } = messagesOf(
-    active,
-    runtime.username,
-    active?.failure,
-  );
-  const newestIsFailure = active?.entries.at(-1)?.role === "failure";
-  const activity = buildActivity(state.activity);
-  const parked = parkedCalls(state.activity);
-  const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
-  const { rows, forks, archivedRows } = homeOf(state);
-  return {
-    activeLabel:
-      activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary, false),
-    activeTitle:
-      activeId === ROOT_CONVERSATION_ID
-        ? MAIN_BOT_NAME
-        : activeSummary === undefined
-          ? "Conversation"
-          : conversationLabel(activeSummary, true),
-    // A chat a person started: a conversation of the session that no task owns.
-    chat:
-      activeSummary !== undefined &&
-      activeId !== ROOT_CONVERSATION_ID &&
-      activeSummary.owner === undefined,
-    ...detailsOf(active),
     computerUrl: computerUrl(runtime.scope, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
-    status: connectionOf(runtime),
-    retryMs: retryDelay(runtime.failures),
-    error: state.error ?? "",
-    active: activeId,
-    loaded: active !== undefined,
-    entries: messages,
-    newest: messages.at(-1)?.id ?? 0,
-    earlier: active?.earlier ?? false,
-    gaps: active?.gaps.length ?? 0,
-    gapEnd,
-    queued: queuedOf(active, runtime.username),
-    responding: active?.live != null,
-    runningTurn,
-    runningVerb,
-    liveText: active?.live?.text ?? "",
-    liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
-    retrying: active?.live?.retry?.error ?? "",
-    compacting: compactionLabel(active?.compactions ?? []),
-    // A failure that stopped a turn is told by that turn's footer; the banner is left for one with no turn to own
-    // it, so the same failure is never said twice.
-    failure: newestIsFailure
-      ? ""
-      : active?.failure !== undefined && !messages.some((m) => m.turnFailure !== "")
-        ? `${active.failure.kind} failed: ${active.failure.message}`
-        : "",
-    typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(parked),
-    rows,
-    archivedRows,
-    archivedCount: archivedRows.length,
-    forks,
-    decisions: decisionsOf(activeId, parked),
-    draftText: state.draft?.text ?? "",
-    draftQuoteAuthor: state.draft?.quoteAuthor ?? "",
-    draftQuoteText: state.draft?.quoteText ?? "",
-    draftConversation: state.draft?.conversationId ?? 0,
-    draftImages: (state.draft?.images ?? []).map((image) => ({
-      path: image.path,
-      type: image.type,
-      name: image.name,
-      bytes: image.bytes,
-    })),
-    draftSeq: runtime.draftSeq,
-    workspaceResetSeq: runtime.workspaceResetSeq,
-    configKeys: state.config?.keys.join(", ") ?? "",
-    configBy: state.config?.by ?? "",
-    configSince: state.config?.at ?? 0,
-    spendOn: state.spend?.poolUsd !== undefined,
-    spendUsed: dollars(state.spend?.usedUsd ?? 0),
-    spendPool: dollars(state.spend?.poolUsd ?? 0),
-    spendLeft: dollars(Math.max(0, (state.spend?.poolUsd ?? 0) - (state.spend?.usedUsd ?? 0))),
-    spendResetAt: state.spend?.resetAt ?? 0,
-    activityLoaded: activity.loaded,
-    work: activity.units.map((unit) => workOf(unit, state.conversations)),
-    scheduled: state.scheduled.map((each) => ({
-      id: each.id,
-      title: each.title,
-      nextAt: each.nextAt,
-      cadence: cadenceOf(each),
-      timezone: canonicalZone(each.timezone),
-      zone: zoneOf(each.timezone === undefined ? undefined : canonicalZone(each.timezone)),
-      paused: each.paused === true,
-      routine: each.routine,
-      runs: (each.runs ?? []).map((run) => ({
-        id: run.id,
-        at: run.at,
-        outcome: run.outcome,
-        label: runLabelOf(run),
-      })),
-    })),
-    // The Worker's paths, on the backend the app talks to: opening one needs the person's sign-in, a shared one none.
-    library: state.library.map((item) => ({
-      id: item.id,
-      kind: item.kind,
-      title: item.title,
-      bot: item.bot,
-      conversationId: item.conversationId,
-      at: item.updatedAt,
-      open: `${origin}${item.open}`,
-      shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
-    })),
-    forms: state.forms.map((form) => ({
-      id: form.id,
-      kind: form.kind,
-      conversation: form.conversationId,
-      label: form.label,
-      reason: form.reason,
-      host: form.host,
-    })),
-    pulseLabel: pulseOf(activity.units),
-  };
-};
-
-const BAD_LINK = "not a conversation";
-
-const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
-
-/** The approval rules as the sheet shows them, or why a read or a change was refused. */
-type RulesView = Result<"readRules">;
-
-const rulesRefused = (error: string): RulesView => ({
-  ok: false,
-  error,
-  confirm: false,
-  autoReview: true,
-  asks: [],
-  allows: [],
-});
-
-/** What narrows a rule beyond its tool, in one line: "gh pr comment · #12 · contains “deploy”". */
-const ruleDetail = (rule: ApprovalRuleSummary): string =>
-  [
-    rule.tool,
-    rule.operation ?? "",
-    rule.target ?? "",
-    rule.contains === undefined ? "" : `contains “${rule.contains}”`,
-  ]
-    .filter((part) => part !== "")
-    .join(" · ");
-
-const rulesViewOf = (rules: ApprovalRulesSummary): RulesView => {
-  const row = (rule: ApprovalRuleSummary) => ({
-    id: rule.id,
-    when: rule.when,
-    detail: ruleDetail(rule),
-  });
-  return {
-    ok: true,
-    error: "",
-    confirm: false,
-    autoReview: rules.autoReview,
-    asks: rules.rules.filter(({ effect }) => effect === "ask").map(row),
-    allows: rules.rules.filter(({ effect }) => effect === "allow").map(row),
-  };
-};
-
-/**
- * Reads the rules, or makes one change to them: the Worker answers with the rules after it, or refuses. A change that
- * lets more run without asking is refused with `confirm` until the person confirms it and it is sent `confirmed`.
- */
-const askRules = (
-  runtime: Runtime | undefined,
-  change: ApprovalRulesChange | undefined,
-  confirmed: boolean,
-): Promise<RulesView> => {
-  if (runtime === undefined) return Promise.resolve(rulesRefused("The session is not connected"));
-  const requestId = crypto.randomUUID();
-  return new Promise((resolve) => {
-    const sent = sendFrame(runtime, {
-      type: "approval.rules",
-      requestId,
-      ...(change === undefined ? {} : { change }),
-      ...(confirmed ? { confirmed: true as const } : {}),
-    });
-    if (!sent) {
-      resolve(rulesRefused(runtime.state.error ?? "The session is not connected"));
-      return;
-    }
-    runtime.rules.set(requestId, resolve);
-  });
-};
-
-/** A change as the sheet names it: its action, and the fields that action takes. */
-const rulesChange = (
-  action: string,
-  effect: string,
-  when: string,
-  tool: string,
-  operation: string,
-  target: string,
-  contains: string,
-  id: string,
-  on: boolean,
-): ApprovalRulesChange | string => {
-  switch (action) {
-    case "add":
-      if (when.trim() === "" || tool.trim() === "")
-        return "Say when the rule applies, and its tool.";
-      return {
-        action: "add",
-        effect: effect === "allow" ? "allow" : "ask",
-        when: when.trim(),
-        tool: tool.trim(),
-        ...(operation.trim() === "" ? {} : { operation: operation.trim() }),
-        ...(target.trim() === "" ? {} : { target: target.trim() }),
-        ...(contains === "" ? {} : { contains }),
-      };
-    case "remove":
-      return { action: "remove", id };
-    case "auto_review":
-      return { action: "auto_review", on };
-    default:
-      return `Nothing to change as ${action}.`;
-  }
-};
-
-/** A chat the Worker made: its conversation id, or why it made none. */
-type Made = Result<"createChat">;
-
-/** A chat management command the Worker answered: its refusal in its own words, or nothing at all. */
-/** The four sources share this answer: the Worker's own words when it refused one of them, and usually nothing. */
-type Managed = Result<"renameChat">;
-
-/**
- * One of the four things a person may do to a chat of their own, sent as the one command the Worker answers: the app
- * shows it as done only when the Worker says so, and shows its own words when it refuses.
- */
-const manage = (
-  runtime: Runtime | undefined,
-  conversationId: number,
-  action: ChatManageAction,
-): Promise<Managed> => {
-  const refused = (error: string): Managed => ({ ok: false, error });
-  if (runtime === undefined) return Promise.resolve(refused("The session is not connected"));
-  const requestId = crypto.randomUUID();
-  return new Promise<Managed>((resolve) => {
-    const sent = sendFrame(runtime, {
-      type: "conversation.manage",
-      requestId,
-      conversationId,
-      action,
-    });
-    if (!sent) {
-      resolve(refused(runtime.state.error ?? "The session is not connected"));
-      return;
-    }
-    runtime.manages.set(requestId, { settle: resolve });
-  });
-};
-
-/**
- * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
- * app sent would wait forever and the composer would stay read-only; dropping it here hands the wait to the reconnect,
- * which replays what the outbox still holds. The close is counted as a failure, as any lost connection is, so the next
- * attempt waits a little longer.
- */
-const dropConnection = (runtime: Runtime, attempt: number): void => {
-  const socket = openSocket(runtime);
-  runtime.connection = { kind: "lost" };
-  runtime.pages.clear();
-  runtime.probes.clear();
-  failSearches(runtime);
-  // A chat asked for on this socket is not made: the person taps again once the connection is back.
-  failChats(runtime);
-  if (runtime.countedAttempt !== attempt) {
-    runtime.failures += 1;
-    runtime.countedAttempt = attempt;
-  }
-  if (socket !== undefined) socket.close(4000, "The session stopped answering");
-};
-
-const stalledNow = (runtime: Runtime, attempt: number): Result<"watchdog"> => {
-  dropConnection(runtime, attempt);
-  return { stalled: true, retryMs: retryDelay(runtime.failures) };
-};
-
-const follow = (
-  id: string,
-  token: string,
-  username: string,
-  attempt: number,
-  deepLink: string,
-): Promise<Result<"follow">> => {
-  const linked = conversationFromLink(deepLink === "" ? null : deepLink);
-  const scope = id === "repo" ? "" : id;
-  let runtime = runtimes.get(id);
-  if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, scope);
-    runtimes.set(id, runtime);
-  }
-  const current = runtime;
-  current.username = username;
-  const query = new URLSearchParams({ username });
-  if (token !== "") query.set("token", token);
-  const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
-  if (from !== undefined) query.set("fromEntryId", String(from));
-  if (scope === "") query.set("resetId", current.workspaceResetId ?? "");
-  return fetch(`${socketOrigin}${scopeApi(scope)}/sessions/repo?${query.toString()}`, {
-    exactStream(event, socket) {
-      if (event.type === "open" && socket !== undefined) {
-        current.pages.clear();
-        current.generation = attempt;
-        current.heard = false;
-        current.connection = { kind: "open", socket };
-        current.probes.clear();
-        flushReports(current);
-        current.conversationOpened = false;
-        dispatch(current, { type: "clear-error" });
-        return snapshotOf(current);
-      }
-      if (attempt < current.generation) return snapshotOf(current);
-      if (event.type === "message" && socket !== undefined) {
-        current.heard = true;
-        flushReports(current);
-        receive(current, socket, event.data);
-        return snapshotOf(current);
-      }
-      if (event.type === "close" || event.type === "error") {
-        const was = current.connection;
-        current.pages.clear();
-        current.probes.clear();
-        failSearches(current);
-        failChats(current);
-        failForks(current, "The session is not connected");
-        const reason = event.type === "close" ? (event.reason ?? "") : "";
-        const ended =
-          was.kind === "open" && was.ending !== undefined
-            ? was.ending
-            : event.type === "close" &&
-                reason !== REPOSITORY_RESET_CLOSE &&
-                (terminalProtocolClose(event.code ?? 0) || signedOutClose(event.code ?? 0, reason))
-              ? reason || DEFAULT_FAILURE
-              : was.kind === "failed"
-                ? was.message
-                : undefined;
-        if (ended !== undefined) {
-          current.connection = { kind: "failed", message: ended };
-          current.outbox.clear();
-          dispatch(current, { type: "error", message: ended });
-        } else {
-          if (current.countedAttempt !== attempt) {
-            current.failures += 1;
-            current.countedAttempt = attempt;
-          }
-          current.connection = { kind: "lost" };
-        }
-        return snapshotOf(current);
-      }
-      return snapshotOf(current);
-    },
-  });
-};
-
-const sources: Sources = {
-  listSessions: ([token, scope]) => listSessions(token, scope),
-  listWorkspaces: ([token]) => listWorkspaces(token),
-  createWorkspace: ([token]) => createWorkspace(token),
-  deleteWorkspace: ([token, scope]) => deleteWorkspace(token, scope),
-  loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
-  readConfig: ([token, scope]) => readConfig(token, scope),
-  saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),
-  clearConfig: ([token, scope]) => writeConfig(token, scope, "DELETE", ""),
-  saveSpend: ([token, scope, text]) => {
-    const usd = dollarsOf(text);
-    return usd === undefined
-      ? { ok: false, error: "Enter the pool in US dollars, such as 50." }
-      : writeSpend(token, scope, usd);
-  },
-  clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
-  readMachine: ([token, scope]) => readMachine(token, scope),
-  controlMachine: ([token, scope, action]) => controlMachine(token, scope, action),
-  readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
-  changeApps: ([token, scope, what, first, second, secret, extra]) =>
-    changeApps(token, scope, what, first, second, secret, extra),
-  answerForm: ([token, scope, id, kind, first, second, third]) =>
-    answerForm(token, scope, id, kind, first, second, third),
-  retryList: () => ack(true),
-  confirmOpen: ([id, attempt]) => {
-    const runtime = runtimes.get(id);
-    if (
-      runtime !== undefined &&
-      openSocket(runtime) !== undefined &&
-      runtime.generation === attempt
-    )
-      runtime.failures = 0;
-    return ack(true);
-  },
-  abandon: ([id, attempt]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return { retryMs: retryDelay(0) };
-    // An open socket that never said anything is given up on rather than kept: the app opens another, and this one
-    // goes, so a network that stopped delivering does not leave two connections behind.
-    if (runtime.generation === attempt && !runtime.heard)
-      openSocket(runtime)?.close(3000, "The session said nothing");
-    if (runtime.countedAttempt !== attempt) {
-      runtime.failures += 1;
-      currentAttemptCounted(runtime, attempt);
-    }
-    return { retryMs: retryDelay(runtime.failures) };
-  },
-  // The app's own liveness check. A probe asks the session for one entry, a round trip it must answer: the socket
-  // that stays open and skips the answer is a half-open one, and a submission that waited too long means the same.
-  watchdog: ([id, attempt, probe]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return { stalled: false, retryMs: 0 };
-    const socket = openSocket(runtime);
-    if (socket === undefined || !probe || runtime.probes.size > 0)
-      return stalledNow(runtime, attempt);
-    const requestId = crypto.randomUUID();
-    runtime.probes.add(requestId);
-    socket.send(
-      JSON.stringify({
-        type: "conversation.entries",
-        requestId,
-        conversationId: runtime.state.activeConversationId ?? ROOT_CONVERSATION_ID,
-        order: "descending",
-        limit: 1,
-      } satisfies ClientCommand),
-    );
-    return { stalled: false, retryMs: 0 };
-  },
-  normalizeName: ([name]) => ({ name: normalizeUsername(name) }),
-  follow: ([id, token, username, attempt, deepLink]) =>
-    follow(id, token, username, attempt, deepLink),
-  prepareShot: preparePicked,
-  prepareFiles,
-  submitPrompt: async (
-    [id, conversationId, content, shots, quoteAuthor, quoteText],
-    _store,
-    storage,
-  ) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const refuse = (message: string): Result<"submitPrompt"> => {
-      dispatch(runtime, { type: "error", message });
-      return ack(false, message);
-    };
-    if (content.trim().length === 0 && shots.length === 0)
-      return refuse("A message must contain text or an image");
-    // A quoted reply is one message: the marked quote opens the person's words, so the entry, its queue and the agent's
-    // turn carry it with them and it needs no store of its own.
-    const prompt =
-      quoteAuthor === "" || quoteText === ""
-        ? content
-        : quotedReply({ author: quoteAuthor, text: quoteText }, content);
-    if (prompt.length > MAX_PROMPT_CHARACTERS)
-      return refuse(`A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`);
-    if (shots.length > MAX_IMAGES_PER_MESSAGE) return refuse(IMAGE_REFUSALS.count);
-    const images: PromptImage[] = [];
-    let total = 0;
-    for (const shot of shots) {
-      const kind = imageType(shot.type);
-      if (kind === undefined) return refuse(IMAGE_REFUSALS.type);
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(await storage.fs.readFile(shot.path));
-      } catch {
-        return refuse("That image could not be read.");
-      }
-      if (bytes.length > MAX_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.size);
-      total += bytes.length;
-      if (total > MAX_MESSAGE_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.total);
-      images.push({ type: kind, data: toBase64(bytes) });
-    }
-    if (runtime.outbox.has("prompt.submit"))
-      return ack(false, "A prompt submission is already pending");
-    return new Promise((resolve) => {
-      const accepted = (ok: boolean): void =>
-        resolve(ack(ok, ok ? "" : (runtime.state.error ?? "")));
-      sendRetriable(
-        runtime,
-        {
-          type: "prompt.submit",
-          requestId: crypto.randomUUID(),
-          conversationId,
-          content: prompt,
-          ...(images.length === 0 ? {} : { images }),
-        },
-        accepted,
-      );
-    });
-  },
-  /**
-   * Sends a recorded voice note: the file goes from disk as the request's body, never through JavaScript, to the
-   * Worker, which transcribes it and admits the transcript as the person's message. Its request id is made here once,
-   * so the Worker admits it once. The answer is the Worker's own words when it refuses.
-   */
-  sendVoiceNote: async ([
-    ,
-    token,
-    scope,
-    conversationId,
-    username,
-    path,
-    mimeType,
-    duration,
-    size,
-  ]) => {
-    const type = voiceType(mimeType);
-    if (type === undefined) return { ok: false, error: VOICE_REFUSALS.type };
-    // Refused here rather than after an upload the Worker would refuse anyway.
-    if (size > MAX_VOICE_BYTES) return { ok: false, error: VOICE_REFUSALS.size };
-    const query = new URLSearchParams({
-      conversationId: String(conversationId),
-      requestId: crypto.randomUUID(),
-      durationMs: String(Math.max(0, Math.round(duration))),
-      username,
-    });
-    try {
-      const response = await fetch(`${origin}${scopeApi(scope)}/voice-notes?${query.toString()}`, {
-        method: "POST",
-        headers: { ...authorized(token), "Content-Type": type },
-        redirect: "error",
-        exactBodyFrom: path,
-      } as RequestInit);
-      const body: unknown = await response.json().catch(() => null);
-      const error =
-        typeof body === "object" &&
-        body !== null &&
-        "error" in body &&
-        typeof body.error === "string"
-          ? body.error
-          : "";
-      if (response.status === 413) return { ok: false, error: VOICE_REFUSALS.size };
-      return response.ok
-        ? { ok: true, error: "" }
-        : { ok: false, error: error || VOICE_REFUSALS.failed };
-    } catch {
-      return { ok: false, error: "The voice note was not sent: the connection failed." };
-    }
-  },
-  /**
-   * Forks one message into a conversation of its own. The direction is required, so a fork with none starts nothing; the server's refusal is
-   * the app's own error line.
-   */
-  forkMessage: ([id, conversationId, entryId, direction]) => {
-    const runtime = runtimes.get(id);
-    const refuse = (message: string): Result<"forkMessage"> => {
-      if (runtime !== undefined) dispatch(runtime, { type: "error", message });
-      return { ok: false, conversationId: 0, error: message };
-    };
-    if (runtime === undefined) return refuse("The session is not connected");
-    const wanted = direction.trim();
-    if (wanted === "") return refuse("Say what should be different before forking");
-    if (wanted.length > MAX_PROMPT_CHARACTERS)
-      return refuse(
-        `A direction cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`,
-      );
-    if (entryId < 1) return refuse("That message cannot be forked");
-    const requestId = crypto.randomUUID();
-    return new Promise((resolve) => {
-      runtime.forks.set(requestId, resolve);
-      const sent = sendFrame(runtime, {
-        type: "fork.submit",
-        requestId,
-        conversationId,
-        entryId,
-        direction: wanted,
-      });
-      if (sent) return;
-      runtime.forks.delete(requestId);
-      resolve({ ok: false, conversationId: 0, error: runtime.state.error ?? "" });
-    });
-  },
-  // A person cancelled a scheduled instruction from the Activity list: the session ends its delivery and sends the
-  // list without it, so nothing is drawn away before the server has it.
-  /**
-   * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
-   * only that the frame left: the draft itself comes back in that person's own snapshot.
-   */
-  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, {
-      type: "draft.save",
-      requestId: crypto.randomUUID(),
-      draft: {
-        text,
-        quoteAuthor,
-        quoteText,
-        conversationId,
-        images: shots.map(({ path, type, name, bytes }) => ({ path, type, name, bytes })),
-      },
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  clearDraft: ([id]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, { type: "draft.clear", requestId: crypto.randomUUID() });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  /**
-   * The images a restored draft names, read back from where they wait. One the store no longer holds is left out, so a
-   * draft whose file was swept restores as the words it kept.
-   */
-  readDraftImages: async ([images], _store, storage) => {
-    const shots = [];
-    for (const image of images) {
-      try {
-        await storage.fs.stat(image.path);
-        shots.push(image);
-      } catch {
-        // A file that is gone takes no message with it: the draft still restores without it.
-      }
-    }
-    return { shots };
-  },
-  /** Frees the bytes of images a draft or a sent message no longer needs; one already gone is nothing to do. */
-  forgetShots: async ([paths], _store, storage) => {
-    for (const path of paths) await storage.fs.rm(path).catch(() => undefined);
-    return { ok: true, error: "" };
-  },
-  /**
-   * A person's answer to a call parked at the approvals gate. `edited` says the card's message was changed, and the
-   * changed words go with the answer; the card leaves once the session's graph no longer holds the call.
-   */
-  decideApproval: ([id, taskId, decision, body, edited]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
-    if (decision !== "allow" && decision !== "always" && decision !== "deny")
-      return Promise.resolve(ack(false, "That is not an answer this card offers"));
-    const requestId = crypto.randomUUID();
-    return new Promise((resolve) => {
-      const sent = sendFrame(runtime, {
-        type: "approval.decide",
-        requestId,
-        taskId,
-        decision,
-        ...(edited && decision !== "deny" ? { body } : {}),
-      });
-      if (!sent) {
-        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
-        return;
-      }
-      runtime.manages.set(requestId, { settle: resolve });
-    });
-  },
-  cancelSchedule: ([id, scheduleId]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, {
-      type: "schedule.cancel",
-      requestId: crypto.randomUUID(),
-      scheduleId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  // A person paused or resumed a scheduled instruction from the Activity list: the session marks the row once the
-  // pause is committed, so the mark is never drawn before the server has it.
-  pauseSchedule: ([id, scheduleId, pause]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, {
-      type: pause ? "schedule.pause" : "schedule.resume",
-      requestId: crypto.randomUUID(),
-      scheduleId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  // A person shares a Library item, stops sharing it or removes it: the session sends the Library after the change.
-  manageLibrary: ([id, itemId, action]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    if (action !== "share" && action !== "unshare" && action !== "remove")
-      return ack(false, `Unknown Library action: ${action}`);
-    const sent = sendFrame(runtime, {
-      type: "library.manage",
-      requestId: crypto.randomUUID(),
-      itemId,
-      action,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  setTyping: ([id, conversationId, typing]) => {
-    const runtime = runtimes.get(id);
-    const socket = runtime === undefined ? undefined : openSocket(runtime);
-    if (socket !== undefined) {
-      socket.send(
-        JSON.stringify({
-          type: "presence.typing",
-          conversationId,
-          typing,
-        } satisfies ClientCommand),
-      );
-    }
-    return ack(true);
-  },
-  /**
-   * A chat of the person's own in this repository's session: the Worker creates a conversation nothing else owns, and
-   * the chat opens on its first message like the main chat does.
-   */
-  /**
-   * The four verbs on a chat of the person's own. Each is one command with its own action: renaming with no words
-   * clears the name, which hands the chat back to the agent, and deleting is permanent and asks the Worker for
-   * everything it needs to check first.
-   */
-  renameChat: ([id, conversationId, title]) =>
-    manage(runtimes.get(id), conversationId, { kind: "rename", title }),
-  archiveChat: ([id, conversationId, archived]) =>
-    manage(runtimes.get(id), conversationId, { kind: "archive", archived }),
-  pinChat: ([id, conversationId, pinned]) =>
-    manage(runtimes.get(id), conversationId, { kind: "pin", pinned }),
-  // A bot's picture is one of the set the Worker accepts; the menu offers no other.
-  pictureChat: ([id, conversationId, picture]) =>
-    isBotPicture(picture)
-      ? manage(runtimes.get(id), conversationId, { kind: "picture", picture })
-      : { ok: false, error: "That picture is not one a bot can wear" },
-  // A group chat of the bots the person picked: the Worker refuses any that is not a bot of the workspace.
-  createGroupChat: ([id, name, members]) => {
-    const runtime = runtimes.get(id);
-    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
-    if (runtime === undefined) return failed("The session is not connected");
-    const requestId = crypto.randomUUID();
-    return new Promise<Made>((resolve) => {
-      const sent = sendFrame(runtime, {
-        type: "conversation.create",
-        requestId,
-        ...(name === "" ? {} : { name }),
-        members,
-      });
-      if (!sent) {
-        resolve(failed(runtime.state.error ?? "The session is not connected"));
-        return;
-      }
-      runtime.chats.set(requestId, { settle: resolve });
-    });
-  },
-  deleteChat: ([id, conversationId]) =>
-    manage(runtimes.get(id), conversationId, { kind: "delete" }),
-  createChat: ([id, name]) => {
-    const runtime = runtimes.get(id);
-    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
-    if (runtime === undefined) return failed("The session is not connected");
-    const requestId = crypto.randomUUID();
-    return new Promise<Made>((resolve) => {
-      const sent = sendFrame(runtime, { type: "conversation.create", requestId, name });
-      if (!sent) {
-        resolve(failed(runtime.state.error ?? "The session is not connected"));
-        return;
-      }
-      runtime.chats.set(requestId, { settle: resolve });
-    });
-  },
-  openConversation: ([id, conversationId]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    runtime.selectedConversation = conversationId;
-    dispatch(runtime, { type: "select", conversationId });
-    const sent = sendFrame(runtime, openCommand(runtime, conversationId));
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  openRoutedConversation: ([id, routed]) => {
-    const conversationId = conversationFromLink(routed);
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    if (conversationId === undefined) return ack(false, BAD_LINK);
-    if (
-      runtime.conversationOpened &&
-      !runtime.state.conversations.some(({ id: listed }) => listed === conversationId)
-    ) {
-      return ack(false, BAD_LINK);
-    }
-    runtime.selectedConversation = conversationId;
-    dispatch(runtime, { type: "select", conversationId });
-    const sent = sendFrame(runtime, openCommand(runtime, conversationId));
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  loadEarlier: ([id, conversationId]) => {
-    const runtime = runtimes.get(id);
-    const range = runtime?.windows.get(conversationId)?.earlierRequest();
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    if (range === undefined) return ack(true);
-    const sent = requestPage(runtime, conversationId, range);
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  fillGap: ([id, conversationId, after]) => {
-    const runtime = runtimes.get(id);
-    const window = runtime?.windows.get(conversationId);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const gap = runtime.state.snapshots[conversationId]?.gaps.find((each) => each.after === after);
-    const step = gap === undefined ? undefined : window?.gapRequest(gap);
-    if (step === undefined) return ack(true);
-    const sent = requestPage(runtime, conversationId, step);
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  ensureEntry: ([id, conversationId, entryId]) => {
-    const done = (ok: boolean, exhausted: boolean, error = ""): Result<"ensureEntry"> => ({
-      ok,
-      exhausted,
-      error,
-    });
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return done(false, true, "The session is not connected");
-    const snapshot = runtime.state.snapshots[conversationId];
-    if (snapshot?.entries.some((entry) => entry.id === entryId)) return done(true, false);
-    const window = runtime.windows.get(conversationId);
-    const gap = snapshot?.gaps.find((each) => each.after < entryId && entryId < each.upTo);
-    if (gap !== undefined) {
-      const step = window?.gapRequest(gap);
-      if (step !== undefined) {
-        const sent = requestPage(runtime, conversationId, step);
-        return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
-      }
-    }
-    const earlier = window?.earlierRequest();
-    if (
-      earlier !== undefined &&
-      (earlier.query.maxEntryId === undefined || entryId <= earlier.query.maxEntryId)
-    ) {
-      const sent = requestPage(runtime, conversationId, earlier);
-      return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
-    }
-    return done(true, true);
-  },
-  createToken: () => createToken(),
-  readDevices: ([token]) => devicesCall(token, "", "GET", "Could not read your devices."),
-  revokeDevice: ([token, id]) =>
-    devicesCall(token, `/${encodeURIComponent(id)}`, "DELETE", "The device was not revoked."),
-  readRules: ([id]) => askRules(runtimes.get(id), undefined, false),
-  changeRules: ([
-    id,
-    action,
-    effect,
-    when,
-    tool,
-    operation,
-    target,
-    contains,
-    ruleId,
-    on,
-    confirmed,
-  ]) => {
-    const change = rulesChange(action, effect, when, tool, operation, target, contains, ruleId, on);
-    return typeof change === "string"
-      ? rulesRefused(change)
-      : askRules(runtimes.get(id), change, confirmed);
-  },
-  searchSession: ([id, term]) => {
-    const runtime = runtimes.get(id);
-    const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });
-    if (runtime === undefined) return failed("The session is not connected");
-    const asked = term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS);
-    if (asked === "") return failed("");
-    failSearches(runtime);
-    const requestId = crypto.randomUUID();
-    return new Promise<Found>((settle) => {
-      const sent = sendFrame(runtime, { type: "session.search", requestId, term: asked });
-      if (sent) runtime.searches.set(requestId, { term: asked, settle });
-      else settle(failed(runtime.state.error ?? "The session is not connected"));
-    });
-  },
-};
-
-function currentAttemptCounted(runtime: Runtime, attempt: number): void {
-  runtime.countedAttempt = attempt;
-}
-
-export const answer: Answer = (source, args, store, storage, native) =>
-  sources[source](args, store, storage, native);
+    computerBase: computerBase(runtime.scope),

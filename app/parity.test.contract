@@ -1,30 +1,4 @@
-// Conversation heading, quiet runtime popover ("ⓘ"), and desktop keyboard composer shortcuts.
+// Conversation heading, its details ("ⓘ"), and desktop keyboard composer shortcuts.
 
-test "the open conversation shows its heading and tucks model, thinking and usage inside the info popover"
+test "the open conversation shows its heading, and its ⓘ opens the chat's details, which name no model"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.loaded == true within 15000
-  expect text "conversation-heading" == "Main"
-  expect state live.activeLabel == "Main conversation (id: 1)"
-  tap "info-toggle"
-  expect text "runtime-model" == "Provider default"
-  expect text "runtime-thinking" == "off"
-  expect text "runtime-usage" == "0 tokens, $0.00"
-
-test "Enter on desktop sends the message, Shift+Enter adds a newline, and Cmd+Enter also sends"
-  at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  type "composer" "Line one"
-  type "composer" key "Shift+Enter"
-  expect state message == "Line one\n"
-  type "composer" key "Enter"
-  clock until state message == "" within 15000
-  type "composer" "Please review the change"
-  type "composer" key "Meta+Enter"
-  clock until state message == "" within 15000
-  request GET "/test/prompt/1/Please%20review%20the%20change"

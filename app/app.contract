@@ -284,6 +284,8 @@ shape Row
   picture: string
   // A group chat of bots: a chat a person keeps that wears no picture of its own.
   group: bool
+  // A bot's label: its role in a few words, as the person gave it; empty while it has none.
+  label: string
 
 shape DecisionInput
   key: string
@@ -319,6 +321,42 @@ shape Sched
   // The routine it is an occurrence of: the same id across its runs, while the occurrence's own id changes.
   routine: string
   runs: Run[]
+  // The bot it runs in, and its whole instruction, which the bot's details show.
+  conversation: number
+  instruction: string
+
+// A routine that runs when its webhook is called (src/triggers.ts): its bot, its instruction, and the URL a sender
+// POSTs to. Its key was shown once, when it was made, and is never read back.
+shape Hook
+  id: string
+  conversation: number
+  instruction: string
+  url: string
+  at: number
+
+shape Hooks
+  ok: bool
+  error: string
+  hooks: Hook[]
+
+// A still of a bot's screen for its details panel: a picture the app can show, or "" while the computer shows none.
+shape Still
+  ok: bool
+  src: string
+
+// The live screen, put on a bot's screen as it opens: and the demonstration under way, if one is recorded there.
+shape Screen
+  ok: bool
+  error: string
+  recordingAt: number
+  recordingBot: number
+
+// What Teach a task answered: when a recording started, how many steps a stopped one handed over, or why it refused.
+shape Taught
+  ok: bool
+  error: string
+  startedAt: number
+  steps: number
 
 // One run of a routine: when it started (running) or ended, and how it went.
 shape Run
@@ -433,10 +471,8 @@ shape Live
   activeLabel: string
   chat: bool
   loaded: bool
-  model: string
-  thinking: string
-  tokens: string
-  cost: string
+  // The workspace's browser, under which a bot's screen, its still and Teach a task are: "" until the session is known.
+  computerBase: string
   entries: Message[]
   newest: number
   earlier: bool
@@ -722,6 +758,44 @@ component App
   state approvalEditFor = ""
   state approvalAnswering = ""
   state approvalError = ""
+  // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
+  // on a wide window, open or closed as this device last left it; a full-height sheet on a narrower one, which each
+  // chat opens closed. The tab it shows is remembered too.
+  state detailsOpen = false persist
+  state detailsSheet = false
+  state detailsTab = "details" persist
+  // The routine whose detail the panel shows: `s:<routine>` for a scheduled one, `h:<id>` for a webhook; none while "".
+  state routineOpen = ""
+  // The routine a person is deleting, which the platform's own confirmation names, and the id its deletion takes.
+  state routineAimed = ""
+  state routineAimedId = ""
+  state routineAimedTitle = ""
+  // The workspace's webhook routines, as the Worker lists them, and the one whose URL was copied last.
+  state hooks: Hook[] = []
+  state hooksError = ""
+  state hookCopied = ""
+  // The label a person is typing for the open bot, in the platform's own prompt.
+  state labelDraft = ""
+  // The Computer tab: the still of the bot's screen, read again while the tab shows, and whether it has been read.
+  state stillSrc = ""
+  state stillSeen = false
+  // The live screen open over the chat, whether the person has control of it, and what went wrong opening it.
+  state computerLive = false
+  state inControl = false
+  state screenError = ""
+  // The live screen shows, and takes input, only once the open bot's own screen is in front; a take-over asks for
+  // control, which is given then.
+  state screenReady = false
+  state controlWanted = false
+  // Teach a task: the person says what they will show, records it, and the bot learns it. While it records, when it
+  // started, and how long this view has watched it; a word on how it went.
+  state teachAsking = false
+  state teachDraft = ""
+  state teachAt = 0
+  // The bot whose screen the recording is on: its controls show in that bot's chat alone, and it is stopped for it.
+  state teachBot = 0
+  state teachSeconds = 0
+  state teachNote = ""
 
   resource list = listSessions(token, scopeId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
@@ -781,6 +855,13 @@ component App
   mutation workspaceMade as shape WorkspaceMade then afterWorkspaceMade
   mutation spacesAgain as shape Ack refreshes spaces
   mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
+  mutation labelledChat as shape Ack then afterChatLabel
+  mutation hooksRead as shape Hooks then afterHooks
+  mutation hookDeleted as shape Hooks then afterHookDeleted
+  mutation stillRead as shape Still then afterStill
+  mutation screenOpened as shape Screen then afterScreenOpened
+  mutation taught as shape Taught then afterTaught
+  mutation handedBack as shape Ack then afterHandBack
 
   derive stackEntries = stack(nav)
   derive scopeId = match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }
@@ -864,6 +945,35 @@ component App
   derive waitingWork = sheetWork.filter(w => w.section == "waiting")
   derive pulse = live.pulseLabel != "" ? live.pulseLabel : heldPulse
   derive aimedShared = live.library.filter(l => l.id == libraryAimed and l.shared != "").length > 0
+
+  // The details panel: beside the chat where a wide window has the room, over its trailing edge where it has not, and
+  // a full-height sheet on a phone.
+  derive panelInline = wide and viewport.width >= 1180
+  derive panelSheet = not wide
+  derive panelShown = panelInline ? detailsOpen : detailsSheet
+  derive panelRoom = panelInline and detailsOpen ? 340 : 0
+  // The open bot as its row shows it: its picture and label, and whether it is a bot of the person's own to change.
+  derive activeRows = live.rows.concat(live.archivedRows).filter(r => r.id == live.active)
+  derive activePicture = match activeRows.at(0) { case some(r) => r.picture, case none => "" }
+  derive activeRole = match activeRows.at(0) { case some(r) => r.label, case none => "" }
+  derive activeOwn = match activeRows.at(0) { case some(r) => r.manageable and not r.group, case none => false }
+  derive activeGroup = match activeRows.at(0) { case some(r) => r.group, case none => false }
+  // This bot's routines: the scheduled ones and the ones its webhook starts, each opened as a detail.
+  derive botScheds = live.scheduled.filter(s => s.conversation == live.active)
+  derive botHooks = hooks.filter(h => h.conversation == live.active)
+  derive openScheds = botScheds.filter(s => `s:${s.routine}` == routineOpen)
+  derive openHooks = botHooks.filter(h => `h:${h.id}` == routineOpen)
+  derive botLibrary = live.library.filter(l => l.conversationId == live.active)
+  // The live screen is drawn inside the app where the app and the screen share a sign-in: a web page on a window
+  // wide enough to work in it. A phone and a native app open the take-over page instead (src/browser.ts).
+  // A device token reaches the Worker in a header no frame carries, so a person signed in by one, like a group with no
+  // screen of its own, keeps the take-over page.
+  derive screenHere = wideWeb and token == "" and not activeGroup
+  derive screenSrc = `${live.computerBase}screen/`
+  derive teaching = teachAt != 0 and teachBot == live.active
+  derive teachElsewhere = teachAt != 0 and teachBot != live.active
+  derive teachBotTitle = match live.rows.concat(live.archivedRows).filter(r => r.id == teachBot).at(0) { case some(r) => r.title, case none => "Your bot" }
+  derive teachClock = `${floor(teachSeconds / 60)}:${teachSeconds % 60 < 10 ? "0" : ""}${teachSeconds % 60}`
 
   derive searchTerm = searchDraft.trim()
   derive searchLower = searchTerm.toLowerCase()
@@ -1014,6 +1124,23 @@ component App
     after(1, holdRows)
   task releasingHeld when live.activityLoaded and live.work.length + live.scheduled.length == 0 and heldWork.length + heldScheduled.length > 0 key=`held ${rememberedKey}`
     after(1500, releaseHeld)
+  // The panel follows the open chat: another chat opens on its routine list, with its screen closed and its sheet down.
+  task followingChat when live.active != 0 key=`panel-${live.active}`
+    after(1, resetPanel)
+  // The webhook routines are read as the Details tab shows, and again after one is deleted.
+  task hooksLoading when started and panelShown and detailsTab == "details" and live.status == "live" key=`hooks-${instanceId}-${live.active}-${live.newest}`
+    after(1, loadHooks)
+  // The still of the bot's screen is read as the Computer tab shows and every 5 s while it stays in view, never while
+  // the panel is closed, another tab shows or the live screen is open.
+  task stillLooking when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-${instanceId}-${live.active}`
+    after(1, loadStill)
+  task stillWatching when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-every-${instanceId}-${live.active}`
+    every(5000, loadStill)
+  // A demonstration counts its seconds while it records, and stops itself at ten minutes, as the recorder does.
+  task teachTicking when teachAt != 0 key=`teach-${teachAt}`
+    every(1000, teachTick)
+  task uncopyingHook when hookCopied != "" key=`hook-${hookCopied}`
+    after(2000, clearHookCopied)
   task holdingPulse when live.pulseLabel != "" and live.pulseLabel != heldPulse key=`pulse ${live.pulseLabel}`
     after(1, holdPulse)
   task releasingPulse when live.pulseLabel == "" and heldPulse != "" key=`gone ${heldPulse}`
@@ -1918,6 +2045,9 @@ component App
       folded = not folded
     if k == "Escape" and searchDraft != ""
       searchDraft = ""
+    // Escape is Cancel wherever Teach a task shows one, as on the take-over page.
+    if k == "Escape" and computerLive and (teachAsking or teaching)
+      cancelTeach()
   action toggleNeeds
     needsOpen = not needsOpen
   action toggleSidebar
@@ -2116,6 +2246,208 @@ component App
     shownToken = match minted { case some(r) => r.token, case none => "" }
     mintFailure = match minted { case some(r) => r.error, case none => "" }
     minted = none
+  // The chat's details panel, from the bot's name or the ⓘ in the chat's header.
+  action toggleDetails
+    if panelInline
+      detailsOpen = not detailsOpen
+    else
+      detailsSheet = not detailsSheet
+  action closeDetails
+    if panelInline
+      detailsOpen = false
+    else
+      detailsSheet = false
+  action showDetailsTab(tab: string)
+    detailsTab = tab
+    routineOpen = ""
+  action resetPanel
+    routineOpen = ""
+    detailsSheet = false
+    computerLive = false
+    inControl = false
+    screenError = ""
+    stillSrc = ""
+    stillSeen = false
+    screenReady = false
+    controlWanted = false
+    teachAsking = false
+    teachNote = ""
+    // What the person said they show belongs to the recording, which goes on while another chat is open.
+    if teachAt == 0
+      teachDraft = ""
+  action openRoutine(key: string)
+    routineOpen = key
+  action closeRoutine
+    routineOpen = ""
+  // A pause keeps the routine and its schedule; a resume runs it again at its next time.
+  action pauseRoutine(id: string, paused: bool)
+    send pausedSchedule = pauseSchedule(openId, id, not paused)
+  // Deleting a routine asks first, in the platform's own confirmation, naming the routine.
+  action askRoutineDelete(key: string, id: string, title: string)
+    routineAimed = key
+    routineAimedId = id
+    routineAimedTitle = title
+    showModal("routine-delete")
+  // A routine's occurrence changes with each run, so the one deleted is the routine's occurrence as the confirmation is
+  // given, not the one the dialog opened on.
+  action confirmRoutineDelete
+    if routineAimed.startsWith("s:")
+      send cancelled = cancelSchedule(openId, match live.scheduled.filter(s => `s:${s.routine}` == routineAimed).at(0) { case some(s) => s.id, case none => routineAimedId })
+    if routineAimed.startsWith("h:")
+      send hookDeleted = deleteHook(token, instanceId, routineAimedId)
+    if routineOpen == routineAimed
+      routineOpen = ""
+    routineAimed = ""
+  action loadHooks
+    if not pending(hooksRead)
+      send hooksRead = readHooks(token, instanceId)
+  action afterHooks
+    match hooksRead
+      case some(r)
+        hooksError = r.ok ? "" : r.error
+        if r.ok
+          hooks = r.hooks
+      case none
+        hooksError = ""
+  action afterHookDeleted
+    match hookDeleted
+      case some(r)
+        hooksError = r.ok ? "" : r.error
+        if r.ok
+          hooks = r.hooks
+      case none
+        hooksError = ""
+  action copyHookUrl(id: string, url: string)
+    copyText(url)
+    hookCopied = id
+    haptic("success")
+  action clearHookCopied
+    hookCopied = ""
+  // The bot's label, in the platform's own prompt: its role in a few words, and empty words take it away.
+  action askLabel
+    labelDraft = activeRole
+    showModal("bot-label")
+  action editLabel(v: string)
+    labelDraft = v
+  action saveLabel
+    send labelledChat = labelChat(openId, live.active, labelDraft)
+  action afterChatLabel
+    let refused = match labelledChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action loadStill
+    if not pending(stillRead)
+      send stillRead = readStill(token, instanceId, live.active)
+  action afterStill
+    stillSeen = true
+    stillSrc = match stillRead { case some(r) => r.src, case none => "" }
+  // The live screen, over the chat: the bot's own screen is put in front first, so the person never acts on another
+  // bot's page. It opens watching; Take control hands the person the mouse and keys.
+  action openComputer
+    computerLive = true
+    inControl = false
+    screenReady = false
+    controlWanted = false
+    screenError = ""
+    teachNote = ""
+    send screenOpened = openScreen(token, instanceId, live.active)
+  action afterScreenOpened
+    match screenOpened
+      case some(r)
+        screenError = r.ok ? "" : r.error
+        screenReady = r.ok
+        inControl = r.ok and (controlWanted or (r.recordingAt != 0 and r.recordingBot == live.active))
+        controlWanted = false
+        // A demonstration under way picks up where it is, as the take-over page does, on whichever bot's screen it is
+        // recorded; one that ended elsewhere leaves no controls behind.
+        teachAt = r.ok ? r.recordingAt : teachAt
+        teachBot = r.ok ? r.recordingBot : teachBot
+        if r.ok and r.recordingAt != 0
+          teachSeconds = max(0, floor((time.epochAtZero + performanceNow() - r.recordingAt) / 1000))
+      case none
+        screenError = ""
+  action closeComputer
+    computerLive = false
+    inControl = false
+    teachAsking = false
+  action takeControl
+    if screenReady
+      inControl = true
+      haptic("impact-light")
+  // I'm done: the screen goes back to the bot, and the bot is told, in the person's own message, that it may continue
+  // (https://docs.x.ai/grok-bot/computer-and-apps#take-over-for-a-sensitive-step).
+  action handBack
+    teachAsking = false
+    screenError = ""
+    // A send of its own: the composer's draft, its quote and its images are the person's, and stay where they are. The
+    // person keeps control until the bot has the message, so a refused send can be tried again.
+    if live.status == "live" and not pending(handedBack) and not pending(submitted)
+      nearEnd = true
+      haptic("impact-light")
+      send handedBack = submitPrompt(openId, live.active, "I'm done on your screen. Please continue.", noShots, "", "")
+  action afterHandBack
+    let refused = match handedBack { case some(r) => r.ok ? "" : r.error, case none => "" }
+    screenError = refused == "" ? "" : `Your bot was not told: ${refused}. Choose I'm done again.`
+    if refused == ""
+      inControl = false
+  // A take-over the bot asked for in the chat opens its screen here, in the panel's Computer tab.
+  action takeOverHere
+    detailsTab = "computer"
+    if panelInline
+      detailsOpen = true
+    else
+      detailsSheet = true
+    openComputer()
+    controlWanted = true
+  action teachFromPanel
+    openComputer()
+    askTeach()
+  action askTeach
+    teachAsking = true
+    teachDraft = ""
+    teachNote = ""
+  action editTeachDraft(v: string)
+    teachDraft = v
+  action startTeach
+    if screenReady and teachAt == 0 and not pending(taught)
+      inControl = true
+      teachBot = live.active
+      send taught = teach(token, instanceId, live.active, "start", "")
+  // Stop & save, from the recording bot's own controls, or the ten minutes running out in whichever chat is open: either
+  // way the recording goes to the bot it was recorded for.
+  action stopTeach
+    if teachAt != 0 and not pending(taught)
+      send taught = teach(token, instanceId, teachBot, "stop", teachDraft.trim())
+  action cancelTeach
+    if teaching and not pending(taught)
+      send taught = teach(token, instanceId, teachBot, "cancel", "")
+    else
+      teachAsking = false
+      teachDraft = ""
+  action afterTaught
+    match taught
+      case some(r)
+        if not r.ok
+          teachNote = r.error
+        else
+          if r.startedAt != 0
+            teachAt = r.startedAt
+            teachSeconds = 0
+          else
+            teachNote = r.steps > 0 ? `${teachBotTitle} has the ${r.steps} ${r.steps == 1 ? "step" : "steps"} you showed. It drafts a skill and asks you to approve it in the chat.` : "The recording was discarded."
+            teachAt = 0
+            teachBot = 0
+            teachSeconds = 0
+            teachAsking = false
+            teachDraft = ""
+      case none
+        teachNote = ""
+  action teachTick
+    let next = teachSeconds + 1
+    teachSeconds = next
+    if next >= 600
+      stopTeach()
 
   view
     main testId="root" key=globalKey interactive-widget=(onWeb ? "resizes-content" : "overlays-content") navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="175ms ease"
@@ -2378,38 +2710,25 @@ component App
                   text pulse flex=1 min-width=0 text-align="left" line-clamp=1 testId="pulse-label"
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
-            column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
-              header display="flex" align-items="center" gap=8 padding="8px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+            column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" box-sizing="border-box" padding-right=panelRoom background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
+              header display="flex" align-items="center" gap=8 padding=(phone ? "4px 16px" : "8px 16px") background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 if sidebarHidden
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
-                text live.activeTitle font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=2 flex=1 min-width=0 testId="conversation-heading"
+                // The bot's name opens its details, as the ⓘ beside it does.
+                row flex=1 min-width=0
+                  button press=toggleDetails appearance="none" display="flex" align-items="center" gap=8 max-width="100%" min-height=(phone ? 44 : 32) margin-left=-6 padding="0 8px 0 6px" border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`${live.activeTitle}: conversation details` aria-expanded=panelShown testId="details-toggle-name"
+                    :hover
+                      background-color="surface.hover"
+                    if activePicture != ""
+                      text activePicture font-size=17 flex-shrink=0 aria-hidden=true
+                    text live.activeTitle font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=2 min-width=0 testId="conversation-heading"
                 if lost and (not wide or sidebarHidden)
                   LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
-                button popovertarget="runtime-info" appearance="none" width=32 height=32 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation info" testId="info-toggle"
+                button press=toggleDetails appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" background-color=(panelShown ? "surface.selected" : "transparent") color=(panelShown ? "fill.accent" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation details" aria-pressed=panelShown testId="info-toggle"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
                   Icon(kind="info", size=16)
-              // Quiet runtime telemetry popover: tucked completely away from reading and composing.
-              column id="runtime-info" popover="auto" padding=14 gap=8 border-radius="radius.sheet" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" max-width="20rem" testId="runtime-popover"
-                text "Runtime details" font-size=12 font-weight=600 color="text.secondary"
-                dl display="flex" flex-direction="column" gap=6 font-size=13
-                  row justify-content="space-between" gap=12
-                    dt color="text.secondary"
-                      text "Model"
-                    dd font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="runtime-model"
-                      text live.model
-                  row justify-content="space-between" gap=12
-                    dt color="text.secondary"
-                      text "Thinking"
-                    dd font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="runtime-thinking"
-                      text live.thinking
-                  if live.loaded
-                    row justify-content="space-between" gap=12
-                      dt color="text.secondary"
-                        text "Usage"
-                      dd font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="runtime-usage"
-                        text `${live.tokens} tokens, ${live.cost}`
               // Slim secondary status strip only while a config override is in force.
               if statusStripOn
                 row gap=12 flex-wrap="wrap" align-items="center" padding="6px 16px" background-color="surface.well" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" font-size=13 animation="fadein 175ms ease both" testId="status-strip"
@@ -2591,9 +2910,15 @@ component App
                         if m.takeOver
                           row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`
                             text (m.takeOverReason != "" ? m.takeOverReason : "Use the browser's screen") flex=1 min-width=0 color="text.primary" overflow-wrap="break-word" testId=`take-over-reason-${m.id}`
-                            link href=live.computerUrl target="_blank" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label="Take over the browser's screen" testId=`take-over-open-${m.id}`
-                              text "Take over"
-                              Icon(kind="external", size=12)
+                            // On a wide web window the screen opens here, in the chat's details; a phone and the native app
+                            // open the take-over page, the same screen in a tab of its own.
+                            if screenHere
+                              button press=takeOverHere appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=32 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label="Take over the browser's screen" testId=`take-over-open-${m.id}`
+                                text "Take over"
+                            else
+                              link href=live.computerUrl target="_blank" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label="Take over the browser's screen" testId=`take-over-open-${m.id}`
+                                text "Take over"
+                                Icon(kind="external", size=12)
                         for r in m.relays key=r.key
                           row gap=6 align-items="center" flex-wrap="wrap" padding="0 14px" color="text.secondary" font-size=13 testId=`relay-${m.id}-${r.idx}`
                             Icon(kind="arrow", size=12)
@@ -2835,6 +3160,271 @@ component App
                             button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
                               Icon(kind="up", size=17)
                     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
+
+              // The chat's details panel: the bot (its picture, name, label and Share), its routines, its Library and its
+              // computer. Beside the chat on a wide window, over its trailing edge where the window is narrower, and a
+              // full-height sheet on a phone. Closed, it takes no space.
+              if panelShown
+                column position="absolute" top=0 right=0 bottom=0 box-sizing="border-box" width=(panelSheet ? "100%" : 340) z-index=2 display="flex" flex-direction="column" background-color="surface.sidebar" border-left-width=(panelSheet ? 0 : 1) border-left-style="solid" border-left-color="line.hair" box-shadow=(panelInline or panelSheet ? "none" : "-12px 0 32px rgba(0,0,0,0.12)") role="complementary" aria-label="Conversation details" testId="details-panel"
+                  row align-items="center" justify-content="flex-end" gap=4 padding="8px 10px 0" flex-shrink=0
+                    // A bot of the person's own is shared as a template another workspace can import.
+                    if activeOwn
+                      button press=shareBot(live.active) appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Share" testId="details-share"
+                        :hover
+                          background-color="surface.hover"
+                          color="text.primary"
+                        Icon(kind="share", size=15)
+                    button press=closeDetails appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Close details" testId="details-close"
+                      :hover
+                        background-color="surface.hover"
+                        color="text.primary"
+                      Icon(kind="x", size=14)
+                  scroll id="details-scroll" flex=1 min-height=0
+                    column gap=18 padding="0 18px 28px"
+                      // Who the bot is: its picture, its name and its label, each changed in place on a bot of the
+                      // person's own.
+                      column align-items="center" gap=4 padding-top=2 testId="details-identity"
+                        if activeOwn
+                          button popovertarget="details-pictures" appearance="none" width=64 height=64 border-radius="radius.sheet" background-color="surface.chip" display="flex" align-items="center" justify-content="center" margin-bottom=6 transition="background-color 140ms ease" aria-label="Change picture" testId="details-picture"
+                            :hover
+                              background-color="surface.hover"
+                            text activePicture font-size=34 line-height="64px"
+                          column id="details-pictures" popover="auto" role="menu" aria-label="Picture"
+                            for p in botPictures() key=p
+                              button press=setChatPicture(live.active, p) popovertarget="details-pictures" popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=17 testId=`details-picture-${p}`
+                                text p
+                        else if activePicture != ""
+                          row width=64 height=64 border-radius="radius.sheet" background-color="surface.chip" align-items="center" justify-content="center" margin-bottom=6 testId="details-picture"
+                            text activePicture font-size=34 line-height="64px"
+                        if activeOwn
+                          button press=askChatName(live.active, live.activeTitle) appearance="none" max-width="100%" padding="2px 8px" border-radius="radius.control" transition="background-color 140ms ease" aria-label=`Rename ${live.activeTitle}` testId="details-name"
+                            :hover
+                              background-color="surface.hover"
+                            text live.activeTitle font-size=19 font-weight=600 color="text.primary" text-align="center" line-clamp=2 overflow-wrap="anywhere"
+                          button press=askLabel appearance="none" max-width="100%" min-height=(phone ? 36 : 24) padding="0 8px" border-radius="radius.control" font-size=13 color=(activeRole != "" ? "text.secondary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" testId="details-label"
+                            :hover
+                              background-color="surface.hover"
+                              color="text.primary"
+                            text (activeRole != "" ? activeRole : "Add a label") line-clamp=1
+                        else
+                          text live.activeTitle font-size=19 font-weight=600 color="text.primary" text-align="center" line-clamp=2 overflow-wrap="anywhere" testId="details-name"
+                      row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" testId="details-tabs"
+                        for t in ["details", "library", "computer"] key=t
+                          button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "0 1px 2px rgba(0,0,0,0.08)" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
+                            :hover
+                              color="text.primary"
+                            text (t == "details" ? "Details" : (t == "library" ? "Library" : "Computer"))
+                      // Details: the bot's routines, each opened as a detail of its own.
+                      if detailsTab == "details" and routineOpen == ""
+                        column gap=6 testId="details-routines"
+                          text "Routines" font-size=12 font-weight=600 color="text.secondary" padding="0 4px" role="heading" aria-level=3
+                          if botScheds.length == 0 and botHooks.length == 0
+                            text "Routines are tasks this bot runs on a schedule, or when its webhook is called. Ask it in chat to set one up." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="routines-empty"
+                          for s in botScheds key=s.routine
+                            button press=openRoutine(`s:${s.routine}`) appearance="none" box-sizing="border-box" width="100%" display="flex" align-items="center" gap=10 padding="9px 10px" border-radius="radius.row" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" text-align="left" transition="background-color 140ms ease, border-color 140ms ease" testId=`routine-${s.routine}`
+                              :hover
+                                background-color="surface.card-hover"
+                                border-color="line.strong"
+                              row width=28 height=28 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                                Icon(kind="clock", size=14)
+                              column flex=1 min-width=0 gap=1
+                                text s.title font-size=13 font-weight=500 color="text.primary" line-clamp=1 testId=`routine-title-${s.routine}`
+                                text (s.paused ? "Paused" : (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence)) font-size=12 color=(s.paused ? "signal.wait" : "text.secondary") line-clamp=1 testId=`routine-when-${s.routine}`
+                              Icon(kind="chevron-right", size=12)
+                          for h in botHooks key=h.id
+                            button press=openRoutine(`h:${h.id}`) appearance="none" box-sizing="border-box" width="100%" display="flex" align-items="center" gap=10 padding="9px 10px" border-radius="radius.row" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" text-align="left" transition="background-color 140ms ease, border-color 140ms ease" testId=`routine-hook-${h.id}`
+                              :hover
+                                background-color="surface.card-hover"
+                                border-color="line.strong"
+                              row width=28 height=28 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                                Icon(kind="webhook", size=14)
+                              column flex=1 min-width=0 gap=1
+                                text h.instruction font-size=13 font-weight=500 color="text.primary" line-clamp=1
+                                text "When its webhook is called" font-size=12 color="text.secondary" line-clamp=1
+                              Icon(kind="chevron-right", size=12)
+                          if hooksError != ""
+                            text hooksError role="alert" font-size=12 color="signal.fail" padding="0 4px" testId="routines-error"
+                      // A routine opened: what it does, when it runs, how a sender calls it, its own controls and its
+                      // run history (https://docs.x.ai/grok-bot/skills-routines-and-automations#manage-routines).
+                      if detailsTab == "details" and routineOpen != ""
+                        column gap=14 testId="routine-detail"
+                          button press=closeRoutine appearance="none" align-self="flex-start" display="flex" align-items="center" gap=4 min-height=(phone ? 44 : 28) margin-left=-6 padding="0 8px 0 4px" border-radius="radius.control" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="routine-back"
+                            :hover
+                              background-color="surface.hover"
+                              color="text.primary"
+                            Icon(kind="chevron-left", size=12)
+                            text "Routines"
+                          for s in openScheds key=s.routine
+                            column gap=14
+                              text s.title font-size=16 font-weight=600 line-height="22px" color="text.primary" overflow-wrap="break-word" role="heading" aria-level=3 testId="routine-detail-title"
+                              column gap=3
+                                text "Instruction" font-size=11 font-weight=600 color="text.tertiary"
+                                text (s.instruction != "" ? s.instruction : s.title) font-size=13 line-height="19px" color="text.primary" white-space="pre-wrap" overflow-wrap="break-word" user-select="text" testId="routine-instruction"
+                              column gap=3
+                                text "When to run" font-size=11 font-weight=600 color="text.tertiary"
+                                text (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence) font-size=13 color="text.primary" testId="routine-cadence"
+                                row gap=4 align-items="center" font-size=12 color=(s.paused ? "signal.wait" : "text.secondary") testId="routine-next"
+                                  if s.paused
+                                    text "Paused"
+                                  else
+                                    text "Next run"
+                                    Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId="routine-next-date", timeId="routine-next-time", seconds=false)
+                              row gap=8 flex-wrap="wrap"
+                                button press=pauseRoutine(s.id, s.paused) disabled=(live.status != "live") buttonStyle="bordered" testId="routine-pause"
+                                  text (s.paused ? "Resume routine" : "Pause routine")
+                                button press=askRoutineDelete(`s:${s.routine}`, s.id, s.title) disabled=(live.status != "live") buttonStyle="bordered" destructive=true testId="routine-delete"
+                                  text "Delete routine"
+                              column gap=4 testId="routine-runs"
+                                text "Run history" font-size=11 font-weight=600 color="text.tertiary"
+                                if s.runs.length == 0
+                                  text "No runs yet" font-size=13 color="text.secondary" testId="routine-runs-empty"
+                                for r in s.runs key=r.id
+                                  row gap=10 align-items="baseline" padding="4px 0" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId=`routine-run-${r.id}`
+                                    text r.label flex=1 min-width=0 font-size=13 color=(r.outcome == "failed" ? "signal.fail" : "text.primary") overflow-wrap="break-word" testId=`routine-run-label-${r.id}`
+                                    row font-size=12 color="text.secondary" flex-shrink=0
+                                      Stamp(at=r.at, day=today, offset=time.utcOffset, dateId=`routine-run-date-${r.id}`, timeId=`routine-run-time-${r.id}`, seconds=false)
+                          for h in openHooks key=h.id
+                            column gap=14
+                              text h.instruction font-size=16 font-weight=600 line-height="22px" color="text.primary" line-clamp=3 overflow-wrap="break-word" role="heading" aria-level=3 testId="routine-detail-title"
+                              column gap=3
+                                text "Instruction" font-size=11 font-weight=600 color="text.tertiary"
+                                text h.instruction font-size=13 line-height="19px" color="text.primary" white-space="pre-wrap" overflow-wrap="break-word" user-select="text" testId="routine-instruction"
+                              column gap=3
+                                text "When to run" font-size=11 font-weight=600 color="text.tertiary"
+                                text "When its webhook is called" font-size=13 color="text.primary" testId="routine-cadence"
+                              // How a sender calls it: the URL, which a tap copies, and the header that carries its key.
+                              column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="routine-webhook"
+                                text "Webhook" font-size=12 font-weight=600 color="text.secondary"
+                                column gap=2
+                                  text "POST to" font-size=11 font-weight=600 color="text.tertiary"
+                                  button press=copyHookUrl(h.id, h.url) appearance="none" text-align="left" padding="2px 0" font-family="Ioskeley Mono" font-size=12 line-height="17px" color=(hookCopied == h.id ? "fill.accent" : "text.primary") overflow-wrap="anywhere" aria-label="Copy the webhook's URL" testId="routine-webhook-url"
+                                    text h.url
+                                  text (hookCopied == h.id ? "Copied" : "Click to copy") font-size=11 color=(hookCopied == h.id ? "fill.accent" : "text.tertiary") testId="routine-webhook-copied"
+                                column gap=2
+                                  text "Header" font-size=11 font-weight=600 color="text.tertiary"
+                                  text "Authorization: Bearer <key>" font-family="Ioskeley Mono" font-size=12 color="text.primary" user-select="text"
+                                text "The key was shown once, when this routine was made. A lost key means making another." font-size=12 line-height="17px" color="text.tertiary" testId="routine-webhook-key"
+                              row gap=8 flex-wrap="wrap"
+                                button press=askRoutineDelete(`h:${h.id}`, h.id, h.instruction) buttonStyle="bordered" destructive=true testId="routine-delete"
+                                  text "Delete routine"
+                          // A routine that ended or was deleted elsewhere leaves nothing to show; the list is one tap back.
+                          if openScheds.length == 0 and openHooks.length == 0
+                            text "This routine is no longer here." font-size=13 color="text.secondary" testId="routine-gone"
+                      // Library: what this bot made, newest first.
+                      if detailsTab == "library"
+                        column gap=6 testId="details-library"
+                          if botLibrary.length == 0
+                            text "Pages and files this bot makes appear here. Ask it for a report, a dashboard or a file." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="details-library-empty"
+                          for l in botLibrary key=l.id
+                            row gap=10 align-items="center" padding="8px 10px" border-radius="radius.row" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" testId=`details-library-${l.id}`
+                              link href=l.open target="_blank" display="flex" flex=1 min-width=0 gap=10 align-items="center" color="text.primary" aria-label=`Open ${l.title}` testId=`details-library-open-${l.id}`
+                                row width=28 height=28 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                                  Icon(kind=l.kind, size=14)
+                                column flex=1 min-width=0 gap=1
+                                  text l.title font-size=13 font-weight=500 line-clamp=1
+                                  row font-size=12 color="text.secondary"
+                                    Stamp(at=l.at, day=today, offset=time.utcOffset, dateId=`details-library-date-${l.id}`, timeId=`details-library-time-${l.id}`, seconds=false)
+                              if l.shared != ""
+                                button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=(phone ? 36 : 26) padding="0 9px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`details-library-copy-${l.id}`
+                                  Icon(kind=(libraryCopied == l.id ? "check" : "link"), size=12)
+                                  text (libraryCopied == l.id ? "Copied" : "Shared")
+                      // A group has no screen of its own: each of its bots has one, in its own chat.
+                      if detailsTab == "computer" and activeGroup
+                        text "A group has no screen of its own. Open one of its bots to see that bot's computer." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="details-computer-group"
+                      // Computer: a still of the bot's own screen, and the way into the live one.
+                      if detailsTab == "computer" and not activeGroup
+                        column gap=10 testId="details-computer"
+                          if screenHere
+                            button press=openComputer appearance="none" box-sizing="border-box" width="100%" padding=0 border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" aspect-ratio="16 / 10" display="flex" align-items="center" justify-content="center" transition="border-color 140ms ease" aria-label=`Open ${live.activeTitle}'s screen` testId="computer-preview"
+                              :hover
+                                border-color="line.strong"
+                              if stillSrc != ""
+                                image stillSrc width="100%" height="100%" object-fit="cover" display="block" aria-label=`${live.activeTitle}'s screen` testId="computer-still"
+                              else
+                                text (stillSeen ? "Nothing on the screen yet. It shows here once the bot browses." : "Looking at the screen…") font-size=12 line-height="17px" color="text.secondary" text-align="center" padding="0 20px" testId="computer-still-empty"
+                          else
+                            column box-sizing="border-box" width="100%" border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" aspect-ratio="16 / 10" align-items="center" justify-content="center" testId="computer-preview"
+                              if stillSrc != ""
+                                image stillSrc width="100%" height="100%" object-fit="cover" display="block" aria-label=`${live.activeTitle}'s screen` testId="computer-still"
+                              else
+                                text (stillSeen ? "Nothing on the screen yet. It shows here once the bot browses." : "Looking at the screen…") font-size=12 line-height="17px" color="text.secondary" text-align="center" padding="0 20px" testId="computer-still-empty"
+                          text `${live.activeTitle}'s screen` font-size=12 color="text.secondary" text-align="center" testId="computer-caption"
+                          if screenHere
+                            button press=openComputer appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-open"
+                              Icon(kind="monitor", size=14)
+                              text "Open computer"
+                            button press=teachFromPanel disabled=(teachAt != 0) appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach"
+                              :hover
+                                background-color="surface.hover"
+                              text "Teach a task"
+                          else
+                            // A phone, and the native app, open the take-over page: the same live screen in a tab of its own.
+                            link href=live.computerUrl target="_blank" display="flex" align-items="center" justify-content="center" gap=6 min-height=44 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=14 font-weight=600 testId="computer-open"
+                              text "Open computer"
+                              Icon(kind="external", size=12)
+                          text "Watch the bot work, or take control for a step only you can do: a sign-in, a code, a CAPTCHA." font-size=12 line-height="17px" color="text.tertiary" text-align="center" padding="0 6px"
+
+              // The bot's live screen, over the chat: it opens watching, Take control hands the person the mouse and
+              // keys, and I'm done hands it back and tells the bot to continue. Teach a task records a demonstration.
+              if computerLive and screenHere
+                column position="absolute" inset=0 z-index=3 display="flex" flex-direction="column" background-color="surface.page" animation="fadein 175ms ease both" role="region" aria-label=`${live.activeTitle}'s screen` testId="computer-live"
+                  row align-items="center" gap=8 flex-wrap="wrap" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0
+                    row gap=8 align-items="center" flex=1 min-width=0
+                      if activePicture != ""
+                        text activePicture font-size=17
+                      text `${live.activeTitle}'s screen` font-size=15 font-weight=600 line-clamp=1 min-width=0 role="heading" aria-level=2 testId="computer-live-title"
+                      text (teaching ? "Recording" : (inControl ? "You're in control" : "Watching")) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
+                    if not teaching and not teachAsking and not teachElsewhere and screenReady
+                      button press=askTeach appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach-ask"
+                        :hover
+                          background-color="surface.hover"
+                        text "Teach a task"
+                    if inControl and not teaching
+                      button press=handBack disabled=(live.status != "live" or pending(handedBack) or pending(submitted)) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
+                        text "I'm done"
+                    if not inControl
+                      button press=takeControl disabled=(not screenReady) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-take-control"
+                        text "Take control"
+                    link href=live.computerUrl target="_blank" display="flex" align-items="center" justify-content="center" width=32 height=32 border-radius="radius.pill" color="text.secondary" aria-label="Open the computer in a new tab" testId="computer-new-tab"
+                      Icon(kind="external", size=13)
+                    button press=closeComputer appearance="none" width=32 height=32 padding=0 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Close the computer" testId="computer-close"
+                      :hover
+                        background-color="surface.hover"
+                        color="text.primary"
+                      Icon(kind="x", size=14)
+                  // Teach a task: what the person will show, then the recording, with its time, Stop and Cancel.
+                  if teachAsking and not teaching
+                    row align-items="center" gap=8 flex-wrap="wrap" padding="8px 12px" background-color="surface.well" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0 testId="teach-ask"
+                      input value=teachDraft input=editTeachDraft submit=startTeach maxlength=1000 placeholder="What will you show? Such as: file this week's expenses" aria-label="The task you will show" flex=1 min-width="12rem" min-height=34 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" testId="teach-task"
+                      button press=startTeach disabled=pending(taught) appearance="none" min-height=34 padding="0 14px" border-radius="radius.pill" background-color="signal.fail" color="ink.on-fill" font-size=13 font-weight=600 display="flex" align-items="center" gap=6 testId="teach-start"
+                        row width=8 height=8 border-radius="radius.pill" background-color="ink.on-fill" aria-hidden=true
+                        text "Start recording"
+                      button press=cancelTeach appearance="none" min-height=34 padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease" testId="teach-cancel"
+                        :hover
+                          background-color="surface.hover"
+                        text "Cancel"
+                  if teaching
+                    row align-items="center" gap=10 flex-wrap="wrap" padding="8px 12px" background-color="signal.fail-soft" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0 aria-live="polite" testId="teach-recording"
+                      row width=8 height=8 border-radius="radius.pill" background-color="signal.fail" aria-hidden=true
+                      text `${live.activeTitle} is watching and learning` flex=1 min-width=0 font-size=13 font-weight=500 color="text.primary" line-clamp=1
+                      text `${teachClock} of 10:00` font-size=13 font-variant-numeric="tabular-nums" color="signal.fail" testId="teach-clock"
+                      button press=stopTeach disabled=pending(taught) appearance="none" min-height=32 padding="0 14px" border-radius="radius.pill" background-color="signal.fail" color="ink.on-fill" font-size=13 font-weight=600 display="flex" align-items="center" gap=6 testId="teach-stop"
+                        row width=8 height=8 border-radius=2 background-color="ink.on-fill" aria-hidden=true
+                        text "Stop & save"
+                      button press=cancelTeach disabled=pending(taught) appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease" testId="teach-discard"
+                        :hover
+                          background-color="surface.hover"
+                        text "Cancel"
+                  if teachNote != "" or screenError != ""
+                    text (screenError != "" ? screenError : teachNote) role="status" font-size=13 color=(screenError != "" ? "signal.fail" : "text.secondary") padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="computer-note"
+                  if teachElsewhere
+                    text "A task is being recorded on another bot's screen. Stop or cancel it from that bot's chat." role="status" font-size=13 color="text.secondary" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="teach-elsewhere"
+                  if not screenReady and screenError == ""
+                    text `Opening ${live.activeTitle}'s screen…` font-size=13 color="text.secondary" padding="16px 12px" testId="computer-opening"
+                  // Watching, the screen takes no input: Take control hands it the mouse and keys. It is drawn only once
+                  // this bot's own screen is in front.
+                  if screenReady
+                      iframe src=screenSrc title=`${live.activeTitle}'s screen` flex=1 min-height=0 width="100%" border-width=0 background-color="surface.well" pointer-events=(inControl ? "auto" : "none") testId="computer-screen"
 
           if routeView(e.name) == "activity"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-screen"
@@ -3340,6 +3930,21 @@ component App
           text (machineAsked == "reset" ? "Reset" : "Recover")
         button commandfor="machine-confirm" command="close" testId="machine-confirm-cancel"
           text "Cancel"
+      // The platform's own prompt for a bot's label: its role in a few words. Empty words take the label away.
+      dialog id="bot-label" role="alertdialog" aria-label="Label"
+        input value=labelDraft input=editLabel placeholder="Such as Bookkeeper" aria-label="Label" maxlength=40 autofocus=true testId="bot-label-input"
+        text "A few words for what this bot does, shown under its name. Leave it empty for none." font-size=13 color="text.secondary" testId="bot-label-hint"
+        button press=saveLabel commandfor="bot-label" command="close" testId="bot-label-save"
+          text "Save"
+        button commandfor="bot-label" command="close" testId="bot-label-cancel"
+          text "Cancel"
+      // The platform's own confirmation for deleting a routine: it stops for good, its history with it.
+      dialog id="routine-delete" role="alertdialog" aria-label="Delete this routine?"
+        text (routineAimed.startsWith("h:") ? `“${routineAimedTitle}” stops for good: its webhook answers no more calls.` : `“${routineAimedTitle}” stops for good, with its run history. Asking the bot in chat sets it up again.`) testId="routine-delete-message"
+        button press=confirmRoutineDelete destructive=true commandfor="routine-delete" command="close" testId="routine-delete-confirm"
+          text "Delete routine"
+        button commandfor="routine-delete" command="close" testId="routine-delete-cancel"
+          text "Cancel"
       // The platform's own alert that only tells: what the Worker said when it refused one of the four verbs.
       dialog id="chat-error" role="alertdialog" aria-label="This chat was not changed"
         text chatError testId="chat-error-message"
@@ -3759,6 +4364,17 @@ component Icon
         circle cx=3.5 cy=8 r=1.15 fill="currentColor" stroke="none"
         circle cx=8 cy=8 r=1.15 fill="currentColor" stroke="none"
         circle cx=12.5 cy=8 r=1.15 fill="currentColor" stroke="none"
+      if kind == "share"
+        path d="M8 10V2.6M5 5.4l3-3 3 3"
+        path d="M5.2 7.5H4.3a1.3 1.3 0 0 0-1.3 1.3v4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3v-4a1.3 1.3 0 0 0-1.3-1.3h-.9"
+      if kind == "monitor"
+        path d="M2.2 3.6a1.2 1.2 0 0 1 1.2-1.2h9.2a1.2 1.2 0 0 1 1.2 1.2v6.2a1.2 1.2 0 0 1-1.2 1.2H3.4a1.2 1.2 0 0 1-1.2-1.2z"
+        path d="M6 13.6h4M8 11v2.6"
+      if kind == "webhook"
+        circle cx=4.4 cy=11.4 r=1.6
+        circle cx=11.6 cy=11.4 r=1.6
+        circle cx=8 cy=4.4 r=1.6
+        path d="M6.4 11.4h3.6M7.2 5.8l-2 4M8.8 5.8l2 4"
       if kind == "info"
         circle cx=8 cy=8 r=5.8
         path d="M8 7.4v3.4"
