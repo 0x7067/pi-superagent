@@ -122,8 +122,12 @@ What a workspace kept of them is under [Sessions from before the coding agent le
 
   The agent's own `gh` reads do not run in a sandbox: [`src/github/gh.ts`](src/github/gh.ts) is a read-only command
   path in the Worker that speaks GitHub's API with the bot token, so one look costs one request rather than a
-  container. The computer has no token and no `gh`: Nimbus's egress Fetcher, which would add the token on the way
-  out, is not wired yet, so git on the computer reaches public repositories only.
+  container. The computer has no token and no `gh`. Everything a workspace's Nimbus sandbox sends goes out through
+  the sandbox Worker's `ComputerEgress` ([`src/sandbox/egress.ts`](src/sandbox/egress.ts)), which asks the workspace's
+  Session to sign it (`signEgress`): a request to a connected app's host gets that connector's header, and git's
+  transport on github.com gets the GitHub connector's token as git's password, so git on the computer clones and pushes
+  private repositories with no token on the computer. Plain TCP and TLS sockets pass through it unsigned; a
+  STARTTLS upgrade is refused under an egress.
 
 - **Guard.** The computer's tools and subagents run without approval prompts, so a denylist blocks dangerous `bash`
   calls (sudo, `rm -rf /`, force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the

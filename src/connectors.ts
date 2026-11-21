@@ -230,25 +230,85 @@ export async function credentialHeader(
   return { name: connector.header, value: `${connector.prefix}${credential}`, credential };
 }
 
+/** Where git's smart HTTP transport goes on GitHub: `/<owner>/<repo>[.git]/info/refs`, `/git-upload-pack`, `/git-receive-pack`. */
+const GITHUB_GIT_PATH = /^\/[^/]+\/[^/]+\/(?:info\/refs|git-upload-pack|git-receive-pack)$/u;
+
+/**
+ * The GitHub connector whose token signs `url` as git's transport: a clone, fetch or push over https on github.com.
+ * Git sends the token as a password (`x-access-token`), not as the REST API's bearer token.
+ */
+function gitConnectorFor(connectors: readonly Connector[], url: URL): Connector | undefined {
+  if (url.protocol !== "https:" || url.port !== "" || url.hostname.toLowerCase() !== "github.com")
+    return undefined;
+  if (!GITHUB_GIT_PATH.test(url.pathname)) return undefined;
+  return connectors.find((connector) => connector.kind === "github");
+}
+
+/** A header that signs a request on its way out. Host code only: never returned to a model or the computer. */
+export type Signature = { readonly name: string; readonly value: string };
+
+/**
+ * How `url` is signed as it leaves the workspace: the header of the connector of its host, or, for git's transport on
+ * github.com, the GitHub connector's token as git sends it. `undefined` when no connector signs it.
+ */
+export async function signatureFor(
+  connectors: readonly Connector[],
+  box: SecretBox,
+  url: URL,
+): Promise<Signature | undefined> {
+  const connector = connectorFor(connectors, url);
+  if (connector !== undefined) {
+    const { name, value } = await credentialHeader(box, connector);
+    return { name, value };
+  }
+  const git = gitConnectorFor(connectors, url);
+  if (git === undefined) return undefined;
+  const { credential } = await credentialHeader(box, git);
+  return { name: "Authorization", value: `Basic ${btoa(`x-access-token:${credential}`)}` };
+}
+
+/** The hosts a request may be signed for: every connector's, and github.com for git when GitHub is connected. */
+export function signedHosts(connectors: readonly Connector[]): string[] {
+  const hosts = new Set(connectors.flatMap((connector) => connector.hosts));
+  if (connectors.some((connector) => connector.kind === "github")) hosts.add("github.com");
+  return [...hosts];
+}
+
 /**
  * The request as it leaves the workspace: signed by the connector of its host, when there is one, and unchanged
- * otherwise. This is the one place a credential meets a request: the Worker's own requests (`http_request`, an MCP
- * server's) take it. The computer's egress is its next caller and is not wired yet: the sandbox Worker's
- * `NimbusSession` would override `workspaceEgress()` with an entrypoint that asks this workspace's Session to sign each
- * request of the workspace's computer, and passes TCP and TLS through (`connect`, `connectTls`), which changes the
- * network of every computer and is proven only on the verify deployment.
+ * otherwise. This is the one place a credential meets a request ({@link signatureFor}): the Worker's own requests
+ * (`http_request`, an MCP server's) take it here, and the computer's through the Session's `signEgress`, which the
+ * sandbox Worker's egress asks for each request of a workspace's sandboxes (src/sandbox/egress.ts).
  */
 export async function signRequest(
   request: Request,
   connectors: readonly Connector[],
   box: SecretBox,
 ): Promise<Request> {
-  const connector = connectorFor(connectors, new URL(request.url));
-  if (connector === undefined) return request;
-  const header = await credentialHeader(box, connector);
+  const signature = await signatureFor(connectors, box, new URL(request.url));
+  if (signature === undefined) return request;
   const signed = new Request(request);
-  signed.headers.set(header.name, header.value);
+  signed.headers.set(signature.name, signature.value);
   return signed;
+}
+
+/**
+ * What the computer's egress learns from the Session for one request: the hosts the workspace signs now, which the
+ * egress keeps for a few seconds so a request to any other host does not wake the Session, and the header for this
+ * request's URL when it is one of them.
+ */
+export type EgressAnswer = {
+  readonly hosts: readonly string[];
+  readonly signature?: Signature;
+};
+
+export async function egressAnswer(
+  connectors: readonly Connector[],
+  box: SecretBox,
+  url: string,
+): Promise<EgressAnswer> {
+  const signature = await signatureFor(connectors, box, new URL(url));
+  return { hosts: signedHosts(connectors), ...(signature === undefined ? {} : { signature }) };
 }
 
 /** What the Worker's own requests go through. Tests pass a stub, so nothing in them reaches the internet. */

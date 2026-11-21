@@ -5,8 +5,11 @@ export { BrowserComputer } from "./sandbox/browser.ts";
 export { CodemodeSandboxDurableObject as CodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 // The container of a Linux sandbox reaches its workspace through this entrypoint.
 export { WorkspaceProxy } from "@cloudflare/computer";
-// Nimbus, the default sandbox: its Durable Object class (NimbusSession) and the entrypoints its isolates call back into.
+// Nimbus, the default sandbox: the entrypoints its isolates call back into, and its Durable Object class, whose network
+// leaves through the workspace's egress (src/sandbox/egress.ts). The class named here wins over the package's own.
 export * from "@nimbus-sh/sdk/entrypoints";
+export { NimbusSession } from "./sandbox/nimbus-session.ts";
+export { ComputerEgress } from "./sandbox/egress.ts";
 
 // The sandboxes answer only their Durable Object bindings; Nimbus's own assets are served from /_assets.
 export default {

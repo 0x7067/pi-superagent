@@ -138,6 +138,7 @@ import {
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
 import { secretBox } from "./secrets.ts";
+import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
 import { McpServers } from "./mcp.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
@@ -1107,6 +1108,17 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async apps(request: AppsRequest): Promise<AppsAnswer> {
     return appsOperation(this.#apps(), request);
+  }
+
+  /**
+   * The way out of the workspace's sandboxes (src/sandbox/egress.ts): the sandbox Worker asks, for each HTTPS request a
+   * sandbox of this workspace makes, which hosts the workspace signs and the header that signs this URL. The header is
+   * added in the sandbox Worker as the request leaves, so a connector's credential never reaches the computer.
+   */
+  async signEgress(url: string): Promise<EgressAnswer> {
+    const connectors =
+      (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
+    return egressAnswer(connectors, this.#agent.secrets, url);
   }
 
   /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
