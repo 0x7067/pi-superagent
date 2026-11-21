@@ -5,6 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  '@cloudflare/vite-plugin@1.68.0': 003f42f734674edd478eaeb1cb32b648d3dc2b82ff3e9a3e9dfde7cf5ffcc2c7
   '@earendil-works/pi-durable@1.6.0': debd5aa4835da19a5f8df671017f9cbbcf8f6895b5192b629500484ddfa69a4c
 
 importers:
@@ -56,7 +57,7 @@ importers:
     devDependencies:
       '@cloudflare/vite-plugin':
         specifier: ^1.68.0
-        version: 1.68.0(@types/node@26.6.6)(vite@8.3.7(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261109.1)(wrangler@4.159.0(@cloudflare/workers-types@5.20261109.1)(@types/node@26.6.6))
+        version: 1.68.0(patch_hash=003f42f734674edd478eaeb1cb32b648d3dc2b82ff3e9a3e9dfde7cf5ffcc2c7)(@types/node@26.6.6)(vite@8.3.7(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261109.1)(wrangler@4.159.0(@cloudflare/workers-types@5.20261109.1)(@types/node@26.6.6))
       '@cloudflare/vitest-plugin':
         specifier: 1.6.1
         version: 1.6.1(@cloudflare/workers-types@5.20261109.1)(@types/node@26.6.6)(vitest@5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(vite@8.3.7(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)))
@@ -2846,7 +2847,7 @@ snapshots:
     optionalDependencies:
       workerd: 1.20261109.1
 
-  '@cloudflare/vite-plugin@1.68.0(@types/node@26.6.6)(vite@8.3.7(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261109.1)(wrangler@4.159.0(@cloudflare/workers-types@5.20261109.1)(@types/node@26.6.6))':
+  '@cloudflare/vite-plugin@1.68.0(patch_hash=003f42f734674edd478eaeb1cb32b648d3dc2b82ff3e9a3e9dfde7cf5ffcc2c7)(@types/node@26.6.6)(vite@8.3.7(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))(workerd@1.20261109.1)(wrangler@4.159.0(@cloudflare/workers-types@5.20261109.1)(@types/node@26.6.6))':
     dependencies:
       '@cloudflare/unenv-preset': 2.16.2(unenv@2.0.0-rc.24)(workerd@1.20261109.1)
       miniflare: 5.20261103.0-beta(@types/node@26.6.6)
