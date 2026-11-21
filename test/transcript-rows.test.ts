@@ -350,6 +350,29 @@ describe("transcript rows", () => {
   });
 });
 
+describe("images a tool's result carries", () => {
+  // A script's image() and a screenshot reach the model in the tool's result; the person sees them in the same step,
+  // so a bot that says it showed a picture showed it to the person too.
+  it("go with the step that ran the tool, and a lone result keeps its own", () => {
+    const shot = { type: "image/png", data: "iVBORw0KGgo" };
+    const rows = transcriptRows(
+      [
+        request(1, "Taking a look.", "a", "b"),
+        result(2, "a", { images: [shot] }),
+        result(3, "b"),
+        result(4, "gone", { images: [shot, shot] }),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows[0]?.executions.map(({ images }) => images)).toEqual([[shot], []]);
+    // The step holds the picture; the request's own message holds none.
+    expect(rows[0]?.images).toEqual([]);
+    expect(rows.at(-1)?.executions.map(({ images }) => images)).toEqual([[shot, shot]]);
+  });
+});
+
 describe("every kind of entry the reducer makes", () => {
   const view = (entries: readonly object[]) =>
     ({

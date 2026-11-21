@@ -18,6 +18,8 @@ import {
 } from "@earendil-works/pi-durable/env";
 import type { SandboxExecOptions, SandboxExecResult, SandboxPort } from "./port.ts";
 
+/** Where temporary directories go on a sandbox: its own `/tmp`, which every sandbox image has. */
+const TEMP_ROOT = "/tmp";
 /** Exit code a sandbox reports for a command it stopped at its deadline (`timeout(1)`'s convention). */
 const TIMEOUT_EXIT_CODE = 124;
 /** How long a command started under a key may outlast its deadline before its wait gives up on it. */
@@ -389,10 +391,45 @@ export class SandboxExecutionEnv implements ExecutionEnv {
   remove(path: string): Promise<Result<void, FileError>> {
     return Promise.resolve(notSupported("remove", path));
   }
-  createTempDir(): Promise<Result<string, FileError>> {
-    return Promise.resolve(notSupported("createTempDir"));
+  /**
+   * A new directory under the sandbox's `/tmp`, for its owner alone: code mode saves the images a script shows there
+   * (pi-durable codemode `outputDir`). The name is new each time, so no two callers share one.
+   */
+  async createTempDir(
+    prefix: string | undefined,
+    context: Context,
+  ): Promise<Result<string, FileError>> {
+    const path = `${TEMP_ROOT}/${prefix ?? "tmp-"}${crypto.randomUUID()}`;
+    if (context.abortSignal?.aborted === true)
+      return err(new FileError("aborted", "Aborted", path));
+    try {
+      const made = await this.#port.exec(`mkdir -p -m 700 ${shellQuote(path)}`, {
+        cwd: this.#port.root,
+      });
+      if (made.exitCode !== 0)
+        return err(
+          new FileError(
+            "unknown",
+            `Could not make a temporary directory: ${made.stderr.trim() || `exit ${made.exitCode}`}`,
+            path,
+          ),
+        );
+      return ok(path);
+    } catch (error) {
+      return err(
+        new FileError("unknown", error instanceof Error ? error.message : String(error), path),
+      );
+    }
   }
-  createTempFile(): Promise<Result<string, FileError>> {
-    return Promise.resolve(notSupported("createTempFile"));
+  /** A new empty file in a new temporary directory, named with the prefix and suffix given. */
+  async createTempFile(
+    options: { prefix?: string; suffix?: string } | undefined,
+    context: Context,
+  ): Promise<Result<string, FileError>> {
+    const directory = await this.createTempDir(undefined, context);
+    if (!directory.ok) return directory;
+    const path = `${directory.value}/${options?.prefix ?? ""}${crypto.randomUUID()}${options?.suffix ?? ""}`;
+    const written = await this.writeFile(path, "", context);
+    return written.ok ? ok(path) : written;
   }
 }

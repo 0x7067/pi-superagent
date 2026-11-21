@@ -341,3 +341,18 @@ test "the host's nudge after an empty answer reads as a quiet system line, not a
   // The person's own message is theirs, and the answer the nudge brought is the agent's.
   expect text "speaker-you-2" == "You"
   expect text "text-5-0" == "The plan ships the retry on Friday."
+
+// What a script showed with image() reached the model in its result; the person sees it in the same step, so a bot
+// that says the screenshot is above is right.
+test "an image a script showed is in its step"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-script-image"}
+  reload
+  clock settle
+  clock until state live.entries.length == 3 within 15000
+  // The finished turn folds its work behind its footer: opened, the step shows the picture.
+  tap "turn-toggle-5"
+  clock settle
+  tap "fold-3"
+  clock settle
+  expect tree has "tool-photo-3-0-0"

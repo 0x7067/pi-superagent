@@ -1624,7 +1624,13 @@ const messagesOf = (
     if (row.turnStart === true) turnId = row.id;
     const tools: Result<"follow">["entries"][number]["tools"] = [];
     for (const execution of row.executions) {
-      const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
+      const {
+        time: _time,
+        paragraphs: outParagraphs,
+        diagnostics: execDiags,
+        images: shown,
+        ...rest
+      } = execution;
       const args = recordOf(execution.args);
       if (isRelay(execution)) {
         relayStrings.push(execution.name === "work_item_message" ? "worker" : "subagent");
@@ -1651,6 +1657,7 @@ const messagesOf = (
         idx,
         verb: stepVerb(execution.name, execution.status, summary),
         lines: linesOf(`t-${row.id}-${idx}`, outParagraphs),
+        photos: photosOf(`t-${row.id}-${idx}`, shown),
         diagnostics: execDiags.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
         summary,
         reason: execution.status === "failed" ? reason : "",

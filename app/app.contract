@@ -91,6 +91,8 @@ shape Execution
   diagnostics: Diagnostic[]
   summary: string
   reason: string
+  // The images the step's result carries: a screenshot, or what a script showed with image().
+  photos: Photo[]
 
 shape Photo
   key: string
@@ -3506,6 +3508,12 @@ component Step
         text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" padding="6px 10px" border-radius="radius.control" background-color="surface.well" testId=`part-${mid}-${x.idx}-args-body`
       for q in x.lines key=q.key
         text q.text font-family="Ioskeley Mono" font-size=12 line-height="18px" color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=20 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${x.idx}-${q.idx}`
+      // What the bot saw, the person sees: the images the step's result carries, as a script's image() or a screenshot
+      // gave them to the model.
+      if x.photos.length > 0
+        row flex-wrap="wrap" gap=8 padding-left=20
+          for ph in x.photos key=ph.key
+            image ph.src max-width=320 max-height=240 width="auto" height="auto" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" object-fit="contain" display="block" aria-label="Image the step showed" testId=`tool-photo-${mid}-${x.idx}-${ph.idx}`
       if open and x.details != ""
         Part(tid=`part-${mid}-${x.idx}-details`, title="Details", body=x.details)
       if open and x.nested != ""

@@ -89,6 +89,50 @@ describe("sandbox execution environment", () => {
     ]);
   });
 
+  // Code mode's image() saves each image a script shows into a directory of its own (pi-durable codemode outputDir):
+  // a sandbox that could not make one left every image unsaved, its path never named.
+  it("makes a temporary directory and file of its own on the sandbox, each new", async () => {
+    const sandboxes = new MemorySandboxes();
+    const env = new SandboxExecutionEnv(sandboxes.provider("box"), "repo");
+
+    const first = await env.createTempDir("pi-codemode-", context);
+    const second = await env.createTempDir("pi-codemode-", context);
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect(first.value).toMatch(/^\/tmp\/pi-codemode-[0-9a-f-]{36}$/u);
+    expect(second.value).not.toBe(first.value);
+    // Made on the sandbox, for its owner alone.
+    expect(sandboxes.calls.map(({ command }) => command)).toEqual([
+      `mkdir -p -m 700 '${first.value}'`,
+      `mkdir -p -m 700 '${second.value}'`,
+    ]);
+    expect(await env.writeFile(`${first.value}/image-1.png`, "png", context)).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect(sandboxes.text("box", `${first.value}/image-1.png`)).toBe("png");
+
+    const file = await env.createTempFile({ prefix: "out-", suffix: ".log" }, context);
+    expect(file.ok).toBe(true);
+    if (!file.ok) return;
+    expect(file.value).toMatch(/^\/tmp\/tmp-[0-9a-f-]{36}\/out-[0-9a-f-]{36}\.log$/u);
+    expect(sandboxes.text("box", file.value)).toBe("");
+  });
+
+  it("says why the sandbox could not make a temporary directory", async () => {
+    const sandboxes = new MemorySandboxes();
+    sandboxes.run = () => ({
+      exitCode: 1,
+      stdout: "",
+      stderr: "mkdir: /tmp: Read-only file system\n",
+    });
+    const env = new SandboxExecutionEnv(sandboxes.provider("box"));
+    const made = await env.createTempDir(undefined, context);
+    expect(made.ok).toBe(false);
+    if (made.ok) return;
+    expect(made.error.message).toContain("Read-only file system");
+  });
+
   it("gives every command its secret variables and masks them in the output", async () => {
     const sandboxes = new MemorySandboxes();
     sandboxes.run = () => ({ exitCode: 0, stdout: "token ghp_abc123\n", stderr: "ghp_abc123!\n" });
