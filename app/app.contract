@@ -405,6 +405,8 @@ component App
   // A new group chat: its name and the bots picked for it, as `|id|` marks.
   state groupName = ""
   state groupPick = "|"
+  // A template's code or link a person pastes to add a bot from it.
+  state importDraft = ""
   state archivedOpen = false
   state searchDraft = ""
   state composing = false
@@ -1239,6 +1241,27 @@ component App
       sending = ""
       sendingAnswer = ""
       send submitted = submitPrompt(openId, 1, prompt, noShots, "", "")
+  // A bot shared as a template, as Grok Bot's Share does: the bot builds the template and posts its code in its own
+  // chat (https://docs.x.ai/grok-bot/bots#share-a-bot), so the person sees what it holds before passing it on.
+  action shareBot(id: number)
+    if live.status == "live" and not pending(submitted)
+      if live.active != id
+        send opened = openConversation(openId, id)
+      follow(instancePath(instanceId, `/chat/${id}`))
+      send submitted = submitPrompt(openId, id, "Share yourself as a template.", noShots, "", "")
+  // A bot from another workspace's template: the platform's own prompt takes its code or link, and Main adds it.
+  action askImport
+    if live.status == "live"
+      importDraft = ""
+      showModal("import-bot")
+  action editImport(v: string)
+    importDraft = v
+  action importBot
+    if live.status == "live" and not pending(submitted) and importDraft.trim() != ""
+      if live.active != 1
+        send opened = openConversation(openId, 1)
+      follow(instancePath(instanceId, "/chat/1"))
+      send submitted = submitPrompt(openId, 1, `Import the bot template ${importDraft.trim()}.`, noShots, "", "")
   action putOff(key: string)
     passed = `${passed}${key}|`
     haptic("selection")
@@ -1432,6 +1455,8 @@ component App
               column id="workspace-menu" popover="auto" role="menu" aria-label=`Signed in as ${who}`
                 button press=askNewGroup popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-new-group"
                   text "New group chat"
+                button press=askImport popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-import-bot"
+                  text "Import a bot"
                 button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-activity"
                   text "Activity & schedules"
                 if instanceId == ""
@@ -1529,7 +1554,7 @@ component App
                       if r.manageable
                         // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
                         // be done to it. Nothing of the four verbs shows until that is tapped.
-                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), remove=askChatDelete(r.id, r.title))
+                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         link href=instancePath(instanceId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
@@ -1576,7 +1601,7 @@ component App
                         text `Archived (${filteredArchived.length})` flex=1 text-align="left"
                       if archivedOpen
                         for r in filteredArchived key=r.id
-                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), remove=askChatDelete(r.id, r.title))
+                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, instance=instanceId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
               // Quiet 1-line background pulse only while triage or a background subagent runs.
@@ -2132,6 +2157,14 @@ component App
               text "Cancel"
             button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
               text `Create with ${groupPicked.length} bots`
+      // The platform's own prompt for a template's code or link: Main adds the bot it describes.
+      dialog id="import-bot" role="alertdialog" aria-label="Import a bot"
+        input value=importDraft input=editImport placeholder="t_… or a link" aria-label="Template code or link" maxlength=2000 autofocus=true testId="import-bot-input"
+        text "The new bot starts with the template's name, picture, rules, skills and routines, and nobody's history." font-size=13 color="text.secondary" testId="import-bot-hint"
+        button press=importBot disabled=(importDraft.trim() == "") buttonStyle="filled" commandfor="import-bot" command="close" testId="import-bot-confirm"
+          text "Import"
+        button commandfor="import-bot" command="close" testId="import-bot-cancel"
+          text "Cancel"
       // The platform's own name prompt: a chat of the person's own, named in place. Empty words clear the name, and
       // the chat is then the agent's to name again from the person's next message.
       dialog id="chat-name" role="alertdialog" aria-label="Name this chat"
@@ -2311,6 +2344,7 @@ component ChatRow
     instance: string
     name: action
     picture: action
+    share: action
     pin: action
     unpin: action
     archive: action
@@ -2342,6 +2376,10 @@ component ChatRow
             for p in botPictures() key=p
               button press=picture(p) popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=17 testId=`chat-picture-${r.id}-${p}`
                 text p
+        // A bot shared as a template another workspace can import; a group is no bot to share.
+        if not r.group
+          button press=share popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-share-${r.id}`
+            text "Share as template"
         if r.pinned
           button press=unpin popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unpin-${r.id}`
             text "Unpin"
