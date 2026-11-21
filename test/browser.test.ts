@@ -1237,6 +1237,24 @@ describe("teaching a task by demonstration", () => {
     expect(await core.stopRecording()).toBeUndefined();
   });
 
+  it("drops a demonstration of a chat's screen as that chat closes, and keeps another chat's", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const { startedAt } = await core.record(2);
+    await settle();
+    await core.stopRecording();
+    await core.close(3);
+    expect(core.status().unsaved).toEqual({ startedAt, steps: 0, bot: 2 });
+    await core.close(2);
+    expect(core.status().unsaved).toBeUndefined();
+    // One under way goes the same way.
+    await core.record(4);
+    await settle();
+    await core.close(4);
+    expect(core.status().recording).toBeUndefined();
+    expect((await core.screens()).map((screen) => screen.bot)).not.toContain(4);
+  });
+
   it("keeps a demonstration whose hand-off to the bot failed, records nothing more into it, and hands it over once on the next stop", async () => {
     const container = new FakeContainer();
     const core = new BrowserCore(container.host);

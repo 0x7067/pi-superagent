@@ -556,7 +556,11 @@ export class BrowserCore {
   }
 
   /** Closes the bot's screen, as its conversation closes: its tab, and its agent-browser session. */
-  close(bot: number): Promise<void> {
+  async close(bot: number): Promise<void> {
+    // A demonstration of the closed chat's screen, under way or not yet handed over, has no bot left to take it.
+    const started = this.#host.demonstration.started();
+    if (started !== undefined && this.#host.demonstration.bot() === bot)
+      await this.cancelRecording(started);
     return this.#turn(bot, () =>
       this.#serial(async () => {
         const screen = this.#host.screens.get(bot);
