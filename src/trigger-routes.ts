@@ -1,0 +1,192 @@
+import { isInstanceId } from "./instances.ts";
+import { repoSessionName } from "./github/webhook.ts";
+import { sessionIndex } from "./session-index.ts";
+import type { Session } from "./session.ts";
+import { MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
+
+/**
+ * The HTTP side of event triggers: the public route a sender calls, and the signed-in route a person manages a
+ * workspace's triggers through. The Session holds the triggers; these only find the workspace and shape the answer.
+ */
+
+const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
+  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
+
+/** The public path a trigger's calls take: `/api/hooks/<id>`, with `?instance=<uuid>` for a shared instance. */
+export const hookRoute = /^\/api\/hooks\/([^/]+)\/?$/u;
+
+/**
+ * The headers a sender names its delivery with, which its own retry repeats, in the order they are read. The generic
+ * `Idempotency-Key` first, then each service's: GitHub's `X-GitHub-Delivery`, Linear's `Linear-Delivery` ("A UUID (v4)
+ * that uniquely identifies this payload", https://linear.app/developers/webhooks#webhook-payload), PagerDuty's
+ * `X-Webhook-Id` ("repeated for each delivery attempt", https://docs.pagerduty.com/developer/webhook-behavior) and
+ * Sentry's `Request-ID` (https://docs.sentry.io/integrations/integration-platform/webhooks/#headers). Without one, the
+ * body's hash stands in.
+ */
+export const DELIVERY_ID_HEADERS = [
+  "Idempotency-Key",
+  "X-GitHub-Delivery",
+  "Linear-Delivery",
+  "X-Webhook-Id",
+  "Request-ID",
+] as const;
+
+/** The bearer key a call presents: the `Authorization` header, else a `key` query parameter for a sender that sets no header. */
+const presentedKey = (request: Request, url: URL): string => {
+  const header = request.headers.get("Authorization") ?? "";
+  const bearer = /^Bearer\s+(\S+)\s*$/iu.exec(header);
+  return bearer?.[1] ?? url.searchParams.get("key") ?? "";
+};
+
+/** Reads at most `limit` bytes of a body; undefined when it holds more, so a large body is refused, never cut. */
+async function boundedText(request: Request, limit: number): Promise<string | undefined> {
+  const declared = Number(request.headers.get("Content-Length") ?? "0");
+  if (Number.isFinite(declared) && declared > limit) return undefined;
+  if (request.body === null) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
+
+/** The workspace a trigger call names: the served repository's, or a shared instance that finished its setup. */
+async function workspace(env: HookEnv, url: URL) {
+  const instance = url.searchParams.get("instance");
+  if (instance !== null) {
+    if (!isInstanceId(instance)) return undefined;
+    // An instance's session opens only after its setup; a call for one that never finished it opens nothing.
+    const store = sessionIndex(env, instance);
+    const [setup, github] = await Promise.all([store.setupResult(), store.instanceGitHub()]);
+    return setup === undefined || github === undefined
+      ? undefined
+      : env.SESSIONS.getByName(`instance:${instance}`);
+  }
+  return env.GITHUB_REPO === ""
+    ? undefined
+    : env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
+}
+
+/**
+ * A sender's call to a trigger. 200 means the event was admitted to the bot's conversation (the run is not awaited);
+ * 401 a missing or wrong key; 404 no such trigger; 413 a body over the bound; 503 with `Retry-After` while the
+ * workspace may not spend (nothing admitted). A failure before admission answers 500,
+ * so the sender retries, and the request id makes the retry land once.
+ */
+export async function triggerCall(
+  request: Request,
+  env: HookEnv,
+  triggerId: string,
+): Promise<Response> {
+  if (request.method !== "POST")
+    return reply({ error: "Method not allowed" }, 405, { Allow: "POST" });
+  const url = new URL(request.url);
+  const session = await workspace(env, url);
+  if (session === undefined) return reply({ error: "No such trigger" }, 404);
+  const key = presentedKey(request, url);
+  if (key === "") return reply({ error: "A bearer key is required" }, 401);
+  const body = await boundedText(request, MAX_TRIGGER_PAYLOAD_BYTES);
+  if (body === undefined)
+    return reply({ error: `The body is over ${MAX_TRIGGER_PAYLOAD_BYTES} bytes` }, 413);
+  const deliveryId = DELIVERY_ID_HEADERS.map((name) => request.headers.get(name)).find(
+    (value): value is string => value !== null && value.trim() !== "",
+  );
+  const contentType = request.headers.get("Content-Type") ?? undefined;
+  try {
+    const outcome = await session.hook({
+      triggerId,
+      key,
+      event: {
+        source: "webhook",
+        body,
+        ...(deliveryId === undefined ? {} : { deliveryId }),
+        ...(contentType === undefined ? {} : { contentType }),
+      },
+    });
+    if (outcome.kind === "unknown") return reply({ error: "No such trigger" }, 404);
+    if (outcome.kind === "unauthorized") return reply({ error: "Invalid key" }, 401);
+    if (outcome.kind === "paused") {
+      // Nothing was admitted: the sender retries once the pause ends, and the request id keeps that retry to one event.
+      const seconds = Math.max(1, Math.ceil((outcome.until - Date.now()) / 1000));
+      return reply(
+        {
+          error: "The workspace is not spending now",
+          until: new Date(outcome.until).toISOString(),
+        },
+        503,
+        { "Retry-After": String(seconds) },
+      );
+    }
+    return reply({ result: outcome.duplicate ? "duplicate" : "accepted" }, 200);
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        message: "Trigger call failed",
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    return reply({ error: "event not taken" }, 500);
+  }
+}
+
+/** What the person route reaches of a workspace's Session. */
+type TriggerSession = Pick<
+  DurableObjectStub<Session>,
+  "triggers" | "createTrigger" | "deleteTrigger"
+>;
+
+/**
+ * A signed-in person managing a workspace's triggers: `GET` lists them, `POST {instruction, conversationId?}` makes one
+ * and answers its key once, and `DELETE <id>` removes one. `id` is the path segment after `triggers/`, if any.
+ */
+export async function triggerApi(
+  request: Request,
+  session: TriggerSession,
+  by: string,
+  id: string | undefined,
+): Promise<Response> {
+  const origin = new URL(request.url).origin;
+  if (id === undefined) {
+    if (request.method === "GET") return reply(await session.triggers(origin), 200);
+    if (request.method !== "POST")
+      return reply({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
+    const input: unknown = await request.json().catch(() => null);
+    if (typeof input !== "object" || input === null) return reply({ error: "invalid JSON" }, 400);
+    const { instruction, conversationId } = input as Record<string, unknown>;
+    if (typeof instruction !== "string")
+      return reply({ error: "A trigger needs an instruction" }, 400);
+    if (
+      conversationId !== undefined &&
+      (typeof conversationId !== "number" || !Number.isSafeInteger(conversationId))
+    )
+      return reply({ error: "conversationId must name a conversation" }, 400);
+    const made = await session.createTrigger({
+      origin,
+      instruction,
+      by,
+      ...(conversationId === undefined ? {} : { conversationId }),
+    });
+    return made.ok ? reply(made.made, 200) : reply({ error: made.error }, 400);
+  }
+  if (request.method !== "DELETE")
+    return reply({ error: "Method not allowed" }, 405, { Allow: "DELETE" });
+  const { deleted } = await session.deleteTrigger(id);
+  return deleted ? reply({ deleted }, 200) : reply({ error: "No such trigger" }, 404);
+}

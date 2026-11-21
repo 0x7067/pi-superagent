@@ -93,6 +93,19 @@ import {
   TASK_KIND,
 } from "./protocol.ts";
 import { cancelInstruction, DeliverScheduledInstruction, ScheduledList } from "./schedule.ts";
+import {
+  createTrigger,
+  deleteTrigger,
+  deliverWebhook,
+  type EventOutcome,
+  listTriggers,
+  type MadeTrigger,
+  type TriggerEvent,
+  TriggerRefusal,
+  type TriggerSummary,
+  triggerConversation,
+  triggerPath,
+} from "./triggers.ts";
 import { searchConversations } from "./search.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { KeyedSerialQueue } from "./serial.ts";
@@ -162,6 +175,8 @@ const CONFIG_OVERRIDE = "config-override";
 const CONFIG_REPORT = "config-report";
 /** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
 const SPEND_STATE = "model-spend";
+/** The origin people reach this session at, as the last request through the Worker named it: a trigger's URL uses it. */
+const PUBLIC_ORIGIN = "public-origin";
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 type SessionConnectionState = {
@@ -320,6 +335,8 @@ export class Session extends DurableObject<SessionEnv> {
   #instance: InstanceId | undefined;
   #instanceGitHub: GitHubConnection | undefined;
   readonly #runtimeCredentialWrites = new KeyedSerialQueue<string>();
+  /** The origin a person reached this session at last; absent until one does. */
+  #origin: string | undefined;
 
   get #repo(): string {
     return this.#instanceGitHub?.repository.name ?? this.env.GITHUB_REPO;
@@ -415,6 +432,7 @@ export class Session extends DurableObject<SessionEnv> {
     // The day's spend and the condition a person was told about survive the object: a restart neither forgets the
     // spend nor says the same thing a second time.
     const spent = await this.ctx.storage.get<SpendState>(SPEND_STATE);
+    this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
     const agent = createAgent({
       repo: this.#repo,
       ...(models === undefined ? {} : { models }),
@@ -432,6 +450,7 @@ export class Session extends DurableObject<SessionEnv> {
       },
       // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
       harness: () => this.#harness,
+      triggerUrl: (id) => this.#triggerUrl(id),
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
       // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: {
@@ -748,6 +767,7 @@ export class Session extends DurableObject<SessionEnv> {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 
+    await this.#noteOrigin(request.url);
     const query = new URL(request.url).searchParams;
     const from = query.get("fromEntryId");
     const fromEntryId = from === null ? undefined : Number(from);
@@ -938,6 +958,114 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#broadcastSessionSnapshot();
     }
     return { ok: true };
+  }
+
+  /** Keeps the origin a request through the Worker named, so a trigger made by a bot can say its full URL. */
+  async #noteOrigin(url: string): Promise<void> {
+    const origin = new URL(url).origin;
+    if (origin === this.#origin) return;
+    this.#origin = origin;
+    await this.ctx.storage.put(PUBLIC_ORIGIN, origin);
+  }
+
+  /** A trigger's URL: on the origin people reach this session at, once one has; its path until then. */
+  #triggerUrl(id: string): string {
+    return `${this.#origin ?? ""}${triggerPath(id, this.#instance)}`;
+  }
+
+  /** Whether a conversation is one of this workspace's bots: the main conversation, or a chat a person keeps. */
+  async #isBot(id: ConversationId): Promise<boolean> {
+    if (this.#deleting.has(id)) return false;
+    if (id === ROOT_CONVERSATION_ID) return true;
+    const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
+    return record !== undefined && (await isChat(this.#harness, id, BACKGROUND_CONTEXT));
+  }
+
+  /** The workspace's bots: the main conversation and the chats people keep. */
+  async #bots(): Promise<ConversationId[]> {
+    const records = await this.#harness.commit(async (tx) => {
+      const found: ConversationRecord[] = [];
+      let cursor: Cursor | undefined;
+      do {
+        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
+        found.push(...page.items);
+        cursor = page.next;
+      } while (cursor !== undefined);
+      return found;
+    }, BACKGROUND_CONTEXT);
+    const bots: ConversationId[] = [];
+    for (const record of records) {
+      if (record.owner !== undefined || record.parent !== undefined) continue;
+      if (await this.#isBot(record.id)) bots.push(record.id);
+    }
+    return bots;
+  }
+
+  /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
+  async triggers(origin: string): Promise<{
+    readonly triggers: ReadonlyArray<TriggerSummary & { readonly url: string }>;
+  }> {
+    await this.#noteOrigin(origin);
+    const triggers = await listTriggers(this.#harness, await this.#bots(), BACKGROUND_CONTEXT);
+    return {
+      triggers: triggers.map((trigger) => ({ ...trigger, url: this.#triggerUrl(trigger.id) })),
+    };
+  }
+
+  /**
+   * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
+   * carries the key, which nothing stores: this is the one time it is shown.
+   */
+  async createTrigger(input: {
+    readonly origin: string;
+    readonly conversationId?: number;
+    readonly instruction: string;
+    readonly by: string;
+  }): Promise<
+    | { readonly ok: true; readonly made: MadeTrigger & { readonly url: string } }
+    | { readonly ok: false; readonly error: string }
+  > {
+    await this.#noteOrigin(input.origin);
+    try {
+      const made = await createTrigger(
+        this.#harness,
+        {
+          conversationId: (input.conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
+          instruction: input.instruction,
+          by: input.by,
+        },
+        (id) => this.#isBot(id),
+        BACKGROUND_CONTEXT,
+      );
+      return { ok: true, made: { ...made, url: this.#triggerUrl(made.trigger.id) } };
+    } catch (error) {
+      if (error instanceof TriggerRefusal) return { ok: false, error: error.message };
+      throw error;
+    }
+  }
+
+  /** Deletes a trigger; true when one was deleted. */
+  async deleteTrigger(id: string): Promise<{ readonly deleted: boolean }> {
+    return { deleted: await deleteTrigger(this.#harness, id, BACKGROUND_CONTEXT) };
+  }
+
+  /**
+   * A call to one of this workspace's triggers. Accepted once the event is durably admitted to its bot's conversation
+   * as a follow-up; the bot's run is not awaited. A trigger whose bot a person is deleting is unknown already.
+   */
+  async hook(call: {
+    readonly triggerId: string;
+    readonly key: string;
+    readonly event: TriggerEvent;
+  }): Promise<EventOutcome> {
+    const conversationId = triggerConversation(call.triggerId);
+    if (conversationId === undefined || this.#deleting.has(conversationId))
+      return { kind: "unknown" };
+    // Armed before admitting work, as for a prompt.
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
+    // nothing") refuses the event, and the sender's retry after the pause finds it open.
+    return deliverWebhook(this.#harness, call, () => this.#agent.spend.work(), BACKGROUND_CONTEXT);
   }
 
   /**

@@ -37,6 +37,7 @@ import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
+import { createTriggerExtension, triggerPath } from "./triggers.ts";
 import { createSupervisorExtension, type SupervisorExtension } from "./supervisor.ts";
 import { conversationSearchExtension, searchHistoryTool } from "./search.ts";
 import {
@@ -156,6 +157,11 @@ export type AgentConfig = {
    * the wall clock, which is what the Harness uses.
    */
   readonly spendClock?: () => number;
+  /**
+   * The URL a trigger's calls go to, as the session knows its own address; absent, the trigger's path, which a person
+   * reads against the address they open the app at.
+   */
+  readonly triggerUrl?: (id: string) => string;
 };
 
 export type Agent = {
@@ -227,6 +233,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
   const handoff = createHandoffExtension(sessionHarness);
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
+  const triggers = createTriggerExtension({ url: config.triggerUrl ?? ((id) => triggerPath(id)) });
   const deployedVersionExtension = defineExtension({
     name: "deployed-version",
     tools: [versionTool],
@@ -324,6 +331,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(deployedVersionExtension);
   registry.install(repositoryStateExtension);
   registry.install(conversationSearchExtension);
+  registry.install(triggers.extension);
   registry.install(subagents.parent);
   for (const extension of coding.extensions) registry.install(extension);
   registry.install(subagents.worker);
@@ -363,6 +371,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       chatExtension,
       memoryExtension,
       handoff.extension,
+      triggers.extension,
       sessionTitles.extension,
       personChats.extension,
       deployedVersionExtension,
@@ -382,6 +391,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...memoryTools,
       ...handoff.tools,
       versionTool,
+      ...triggers.tools,
       ...stateTools,
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),

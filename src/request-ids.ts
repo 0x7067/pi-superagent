@@ -23,4 +23,6 @@ export const HOST_REQUEST_PREFIX = {
   supervisor: "supervisor:",
   triage: "triage:",
   triageSlack: "triage-slack:",
+  /** An event trigger fired: a webhook call or another source, by the sender's delivery id or the body's hash. */
+  trigger: "trigger:",
 } as const;
