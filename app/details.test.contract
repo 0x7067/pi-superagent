@@ -4,7 +4,7 @@
 // on the device; a full-height sheet on a phone. Closed by default: a healthy chat gives it no room.
 
 test "the details panel is closed by default, opens from the bot's name and the ⓘ, and the device remembers it"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -41,7 +41,7 @@ test "the details panel is closed by default, opens from the bot's name and the 
   expect tree has "details-library"
 
 test "Details lists the bot's own routines, and one opens with its instruction, schedule, controls and run history"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -84,7 +84,7 @@ test "Details lists the bot's own routines, and one opens with its instruction, 
   expect tree missing "routine-sch-1"
 
 test "a webhook routine shows where a sender posts and the header that carries its key, and deletes after asking"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -113,7 +113,7 @@ test "a webhook routine shows where a sender posts and the header that carries i
   expect tree has "routine-sch-1"
 
 test "a bot of the person's own takes a label from its details, and the main bot shows its details without one"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -148,7 +148,7 @@ test "a bot of the person's own takes a label from its details, and the main bot
   expect tree missing "details-share"
 
 test "Library shows what this bot made, and another bot's things stay in that bot's Library"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -169,7 +169,7 @@ test "Library shows what this bot made, and another bot's things stay in that bo
   expect tree missing "details-library-p24"
 
 test "Computer shows a still of the bot's screen, and says so when there is none to show"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -190,7 +190,7 @@ test "Computer shows a still of the bot's screen, and says so when there is none
   expect text "computer-still-empty" == "Nothing on the screen yet. It shows here once the bot browses."
 
 test "Open computer shows the bot's live screen inside the app; Take control and I'm done hand it over and back"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -223,7 +223,7 @@ test "Open computer shows the bot's live screen inside the app; Take control and
   expect tree has "details-computer"
 
 test "a bot's take-over request opens its screen in the panel's Computer tab, with the person in control"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -242,7 +242,7 @@ test "a bot's take-over request opens its screen in the panel's Computer tab, wi
   request GET "/test/computer/show-1"
 
 test "a phone's take-over keeps the take-over page, and its details are a full-height sheet"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -263,7 +263,7 @@ test "a phone's take-over keeps the take-over page, and its details are a full-h
   expect tree missing "details-panel"
 
 test "Teach a task records on the bot's screen, and Stop & save hands the bot what the person showed, or Cancel drops it"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -314,7 +314,7 @@ test "Teach a task records on the bot's screen, and Stop & save hands the bot wh
   expect text "computer-note" == "The recording was discarded."
 
 test "I'm done is a message of its own: a draft that is only a quote stays in the composer"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -336,7 +336,7 @@ test "I'm done is a message of its own: a draft that is only a quote stays in th
   expect text "quote-draft-text" == "Sign in to OpenTable on the browser's screen, then tell me."
 
 test "a recording on one bot's screen keeps its controls in that bot's chat, and another bot's screen says so"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -379,7 +379,7 @@ test "a recording on one bot's screen keeps its controls in that bot's chat, and
   request GET "/test/computer/record-cancel-40"
 
 test "a group's Computer tab says it has no screen of its own, and offers none"
-  at "/chat/41"
+  at "/repo/chat/41"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload
@@ -396,7 +396,7 @@ test "a group's Computer tab says it has no screen of its own, and offers none"
   expect state stillSeen == false
 
 test "a recording that reaches ten minutes while another chat is open goes to the bot it was recorded for"
-  at "/chat/40"
+  at "/repo/chat/40"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-details"}
   reload

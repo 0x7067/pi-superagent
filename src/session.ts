@@ -180,8 +180,15 @@ import {
 import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
-import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
-import { McpServers } from "./mcp.ts";
+import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
+import { migrateApps, readApps, serversOf } from "./apps.ts";
+import { CATALOG } from "./catalog.ts";
+import {
+  type Callback,
+  type CallbackOutcome,
+  openSignIn,
+  type WorkspaceSelector,
+} from "./oauth.ts";
 import { restoreComputer } from "./computer-restore.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
@@ -189,6 +196,8 @@ import {
   type AppsHost,
   appsOperation,
   type AppsRequest,
+  completeSignIn,
+  oauthHostOf,
   syncMcp,
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
@@ -813,9 +822,14 @@ export class Session extends DurableObject<SessionEnv> {
     // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
     // callbacks, where a second document write can collide with the Harness's own commit.
     await harness.root(BACKGROUND_CONTEXT);
-    // The MCP servers' tools are in the registry before any bot is configured or runs, built from the lists the
+    // Today's connectors and MCP servers become the workspace's apps once (docs/adr/0002-connectors.md), before
+    // anything signs a request or lists a tool.
+    const migrated = await migrateApps(harness, BACKGROUND_CONTEXT);
+    if (migrated > 0)
+      console.log(JSON.stringify({ message: "Moved connectors into apps", migrated }));
+    // The apps' MCP tools are in the registry before any bot is configured or runs, built from the lists the
     // servers answered when they were added: no server is asked at a start.
-    agent.mcp.refresh((await harness.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? []);
+    agent.mcp.refresh(serversOf(await readApps(harness, BACKGROUND_CONTEXT), CATALOG));
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
     const conversations = await harness.commit(async (tx) => {
@@ -1417,8 +1431,38 @@ export class Session extends DurableObject<SessionEnv> {
       bots: () => this.#bots(),
       computer: () => this.#sandboxes(computerId(this.ctx.id.toString())),
       slackUrl: () => this.#triggerUrl(SLACK_EVENTS_HOOK),
+      selector: this.#selector(),
+      origin: () => this.#origin,
+      clientDocument: this.env.OAUTH_CLIENT_DOCUMENT ?? "",
       context: BACKGROUND_CONTEXT,
     };
+  }
+
+  /** Which workspace this is, as a sign-in's link and state name it. */
+  #selector(): WorkspaceSelector {
+    return this.#workspace !== undefined
+      ? { kind: "workspace", id: this.#workspace }
+      : { kind: "repo" };
+  }
+
+  /**
+   * A sign-in's start link opened in a browser (`/api/hooks/oauth/start/<id>`): the provider's page to send it to, and
+   * the cookie that binds that browser to the sign-in.
+   */
+  async oauthStart(
+    id: string,
+  ): Promise<{ readonly location: string; readonly cookie: string } | { readonly error: string }> {
+    this.#refuseErased();
+    return openSignIn(oauthHostOf(this.#apps()), id);
+  }
+
+  /**
+   * The provider sent the browser back (`/api/hooks/oauth/callback`): the account is signed in, its server's tools are
+   * listed with it and enabled in every bot, or the provider's words say why not.
+   */
+  async oauthCallback(callback: Callback): Promise<CallbackOutcome> {
+    this.#refuseErased();
+    return completeSignIn(this.#apps(), callback, reportError);
   }
 
   /**
@@ -1459,9 +1503,13 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async signEgress(url: string, method: string): Promise<EgressAnswer> {
     this.#refuseErased();
-    const connectors =
-      (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
-    return egressAnswer(connectors, this.#agent.secrets, url, method);
+    const signers = await readSigners(this.#harness, BACKGROUND_CONTEXT);
+    return egressAnswer(
+      signers,
+      { box: this.#agent.secrets, tokens: this.#agent.tokens },
+      url,
+      method,
+    );
   }
 
   /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */

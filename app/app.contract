@@ -413,13 +413,59 @@ shape Machine
   unrestored: string
   serversDown: string
 
+// One account of an app (src/workspace-apps.ts): its label, whose it is as the provider names them, and whether its
+// token works ("connected") or the provider refused it ("disconnected").
+shape AppAccount
+  id: string
+  label: string
+  who: string
+  status: string
+
+// One tool of an app's MCP server, and whether the person left it on.
+shape AppTool
+  name: string
+  description: string
+  on: bool
+
+// An app the workspace added: a catalog app or a custom connector. `status` is Grok Bot's: "connected", "needs-auth"
+// or "disconnected"; `signIn` is how it signs in: "oauth", "token" or "none".
+shape Installed
+  id: string
+  name: string
+  title: string
+  catalog: string
+  type: string
+  line: string
+  site: string
+  status: string
+  signIn: string
+  many: bool
+  tokenHint: string
+  url: string
+  command: string
+  accounts: AppAccount[]
+  tools: AppTool[]
+
+// A catalog entry as the Plugins list shows it, and the app it became once added ("" while not added).
+shape Plugin
+  id: string
+  title: string
+  line: string
+  category: string
+  featured: bool
+  many: bool
+  signIn: string
+  added: string
+
 shape Apps
   ok: bool
   error: string
   ready: bool
-  connectors: AppItem[]
-  servers: AppItem[]
+  installed: Installed[]
+  catalog: Plugin[]
   logins: AppItem[]
+  // A sign-in this answer started: the provider's page the browser opened, or "" for none.
+  signInUrl: string
   // Slack: the Request URL a person pastes into their Slack app, whether its signing secret is kept, whether a
   // connector posts the answers, and the bot that answers, chosen among the workspace's bots (each an AppItem by id).
   slackUrl: string
@@ -545,6 +591,7 @@ fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "�
 // A scope is "" for the repository's workspace (under `/repo`) and `ws:<uuid>` for a workspace a person created.
 fn routeView(name: string): string = name.startsWith("repo") ? name.slice(4).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
 fn scopePath(scope: string, route: string): string = scope == "" ? `/repo${route == "/" ? "" : route}` : `/ws/${scope.slice(3)}${route == "/" ? "" : route}`
+fn appStatusWord(status: string): string = status == "connected" ? "Connected" : (status == "needs-auth" ? "Needs auth" : (status == "disconnected" ? "Disconnected" : "Added"))
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
 // `/chat/:id` and `/sessions/:session` are the repository workspace's links from before it moved under `/repo`.
@@ -560,6 +607,8 @@ routes nav
       repoProfile "/repo/profile"
       repoConfig "/repo/config"
       repoApps "/repo/apps"
+      repoConnector "/repo/apps/:app"
+      repoVault "/repo/vault"
       repoRules "/repo/rules"
       repoMachine "/repo/machine"
     workspaceHome "/ws/:workspace"
@@ -569,6 +618,8 @@ routes nav
       workspaceConfig "/ws/:workspace/config"
       workspaceLibrary "/ws/:workspace/library"
       workspaceApps "/ws/:workspace/apps"
+      workspaceConnector "/ws/:workspace/apps/:app"
+      workspaceVault "/ws/:workspace/vault"
       workspaceRules "/ws/:workspace/rules"
       workspaceMachine "/ws/:workspace/machine"
 
@@ -652,13 +703,36 @@ component App
   state spendDraft = ""
   state spendError = ""
   state spendNotice = ""
-  // The Settings sheet of the workspace's apps, and what a person is adding there: which kind, and its fields.
+  // Connect apps (docs/adr/0002-connectors.md): the apps the workspace added, the catalog, what a person searches for,
+  // and whether Featured shows all.
   state appsError = ""
   state appsReady = true
-  state appsConnectors: AppItem[] = []
-  state appsServers: AppItem[] = []
+  state appsInstalled: Installed[] = []
+  state appsCatalog: Plugin[] = []
   state appsLogins: AppItem[] = []
-  state addWhat = "github"
+  state pluginQuery = ""
+  state pluginsAll = false
+  // A sign-in in the browser: its page (Reopen), the app it is for, and what that app looked like when it started, so
+  // the sheet knows when it finished.
+  state signInUrl = ""
+  state signInApp = ""
+  state signInBaseline = ""
+  // An app's page: a token a person pastes, and the label of another account they are adding.
+  state appTokenDraft = ""
+  state accountLabel = ""
+  state addingAccount = false
+  // Add a custom connector: Grok Bot's fields.
+  state customOpen = false
+  state customName = ""
+  state customType = "remote"
+  state customUrl = ""
+  state customHeaderName = ""
+  state customHeaderValue = ""
+  state customClientId = ""
+  state customClientSecret = ""
+  state customCommand = ""
+  state customArgs = ""
+  // Settings → Vault: a login a person is saving.
   state addName = ""
   state addHost = ""
   state addSecret = ""
@@ -841,6 +915,7 @@ component App
   mutation spendCleared as shape SpendWrite then afterSpendClear
   mutation appsRead as shape Apps then afterAppsRead
   mutation appsChanged as shape Apps then afterAppsChange
+  mutation customAdded as shape Apps then afterCustomAdded
   mutation formAnswered as shape Apps then afterFormAnswer
   mutation rulesRead as shape Rules then afterRulesRead
   mutation rulesChanged as shape Rules then afterRulesChange
@@ -889,6 +964,14 @@ component App
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
   derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
   derive who = username != "" ? username : identity.name
+  // Connect apps: the app whose page is open, the catalog rows the search or Featured shows, and the connected count.
+  derive pluginId = match stackEntries.filter(e => routeView(e.name) == "connector").at(-1) { case some(e) => e.params.app, case none => "" }
+  derive pluginPage = appsInstalled.filter(a => a.id == pluginId)
+  derive pluginIsSlack = pluginPage.filter(a => a.catalog == "slack").length > 0
+  derive pluginTerm = pluginQuery.trim().toLowerCase()
+  derive pluginsShown = appsCatalog.filter(p => pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
+  derive connectedCount = appsInstalled.filter(a => a.status == "connected").length
+  derive signInTitle = match appsInstalled.filter(a => a.id == signInApp).at(0) { case some(a) => a.title, case none => "" }
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   resource time = exactTime() as shape Time
   resource page = exactPage() as shape Page
@@ -1084,6 +1167,15 @@ component App
     after(1, alias)
   // Settings → Computer reads the computer whenever it opens, and every 5 s while a recovery or reset runs, so the sheet
   // shows it done without being opened again.
+  // Connect apps and Vault read the workspace's apps whenever they open, from the menu or a reload of their address;
+  // while a sign-in runs in the browser, every 3 s, so the app shows Connected without a reload. A sign-in left open
+  // stops being watched after its 10 minutes.
+  task appsOpening when routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" key=`apps-${scopeId}-${top(nav).id}`
+    after(1, loadApps)
+  task signingIn when signInApp != "" key=`sign-in-${signInApp}-${signInBaseline}`
+    every(3000, loadApps)
+  task signInExpiry when signInApp != "" key=`sign-in-end-${signInApp}-${signInBaseline}`
+    after(600000, endSignIn)
   task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${scopeId}-${top(nav).id}`
     after(1, enterMachine)
   task machineWaiting when routeView(top(nav).name) == "machine" and machineRunning != "" key=`machine-wait-${top(nav).id}`
@@ -1128,13 +1220,13 @@ component App
   task followingChat when live.active != 0 key=`panel-${live.active}`
     after(1, resetPanel)
   // The webhook routines are read as the Details tab shows, and again after one is deleted.
-  task hooksLoading when started and panelShown and detailsTab == "details" and live.status == "live" key=`hooks-${instanceId}-${live.active}-${live.newest}`
+  task hooksLoading when started and panelShown and detailsTab == "details" and live.status == "live" key=`hooks-${scopeId}-${live.active}-${live.newest}`
     after(1, loadHooks)
   // The still of the bot's screen is read as the Computer tab shows and every 5 s while it stays in view, never while
   // the panel is closed, another tab shows or the live screen is open.
-  task stillLooking when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-${instanceId}-${live.active}`
+  task stillLooking when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-${scopeId}-${live.active}`
     after(1, loadStill)
-  task stillWatching when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-every-${instanceId}-${live.active}`
+  task stillWatching when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-every-${scopeId}-${live.active}`
     every(5000, loadStill)
   // A demonstration counts its seconds while it records, and stops itself at ten minutes, as the recorder does.
   task teachTicking when teachAt != 0 key=`teach-${teachAt}`
@@ -1468,32 +1560,110 @@ component App
         configError = ""
   action openApps
     appsError = ""
-    nav = push(nav, scopePath(scopeId, "/apps"))
+    if routeView(top(nav).name) != "apps"
+      nav = push(nav, scopePath(scopeId, "/apps"))
+    loadApps()
+  action loadApps
     if not pending(appsRead)
       send appsRead = readApps(token, scopeId)
+  action openPlugin(id: string)
+    appsError = ""
+    appTokenDraft = ""
+    accountLabel = ""
+    addingAccount = false
+    nav = push(nav, scopePath(scopeId, `/apps/${id}`))
+  action openVault
+    appsError = ""
+    nav = push(nav, scopePath(scopeId, "/vault"))
+    loadApps()
   action afterAppsRead
     match appsRead
       case some(r)
         appsError = r.ok ? "" : r.error
         if r.ok
           appsReady = r.ready
-          appsConnectors = r.connectors
-          appsServers = r.servers
+          appsInstalled = r.installed
+          appsCatalog = r.catalog
           appsLogins = r.logins
           appsSlackUrl = r.slackUrl
           appsSlackConfigured = r.slackConfigured
           appsSlackReplies = r.slackReplies
           appsSlackBot = r.slackBot
           appsSlackBots = r.slackBots
+          // A sign-in finished once its app changed: signed in, or another account added.
+          if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
+            signInUrl = ""
+            signInApp = ""
+            haptic("success")
       case none
         appsError = ""
-  action chooseAdd(v: string)
-    addWhat = v
-    addName = ""
-    addHost = ""
-    addSecret = ""
-    addExtra = ""
+  action editPluginQuery(v: string)
+    pluginQuery = v
+  action toggleAllPlugins
+    pluginsAll = not pluginsAll
+  action installPlugin(id: string)
     appsError = ""
+    send appsChanged = changeApps(token, scopeId, "install", id, "", "", "")
+  // Authenticate, Reconnect and Add Another Account: a sign-in in the browser for the app, the account it names, or a
+  // new one with the label typed.
+  action authenticate(a: Installed, account: string, label: string)
+    appsError = ""
+    signInApp = a.id
+    signInBaseline = `${a.status}:${a.accounts.length}`
+    send appsChanged = changeApps(token, scopeId, "sign-in", a.id, account, "", label)
+  action endSignIn
+    signInUrl = ""
+    signInApp = ""
+  action editAppToken(v: string)
+    appTokenDraft = v
+  action saveAppToken(id: string, account: string)
+    appsError = ""
+    send appsChanged = changeApps(token, scopeId, "save-token", id, account, appTokenDraft, "")
+  action askAccount
+    addingAccount = true
+    accountLabel = ""
+  action editAccountLabel(v: string)
+    accountLabel = v
+  action removeAccount(id: string, account: string)
+    appsError = ""
+    send appsChanged = changeApps(token, scopeId, "remove-account", id, account, "", "")
+  action removePlugin(id: string)
+    appsError = ""
+    send appsChanged = changeApps(token, scopeId, "remove-app", id, "", "", "")
+    if routeView(top(nav).name) == "connector"
+      nav = replace(nav, scopePath(scopeId, "/apps"))
+  action refreshPlugin(id: string)
+    appsError = ""
+    send appsChanged = changeApps(token, scopeId, "refresh-app", id, "", "", "")
+  // A tool turned off on an app's page: every name that stays off goes to the Worker, one per line.
+  action toggleTool(a: Installed, name: string)
+    appsError = ""
+    let off = a.tools.filter(t => t.name == name ? t.on : not t.on).map(t => t.name).join("\n")
+    send appsChanged = changeApps(token, scopeId, "set-tools", a.id, "", "", off)
+  action toggleCustom
+    customOpen = not customOpen
+    appsError = ""
+  action chooseCustomType(v: string)
+    customType = v
+  action editCustomName(v: string)
+    customName = v
+  action editCustomUrl(v: string)
+    customUrl = v
+  action editCustomHeaderName(v: string)
+    customHeaderName = v
+  action editCustomHeaderValue(v: string)
+    customHeaderValue = v
+  action editCustomClientId(v: string)
+    customClientId = v
+  action editCustomClientSecret(v: string)
+    customClientSecret = v
+  action editCustomCommand(v: string)
+    customCommand = v
+  action editCustomArgs(v: string)
+    customArgs = v
+  action submitCustom
+    appsError = ""
+    send customAdded = addCustom(token, scopeId, customName, customType, customUrl, customHeaderName, customHeaderValue, customClientId, customClientSecret, customCommand, customArgs)
   action editAddName(v: string)
     addName = v
   action editAddHost(v: string)
@@ -1502,9 +1672,9 @@ component App
     addSecret = v
   action editAddExtra(v: string)
     addExtra = v
-  action submitAdd
+  action saveLogin
     appsError = ""
-    send appsChanged = changeApps(token, scopeId, addWhat, addName, addHost, addSecret, addExtra)
+    send appsChanged = changeApps(token, scopeId, "login", addName, addHost, addSecret, addExtra)
   action editSlackSecret(v: string)
     slackSecretDraft = v
   action saveSlackSecret
@@ -1523,25 +1693,53 @@ component App
   action removeApp(what: string, id: string)
     appsError = ""
     send appsChanged = changeApps(token, scopeId, what, id, "", "", "")
+  // What the Worker answered after a change: the whole view again, and the sign-in it started, if any.
+  action applyApps(r: Apps)
+    appsReady = r.ready
+    appsInstalled = r.installed
+    appsCatalog = r.catalog
+    appsLogins = r.logins
+    appsSlackUrl = r.slackUrl
+    appsSlackConfigured = r.slackConfigured
+    appsSlackReplies = r.slackReplies
+    appsSlackBot = r.slackBot
+    appsSlackBots = r.slackBots
+    appTokenDraft = ""
+    addingAccount = false
+    accountLabel = ""
+    if r.signInUrl != ""
+      signInUrl = r.signInUrl
   action afterAppsChange
     match appsChanged
       case some(r)
         appsError = r.ok ? "" : r.error
         if r.ok
-          appsReady = r.ready
-          appsConnectors = r.connectors
-          appsServers = r.servers
-          appsLogins = r.logins
-          appsSlackUrl = r.slackUrl
-          appsSlackConfigured = r.slackConfigured
-          appsSlackReplies = r.slackReplies
-          appsSlackBot = r.slackBot
-          appsSlackBots = r.slackBots
+          applyApps(r)
           slackSecretDraft = ""
           addName = ""
           addHost = ""
           addSecret = ""
           addExtra = ""
+        else
+          signInApp = ""
+      case none
+        appsError = ""
+  // A custom connector added: the form closes, and an OAuth server's sign-in opens as Authenticate's would.
+  action afterCustomAdded
+    match customAdded
+      case some(r)
+        appsError = r.ok ? "" : r.error
+        if r.ok
+          applyApps(r)
+          customOpen = false
+          customName = ""
+          customUrl = ""
+          customHeaderName = ""
+          customHeaderValue = ""
+          customClientId = ""
+          customClientSecret = ""
+          customCommand = ""
+          customArgs = ""
       case none
         appsError = ""
   action openMachine
@@ -1761,7 +1959,7 @@ component App
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
-    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "rules" or routeView(top(nav).name) == "machine"
+    let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" or routeView(top(nav).name) == "rules" or routeView(top(nav).name) == "machine"
     let base = inModal ? back(nav) : nav
     let onDetail = routeView(top(base).name) == "chat"
     // A link into another scope opens that scope's own stack, as loading its URL does: pushed onto this scope's stack,
@@ -2294,13 +2492,13 @@ component App
     if routineAimed.startsWith("s:")
       send cancelled = cancelSchedule(openId, match live.scheduled.filter(s => `s:${s.routine}` == routineAimed).at(0) { case some(s) => s.id, case none => routineAimedId })
     if routineAimed.startsWith("h:")
-      send hookDeleted = deleteHook(token, instanceId, routineAimedId)
+      send hookDeleted = deleteHook(token, scopeId, routineAimedId)
     if routineOpen == routineAimed
       routineOpen = ""
     routineAimed = ""
   action loadHooks
     if not pending(hooksRead)
-      send hooksRead = readHooks(token, instanceId)
+      send hooksRead = readHooks(token, scopeId)
   action afterHooks
     match hooksRead
       case some(r)
@@ -2338,7 +2536,7 @@ component App
       showModal("chat-error")
   action loadStill
     if not pending(stillRead)
-      send stillRead = readStill(token, instanceId, live.active)
+      send stillRead = readStill(token, scopeId, live.active)
   action afterStill
     stillSeen = true
     stillSrc = match stillRead { case some(r) => r.src, case none => "" }
@@ -2351,7 +2549,7 @@ component App
     controlWanted = false
     screenError = ""
     teachNote = ""
-    send screenOpened = openScreen(token, instanceId, live.active)
+    send screenOpened = openScreen(token, scopeId, live.active)
   action afterScreenOpened
     match screenOpened
       case some(r)
@@ -2413,15 +2611,15 @@ component App
     if screenReady and teachAt == 0 and not pending(taught)
       inControl = true
       teachBot = live.active
-      send taught = teach(token, instanceId, live.active, "start", "")
+      send taught = teach(token, scopeId, live.active, "start", "", 0)
   // Stop & save, from the recording bot's own controls, or the ten minutes running out in whichever chat is open: either
   // way the recording goes to the bot it was recorded for.
   action stopTeach
     if teachAt != 0 and not pending(taught)
-      send taught = teach(token, instanceId, teachBot, "stop", teachDraft.trim())
+      send taught = teach(token, scopeId, teachBot, "stop", teachDraft.trim(), teachAt)
   action cancelTeach
     if teaching and not pending(taught)
-      send taught = teach(token, instanceId, teachBot, "cancel", "")
+      send taught = teach(token, scopeId, teachBot, "cancel", "", teachAt)
     else
       teachAsking = false
       teachDraft = ""
@@ -2569,7 +2767,9 @@ component App
                 button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-config"
                   text "Workspace settings"
                 button press=openApps popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-apps"
-                  text "Connected apps & vault"
+                  text "Connect apps"
+                button press=openVault popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-vault"
+                  text "Vault"
                 button press=openRules popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-rules"
                   text "Approval rules"
                 button press=openMachine popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-machine"
@@ -2700,6 +2900,15 @@ component App
                           ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
+              // Connect apps, at the sidebar's foot as Grok Bot has it, with how many apps work.
+              button press=openApps appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=38 padding="6px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-size=13 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="sidebar-connect-apps"
+                :hover
+                  background-color="surface.hover"
+                  color="text.primary"
+                Icon(kind="plus", size=14)
+                text "Connect apps" flex=1 min-width=0 text-align="left"
+                if connectedCount > 0
+                  text `${connectedCount}` font-size=12 color="text.tertiary" testId="sidebar-connected-count"
               // Quiet 1-line background pulse only while a background subagent runs.
               if pulse != ""
                 button press=openActivity appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=38 padding="6px 14px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" font-size=12 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="background-pulse"
@@ -3743,80 +3952,209 @@ component App
                     button press=askMachine("reset") disabled=(machineRunning != "" or pending(machineChanged)) buttonStyle="bordered" destructive=true testId="machine-reset-button"
                       text "Reset"
 
-          // The workspace's apps: connected apps, MCP servers and vault logins, every bot's. Credentials are typed here,
-          // sent over HTTPS and kept sealed by the Worker; this sheet lists names and hosts, never a value.
+          // Connect apps (docs/adr/0002-connectors.md, Grok Bot's Plugins): the apps the workspace added, the catalog to
+          // add more from, and a custom connector. Every bot of the workspace uses them; each credential stays sealed in
+          // the Worker, and this sheet shows names and statuses, never a value.
           if routeView(e.name) == "apps"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="apps-screen"
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 button id="back" press=back buttonStyle="glass" aria-label="Close" testId="apps-close"
                   image "symbol:close"
-                text "Connected apps & vault" font-size=17 font-weight=600 role="heading" aria-level=1
+                text "Plugins" font-size=17 font-weight=600 role="heading" aria-level=1
                 row width=36
               scroll flex=1 min-height=0
                 column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
-                  text "Every bot of this workspace uses these. The Worker keeps each credential sealed and adds it on the way out: bots never see it, and it is never on the computer." font-size=14 color="text.secondary" testId="apps-caption"
+                  text "Apps every bot of this workspace can use. You sign in with the app itself; the Worker keeps the token sealed and adds it on the way out, so bots never see it." font-size=14 color="text.secondary" testId="apps-caption"
                   if not appsReady
                     text "Set the Worker secret SECRETS_KEY to connect apps and save logins." role="alert" font-size=13 color="signal.fail" testId="apps-not-ready"
                   if appsError != ""
                     text appsError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="apps-error"
+                  SignInWaiting(title=signInTitle, url=signInUrl, cancel=endSignIn)
+                  row align-items="center" gap=8 padding="0 12px" min-height=40 border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well"
+                    Icon(kind="search", size=14)
+                    input value=pluginQuery input=editPluginQuery type="search" placeholder="Search plugins" aria-label="Search plugins" flex=1 min-width=0 min-height=38 border-width=0 background-color="transparent" outline="none" color="text.primary" testId="plugins-search"
+                  if appsInstalled.length > 0 and pluginTerm == ""
+                    column gap=6 testId="plugins-installed"
+                      text "Installed" font-size=12 font-weight=600 color="text.secondary"
+                      for a in appsInstalled key=a.id
+                        button press=openPlugin(a.id) appearance="none" display="flex" align-items="center" gap=12 width="100%" box-sizing="border-box" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" color="text.primary" text-align="left" transition="background-color 140ms ease" testId=`plugin-installed-${a.id}`
+                          :hover
+                            background-color="surface.hover"
+                          AppTile(title=a.title)
+                          column flex=1 min-width=0 gap=2
+                            text a.title font-weight=500 testId=`plugin-installed-title-${a.id}`
+                            text appStatusWord(a.status) font-size=12 color=(a.status == "connected" ? "text.secondary" : "signal.wait") testId=`plugin-installed-status-${a.id}`
+                          Icon(kind="chevron-right", size=14)
+                  column gap=6 testId="plugins-catalog"
+                    text (pluginTerm == "" ? (pluginsAll ? "All plugins" : "Featured") : "Results") font-size=12 font-weight=600 color="text.secondary"
+                    if pluginsShown.length == 0
+                      text (appsCatalog.length == 0 ? "No plugins yet. Add a custom connector below." : "No plugin matches. Add it as a custom connector below.") font-size=13 color="text.tertiary" testId="plugins-empty"
+                    for p in pluginsShown key=p.id
+                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`plugin-${p.id}`
+                        AppTile(title=p.title)
+                        column flex=1 min-width=0 gap=2
+                          text p.title font-weight=500 testId=`plugin-title-${p.id}`
+                          text p.line font-size=12 color="text.secondary" line-clamp=2
+                        if p.added != ""
+                          button press=openPlugin(p.added) buttonStyle="bordered" testId=`plugin-added-${p.id}`
+                            text "✓ Added"
+                        else
+                          button press=installPlugin(p.id) buttonStyle="bordered-prominent" disabled=(not appsReady or pending(appsChanged)) testId=`plugin-add-${p.id}`
+                            text "Add"
+                    if pluginTerm == "" and appsCatalog.filter(p => not p.featured).length > 0
+                      button press=toggleAllPlugins buttonStyle="borderless" align-self="flex-start" testId="plugins-view-all"
+                        text (pluginsAll ? "Show featured" : "View all")
+                  column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="custom-connector"
+                    button press=toggleCustom buttonStyle="borderless" align-self="flex-start" aria-expanded=customOpen testId="custom-toggle"
+                      text "Add a custom connector"
+                    if customOpen
+                      input value=customName input=editCustomName placeholder="Name, such as Linear" aria-label="Name" maxlength=40 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-name"
+                      row gap=6 role="group" aria-label="Type"
+                        button press=chooseCustomType("remote") buttonStyle=(customType == "remote" ? "bordered-prominent" : "bordered") aria-pressed=(customType == "remote") testId="custom-type-remote"
+                          text "Remote HTTPS"
+                        button press=chooseCustomType("command") buttonStyle=(customType == "command" ? "bordered-prominent" : "bordered") aria-pressed=(customType == "command") testId="custom-type-command"
+                          text "Command"
+                      if customType == "remote"
+                        input value=customUrl input=editCustomUrl type="url" placeholder="Server URL, https://…" aria-label="Server URL" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-url"
+                        text "HTTP headers (optional)" font-size=12 color="text.secondary"
+                        row gap=6
+                          input value=customHeaderName input=editCustomHeaderName placeholder="Header, such as Authorization" aria-label="Header name" flex=1 min-width=0 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-header-name"
+                          input value=customHeaderValue input=editCustomHeaderValue type="password" placeholder="Value" aria-label="Header value" flex=1 min-width=0 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-header-value"
+                        text "OAuth client (optional; most servers register one themselves)" font-size=12 color="text.secondary"
+                        input value=customClientId input=editCustomClientId placeholder="OAuth Client ID" aria-label="OAuth Client ID" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-client-id"
+                        input value=customClientSecret input=editCustomClientSecret type="password" placeholder="OAuth Client Secret" aria-label="OAuth Client Secret" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-client-secret"
+                      else
+                        text "Runs on the workspace's computer." font-size=12 color="text.secondary"
+                        input value=customCommand input=editCustomCommand placeholder="Command, such as npx" aria-label="Command" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" testId="custom-command"
+                        input value=customArgs input=editCustomArgs placeholder="Arguments, such as -y @modelcontextprotocol/server-everything" aria-label="Arguments" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" testId="custom-args"
+                      button press=submitCustom buttonStyle="bordered-prominent" align-self="flex-start" disabled=(not appsReady or pending(customAdded) or customName.trim() == "" or (customType == "remote" ? customUrl.trim() == "" : customCommand.trim() == "")) testId="custom-submit"
+                        text "Add plugin"
+
+          // One app's page: its accounts (Authenticate, Reconnect, Add Another Account), its tools, and Remove.
+          if routeView(e.name) == "connector"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="plugin-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                button id="back" press=back buttonStyle="glass" aria-label="Back" testId="plugin-close"
+                  image "symbol:close"
+                text (match pluginPage.at(0) { case some(a) => a.title, case none => "Plugin" }) font-size=17 font-weight=600 role="heading" aria-level=1
+                row width=36
+              scroll flex=1 min-height=0
+                column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+                  if appsError != ""
+                    text appsError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="plugin-error"
+                  if pluginPage.length == 0
+                    text (pending(appsRead) ? "Loading…" : "This plugin was removed.") font-size=13 color="text.tertiary" testId="plugin-missing"
+                  for a in pluginPage key=a.id
+                    row gap=12 align-items="center" testId="plugin-head"
+                      AppTile(title=a.title)
+                      column flex=1 min-width=0 gap=2
+                        text (a.line != "" ? a.line : (a.url != "" ? a.url : a.command)) font-size=13 color="text.secondary" overflow-wrap="anywhere" testId="plugin-line"
+                        text appStatusWord(a.status) font-size=12 font-weight=600 color=(a.status == "connected" ? "signal.ok" : "signal.wait") testId="plugin-status"
+                    if signInApp == a.id
+                      SignInWaiting(title=a.title, url=signInUrl, cancel=endSignIn)
+                    if a.signIn == "oauth" and a.accounts.length == 0
+                      button press=authenticate(a, "", "") buttonStyle="bordered-prominent" align-self="flex-start" disabled=(not appsReady or pending(appsChanged)) testId="plugin-authenticate"
+                        text "Authenticate"
+                    if a.accounts.length > 0
+                      column gap=6 testId="plugin-accounts"
+                        text "Accounts" font-size=12 font-weight=600 color="text.secondary"
+                        for acc in a.accounts key=acc.id
+                          row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`plugin-account-${acc.id}`
+                            column flex=1 min-width=0 gap=2
+                              text (acc.label != "" ? acc.label : (acc.who != "" ? acc.who : "Account")) font-weight=500 overflow-wrap="anywhere" testId=`plugin-account-name-${acc.id}`
+                              text (acc.status == "connected" ? (acc.label != "" and acc.who != "" ? acc.who : "Connected") : "Disconnected: sign in again") font-size=12 color=(acc.status == "connected" ? "text.secondary" : "signal.wait") overflow-wrap="anywhere"
+                            if acc.status != "connected" and a.signIn == "oauth"
+                              button press=authenticate(a, acc.id, "") buttonStyle="bordered-prominent" disabled=pending(appsChanged) testId=`plugin-reconnect-${acc.id}`
+                                text "Reconnect"
+                            button press=removeAccount(a.id, acc.id) buttonStyle="bordered" destructive=true disabled=pending(appsChanged) testId=`plugin-disconnect-${acc.id}`
+                              text "Disconnect"
+                    if a.signIn == "oauth" and a.many and a.accounts.length > 0
+                      if addingAccount
+                        row gap=8 align-items="center"
+                          input value=accountLabel input=editAccountLabel placeholder="Label, such as work" aria-label="Account label" maxlength=40 autofocus=true flex=1 min-width=0 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="plugin-account-label"
+                          button press=authenticate(a, "", accountLabel) buttonStyle="bordered-prominent" disabled=(accountLabel.trim() == "" or pending(appsChanged)) testId="plugin-account-sign-in"
+                            text "Sign in"
+                      else
+                        button press=askAccount buttonStyle="bordered" align-self="flex-start" testId="plugin-add-account"
+                          text "Add Another Account"
+                    if a.signIn == "token"
+                      column gap=6 testId="plugin-token"
+                        text (a.accounts.length == 0 ? "Connect with a token" : (a.many ? "Add another account with its token" : "Replace the token")) font-size=12 font-weight=600 color="text.secondary"
+                        if a.many and a.accounts.length > 0
+                          input value=accountLabel input=editAccountLabel placeholder="Label, such as work" aria-label="Account label" maxlength=40 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="plugin-token-label"
+                        row gap=8 align-items="center"
+                          input value=appTokenDraft input=editAppToken type="password" placeholder=(a.tokenHint != "" ? a.tokenHint : "Token or API key") aria-label="Token" flex=1 min-width=0 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="plugin-token-input"
+                          button press=saveAppToken(a.id, "") buttonStyle="bordered-prominent" disabled=(appTokenDraft.trim() == "" or pending(appsChanged) or not appsReady) testId="plugin-token-save"
+                            text "Save"
+                  // Slack's events: a person mentions a bot in a channel or DMs it, and it answers in the thread. The
+                  // workspace's own Slack app calls the Request URL; its signing secret proves each call came from Slack.
+                  if pluginIsSlack
+                    column gap=8 testId="apps-slack"
+                      text "Answer in Slack" font-size=12 font-weight=600 color="text.secondary"
+                      text "Mention a bot in a channel or DM it in your Slack app, and it answers in the thread. Paste this Request URL into the app's Event Subscriptions, after saving its signing secret here." font-size=13 color="text.secondary" testId="apps-slack-caption"
+                      row gap=8 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair"
+                        text appsSlackUrl flex=1 min-width=0 user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="apps-slack-url"
+                        button press=copySlackUrl buttonStyle="bordered" testId="apps-slack-copy"
+                          text (slackUrlCopied ? "Copied" : "Copy") testId="apps-slack-copy-label"
+                      if appsSlackConfigured
+                        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="apps-slack-secret-saved"
+                          text "Signing secret saved" flex=1 min-width=0 font-weight=500
+                          button press=removeApp("remove-slack", "") buttonStyle="bordered" destructive=true testId="apps-slack-remove"
+                            text "Remove"
+                      else
+                        row gap=8 align-items="center"
+                          input value=slackSecretDraft input=editSlackSecret type="password" placeholder="Signing secret, from the app's Basic Information" aria-label="Slack signing secret" flex=1 min-width=0 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-slack-secret"
+                          button press=saveSlackSecret buttonStyle="bordered-prominent" disabled=(slackSecretDraft.trim() == "") testId="apps-slack-save"
+                            text "Save"
+                      if not appsSlackReplies
+                        text "Save the app's bot token (xoxb-…) above, so the bot can post its answers." font-size=12 color="signal.wait" testId="apps-slack-token-note"
+                      text "Answers as" font-size=12 color="text.secondary"
+                      row gap=6 flex-wrap="wrap" role="group" aria-label="The bot that answers in Slack"
+                        for b in appsSlackBots key=b.id
+                          button press=chooseSlackBot(b.id) buttonStyle=(appsSlackBot == b.id ? "bordered-prominent" : "bordered") aria-pressed=(appsSlackBot == b.id) testId=`apps-slack-bot-${b.id}`
+                            text b.title
+                  for a in pluginPage key=`${a.id}-tools`
+                    if a.tools.length > 0
+                      column gap=6 testId="plugin-tools"
+                        text (a.tools.length == 1 ? "1 tool" : `${a.tools.length} tools`) font-size=12 font-weight=600 color="text.secondary"
+                        for t in a.tools key=t.name
+                          row gap=12 align-items="center" padding="8px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`plugin-tool-${t.name}`
+                            column flex=1 min-width=0 gap=2
+                              text t.name font-family="Ioskeley Mono" font-size=13 overflow-wrap="anywhere"
+                              if t.description != ""
+                                text t.description font-size=12 color="text.secondary" line-clamp=2
+                            button press=toggleTool(a, t.name) buttonStyle=(t.on ? "bordered-prominent" : "bordered") aria-pressed=t.on aria-label=`${t.name} ${t.on ? "on" : "off"}` disabled=pending(appsChanged) testId=`plugin-tool-toggle-${t.name}`
+                              text (t.on ? "On" : "Off")
+                    row gap=8 flex-wrap="wrap" padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair"
+                      if a.type != "api" and a.status == "connected"
+                        button press=refreshPlugin(a.id) buttonStyle="bordered" disabled=pending(appsChanged) testId="plugin-refresh"
+                          text "Refresh tools"
+                      button press=removePlugin(a.id) buttonStyle="bordered" destructive=true disabled=pending(appsChanged) testId="plugin-remove"
+                        text "Remove"
+
+          // Settings → Vault: the browser logins the bots sign in with, and the Secure Forms waiting for a person.
+          if routeView(e.name) == "vault"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="vault-screen"
+              header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+                button id="back" press=back buttonStyle="glass" aria-label="Close" testId="vault-close"
+                  image "symbol:close"
+                text "Vault" font-size=17 font-weight=600 role="heading" aria-level=1
+                row width=36
+              scroll flex=1 min-height=0
+                column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+                  text "Logins the bots use to sign in to sites in the computer's browser. The Worker keeps each one sealed and types it in; bots never see the password." font-size=14 color="text.secondary" testId="vault-caption"
+                  if not appsReady
+                    text "Set the Worker secret SECRETS_KEY to save logins." role="alert" font-size=13 color="signal.fail" testId="vault-not-ready"
+                  if appsError != ""
+                    text appsError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="vault-error"
                   if live.forms.length > 0
                     column gap=6 testId="apps-forms"
                       text "Waiting for you" font-size=12 font-weight=600 color="signal.wait" testId="apps-forms-heading"
                       for f in live.forms key=f.id
                         link href=scopePath(scopeId, `/chat/${f.conversation}`) padding="10px 12px" border-radius="radius.row" background-color="signal.wait-soft" color="text.primary" testId=`apps-form-${f.id}`
                           text `${f.kind == "login" ? `Sign-in for ${f.host}` : f.label}: ${f.reason}`
-                  column gap=6 testId="apps-connectors"
-                    text "Connected apps" font-size=12 font-weight=600 color="text.secondary"
-                    if appsConnectors.length == 0
-                      text "None yet." font-size=13 color="text.tertiary" testId="apps-connectors-empty"
-                    for c in appsConnectors key=c.id
-                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`apps-connector-${c.id}`
-                        column flex=1 min-width=0 gap=2
-                          text c.title font-weight=500 testId=`apps-connector-title-${c.id}`
-                          text c.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
-                        button press=removeApp("remove-connector", c.id) buttonStyle="bordered" destructive=true testId=`apps-remove-connector-${c.id}`
-                          text "Remove"
-                  // Slack: a person mentions a bot in a channel, or DMs it, and it answers in the thread. The workspace's own
-                  // Slack app calls the events URL; its signing secret proves each call came from Slack.
-                  column gap=8 testId="apps-slack"
-                    text "Slack" font-size=12 font-weight=600 color="text.secondary"
-                    text "Mention a bot in a channel or DM it in your Slack app, and it answers in the thread. Paste this Request URL into the app's Event Subscriptions, after saving its signing secret here." font-size=13 color="text.secondary" testId="apps-slack-caption"
-                    row gap=8 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair"
-                      text appsSlackUrl flex=1 min-width=0 user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="apps-slack-url"
-                      button press=copySlackUrl buttonStyle="bordered" testId="apps-slack-copy"
-                        text (slackUrlCopied ? "Copied" : "Copy") testId="apps-slack-copy-label"
-                    if appsSlackConfigured
-                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="apps-slack-secret-saved"
-                        text "Signing secret saved" flex=1 min-width=0 font-weight=500
-                        button press=removeApp("remove-slack", "") buttonStyle="bordered" destructive=true testId="apps-slack-remove"
-                          text "Remove"
-                    else
-                      row gap=8 align-items="center"
-                        input value=slackSecretDraft input=editSlackSecret type="password" placeholder="Signing secret, from the app's Basic Information" aria-label="Slack signing secret" flex=1 min-width=0 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-slack-secret"
-                        button press=saveSlackSecret buttonStyle="bordered-prominent" disabled=(slackSecretDraft.trim() == "") testId="apps-slack-save"
-                          text "Save"
-                    if not appsSlackReplies
-                      text "Connect Slack below with the app's bot token (xoxb-…), so the bot can post its answers." font-size=12 color="signal.wait" testId="apps-slack-token-note"
-                    text "Answers as" font-size=12 color="text.secondary"
-                    row gap=6 flex-wrap="wrap" role="group" aria-label="The bot that answers in Slack"
-                      for b in appsSlackBots key=b.id
-                        button press=chooseSlackBot(b.id) buttonStyle=(appsSlackBot == b.id ? "bordered-prominent" : "bordered") aria-pressed=(appsSlackBot == b.id) testId=`apps-slack-bot-${b.id}`
-                          text b.title
-                  column gap=6 testId="apps-servers"
-                    text "MCP servers" font-size=12 font-weight=600 color="text.secondary"
-                    if appsServers.length == 0
-                      text "None yet." font-size=13 color="text.tertiary" testId="apps-servers-empty"
-                    for m in appsServers key=m.id
-                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`apps-server-${m.id}`
-                        column flex=1 min-width=0 gap=2
-                          text m.title font-weight=500 testId=`apps-server-title-${m.id}`
-                          text m.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`apps-server-detail-${m.id}`
-                        button press=removeApp("refresh-mcp", m.id) buttonStyle="bordered" testId=`apps-refresh-server-${m.id}`
-                          text "Refresh"
-                        button press=removeApp("remove-mcp", m.id) buttonStyle="bordered" destructive=true testId=`apps-remove-server-${m.id}`
-                          text "Remove"
                   column gap=6 testId="apps-logins"
-                    text "Vault logins" font-size=12 font-weight=600 color="text.secondary"
+                    text "Logins" font-size=12 font-weight=600 color="text.secondary"
                     if appsLogins.length == 0
                       text "None yet." font-size=13 color="text.tertiary" testId="apps-logins-empty"
                     for l in appsLogins key=l.id
@@ -3826,27 +4164,14 @@ component App
                           text l.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
                         button press=removeApp("remove-login", l.id) buttonStyle="bordered" destructive=true testId=`apps-remove-login-${l.id}`
                           text "Remove"
-                  column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="apps-add"
-                    text "Add" font-size=12 font-weight=600 color="text.secondary"
-                    row gap=6 flex-wrap="wrap" role="group" aria-label="What to add"
-                      button press=chooseAdd("github") buttonStyle=(addWhat == "github" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "github") testId="apps-add-github"
-                        text "GitHub"
-                      button press=chooseAdd("slack") buttonStyle=(addWhat == "slack" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "slack") testId="apps-add-slack"
-                        text "Slack"
-                      button press=chooseAdd("http") buttonStyle=(addWhat == "http" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "http") testId="apps-add-http"
-                        text "Other API"
-                      button press=chooseAdd("mcp") buttonStyle=(addWhat == "mcp" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "mcp") testId="apps-add-mcp"
-                        text "MCP server"
-                      button press=chooseAdd("login") buttonStyle=(addWhat == "login" ? "bordered-prominent" : "bordered") aria-pressed=(addWhat == "login") testId="apps-add-login"
-                        text "Login"
-                    if addWhat == "http" or addWhat == "mcp" or addWhat == "login"
-                      input value=addName input=editAddName placeholder=(addWhat == "login" ? "Site, such as github.com" : (addWhat == "mcp" ? "Short name, such as linear" : "Name, such as Linear")) aria-label=(addWhat == "login" ? "Site" : "Name") min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-name"
-                      input value=addHost input=editAddHost placeholder=(addWhat == "login" ? "Username or email" : (addWhat == "mcp" ? "Server URL, https://…" : "API host, such as api.linear.app")) aria-label=(addWhat == "login" ? "Username" : (addWhat == "mcp" ? "Server URL" : "API host")) min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-host"
-                    input value=addSecret input=editAddSecret type="password" placeholder=(addWhat == "login" ? "Password" : (addWhat == "mcp" ? "Bearer token (optional)" : "Token or API key")) aria-label=(addWhat == "login" ? "Password" : "Token") min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-secret"
-                    if addWhat == "http" or addWhat == "login"
-                      input value=addExtra input=editAddExtra type=(addWhat == "login" ? "password" : "text") placeholder=(addWhat == "login" ? "One-time code seed (optional)" : "Header (Authorization)") aria-label=(addWhat == "login" ? "One-time code seed" : "Header") min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-extra"
-                    button press=submitAdd buttonStyle="bordered-prominent" align-self="flex-start" disabled=(addWhat == "mcp" ? (addName.trim() == "" or addHost.trim() == "") : addSecret == "") testId="apps-add-submit"
-                      text "Add"
+                  column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="vault-add"
+                    text "Add a login" font-size=12 font-weight=600 color="text.secondary"
+                    input value=addName input=editAddName placeholder="Site, such as github.com" aria-label="Site" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-name"
+                    input value=addHost input=editAddHost placeholder="Username or email" aria-label="Username" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-host"
+                    input value=addSecret input=editAddSecret type="password" placeholder="Password" aria-label="Password" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-secret"
+                    input value=addExtra input=editAddExtra type="password" placeholder="One-time code seed (optional)" aria-label="One-time code seed" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-add-extra"
+                    button press=saveLogin buttonStyle="bordered-prominent" align-self="flex-start" disabled=(addName.trim() == "" or addHost.trim() == "" or addSecret == "" or not appsReady) testId="apps-add-submit"
+                      text "Save login"
 
       // The platform's own prompt for a new bot: its name. Its picture is its own until the person picks another in its
       // row's menu, and its job is the first message the person sends it.
@@ -4024,6 +4349,30 @@ component SelectionQuote
         :hover
           background-color="surface.chip"
         Icon(kind="x", size=12)
+
+// An app's tile: its initial on a quiet square, as the Plugins list shows each app.
+component AppTile
+  props
+    title: string
+  view
+    row width=36 height=36 border-radius="radius.control" background-color="surface.chip" color="text.primary" align-items="center" justify-content="center" flex-shrink=0 font-size=15 font-weight=600 aria-hidden=true
+      text initialOf(title)
+
+// A sign-in waiting in the browser: the app it is for, Reopen for its page, and Cancel to stop watching it.
+component SignInWaiting
+  props
+    title: string
+    url: string
+    cancel: action
+  view
+    if url != ""
+      row gap=8 align-items="center" flex-wrap="wrap" padding="10px 12px" border-radius="radius.row" background-color="signal.wait-soft" role="status" testId="sign-in-waiting"
+        Spin()
+        text `Still signing in to ${title}` flex=1 min-width=0 font-size=13 font-weight=500 color="signal.wait" testId="sign-in-waiting-label"
+        link href=url target="_blank" font-size=13 font-weight=600 color="text.primary" testId="sign-in-reopen"
+          text "Reopen"
+        button press=cancel buttonStyle="bordered" testId="sign-in-cancel"
+          text "Cancel"
 
 component Monogram
   props

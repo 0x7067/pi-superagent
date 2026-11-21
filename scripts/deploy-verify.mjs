@@ -61,6 +61,10 @@ const result = spawnSync(
     `ACCESS_AUD:${application.aud}`,
     "--var",
     "GITHUB_REPO:",
+    // Staging's /api/hooks is behind its Access application, so no provider can read its client ID metadata document:
+    // its sign-ins register by DCR until the owner adds the bypass production has (README, "Cloudflare Access").
+    "--var",
+    "OAUTH_CLIENT_DOCUMENT:off",
     ...args,
   ],
   { env, stdio: "inherit" },

@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { addConnector } from "../src/connectors.ts";
+import { addConnector } from "../src/app-actions.ts";
 import { SEND_EMAIL_TOOL_NAME, WorkspaceEmail } from "../src/email.ts";
 import { BotMemory, SharedMemory } from "../src/memory.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";

@@ -5,3 +5,6 @@ ADMIN_TOKEN=
 PERSON_TOKEN_SECRET=
 GITHUB_TOKEN=
 SECRETS_KEY=
+# Which client ID metadata document an app's sign-in uses: empty for this deployment's own, `off` to register by DCR,
+# or another deployment's document URL. A local Worker has no document a provider can read: name production's.
+OAUTH_CLIENT_DOCUMENT=https://pi-superagent.pedroguimaraes.workers.dev/api/hooks/oauth/client.json
