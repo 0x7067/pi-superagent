@@ -1120,6 +1120,52 @@ describe("teaching a task by demonstration", () => {
     expect(container.alarm).toBe(container.now + BROWSER_IDLE_STOP_MS);
   });
 
+  it("cancels a demonstration: the bot is handed nothing, and nothing is left to stop", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (chat: number | undefined) => {
+          handed.push(chat ?? 0);
+          return { ok: true as const, conversationId: chat ?? 1, steps: 1 };
+        },
+      },
+    };
+    const route = (rest: string, body: unknown = {}) =>
+      browserRoute(
+        new Request(`https://bots.example/api/computer/${rest}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+        namespace,
+        "test",
+        rest,
+        teacher,
+      );
+    await route("record", { chat: 3 });
+    await settle();
+    container.devtools[0]!.act(container.screenOf(3).id, {
+      kind: "click",
+      target: { tag: "button", label: "Pay" },
+    });
+    await settle();
+    const cancelled = await route("record/cancel", { chat: 3 });
+    expect(cancelled.status).toBe(200);
+    expect(await cancelled.json()).toEqual({ ok: true });
+    // Nothing reached the bot, the browser records no more, and a stop finds nothing to hand over.
+    expect(handed).toEqual([]);
+    expect(core.status().recording).toBeUndefined();
+    expect((await route("record/stop", { description: "Pay", chat: 3 })).status).toBe(404);
+    expect(handed).toEqual([]);
+    // Cancelling again, with nothing recording, is the same answer: the person's Cancel never fails.
+    expect((await route("record/cancel")).status).toBe(200);
+  });
+
   it("keeps a demonstration whose hand-off to the bot failed, records nothing more into it, and hands it over once on the next stop", async () => {
     const container = new FakeContainer();
     const core = new BrowserCore(container.host);
