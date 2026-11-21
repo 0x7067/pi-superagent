@@ -1231,6 +1231,7 @@ describe("chat application", () => {
     expect(before.agent?.tools).not.toContain("remember");
     expect(before.agent?.tools).not.toContain("read");
     expect(before.agent?.extensions).not.toContain("memory");
+    expect(before.agent?.extensions).not.toContain("computer");
     expect(before.sandbox?.id).toBeUndefined();
 
     // The Session opens again, as it does after a deploy, before anything reads the chat.
@@ -1250,7 +1251,9 @@ describe("chat application", () => {
       expect.arrayContaining(["remember", "forget", "codemode", "read", "write", "edit", "bash"]),
     );
     expect(after.agent?.tools).toEqual(after.main?.tools);
-    expect(after.agent?.extensions).toContain("memory");
+    expect(after.agent?.extensions).toEqual(
+      expect.arrayContaining(["memory", "computer", "skills"]),
+    );
     expect(after.agent?.extensions).toEqual(after.main?.extensions);
     // ...on the one computer the session keeps, not a sandbox of its own.
     expect(after.mainSandbox?.id).toBeDefined();
