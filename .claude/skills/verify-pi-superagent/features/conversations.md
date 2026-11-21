@@ -21,8 +21,8 @@ AGENT_URL=http://localhost:5190 node scripts/conversations-check.mjs seed quokka
 ```
 
 It prints `main entry <e> holds walrusfig`, `created <A> holds quokkaplum` and `forked <F> from entry <e>`. Stop that
-Worker (two cannot run at once: both take the inspector port 9229), start this checkout on a copy of its state (it
-replaces the checkout's own local session), and run the doctor:
+Worker before copying its state. Start this checkout with that copy, which replaces its own local session, then run
+the doctor:
 
 ```sh
 rm -rf .wrangler/state && mkdir -p .wrangler && cp -a ../old/.wrangler/state .wrangler/state
