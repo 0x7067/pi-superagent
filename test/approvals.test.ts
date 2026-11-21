@@ -502,7 +502,7 @@ describe("approvals", () => {
     await harness.close(context);
   });
 
-  it("refuses an outward call a script makes, since a script cannot wait for a person", async () => {
+  it("refuses an outward call a script makes, since a script cannot wait for a person, and says to make it on its own", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];
     const call: Call = { name: "script", args: { command: COMMENT } };
@@ -512,6 +512,8 @@ describe("approvals", () => {
     expect(ran).toEqual([]);
     const [result] = await toolResults(harness, root);
     expect(result).toContain(NOT_APPROVED.nested);
+    // The way to a card: the same call, made on its own, parks for the person (as the tests above show).
+    expect(NOT_APPROVED.nested).toMatch(/on its own, outside a script/);
     await harness.close(context);
   });
 

@@ -4,6 +4,7 @@ import {
   type ConversationId,
   defineDoc,
   defineExtension,
+  section,
   defineSignal,
   type Harness,
   hook,
@@ -530,6 +531,16 @@ export function addRule(
   return { added };
 }
 
+/**
+ * What the model knows before it calls: a call that may ask the person waits for their answer only when it is made on
+ * its own. A script's nested call cannot park (its caller holds its invocation), so such a call made in a script is
+ * refused with no card, and the person is never asked.
+ */
+export const APPROVALS_GUIDE =
+  "Some calls ask the person first: an outward action (a message, a write to a connected app or GitHub) and any call " +
+  "an Ask first rule names. Make such a call on its own, never inside a script: the person gets an approval card and " +
+  "the call waits for their answer, while a script cannot wait, so the call is refused there and nobody is asked.";
+
 /** What the model reads when the call does not run. */
 export const NOT_APPROVED = {
   deny: "The person denied this, so it was not done. Do not try it again or ask about it until they send another message.",
@@ -538,7 +549,7 @@ export const NOT_APPROVED = {
   expired:
     "Not approved in time: nobody answered within 30 minutes, so this was not done. Say so once when you report, and do not try it again unless asked.",
   nested:
-    "This needs the person's approval, which a script cannot wait for, so it was not done. Leave what you would send, and to whom, in your answer for the person to decide.",
+    "This needs the person's approval, which a script cannot wait for, so it was not done. Make this same call again on its own, outside a script: the person then gets an approval card for it.",
 } as const;
 
 export type ApprovalsOptions = {
@@ -771,6 +782,7 @@ export function createApprovals(options: ApprovalsOptions) {
     name: APPROVALS_EXTENSION,
     tools: [approvalRulesTool],
     hooks: [approvalGate(options)],
+    sections: [section("approvals", () => APPROVALS_GUIDE, { tag: false })],
   });
   return { extension, tool: approvalRulesTool };
 }
