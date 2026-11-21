@@ -1101,6 +1101,18 @@ from the transcript it is then allowed to page in.
 The camera is not one of the app's pickers: Exact refuses `capture` on a file input, and taking a photo is a native
 camera module of its own, which this change does not add. The photo library and the file dialog are.
 
+### A voice note
+
+The composer's microphone records a voice note (Exact's `@exact/media-capture` and `@exact/recording`, into an app
+file), and its send button uploads the file from disk to `POST /api/voice-notes` (`/api/instances/<id>/voice-notes`
+on a shared instance): a recording is no socket frame. The route (`src/voice-route.ts`) refuses what is not audio, a
+file over 4 MB or a note over five minutes before it costs anything. The session (`src/voice.ts`) transcribes it with
+Workers AI's Whisper large-v3-turbo (`@cf/openai/whisper-large-v3-turbo`, $0.0005 per audio minute), keeps the
+recording on the workspace's computer under `voice/`, and admits the transcript once, under the app's request id, as
+the person's message. The transcript shows the person's words marked "Voice note · 0:42"; the bot reads them with
+where the recording is. A work item's conversation takes typed requests only. Without the `AI` binding
+(`"ai": { "binding": "AI" }` in `wrangler.jsonc`) a voice note is refused in plain words and costs nothing.
+
 ## Slack
 
 Slack is a second source of requests. Mentioning the bot in a channel starts a work item, or continues the one

@@ -20,6 +20,7 @@ import { spendRoute } from "./spend-route.ts";
 import { grantRedirect } from "./pages.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
+import { voiceNoteRoute } from "./voice-route.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -286,6 +287,16 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     const session = env.SESSIONS.getByName(sessionName(id));
     const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
     return spendRoute(request.method, () => request.text(), session, by, reply);
+  }
+
+  // A voice note for the instance's session, as the single-repository Worker takes one.
+  if (operation === "voice-notes") {
+    const github = await store.instanceGitHub();
+    if (github === undefined) return reply({ error: "Finish setup to open chat" }, 404);
+    // Bound to the instance's own account, as its socket's prompts are.
+    const verified = withVerifiedIdentity(request, authorization);
+    verified.headers.set(IDENTITY_HEADER, github.login);
+    return voiceNoteRoute(verified, env.SESSIONS.getByName(sessionName(id)), github.login);
   }
   if (
     request.method === "GET" &&

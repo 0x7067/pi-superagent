@@ -59,6 +59,12 @@
 // Needs you and the decision pinned in its conversation lead with that question.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
+//   POST /api/voice-notes?conversationId=&requestId=&durationMs=&username=  a voice note, as the Worker takes one: the
+//        transcript of every voice note is VOICE_TRANSCRIPT, and the person's message carrying it, marked as a voice note,
+//        reaches the conversation on every socket. POST /test/mode {"voice": "unavailable"} refuses it as the Worker
+//        does without its AI binding.
+//   GET /test/voice/<type>                            200 only when the last voice note was sent as that media type with
+//                                                     a body, under a request id.
 // Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
 // s-quote holds an agent's long answer, a teammate's message, and a request that already carries the quote it answers.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
@@ -125,7 +131,13 @@ const mode = {
   socket: "ok",
   scenario: "s-alpha",
   served: true,
+  voice: "ok",
 };
+/** What every voice note says, as the stand-in for Workers AI's transcriber hears it. */
+const VOICE_TRANSCRIPT = "Remind me to call Ana at five.";
+/** The last voice note the app sent: its media type, size and request id. */
+let lastVoice = { type: "", bytes: 0, requestId: "" };
+let voiceNotes = 0;
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
 const SESSION_TITLE = "Fix the deploy's rollback";
 /** The repository `s-long-repo` serves: a 20-character `owner/name`, long enough to fill a 300-point sidebar's header. */
@@ -2122,7 +2134,9 @@ const server = Bun.serve<Data>({
             tokens?: string;
             scenario?: string;
             served?: boolean;
+            voice?: string;
           }) => {
+            if (body.voice !== undefined) mode.voice = body.voice;
             if (body.cookie !== undefined) mode.cookie = body.cookie;
             if (body.sessions !== undefined) mode.sessions = body.sessions;
             if (body.socket !== undefined) mode.socket = body.socket;
@@ -2228,6 +2242,14 @@ const server = Bun.serve<Data>({
       const holds = lastPromptImages === Number(counted[1]);
       return json({ holds }, holds ? 200 : 409);
     }
+    const voiced = /^\/test\/voice\/(.+)$/.exec(url.pathname);
+    if (voiced !== null && request.method === "GET") {
+      const holds =
+        lastVoice.type === decodeURIComponent(voiced[1]!) &&
+        lastVoice.bytes > 0 &&
+        lastVoice.requestId !== "";
+      return json({ holds, lastVoice }, holds ? 200 : 409);
+    }
     if (url.pathname === "/test/draft") {
       if (request.method === "POST") {
         drafts.clear();
@@ -2304,6 +2326,44 @@ const server = Bun.serve<Data>({
     if (scoped !== null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
       return json({ error: "Not found" }, 404);
     const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    if (apiPath === "/api/voice-notes" && request.method === "POST") {
+      received.set("voice-notes", (received.get("voice-notes") ?? 0) + 1);
+      return request.arrayBuffer().then((body) => {
+        const conversationId = Number(url.searchParams.get("conversationId"));
+        lastVoice = {
+          type: (request.headers.get("Content-Type") ?? "").split(";")[0]!.trim(),
+          bytes: body.byteLength,
+          requestId: url.searchParams.get("requestId") ?? "",
+        };
+        if (mode.voice === "unavailable")
+          return json({ ok: false, error: "Voice notes are not set up for this workspace." }, 422);
+        if (body.byteLength === 0)
+          return json({ ok: false, error: "That recording is empty." }, 422);
+        voiceNotes += 1;
+        const author = url.searchParams.get("username") ?? "kim";
+        const seconds =
+          Math.max(1, Math.round(Number(url.searchParams.get("durationMs")) / 1000)) || 42;
+        // The Worker's entry for a voice note: the person's words, the note's length, and where the recording is kept.
+        const at = Date.now();
+        for (const socket of sockets) {
+          socket.data.next += 1;
+          append(socket, conversationId, {
+            id: 700 + voiceNotes,
+            conversationId,
+            kind: "app.person-input",
+            data: {
+              author,
+              text: VOICE_TRANSCRIPT,
+              images: [],
+              at,
+              voice: { seconds, path: `voice/note-${voiceNotes}.wav` },
+            },
+            model: [{ role: "user", content: `[${author}]\n${VOICE_TRANSCRIPT}`, timestamp: at }],
+          });
+        }
+        return json({ ok: true, submissionId: 1 });
+      });
+    }
     if (apiPath === "/api/config") {
       // The Worker's own answers: the file's keys, and the override a person set, refused when it cannot be read.
       if (request.method === "GET") {

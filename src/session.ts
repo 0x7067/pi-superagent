@@ -26,6 +26,12 @@ import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
 import { deliverEmail, type EmailSender, type InboundEmail, WorkspaceEmail } from "./email.ts";
+import {
+  admitVoiceNote,
+  type RecordedNote,
+  type VoiceNoteResult,
+  whisperTranscriber,
+} from "./voice.ts";
 import { computerId } from "./computer.ts";
 import { stopRunningSubagents, Subagents } from "./subagents.ts";
 import {
@@ -375,6 +381,11 @@ type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER"> & 
    * onboarded (https://developers.cloudflare.com/email-service/api/send-emails/workers-api/). Absent, bots send none.
    */
   readonly EMAIL?: SendEmail;
+  /**
+   * Workers AI, which transcribes voice notes (src/voice.ts). The owner adds `"ai": { "binding": "AI" }` to
+   * wrangler.jsonc once the spend is approved; absent, a voice note is refused in plain words and costs nothing.
+   */
+  readonly AI?: Ai;
 };
 
 /** The readable part of a workspace's address: its repository's name, or `bots`. */
@@ -1311,6 +1322,38 @@ export class Session extends DurableObject<SessionEnv> {
           ? `ignored: ${delivery.reason}`
           : `${delivery.duplicate ? "already delivered" : delivery.held ? "kept while the workspace may not spend" : "delivered"} to conversation ${delivery.conversationId}`,
     };
+  }
+
+  /**
+   * A voice note a person recorded in the app (`POST /api/voice-notes`): transcribed, kept on the workspace's computer,
+   * and admitted as the person's message in a bot's conversation. A work item's conversation takes typed requests only.
+   */
+  async voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult> {
+    const conversation = await this.#sessionConversation(conversationId as ConversationId);
+    if (conversation === undefined) return { ok: false, error: "No such conversation" };
+    const workItem = Object.values(
+      (await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT))?.items ?? {},
+    ).some((item) => item.conversationId === conversation.id);
+    if (workItem)
+      return { ok: false, error: "A work item takes typed requests: type the message." };
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const result = await admitVoiceNote(
+      {
+        harness: this.#harness,
+        conversation,
+        computer: this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+        transcribe: this.env.AI === undefined ? undefined : whisperTranscriber(this.env.AI),
+      },
+      note,
+      BACKGROUND_CONTEXT,
+    );
+    // A new note (a replay brings no text): a chat it starts is named after its words, as a typed first message
+    // names it, and it closes the conversation's open approval cards as a typed message does.
+    if (result.ok && result.text !== undefined) {
+      await this.#listPrompt(conversation.id, result.text);
+      await dismissApprovals(this.#harness, conversation.id, note.author, BACKGROUND_CONTEXT);
+    }
+    return result;
   }
 
   /**

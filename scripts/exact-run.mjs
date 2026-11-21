@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { delimiter, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { appDir } from "./app-tests.mjs";
@@ -25,6 +25,20 @@ process.env.EXACT_FEEDBACK = "0";
 process.env.EXACT_CHECKOUT_SPELLING = spelling;
 preservePaths(appDir, spelling);
 if (retargeted) process.env.EXACT_REFRESH_FILE_DEPENDENCIES = physical;
+// The app's own packages are Exact's standard modules (`@exact/recording`, for voice notes), installed from the
+// checkout the link above names. The repository's install cannot install them: the link does not exist before this
+// runs. A package the app declares and has not installed is installed here, from app/pnpm-lock.yaml.
+const declared = Object.keys(
+  JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf8")).dependencies ?? {},
+);
+if (declared.some((name) => !existsSync(resolve(appDir, "node_modules", name, "package.json")))) {
+  const install = spawnSync("pnpm", ["install", "--ignore-workspace", "--frozen-lockfile"], {
+    cwd: appDir,
+    stdio: ["inherit", "inherit", "inherit"],
+  });
+  if (install.error) throw install.error;
+  if (install.status !== 0) process.exit(install.status ?? 1);
+}
 const { ensureBun } = await sdk("bun.mjs");
 ensureBun("1.4.2");
 if (process.env.EXACT_REFRESH_FILE_DEPENDENCIES === physical) {

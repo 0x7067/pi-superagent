@@ -84,6 +84,8 @@ export interface TranscriptRow {
   readonly paragraphs: readonly string[];
   /** The images the message carries, drawn after its words; empty for an entry without any. */
   readonly images: readonly TranscriptImage[];
+  /** The voice note a person's message was, drawn as its label: "Voice note · 0:42". */
+  readonly voice?: { readonly seconds: number };
   readonly diagnostics: readonly DiagnosticRow[];
   readonly executions: readonly ExecutionRow[];
   /** True for the row that opens the turn: a person's input, or the first row when the history begins inside one. */
@@ -369,6 +371,7 @@ export function transcriptRows(
       ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
       paragraphs: splitParagraphs(entry.text),
       images: entry.images ?? [],
+      ...(entry.voice === undefined ? {} : { voice: { seconds: entry.voice.seconds } }),
       diagnostics: diagnosticRows(entry.diagnostics),
       executions: [],
     });

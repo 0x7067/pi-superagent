@@ -18,6 +18,7 @@ import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { routeEmail } from "./email-route.ts";
+import { voiceNoteRoute } from "./voice-route.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -290,6 +291,16 @@ export default {
       if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
       return grantRedirect(
         await env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).pageGrant(pageItem),
+      );
+    }
+
+    // A voice note a person recorded: its bytes come over HTTP, as no socket frame should carry them.
+    if (url.pathname === "/api/voice-notes") {
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      return voiceNoteRoute(
+        verified,
+        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
+        normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
       );
     }
 
