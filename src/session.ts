@@ -1125,13 +1125,14 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * The way out of the workspace's sandboxes (src/sandbox/egress.ts): the sandbox Worker asks, for each HTTPS request a
-   * sandbox of this workspace makes, which hosts the workspace signs and the header that signs this URL. The header is
-   * added in the sandbox Worker as the request leaves, so a connector's credential never reaches the computer.
+   * sandbox of this workspace makes, which hosts the workspace signs and the header that signs this request: a read or
+   * git's transport, never a write (`egressSigns`). The header is added in the sandbox Worker as the request leaves, so
+   * a connector's credential never reaches the computer.
    */
-  async signEgress(url: string): Promise<EgressAnswer> {
+  async signEgress(url: string, method: string): Promise<EgressAnswer> {
     const connectors =
       (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
-    return egressAnswer(connectors, this.#agent.secrets, url);
+    return egressAnswer(connectors, this.#agent.secrets, url, method);
   }
 
   /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */

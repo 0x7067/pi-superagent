@@ -137,10 +137,13 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   path in the Worker that speaks GitHub's API with the bot token, so one look costs one request rather than a
   container. The computer has no token and no `gh`. Everything a workspace's Nimbus sandbox sends goes out through
   the sandbox Worker's `ComputerEgress` ([`src/sandbox/egress.ts`](src/sandbox/egress.ts)), which asks the workspace's
-  Session to sign it (`signEgress`): a request to a connected app's host gets that connector's header, and git's
-  transport on github.com gets the GitHub connector's token as git's password, so git on the computer clones and pushes
-  private repositories with no token on the computer. Plain TCP and TLS sockets pass through it unsigned; a
-  STARTTLS upgrade is refused under an egress.
+  Session to sign it (`signEgress`): a read of a connected app's host (a GET or HEAD, and on Slack only its reading
+  methods) gets that connector's header, and git's transport on github.com gets the GitHub connector's token as git's
+  password, so git on the computer clones and pushes private repositories with no token on the computer. Any other
+  request to a connected app, a `POST`, `PUT`, `PATCH` or `DELETE` of its API, leaves unsigned and the service refuses
+  it: the computer runs without approval, so a write that acts as the person who connected the app goes through
+  `http_request`, which asks a person first. Plain TCP and TLS sockets pass through it unsigned; a STARTTLS upgrade is
+  refused under an egress.
 
 - **Guard.** The computer's tools and subagents run without approval prompts, so a denylist blocks dangerous `bash`
   calls (sudo, `rm -rf /`, force pushes, `curl | sh`, credential reads). It is a safety net; the sandbox is the
@@ -804,9 +807,11 @@ again.
   name, its host, an optional header (`Authorization` with `Bearer ` by default) and its key. A bot calls one with
   `http_request`: an HTTPS URL on a connected host, which the Worker signs (`signRequest`, the one place a credential
   meets a request); a host no connector signs is refused, a redirect is answered and never followed, and a credential
-  a service echoes back is cut from the answer. `POST /api/apps/connectors {"kind": "github", "credential": "…"}` or
-  `{"kind": "http", "label": "Linear", "host": "api.linear.app", "credential": "…"}` adds one, `DELETE
-  /api/apps/connectors/<id>` removes it.
+  a service echoes back is cut from the answer. A write (anything but a GET or HEAD, and on Slack any method but its
+  reading ones) asks a person first. The workspace's computer reaches a connected app through its egress, which signs
+  only reads and git's transport: a write from the computer leaves unsigned, and the app refuses it.
+  `POST /api/apps/connectors {"kind": "github", "credential": "…"}` or `{"kind": "http", "label": "Linear", "host":
+  "api.linear.app", "credential": "…"}` adds one, `DELETE /api/apps/connectors/<id>` removes it.
 - **MCP servers** ([`src/mcp.ts`](src/mcp.ts)) are added by URL: `POST /api/apps/mcp {"name": "linear", "url":
   "https://mcp.linear.app/mcp", "token": "…"}`. The Worker is the client, over Streamable HTTP, with the official SDK
   (`@modelcontextprotocol/client`); the token becomes a connector of the server's host. The server's tools are listed

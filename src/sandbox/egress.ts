@@ -28,7 +28,7 @@ export function sandboxSession(name: string | undefined): string | undefined {
 }
 
 /** What the egress asks of the workspace's Session (`Session.signEgress`). */
-export type EgressSigner = { signEgress(url: string): Promise<EgressAnswer> };
+export type EgressSigner = { signEgress(url: string, method: string): Promise<EgressAnswer> };
 
 /** The hosts each Session signed when it was last asked, until when. One isolate's memory, not a record. */
 export type SignedHosts = Map<
@@ -37,8 +37,10 @@ export type SignedHosts = Map<
 >;
 
 /**
- * A request of a sandbox on its way out: signed when its host is one the workspace signs, as it is otherwise. A signed
- * request follows no redirect, so its credential goes nowhere but the host it is for.
+ * A request of a sandbox on its way out: signed when its host is one the workspace signs and it only reads or is git's
+ * transport (`egressSigns` in src/connectors.ts), as it is otherwise. A write to a connected app leaves unsigned, so the
+ * service refuses it: the computer runs without approval, and a bot writes to an app with `http_request`, which asks a
+ * person first. A signed request follows no redirect, so its credential goes nowhere but the host it is for.
  */
 export async function egressFetch(
   request: Request,
@@ -52,7 +54,7 @@ export async function egressFetch(
   const kept = known.get(session.id);
   if (kept !== undefined && kept.until > now && !kept.hosts.has(url.hostname.toLowerCase()))
     return fetcher(request);
-  const answer = await session.signer.signEgress(url.href);
+  const answer = await session.signer.signEgress(url.href, request.method);
   known.set(session.id, { hosts: new Set(answer.hosts), until: now + SIGNED_HOSTS_TTL_MS });
   if (answer.signature === undefined) return fetcher(request);
   const signed = new Request(request, { redirect: "manual" });

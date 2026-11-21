@@ -32,10 +32,10 @@ async function workspace() {
   const box = secretBox("test-secrets-key", SESSION);
   let asked = 0;
   const signer: EgressSigner = {
-    signEgress: async (url) => {
+    signEgress: async (url, method) => {
       asked++;
       const connectors = (await harness.snapshot(Connectors, context))?.connectors ?? [];
-      return egressAnswer(connectors, box, url);
+      return egressAnswer(connectors, box, url, method);
     },
   };
   const sent: Request[] = [];
@@ -100,6 +100,63 @@ describe("the computer's egress", () => {
     expect(await world.sent[1]?.text()).toBe("0032want");
   });
 
+  it("signs only reads and git's transport, so a write from the computer reaches no app as the person", async () => {
+    const world = await workspace();
+    await addConnector(
+      world.harness,
+      world.box,
+      { kind: "github", credential: GITHUB_TOKEN, by: "ada" },
+      context,
+    );
+    await addConnector(
+      world.harness,
+      world.box,
+      { kind: "slack", credential: "xoxp-0123456789-abcdef", by: "ada" },
+      context,
+    );
+
+    // Signed: reads, Slack's reading methods, and git's smart HTTP transport (a clone and a push).
+    await world.send("https://api.github.com/repos/acme/private");
+    await world.send("https://api.github.com/repos/acme/private", { method: "HEAD" });
+    await world.send("https://slack.com/api/conversations.history?channel=C1");
+    await world.send("https://github.com/acme/private.git/info/refs?service=git-receive-pack");
+    await world.send("https://github.com/acme/private.git/git-receive-pack", {
+      method: "POST",
+      body: "0000",
+    });
+    const signed = world.sent.splice(0);
+    expect(signed.map((request) => request.headers.get("authorization"))).toEqual([
+      `Bearer ${GITHUB_TOKEN}`,
+      `Bearer ${GITHUB_TOKEN}`,
+      "Bearer xoxp-0123456789-abcdef",
+      basic(GITHUB_TOKEN),
+      basic(GITHUB_TOKEN),
+    ]);
+
+    // Unsigned: every write, and a Slack write sent as a GET. The service refuses it; a bot uses http_request, which
+    // asks first.
+    await world.send("https://api.github.com/repos/acme/private/issues", {
+      method: "POST",
+      body: "{}",
+    });
+    await world.send("https://api.github.com/repos/acme/private", { method: "DELETE" });
+    await world.send("https://api.github.com/repos/acme/private", { method: "PATCH", body: "{}" });
+    await world.send("https://slack.com/api/chat.postMessage?channel=C1&text=hi");
+    await world.send("https://slack.com/api/conversations.history", {
+      method: "POST",
+      body: "channel=C1",
+    });
+    await world.send("https://github.com/acme/private/upload-pack", { method: "POST" });
+    expect(world.sent.map((request) => request.headers.get("authorization"))).toEqual([
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  });
+
   it("asks the Session again only for a host it signs, and learns a new connector within seconds", async () => {
     const world = await workspace();
     await world.send("https://registry.npmjs.org/a");
@@ -156,10 +213,8 @@ describe("the computer's egress", () => {
       world.box,
     );
     expect(signed.headers.get("authorization")).toBe(basic(GITHUB_TOKEN));
-    expect((await egressAnswer(connectors, world.box, "https://example.com/")).hosts).toEqual([
-      "api.github.com",
-      "uploads.github.com",
-      "github.com",
-    ]);
+    expect(
+      (await egressAnswer(connectors, world.box, "https://example.com/", "GET")).hosts,
+    ).toEqual(["api.github.com", "uploads.github.com", "github.com"]);
   });
 });

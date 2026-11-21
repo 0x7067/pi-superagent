@@ -295,19 +295,49 @@ export async function signRequest(
 /**
  * What the computer's egress learns from the Session for one request: the hosts the workspace signs now, which the
  * egress keeps for a few seconds so a request to any other host does not wake the Session, and the header for this
- * request's URL when it is one of them.
+ * request when the egress signs it.
  */
 export type EgressAnswer = {
   readonly hosts: readonly string[];
   readonly signature?: Signature;
 };
 
+/**
+ * Git's smart HTTP transport (https://git-scm.com/docs/http-protocol): the discovery of a clone, fetch or push
+ * (`…/info/refs?service=git-upload-pack|git-receive-pack`) and the pack it then sends (`…/git-upload-pack`,
+ * `…/git-receive-pack`).
+ */
+function gitTransport(url: URL): boolean {
+  if (/\/git-(?:upload|receive)-pack$/u.test(url.pathname)) return true;
+  const service = url.searchParams.get("service");
+  return (
+    url.pathname.endsWith("/info/refs") &&
+    (service === "git-upload-pack" || service === "git-receive-pack")
+  );
+}
+
+/**
+ * Whether the computer's egress signs a request: a read (a GET or HEAD, and on Slack's host only its reading
+ * methods, as for `http_request`), or git's transport, so git on the computer clones and pushes. Anything else leaves
+ * unsigned and the service refuses it: a program on the computer runs without approval, so a write that acts as the
+ * person who connected the app goes through `http_request`, which asks a person first, and never through the computer.
+ */
+export function egressSigns(method: string, url: URL): boolean {
+  const verb = method.toUpperCase();
+  if (verb === "GET" || verb === "HEAD") return readsOnly(url.href);
+  return gitTransport(url);
+}
+
 export async function egressAnswer(
   connectors: readonly Connector[],
   box: SecretBox,
   url: string,
+  method: string,
 ): Promise<EgressAnswer> {
-  const signature = await signatureFor(connectors, box, new URL(url));
+  const parsed = new URL(url);
+  const signature = egressSigns(method, parsed)
+    ? await signatureFor(connectors, box, parsed)
+    : undefined;
   return { hosts: signedHosts(connectors), ...(signature === undefined ? {} : { signature }) };
 }
 
