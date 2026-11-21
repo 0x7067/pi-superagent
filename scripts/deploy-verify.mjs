@@ -63,8 +63,6 @@ const result = spawnSync(
     `ACCESS_AUD:${application.aud}`,
     "--var",
     "GITHUB_REPO:",
-    "--var",
-    "GITHUB_BOT_LOGIN:",
     ...args,
   ],
   { env, stdio: "inherit" },

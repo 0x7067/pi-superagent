@@ -1,7 +1,6 @@
 import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { hmacSha256Hex } from "../src/signatures.ts";
 import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
 
 const TEAM = "team.cloudflareaccess.com";
@@ -486,10 +485,9 @@ describe("Ravn instance ownership", () => {
       });
     }
 
-    const body = "{";
-    const signed = "sha256=" + (await hmacSha256Hex(deployed.GITHUB_WEBHOOK_SECRET, body));
-    const hook = { method: "POST", body, headers: { "X-Hub-Signature-256": signed } };
-    expect((await call("/api/github/webhook", hook)).status).toBe(400);
+    // GitHub's deliveries started work items, which left the core: their path is no longer open without a sign-in.
+    const hook = { method: "POST", body: "{}" };
+    expect((await call("/api/github/webhook", hook)).status).toBe(401);
     expect((await call(`/api/github/webhook?instance=${id}`, hook)).status).toBe(401);
   });
 

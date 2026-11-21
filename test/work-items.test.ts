@@ -16,7 +16,6 @@ import {
   workItemDetail,
   workItemHref,
 } from "../src/client/work-items.ts";
-import { itemKey, lookupItem, type WorkItem, type WorkItemsState } from "../src/workitems.ts";
 
 const item = (fields: Partial<WorkItemSummary> & Pick<WorkItemSummary, "id">): WorkItemSummary => ({
   conversationId: 2,
@@ -66,75 +65,6 @@ describe("a handle taken from a title", () => {
         new Set(["fix-deploy-rollback", "fix-deploy-rollback-2"]),
       ),
     ).toBe("fix-deploy-rollback-3");
-  });
-});
-
-describe("the item a reference names", () => {
-  const workItem = (fields: Partial<WorkItem> & Pick<WorkItem, "title">): WorkItem =>
-    ({
-      repo: "acme/web",
-      baseBranch: "main",
-      branch: "superagent/chat-1",
-      conversationId: 2,
-      sandboxId: "session-2",
-      status: "running",
-      prepared: true,
-      briefed: true,
-      handled: [],
-      pending: [],
-      ...fields,
-    }) as WorkItem;
-  const state = (items: readonly WorkItem[]): Pick<WorkItemsState, "items"> => ({
-    items: Object.fromEntries(items.map((item) => [item.id ?? String(item.issue), item])),
-  });
-  const itemState = state([
-    workItem({ id: "c1", handle: "new-chat-button", title: "Add the new chat button" }),
-    workItem({ id: "c2", handle: "tidy-chat", title: "Tidy the chat" }),
-    workItem({ issue: 12, title: "Fix login" }),
-  ]);
-
-  it("finds an item by its key, as an issue's number or as a chat key", () => {
-    expect(lookupItem(itemState, "c2")).toMatchObject({ kind: "item", item: { id: "c2" } });
-    expect(lookupItem(itemState, "12")).toMatchObject({ kind: "item", item: { issue: 12 } });
-    expect(lookupItem(itemState, "#12")).toMatchObject({ kind: "item", item: { issue: 12 } });
-  });
-
-  it("finds an item by its handle, whatever case a person wrote it in", () => {
-    expect(lookupItem(itemState, "new-chat-button")).toMatchObject({
-      kind: "item",
-      item: { id: "c1" },
-    });
-    expect(lookupItem(itemState, " New-Chat-Button ")).toMatchObject({
-      kind: "item",
-      item: { id: "c1" },
-    });
-  });
-
-  it("finds an item by the words of its title, as a person says them", () => {
-    // "the new chat button one" reaches the item whose title, or whose handle, carries those words.
-    expect(lookupItem(itemState, "the new chat button one")).toMatchObject({
-      kind: "item",
-      item: { id: "c1" },
-    });
-    expect(lookupItem(itemState, "tidy")).toMatchObject({ kind: "item", item: { id: "c2" } });
-    expect(lookupItem(itemState, "login")).toMatchObject({ kind: "item", item: { issue: 12 } });
-  });
-
-  it("names nothing it does not hold, and refuses to guess between two items", () => {
-    expect(lookupItem(itemState, "the dark mode one")).toEqual({ kind: "none" });
-    expect(lookupItem(itemState, "")).toEqual({ kind: "none" });
-    expect(lookupItem(state([workItem({ id: "c1", title: "Upgrade Node 24" })]), "#24")).toEqual({
-      kind: "none",
-    });
-    expect(handleFrom("C2", new Set())).toBe("c2-2");
-    expect(handleFrom("24", new Set())).toBe("24-2");
-    // Two items carry the words a person said: the caller is told which they are, and says which one they mean.
-    const found = lookupItem(itemState, "chat");
-    expect(found.kind).toBe("many");
-    expect(found.kind === "many" ? found.items.map((item) => itemKey(item)) : []).toEqual([
-      "c1",
-      "c2",
-    ]);
   });
 });
 

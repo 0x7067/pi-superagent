@@ -24,7 +24,7 @@ import { DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState } from "./model-spend.ts";
-import { stopRunningSubagents, Subagents } from "./subagents.ts";
+import { SandboxAssignment, stopRunningSubagents, Subagents } from "./subagents.ts";
 import {
   applyChatChange,
   chatName,
@@ -36,19 +36,6 @@ import {
 } from "./person-chat.ts";
 import { clearDraft, readDraft, writeDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
-import { slackClient, type SlackPort } from "./slack/client.ts";
-import { handleSlack } from "./slack/handle.ts";
-import type { SlackEvent } from "./slack/events.ts";
-import {
-  CONFIG_PATH,
-  configFileKeys,
-  configKeysOfDocument,
-  type ConfigOverride,
-  effectiveConfig,
-  type EffectiveConfig,
-} from "./github/config.ts";
-import { handleGitHub } from "./github/handle.ts";
-import { type GitHubEvent } from "./github/webhook.ts";
 import {
   REPO_SESSION_ID,
   REPO_SESSION_PREFIX,
@@ -56,26 +43,21 @@ import {
   type WorkspaceId,
   workspaceFromSessionName,
 } from "./workspaces.ts";
-import { parseSettings, readSettings, SETTINGS_KEYS, settingsKeysOf } from "./settings.ts";
+import {
+  parseSettings,
+  readSettings,
+  SETTINGS_KEYS,
+  type SettingsDocument,
+  settingsKeysOf,
+} from "./settings.ts";
+import { admitPrompt } from "./prompt-identity.ts";
+import { forkFromApp, MadeForks } from "./fork.ts";
+import { retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
 import { sessionIndex, workspaceDirectory } from "./session-index.ts";
 import { instanceFromSessionName, type InstanceId } from "./instances.ts";
 import { instanceModels } from "./instance-inference.ts";
 import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { GitHubConnection } from "./github/app.ts";
-import {
-  admitPrompt,
-  closeWorkItem,
-  MadeForks,
-  dispatchChatPrompt,
-  finishInterruptedCloses,
-  forkFromApp,
-  promoteNow,
-  WORK_ITEMS_KIND,
-  WorkItems,
-  proposalSummaries,
-  workItemSummaries,
-  type WorkItemsState,
-} from "./workitems.ts";
 import { type LinuxSandbox, linuxSandboxes } from "./sandbox/linux.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
@@ -173,10 +155,11 @@ async function legacyConversations(storage: Storage): Promise<ConversationId[]> 
  * keeps anything another conversation needs and reports its result. An id alone is how an earlier version stored one.
  */
 type PendingDeletion = number | { readonly id: number; readonly fromApp: true };
-/** The repair in force, as a person set it: a document of the file's own keys. */
-const CONFIG_OVERRIDE = "config-override";
-/** The last config problem told to the conversation, so a decision that keeps failing says it once. */
-const CONFIG_REPORT = "config-report";
+/**
+ * The workspace's settings, as a person set them. The key is the one a repository's config override was kept under:
+ * an override stored before settings moved to the workspace holds them already, and its other keys are not read.
+ */
+const SETTINGS = "config-override";
 /** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
 const SPEND_STATE = "model-spend";
 /** The origin people reach this session at, as the last request through the Worker named it: a trigger's URL uses it. */
@@ -268,29 +251,12 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
 
 const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
 
-/**
- * A config problem as the conversation reads it, naming the file: the parse error is the one a broken file gives, with
- * the path a person can edit.
- */
-const configProblemLine = (message: string): string => {
-  const prefix = "superagent.yml: ";
-  const detail = message.startsWith(prefix) ? message.slice(prefix.length) : message;
-  return `Cannot read ${CONFIG_PATH}: ${detail}`;
-};
-
-/** The one line an override setting writes, naming who set it and the keys it holds. */
-const configOverrideSetLine = (by: string, keys: readonly string[]): string =>
-  `${CONFIG_PATH} override set by ${by}: ${keys.join(", ")}. The file decides every other key until it is cleared.`;
-
 /** The one line a person's change of a workspace's settings writes. */
 const settingsSetLine = (by: string, keys: readonly string[]): string =>
   `Workspace settings set by ${by}: ${keys.join(", ")}.`;
 
 const settingsClearedLine = (by: string): string =>
   `Workspace settings cleared by ${by}: no spend ceiling and no mute.`;
-
-const configOverrideClearedLine = (by: string): string =>
-  `${CONFIG_PATH} override cleared by ${by}: the file decides alone again.`;
 
 /** What a chat's own document adds to its row: the name it shows and the two attributes of the list. */
 const chatSummary = (
@@ -326,7 +292,6 @@ type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX"> & {
 export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
   #agent!: Agent;
-  #sandboxes!: SandboxProvider;
   #activity!: WatchHandle<TaskGraph>;
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
   #tagger!: ActivityTagger;
@@ -436,6 +401,8 @@ export class Session extends DurableObject<SessionEnv> {
     ]);
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
+    // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
+    const retired = await retiredWorkConversations(storage, BACKGROUND_CONTEXT);
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -458,7 +425,6 @@ export class Session extends DurableObject<SessionEnv> {
     );
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     const github = this.#github();
-    const slack = this.#slack();
     const codeNamespace = this.env.CODEMODE_SANDBOX;
     // The day's spend and the condition a person was told about survive the object: a restart neither forgets the
     // spend nor says the same thing a second time.
@@ -487,7 +453,7 @@ export class Session extends DurableObject<SessionEnv> {
       // repository this deployment does not serve is no title, so a request names the session again.
       sessionTitles: this.#titles(),
       version: this.env.VERSION.tag ?? "",
-      // The supervisor asks at each look, so a deploy that reaches this object without reopening it is seen.
+      // Asked at each read, so a deploy that reaches this object without reopening it is seen.
       deployedVersion: () => this.env.VERSION.tag ?? "",
       mainModel: setup?.selection ?? modelRef(this.env.MAIN_MODEL),
       workerModel: setup?.selection ?? modelRef(this.env.WORKER_MODEL),
@@ -496,81 +462,18 @@ export class Session extends DurableObject<SessionEnv> {
       sessionKey: this.ctx.id.toString(),
       sandboxes,
       conversations: {
-        closeWorkItem: async (conversationId, context) => {
-          const closed = await closeWorkItem(
-            this.#harness,
-            sandboxes,
-            {
-              conversationId,
-              delivery: `chat-close:${conversationId}`,
-            },
-            context,
-            this.#agent.workItems,
-            true,
-          );
-          if (closed === undefined) return false;
-          // An item a person stopped merges nothing, even if a delivery was already on its way.
-          const item = Object.values(
-            (await this.#harness.snapshot(WorkItems, context))?.items ?? {},
-          ).find((candidate) => candidate.conversationId === conversationId);
-          const pull = Number(/\/pull\/(\d+)$/.exec(item?.prUrl ?? "")?.[1]);
-          if (github !== undefined && Number.isSafeInteger(pull) && item !== undefined) {
-            // Whether the item ever prepared under an automatic rule: a request armed then is withdrawn now, whatever
-            // the file says, because the stop must leave nothing merging this item on its own.
-            if (item.mergeAccount !== undefined) await github.disableAutoMerge(pull);
-            const remote = await github.pullRequest(pull);
-            if (remote?.state === "merged")
-              await this.#harness.commit(async (tx) => {
-                const current = Object.values((await tx.doc(WorkItems)).items).find(
-                  (candidate) =>
-                    candidate.conversationId === conversationId && candidate.prUrl === item.prUrl,
-                );
-                if (current !== undefined) current.merged = true;
-              }, context);
-          }
-          return true;
-        },
-        reconcileMerged: async (pull, branch, sha, context) => {
-          await closeWorkItem(
-            this.#harness,
-            sandboxes,
-            {
-              branch,
-              pull,
-              merged: sha === undefined ? {} : { sha },
-              delivery: `observed-merge:${pull}:${sha ?? "merged"}`,
-            },
-            context,
-            this.#agent.workItems,
-          );
-        },
         queueDeletion: (id, options) => this.#queueDeletion(id, options),
       },
       codemodeSandbox: new RemoteCodemodeSandbox({
         // One stateless isolate per script, so a worker doing JS computation does not stall another worker.
         remote: () => codeNamespace.get(codeNamespace.newUniqueId()),
       }),
-      ...(github === undefined
-        ? {}
-        : {
-            workItems: {
-              github,
-              ...(slack === undefined ? {} : { slack }),
-              // GitHub accepts any username with a token as the password.
-              git:
-                instanceGitHub === undefined
-                  ? { username: this.env.GITHUB_BOT_LOGIN, token: this.env.GITHUB_TOKEN }
-                  : { username: `${instanceGitHub.app.slug}[bot]`, token: this.#instanceToken },
-              // Every worker decision reads the file with the session's override over it, at the decision itself.
-              readConfig: async (ref?: string) => (await this.#decisionConfig(ref))?.config,
-            },
-          }),
+      // The GitHub connector, where the workspace serves a repository: the `gh` tool reads through it.
+      ...(github === undefined ? {} : { github }),
     });
     this.#agent = agent;
-    // A person's workspace reads its settings from its own storage, once here and again whenever a person changes them.
-    if (this.#workspace !== undefined)
-      agent.spend.configure(readSettings((await this.#configOverride())?.text).settings);
-    this.#sandboxes = sandboxes;
+    // The workspace reads its settings from its own storage, once here and again whenever a person changes them.
+    agent.spend.configure(readSettings((await this.#settings())?.text).settings);
     const harness = await Harness.open(
       storage,
       {
@@ -578,12 +481,6 @@ export class Session extends DurableObject<SessionEnv> {
         // `kind` says what happened, e.g. `task_faulted` or `task_interrupted`, with the task and extension.
         onReport: ({ error, ...report }) => {
           reportError("Harness reported a failure", error, report);
-          // A faulted run leaves its work item running with nothing to run it: the item gets a new run.
-          if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.workItemRun) {
-            void this.#restartStalled(this.#harness).catch((failure: unknown) =>
-              reportError("Restarting a faulted work item run failed", failure),
-            );
-          }
           // A supervisor that faulted leaves the session with nothing armed: it repairs itself here, at the next
           // opportunity, rather than going quiet.
           if (report.kind === "task_faulted" && report.task?.kind === TASK_KIND.supervisor) {
@@ -603,9 +500,6 @@ export class Session extends DurableObject<SessionEnv> {
     );
     if (requested.length > 0) {
       await harness.commit(async (tx) => {
-        for (const item of Object.values((await tx.doc(WorkItems)).items)) {
-          if (gone.has(item.conversationId)) item.transcriptDeleted = true;
-        }
         const { agents } = await tx.doc(Subagents, ROOT_CONVERSATION_ID);
         for (const [id, subagent] of Object.entries(agents))
           if (gone.has(subagent.conversationId)) delete agents[id];
@@ -690,8 +584,11 @@ export class Session extends DurableObject<SessionEnv> {
         agent.mainTools.every((name) => tools.includes(name));
       if (!current) await agent.configureMain(tx);
     }, BACKGROUND_CONTEXT);
-    // A work item whose run a lost instance's harness faulted is still running with nothing to run it.
-    await this.#restartStalled(harness);
+    // The work items left the core with the coding agent: what is still live of them is stopped, and the
+    // conversations they ran in become history (src/retired-work.ts).
+    const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
+    if (retiredWork.aborted > 0 || retiredWork.closed > 0)
+      console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {
@@ -724,8 +621,7 @@ export class Session extends DurableObject<SessionEnv> {
               scheduledChanged = this.#scheduled.track(change.value) || scheduledChanged;
               continue;
             }
-            // A work item opened, moved to another status or got its pull request: a person's chat that the
-            // naming task titled is a change of the list too.
+            // A person's chat that the naming task titled is a change of the list.
             if (change.type === "document") {
               if (change.kind !== "change") continue;
               // A chat a person started, named by its first message or by the person: the row and the open heading
@@ -743,14 +639,6 @@ export class Session extends DurableObject<SessionEnv> {
                 }
                 continue;
               }
-              if (change.record.kind !== WORK_ITEMS_KIND) continue;
-              // The value of this kind is the document `WorkItems` defines.
-              const state = change.value as unknown as WorkItemsState;
-              this.#broadcast({
-                type: "session.work-items",
-                workItems: workItemSummaries(state),
-                proposals: proposalSummaries(state),
-              });
               continue;
             }
             if (change.type !== "conversation" || change.value.owner === undefined) continue;
@@ -773,12 +661,6 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
       harness.resume();
-      await finishInterruptedCloses(harness, sandboxes, agent.workItems, BACKGROUND_CONTEXT).catch(
-        (error: unknown) => reportError("Finishing an interrupted work item close failed", error),
-      );
-      // Work that waited behind the limit the file had when it was queued starts here, at the limit it has now: a
-      // raised maxConcurrent starts it as the session opens, without a request having to arrive first.
-      await promoteNow(harness, agent.workItems, BACKGROUND_CONTEXT);
       // The session's next look is armed: one durable task, which an earlier instance's sleep carries or which starts
       // now and looks on its own schedule.
       await this.#supervise();
@@ -832,7 +714,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * The GitHub client of the one repository this deployment serves; `undefined` while it is not configured, and in
-   * the session of a repository the deployment served before: its alarms still fire, and its work items belong to
+   * the session of a repository the deployment served before: its alarms still fire, and what it holds belongs to
    * that repository, so it gets no client for another one.
    */
   #github(): GitHubPort | undefined {
@@ -848,15 +730,6 @@ export class Session extends DurableObject<SessionEnv> {
     return repo === "" || token === undefined || token === "" || formerRepository
       ? undefined
       : githubClient({ repo, token });
-  }
-
-  /** The Slack client of the bot; `undefined` while no bot token is configured. */
-  #slack(): SlackPort | undefined {
-    if (this.#instance !== undefined || this.#workspace !== undefined) return undefined;
-    const { SLACK_BOT_TOKEN: token, SLACK_API_URL: apiUrl } = this.env;
-    return token === undefined || token === ""
-      ? undefined
-      : slackClient({ token, ...(apiUrl === undefined || apiUrl === "" ? {} : { apiUrl }) });
   }
 
   /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */
@@ -879,54 +752,14 @@ export class Session extends DurableObject<SessionEnv> {
     };
   }
 
-  /** The repair in force, as a person set it. It lives in this session, not in the repository. */
-  #configOverride(): Promise<ConfigOverride | undefined> {
-    return this.ctx.storage.get<ConfigOverride>(CONFIG_OVERRIDE);
-  }
-
-  /**
-   * The configuration one decision reads: `.pi/superagent.yml` with the session's override merged over it, at the
-   * decision that depends on it (c11). A file that gives no keys, and no override that repairs it, decides nothing.
-   */
-  async #decisionConfig(ref?: string): Promise<EffectiveConfig | undefined> {
-    const github = this.#github();
-    const file = github === undefined ? null : await github.readFile(CONFIG_PATH, ref);
-    const override = await this.#configOverride();
-    try {
-      const effective = effectiveConfig(file, override);
-      // The override may decide while the file cannot: the file's own problem is still worth the one line, so a
-      // person knows the repository needs the commit the override is standing in for.
-      if (effective.fileProblem === undefined) await this.#clearConfigReport();
-      else await this.#reportConfigProblem(effective.fileProblem);
-      this.#agent?.spend.configure(effective.config);
-      return effective;
-    } catch (error) {
-      await this.#reportConfigProblem(error instanceof Error ? error.message : String(error));
-      return undefined;
-    }
-  }
-
-  /**
-   * Tells the conversation, once, that a decision could not read the file. One line for the same problem however many
-   * decisions meet it; a file that reads again clears it, so a later break says so again.
-   */
-  async #reportConfigProblem(message: string): Promise<void> {
-    const line = configProblemLine(message);
-    if ((await this.ctx.storage.get<string>(CONFIG_REPORT)) === line) return;
-    await this.ctx.storage.put(CONFIG_REPORT, line);
-    await this.#machineLine(line);
-  }
-
-  async #clearConfigReport(): Promise<void> {
-    if ((await this.ctx.storage.get<string>(CONFIG_REPORT)) !== undefined) {
-      await this.ctx.storage.delete(CONFIG_REPORT);
-    }
+  /** The workspace's settings as a person set them; absent while they set none. */
+  #settings(): Promise<SettingsDocument | undefined> {
+    return this.ctx.storage.get<SettingsDocument>(SETTINGS);
   }
 
   /** One quiet line in the session's conversation: the host saying what it did, with no request in it. */
   async #machineLine(text: string): Promise<void> {
-    // Before the harness of this instance is open (a recovered work item reads the config), there is no conversation
-    // to write to; the decision's own result still says what happened.
+    // Before the harness of this instance is open there is no conversation to write to.
     if (this.#harness === undefined) return;
     // The session's main conversation, opened when nothing has opened it yet: the line belongs there.
     const root = await this.#harness.root(BACKGROUND_CONTEXT);
@@ -940,9 +773,12 @@ export class Session extends DurableObject<SessionEnv> {
     );
   }
 
-  /** The override in force and the file's keys it may name: what the app shows and edits. */
+  /**
+   * The workspace's settings, as the app shows and edits them: the keys it may hold, and the document in force. The
+   * keys stand where a repository's file keys stood, so the app reads both shapes one way.
+   */
   async configView(): Promise<{
-    readonly file: { readonly keys: readonly string[]; readonly problem?: string };
+    readonly file: { readonly keys: readonly string[] };
     readonly override?: {
       readonly text: string;
       readonly by: string;
@@ -950,108 +786,52 @@ export class Session extends DurableObject<SessionEnv> {
       readonly keys: readonly string[];
     };
   }> {
-    if (this.#workspace !== undefined) {
-      // A workspace's settings are its own: the keys it may hold stand where a repository's file keys would.
-      const stored = await this.#configOverride();
-      return {
-        file: { keys: SETTINGS_KEYS },
-        ...(stored === undefined
-          ? {}
-          : {
-              override: {
-                text: stored.text,
-                by: stored.by,
-                at: stored.at,
-                keys: settingsKeysOf(stored.text),
-              },
-            }),
-      };
-    }
-    const github = this.#github();
-    // A file that cannot be read is a file the screen names, not an error it hides.
-    const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
-    const keys = configFileKeys(file);
-    const override = await this.#configOverride();
+    const stored = await this.#settings();
     return {
-      file: keys,
-      ...(override === undefined
+      file: { keys: SETTINGS_KEYS },
+      ...(stored === undefined
         ? {}
         : {
             override: {
-              text: override.text,
-              by: override.by,
-              at: override.at,
-              keys: configKeysOfDocument(override.text),
+              text: stored.text,
+              by: stored.by,
+              at: stored.at,
+              keys: settingsKeysOf(stored.text),
             },
           }),
     };
   }
 
-  /**
-   * Sets the session's override, refusing one a decision could not read: it may name only keys the file defines, and
-   * the document it makes must normalize, or it would become the second silent failure this exists to prevent.
-   */
+  /** Sets the workspace's settings, refusing a document that names anything but a setting or a value it cannot be. */
   async setConfigOverride(input: {
     readonly text: string;
     readonly by: string;
   }): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
-    if (this.#workspace !== undefined) {
-      let parsed: ReturnType<typeof parseSettings>;
-      try {
-        parsed = parseSettings(input.text);
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }
-      await this.ctx.storage.put(CONFIG_OVERRIDE, {
-        text: input.text,
-        by: input.by,
-        at: Date.now(),
-      } satisfies ConfigOverride);
-      // Obeyed now: a mute or a ceiling reaches the work in the same breath.
-      this.#agent?.spend.configure(parsed.settings);
-      await this.#machineLine(settingsSetLine(input.by, parsed.keys));
-      await this.#broadcastSessionSnapshot();
-      return { ok: true, keys: parsed.keys };
-    }
-    const github = this.#github();
-    const file = github === undefined ? null : await github.readFile(CONFIG_PATH).catch(() => null);
-    const override: ConfigOverride = { text: input.text, by: input.by, at: Date.now() };
-    let keys: readonly string[];
-    let effective: EffectiveConfig;
+    let parsed: ReturnType<typeof parseSettings>;
     try {
-      effective = effectiveConfig(file, override);
-      keys = effective.overridden;
+      parsed = parseSettings(input.text);
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    await this.ctx.storage.put(CONFIG_OVERRIDE, override);
-    // A person who mutes the session or sets its ceiling is obeyed now, not at the next read of the file: the stop
-    // they throw reaches the work in the same breath.
-    this.#agent?.spend.configure(effective.config);
-    await this.#clearConfigReport();
-    await this.#machineLine(configOverrideSetLine(override.by, keys));
+    await this.ctx.storage.put(SETTINGS, {
+      text: input.text,
+      by: input.by,
+      at: Date.now(),
+    } satisfies SettingsDocument);
+    // Obeyed now: a mute or a ceiling reaches the work in the same breath.
+    this.#agent?.spend.configure(parsed.settings);
+    await this.#machineLine(settingsSetLine(input.by, parsed.keys));
     await this.#broadcastSessionSnapshot();
-    return { ok: true, keys };
+    return { ok: true, keys: parsed.keys };
   }
 
-  /** Clears the override: the file decides alone again, exactly as it did before. */
+  /** Clears the settings: no ceiling and no mute, as a workspace without any starts. */
   async clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
-    if (this.#workspace !== undefined) {
-      const stored = await this.#configOverride();
-      await this.ctx.storage.delete(CONFIG_OVERRIDE);
-      this.#agent?.spend.configure(readSettings(undefined).settings);
-      if (stored !== undefined) {
-        await this.#machineLine(settingsClearedLine(by));
-        await this.#broadcastSessionSnapshot();
-      }
-      return { ok: true };
-    }
-    const had = await this.#configOverride();
-    await this.ctx.storage.delete(CONFIG_OVERRIDE);
-    // The file decides alone again, so the session reads it again now: a mute the override held lifts at once.
-    this.#agent?.spend.configure((await this.#decisionConfig())?.config);
-    if (had !== undefined) {
-      await this.#machineLine(configOverrideClearedLine(by));
+    const stored = await this.#settings();
+    await this.ctx.storage.delete(SETTINGS);
+    this.#agent?.spend.configure(readSettings(undefined).settings);
+    if (stored !== undefined) {
+      await this.#machineLine(settingsClearedLine(by));
       await this.#broadcastSessionSnapshot();
     }
     return { ok: true };
@@ -1170,93 +950,6 @@ export class Session extends DurableObject<SessionEnv> {
     // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
     // nothing") refuses the event, and the sender's retry after the pause finds it open.
     return deliverWebhook(this.#harness, call, () => this.#agent.spend.work(), BACKGROUND_CONTEXT);
-  }
-
-  /**
-   * A verified Slack event for this session's repository. A mention starts or continues work, judged by the same
-   * allow list as GitHub; a plain message counts only in a thread a work item owns.
-   */
-  async slack(event: SlackEvent): Promise<{ readonly result: string }> {
-    const github = this.#github();
-    const slack = this.#slack();
-    const deps = this.#agent.workItemDeps;
-    if (slack === undefined) return { result: "ignored: slack not configured" };
-    if (github === undefined || deps === undefined) return { result: "github not configured" };
-    if (event.kind !== "mention" && event.kind !== "message") {
-      return { result: "ignored: nothing to do" };
-    }
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    const effective = await this.#decisionConfig();
-    if (effective === undefined) return { result: `ignored: ${CONFIG_PATH} cannot be read` };
-    const { config } = effective;
-    if (config.repo.toLowerCase() !== this.#repo.toLowerCase()) {
-      return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
-    }
-    const result = await handleSlack(
-      {
-        harness: this.#harness,
-        workItems: this.#agent.workItems,
-        deps,
-        config,
-        github,
-        slack,
-        event,
-      },
-      BACKGROUND_CONTEXT,
-    );
-    return { result };
-  }
-
-  /**
-   * A verified GitHub delivery for this session's repository. The repository's own `.pi/superagent.yml` decides
-   * whether the comment opens work: the allow list and the label rules are read on every delivery.
-   */
-  async github(event: GitHubEvent): Promise<{ readonly result: string }> {
-    const github = this.#github();
-    const deps = this.#agent.workItemDeps;
-    if (github === undefined || deps === undefined) return { result: "github not configured" };
-    if (event.kind === "ignored") return { result: `ignored: ${event.reason}` };
-    if (event.repo.toLowerCase() !== this.#repo.toLowerCase()) {
-      return { result: `ignored: repository ${event.repo} is not served` };
-    }
-    // Armed before admitting work, as for a prompt.
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    if (event.kind === "closed") {
-      const closed = await closeWorkItem(
-        this.#harness,
-        this.#sandboxes,
-        event.closed,
-        BACKGROUND_CONTEXT,
-        this.#agent.workItems,
-      );
-      return {
-        result:
-          closed === "duplicate"
-            ? "ignored: duplicate close delivery"
-            : closed === undefined
-              ? "ignored: no work item"
-              : "closed",
-      };
-    }
-
-    const effective = await this.#decisionConfig();
-    if (effective === undefined) return { result: `ignored: ${CONFIG_PATH} cannot be read` };
-    const { config } = effective;
-    if (config.repo.toLowerCase() !== event.repo.toLowerCase()) {
-      return { result: `ignored: ${CONFIG_PATH} names ${config.repo}` };
-    }
-    const result = await handleGitHub(
-      {
-        harness: this.#harness,
-        workItems: this.#agent.workItems,
-        deps,
-        config,
-        github,
-        event,
-      },
-      BACKGROUND_CONTEXT,
-    );
-    return { result };
   }
 
   /**
@@ -1426,7 +1119,7 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       case "conversation.create": {
-        // A chat of the person's own in this repository's session: no task, no work item, and its own transcript. The
+        // A chat of the person's own in this workspace: no task, and its own transcript. The
         // snapshot goes out before the answer, so a client that opens the new chat finds it listed.
         const chat = await this.#harness.commit((tx) => createChat(tx), BACKGROUND_CONTEXT);
         await this.#broadcastSessionSnapshot();
@@ -1490,24 +1183,19 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       }
       case "fork.submit": {
-        // A work item's message forks into a correction or a new item; the main chat's into a conversation of its own.
+        // A message of any of the session's conversations forks into a conversation of its own.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        const deps = this.#agent.workItemDeps;
-        if (deps === undefined) throw new Error("GitHub is not configured for this session");
         const connection = connectionState(socket);
         await this.#arm({ ...this.#harness.wake(), active: true });
         const forked = await forkFromApp(
           this.#harness,
-          this.#agent.workItems,
-          deps,
           {
             conversationId: conversation.id,
             entryId: command.entryId as EntryId,
             direction: command.direction,
             by: connection?.username ?? "Guest",
-            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
           },
           BACKGROUND_CONTEXT,
         );
@@ -1568,47 +1256,24 @@ export class Session extends DurableObject<SessionEnv> {
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
         );
-        const connection = connectionState(socket);
-        // A person's message in a work item's conversation is a request to its worker, as one passed on from the chat
-        // is: the harness prepares the sandbox, opens the pull request and answers. Any other conversation takes it.
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        const routed = await dispatchChatPrompt(
-          this.#harness,
-          this.#agent.workItems,
-          {
-            conversationId: conversation.id,
-            content: command.content,
-            ...(command.images === undefined ? {} : { images: command.images }),
-            requestId: command.requestId,
-            author: connection?.username ?? "Guest",
-            ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
-          },
+        // A closed conversation is history: a subagent's that stopped, or one a retired work item ran in. Its transcript
+        // stays readable, and a message there is refused rather than waking what it ran.
+        const assignment = await this.#harness.snapshot(
+          SandboxAssignment,
+          conversation.id,
           BACKGROUND_CONTEXT,
         );
-        if (routed === "closed" || routed === "historical") {
+        if (assignment?.historical === true) {
           this.#send(socket, {
             type: "command.result",
             command: command.type,
             requestId: command.requestId,
             ok: false,
             error: {
-              code: routed,
+              code: "historical",
               message:
-                routed === "historical"
-                  ? "This conversation is historical. Reply in the work item’s current conversation."
-                  : "This work item was stopped by a person.",
+                "This conversation is historical. Write in the main chat or a chat of your own.",
             },
-          });
-          return;
-        }
-        if (routed === "enqueued") {
-          await this.#arm({ ...this.#harness.wake(), active: true });
-          this.#send(socket, {
-            type: "command.result",
-            command: command.type,
-            requestId: command.requestId,
-            ok: true,
-            conversationId: conversation.id,
           });
           return;
         }
@@ -1644,7 +1309,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /**
    * A person manages a chat they started: the name it shows, the two attributes of its row in the list, or its
-   * removal. Only a chat of their own answers — the main chat, a work item's conversation, a subagent's conversation
+   * removal. Only a chat of their own answers — the main chat, a retired work item's conversation, a subagent's conversation
    * and a fork all belong to something else, and none of the four verbs reaches them. A rename, an archive and a pin
    * change only this document; a delete stops what runs for the chat and asks for its rows to go.
    */
@@ -1820,11 +1485,8 @@ export class Session extends DurableObject<SessionEnv> {
 
   async #sessionSnapshotEvent(draftPrincipal?: string): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
-    const state = await this.#harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
-    const workItems = workItemSummaries(state);
-    const proposals = proposalSummaries(state);
     const scheduled = this.#scheduled.list();
-    const override = await this.#configOverride();
+    const override = await this.#settings();
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
       draftPrincipal === undefined
@@ -1835,15 +1497,13 @@ export class Session extends DurableObject<SessionEnv> {
       session: {
         conversations,
         activity: await this.#tag(this.#activity.value),
-        ...(workItems.length === 0 ? {} : { workItems }),
-        ...(proposals.length === 0 ? {} : { proposals }),
         ...(scheduled.length === 0 ? {} : { scheduled }),
-        // The repair in force, so the app says so wherever a person looks: its keys, who set it and since when.
+        // The settings in force, so the app says so wherever a person looks: their keys, who set them and since when.
         ...(override === undefined
           ? {}
           : {
               config: {
-                keys: configKeysOfDocument(override.text),
+                keys: settingsKeysOf(override.text),
                 by: override.by,
                 at: override.at,
               },
@@ -2002,26 +1662,6 @@ export class Session extends DurableObject<SessionEnv> {
       ].sort((left, right) => left.localeCompare(right));
       this.#send(receiver, { type: "presence.typing", conversationId, usernames });
     }
-  }
-
-  /**
-   * Gives a work item whose run ended without finishing it a new run, and starts what waits, at the limit the file sets
-   * now: the file is read for this decision, not taken from the state an earlier one left.
-   */
-  async #restartStalled(harness: Harness): Promise<void> {
-    // Nothing is running: there is no stalled run to restart, and the file is not read for a decision with nothing in it.
-    const state = await harness.snapshot(WorkItems, BACKGROUND_CONTEXT);
-    if (
-      !Object.values(state?.items ?? {}).some(
-        (item) => item.status === "running" || item.status === "queued",
-      )
-    )
-      return;
-    const config = await this.#agent.workItems.currentConfig();
-    await harness.commit(
-      (tx) => this.#agent.workItems.restartStalledRuns(tx, Date.now(), config),
-      BACKGROUND_CONTEXT,
-    );
   }
 
   /**

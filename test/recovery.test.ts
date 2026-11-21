@@ -5,7 +5,9 @@ import { createModels, fauxProvider, type FauxResponseStep } from "@earendil-wor
 import {
   configure,
   createRegistry,
+  defineDoc,
   defineExtension,
+  defineTask,
   Harness,
   ROOT_CONVERSATION_ID,
   type SubmissionRecord,
@@ -17,7 +19,8 @@ import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
 import { SUPERVISOR_INTERVAL_MS, createSupervisorExtension } from "../src/supervisor.ts";
-import { createWorkItemExtension } from "../src/workitems.ts";
+import { Anchor, SandboxAssignment } from "../src/subagents.ts";
+import { RETIRED_TASK_KINDS } from "../src/retired-work.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 import { alarmOnceSettled } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
@@ -26,10 +29,49 @@ const context = BACKGROUND_CONTEXT;
 
 const openStorage = (state: DurableObjectState) => openDurableObjectSqliteStorage(state.storage);
 
-/** The supervisor as a test seeds it: the task, without a session's GitHub side or rules. */
-const supervisor = createSupervisorExtension({
-  workItems: createWorkItemExtension(undefined),
+/** The supervisor as a test seeds it: the task alone. */
+const supervisor = createSupervisorExtension({});
+
+/**
+ * The work items as a session stored them before they left the core (ADR 0001), rebuilt here because their code is
+ * gone: the document under its kind and version, and its tasks under their kinds. A run sleeps an hour, as one waiting
+ * on a pull request's checks did; a triage and an acknowledgement wait on their turn.
+ */
+type StoredItem = {
+  readonly issue?: number;
+  readonly id?: string;
+  readonly title: string;
+  readonly status: string;
+  readonly conversationId: number;
+  readonly sandboxId: string;
+  readonly prUrl?: string;
+};
+const StoredWorkItems = defineDoc<{
+  items: Record<string, StoredItem>;
+  triage?: { conversationId: number };
+}>({
+  kind: "app.work-items",
+  version: 3,
+  scope: "session",
+  initial: () => ({ items: {} }),
+  checkpointWhen: () => false,
 });
+const sleepingStandIn = (name: string) =>
+  defineTask<{ id: string }, { phase: "wait" }, null>({
+    name,
+    version: 1,
+    initial: () => ({ phase: "wait" }),
+    phases: {
+      wait: (_task, runtime, context) =>
+        runtime.sleepUntil(runtime.now() + 60 * 60_000, { phase: "wait" }, context),
+    },
+    abort: async (_task, runtime, context) => {
+      await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+    },
+  });
+const StoredRun = sleepingStandIn("app.work-item-run");
+const StoredTriage = sleepingStandIn("app.triage");
+const StoredAck = sleepingStandIn("app.work-item-ack");
 
 /** Write state as an earlier process would have, beside the live Session's harness, then evict the Session. */
 async function seed<T>(
@@ -337,5 +379,193 @@ describe("session recovery", () => {
     expect(look).toBeLessThanOrEqual(Date.now() + SUPERVISOR_INTERVAL_MS);
     expect(armed).toBeGreaterThan(opened);
     expect(armed).toBeLessThanOrEqual(look);
+  });
+
+  /**
+   * Production's sessions held work items when they left the core: a run waiting on its pull request, a triage and an
+   * acknowledgement still owed, each in its own conversation. The session opens without an error and retires them: their
+   * tasks end, orphaned, instead of staying blocked on code that is gone; their conversations stay readable and refuse
+   * a new message; the stored document stays as it was; and the main conversation keeps working. Opening it again does
+   * nothing more.
+   */
+  it("opens a session whose work items were in flight, and retires them", async () => {
+    const sessionId = uniqueName("retired-work");
+    const repo = `acme/${sessionId}`;
+    const stub = env.SESSIONS.getByName(repoSessionName(repo));
+    const open = () =>
+      worker.fetch(
+        new Request("https://example.com/api/sessions/repo", { headers: { Upgrade: "websocket" } }),
+        { ...env, GITHUB_REPO: repo },
+      );
+    const first = await open();
+    expect(first.status).toBe(101);
+    first.webSocket!.accept();
+    first.webSocket!.close(1000, "opened once before the work items are seeded");
+
+    const seeded = await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const registry = createRegistry();
+      registry.install(defineExtension({ name: "subagents", tasks: [Anchor] }));
+      registry.install(
+        defineExtension({ name: "work-items", tasks: [StoredRun, StoredTriage, StoredAck] }),
+      );
+      const harness = await Harness.open(
+        await openStorage(state),
+        { models: createModels(), registry },
+        context,
+      );
+      try {
+        await harness.root(context);
+        return await harness.commit(async (tx) => {
+          const owner = await tx.createTask(Anchor, null, {
+            ownership: { kind: "conversation" },
+            conversationId: ROOT_CONVERSATION_ID,
+          });
+          const owned = { ownership: { kind: "task", taskId: owner } } as const;
+          const workerConversation = await tx.createConversation(owned);
+          const triageConversation = await tx.createConversation(owned);
+          await tx.appendEntry(workerConversation.id, {
+            kind: "app.test-entry",
+            data: "the worker's history",
+          });
+          const doc = await tx.doc(StoredWorkItems);
+          doc.items["7"] = {
+            issue: 7,
+            title: "Fix the typo",
+            status: "done",
+            conversationId: workerConversation.id,
+            sandboxId: "sandbox-7",
+            prUrl: "https://github.com/acme/widgets/pull/8",
+          };
+          doc.triage = { conversationId: triageConversation.id };
+          const background = {
+            ownership: { kind: "conversation" },
+            conversationId: ROOT_CONVERSATION_ID,
+            background: true,
+          } as const;
+          const tasks = [
+            await tx.createTask(StoredRun, { id: "7" }, background),
+            await tx.createTask(StoredTriage, { id: "t1" }, background),
+            await tx.createTask(StoredAck, { id: "7" }, background),
+          ];
+          return { worker: workerConversation.id, triage: triageConversation.id, tasks };
+        }, context);
+      } finally {
+        await harness.close(context);
+      }
+    });
+    await evictDurableObject(stub);
+
+    // The session opens, and the person reaches it.
+    const reopened = await open();
+    expect(reopened.status).toBe(101);
+    const socket = reopened.webSocket!;
+    const frames: unknown[] = [];
+    const waiters: Array<() => void> = [];
+    socket.addEventListener("message", (event) => {
+      frames.push(JSON.parse(String(event.data)));
+      for (const wake of waiters.splice(0)) wake();
+    });
+    socket.accept();
+    const frame = async <T>(match: (value: T) => boolean): Promise<T> => {
+      for (;;) {
+        const found = frames.find((value) => match(value as T));
+        if (found !== undefined) return found as T;
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+    };
+    const snapshot = await frame<{ type: string; session: Record<string, unknown> }>(
+      ({ type }) => type === "session.snapshot",
+    );
+    // The work items left the session's snapshot, and their conversations stayed in its list.
+    expect(snapshot.session.workItems).toBeUndefined();
+    expect(snapshot.session.conversations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: seeded.worker }),
+        expect.objectContaining({ id: seeded.triage }),
+      ]),
+    );
+
+    const answer = async (requestId: string, conversationId: number) => {
+      socket.send(
+        JSON.stringify({ type: "prompt.submit", requestId, conversationId, content: "Go on" }),
+      );
+      return frame<{ type: string; requestId?: string; ok?: boolean; error?: { code: string } }>(
+        (value) => value.type === "command.result" && value.requestId === requestId,
+      );
+    };
+    // A message to the retired worker's conversation is refused; its history is still read.
+    expect(await answer("to-the-worker", seeded.worker)).toMatchObject({
+      ok: false,
+      error: { code: "historical" },
+    });
+    socket.send(
+      JSON.stringify({
+        type: "conversation.entries",
+        requestId: "worker-history",
+        conversationId: seeded.worker,
+        order: "ascending",
+        limit: 10,
+      }),
+    );
+    const history = await frame<{ type: string; requestId?: string; page?: { items: unknown[] } }>(
+      (value) => value.type === "command.result" && value.requestId === "worker-history",
+    );
+    expect(JSON.stringify(history.page?.items)).toContain("the worker's history");
+    // The main conversation still takes a person's message.
+    expect(await answer("to-the-main-chat", ROOT_CONVERSATION_ID)).toMatchObject({ ok: true });
+    socket.close(1000, "test complete");
+
+    const stored = await runInDurableObject(stub, async (_instance, state) => {
+      const storage = await openStorage(state);
+      const tasks = await Promise.all(seeded.tasks.map((id) => storage.task(id, context)));
+      const documents = await storage.scanDocuments(
+        { scope: { kind: "session" }, kind: "app.work-items", at: "current" },
+        1,
+        undefined,
+        context,
+      );
+      const live = [];
+      for (const kind of RETIRED_TASK_KINDS) {
+        const page = await storage.scanTasks({ kind }, 10, undefined, context);
+        live.push(...page.items.filter((task) => task.state.status !== "terminal"));
+      }
+      return { tasks, documents: documents.items.length, live };
+    });
+    // Every retired task ended orphaned, nothing of theirs is live, and the document is kept as it was.
+    expect(stored.tasks.map((task) => task?.state.status)).toEqual([
+      "terminal",
+      "terminal",
+      "terminal",
+    ]);
+    expect(stored.live).toEqual([]);
+    expect(stored.documents).toBe(1);
+
+    // Both conversations are history now, and a second open retires nothing more and fails nothing.
+    await evictDurableObject(stub);
+    const again = await open();
+    expect(again.status).toBe(101);
+    again.webSocket!.accept();
+    again.webSocket!.close(1000, "opened again");
+    const marks = await runInDurableObject(stub, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const registry = createRegistry();
+      registry.install(defineExtension({ name: "subagents", tasks: [Anchor] }));
+      const harness = await Harness.open(
+        await openStorage(state),
+        { models: createModels(), registry },
+        context,
+      );
+      try {
+        return await Promise.all(
+          [seeded.worker, seeded.triage].map(
+            async (id) => (await harness.snapshot(SandboxAssignment, id, context))?.historical,
+          ),
+        );
+      } finally {
+        await harness.close(context);
+      }
+    });
+    expect(marks).toEqual([true, true]);
   });
 });

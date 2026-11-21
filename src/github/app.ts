@@ -111,10 +111,8 @@ export function appManifest({
     manifest: JSON.stringify({
       name: `pi-superagent-${id.slice(0, 8)}`,
       url: origin,
-      hook_attributes: {
-        url: `${origin}/api/github/webhook?instance=${encodeURIComponent(id)}`,
-        active: true,
-      },
+      // No webhook: the App's events started work items, which left the core with the coding agent (ADR 0001).
+      hook_attributes: { url: origin, active: false },
       redirect_url: `${origin}${apiPath}/github/registered`,
       setup_url: `${origin}${apiPath}/github/installed`,
       callback_urls: [`${origin}${apiPath}/github/authorized`],
@@ -128,14 +126,6 @@ export function appManifest({
         actions: "read",
         workflows: "write",
       },
-      default_events: [
-        "issues",
-        "issue_comment",
-        "pull_request",
-        "pull_request_review",
-        "pull_request_review_comment",
-        "workflow_run",
-      ],
     }),
   };
 }

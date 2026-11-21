@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
   type Conversation,
+  type SubmissionId,
   defineDoc,
   defineExtension,
   defineTask,
@@ -10,7 +11,6 @@ import {
   type Task,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { lookAtSession, MONITOR_INTERVAL_MS, type MonitorOutcome, sayOnce } from "./monitor.ts";
 import type { SpendGate } from "./model-spend.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -23,23 +23,14 @@ import {
   type ScheduledInstruction,
   stopDelivery,
 } from "./schedule.ts";
-import type { SandboxProvider } from "./sandbox/port.ts";
-import { Subagents } from "./subagents.ts";
-import {
-  finishInterruptedCloses,
-  itemKey,
-  itemName,
-  type WorkItem,
-  type WorkItemExtension,
-  WorkItems,
-} from "./workitems.ts";
+import { type SubagentRecord, Subagents } from "./subagents.ts";
 
 /**
- * How often the supervisor looks: the cadence the session's monitor kept. It is the session's own, a default rather
- * than a setting, and it runs whether or not anything is watched — the look is what keeps the session's heartbeat
- * armed, and a session that watches nothing must never look healthy.
+ * How often the supervisor looks. It is the session's own, a default rather than a setting, and it runs whether or not
+ * anything is watched — the look is what keeps the session's heartbeat armed, and a session that watches nothing must
+ * never look healthy.
  */
-export const SUPERVISOR_INTERVAL_MS = MONITOR_INTERVAL_MS;
+export const SUPERVISOR_INTERVAL_MS = 5 * 60_000;
 
 /** How many ended deliveries one look reads: enough for the chains a session's cadence produces between two looks. */
 const ENDED_CHAINS_SCAN = 20;
@@ -82,15 +73,12 @@ type SupervisorState = { phase: "wait"; until?: number } | { phase: "look"; unti
 export type SupervisorInput = { everyMs?: number };
 
 export type SupervisorDeps = {
-  readonly workItems: WorkItemExtension;
-  /** Where a work item's sandbox is released: an interrupted close is finished by the look, as the monitor did. */
-  readonly sandboxes?: SandboxProvider;
   /** The session's Harness; the task reads it here because only the session opens one. */
   readonly harness?: () => Harness | undefined;
   /**
    * The session's model spend. A look that finds the session may not spend does everything it does in code —
-   * cancelling a duplicate, correcting a record — and nothing that would start a model turn: no report, which waits
-   * for the look that finds the session may spend again.
+   * cancelling a duplicate — and nothing that would start a model turn: no report, which waits for the look that
+   * finds the session may spend again.
    */
   readonly spend?: SpendGate;
   /** How often a look runs. */
@@ -99,45 +87,12 @@ export type SupervisorDeps = {
 
 /** What one look found and did: what it watched, what it did without a model, and what it woke a model for. */
 export type SupervisionOutcome = {
-  /** Pieces of work watched: live work items, scheduled instructions and live subagents. */
+  /** Pieces of work watched: scheduled instructions and live subagents. */
   readonly watched: number;
   /** What it did in code, one plain phrase each, in the order it did it. */
   readonly acted: readonly string[];
   /** The conditions that woke a model, by the request id each submission is made once under. */
   readonly woke: readonly string[];
-};
-
-const isLiveItem = (item: WorkItem): boolean =>
-  item.status === "queued" || item.status === "running" || item.closing !== undefined;
-
-const isEnded = (item: WorkItem): boolean => item.status === "closed" || item.stopped === true;
-
-/** The lines with which a worker ends a turn it could not finish, or says a person must act. */
-const ENDED_LINE = /^[\s*_]*(BLOCKED|FAILED|UNVERIFIED)\b/i;
-
-/** A summary that still reports a wait which no longer stands. */
-const WAIT_LINE = /\b(waits? for you|waiting for (a person|you)|on hold|hold stands|paused)\b/i;
-
-/**
- * Whether the item's own record still reports a failure or a hold it no longer has: it ended, no hold stands, and what
- * it says is a give-up line, a wait or a stored error. The summary a person reads then contradicts the item.
- */
-export const staleRecord = (item: WorkItem): boolean => {
-  if (!isEnded(item) || (item.holds?.length ?? 0) > 0) return false;
-  const summary = item.summary ?? "";
-  return (
-    item.error !== undefined ||
-    item.held === true ||
-    ENDED_LINE.test(summary) ||
-    WAIT_LINE.test(summary)
-  );
-};
-
-/** Where the item ended, as its summary says it after a correction: one statement of the present. */
-const endedSummary = (item: WorkItem): string => {
-  if (item.stopped === true) return "Dropped by a person.";
-  if (item.merged === true) return `Merged${item.prUrl === undefined ? "." : `: ${item.prUrl}`}`;
-  return `Closed${item.closedBecause === undefined ? "." : `: ${item.closedBecause}`}`;
 };
 
 /**
@@ -206,20 +161,47 @@ class Conditions {
   }
 }
 
-/** The sentences one look adds to what it did, for the phases that ran before it. */
-function recorded(look: MonitorOutcome, items: readonly WorkItem[]) {
-  const labelOf = (key: string): string => {
-    const item = items.find((candidate) => itemKey(candidate) === key);
-    return item === undefined ? key : itemName(item);
-  };
-  return {
-    acted: [
-      ...look.repaired.map((key) => `restarted the run of ${labelOf(key)}`),
-      ...look.nudged.map((key) => `nudged ${labelOf(key)}`),
-    ],
-    woke: [...look.told],
-  };
+/** What a person hears when a subagent will never report: nothing runs it any more. */
+const strandedReport = (record: SubagentRecord): string =>
+  `[subagent ${record.id} · ${record.label}] stopped: no task runs it and it sent no result, so it will not report again.`;
+
+/**
+ * Says one thing in a conversation, unless it was said already: a request id the conversation holds is not submitted
+ * again, so a look that repeats costs nothing and a person hears of one condition once.
+ */
+export async function sayOnce(
+  harness: Pick<Harness, "commit">,
+  conversation: Conversation | undefined,
+  content: string,
+  requestId: string,
+  context: Context,
+): Promise<boolean> {
+  if (conversation === undefined) return false;
+  return (
+    (await harness.commit(async (tx): Promise<SubmissionId | undefined> => {
+      if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined)
+        return undefined;
+      return conversation.submit(tx, { type: "input", content, whenBusy: "followUp", requestId });
+    }, context)) !== undefined
+  );
 }
+
+/** The subagent ids a live run task works for: the graph holds only live tasks, and a task's input never changes. */
+async function liveSubagentRuns(harness: Harness, context: Context): Promise<Set<string>> {
+  const graph = await harness.watchTaskGraph(context);
+  try {
+    const ids = new Set<string>();
+    for (const node of Object.values(graph.value.tasks)) {
+      if (node.kind !== TASK_KIND.subagentRun) continue;
+      const input = (await harness.getTask(node.id, context))?.input;
+      if (typeof input === "object" && input !== null && "id" in input) ids.add(String(input.id));
+    }
+    return ids;
+  } finally {
+    await graph.stop();
+  }
+}
+
 /** The statuses a supervisor task has before it ends. */
 const SUPERVISOR_STATUSES = ["pending", "running", "sleeping", "waiting", "completing"] as const;
 
@@ -252,11 +234,10 @@ export const stoppedWatchingReport = (reason: string): string =>
   `I have stopped watching: nothing is armed to look at this session's work, and arming it failed (${reason}).`;
 
 /**
- * One look at the session's work, done in code and without a model turn: the look the monitor already made at its live
- * work, then what only the stored records can say —
+ * One look at the session's work, done in code and without a model turn —
  *
+ * - a subagent that is queued or running with no task to run it is reported once: it will never report again;
  * - of two instructions that would do the same thing, the later one is cancelled;
- * - an ended item whose own record still reports a failure, a wait or a hold it no longer has is corrected;
  * - a recurring instruction whose delivery ended failed or orphaned without carrying the chain on wakes a person once,
  *   saying which instruction stopped and why.
  *
@@ -271,11 +252,7 @@ export async function superviseSession(
   context: Context,
 ): Promise<SupervisionOutcome> {
   const paused = deps.spend?.spend() !== undefined;
-  const state = await harness.snapshot(WorkItems, context);
   const record = (await harness.snapshot(Supervision, context)) ?? { conditions: {} };
-  const items = Object.values(state?.items ?? {});
-  // The file decides the limit a restarted run starts at: read once for this look, and only when something is alive.
-  const config = items.some(isLiveItem) ? await deps.workItems.currentConfig() : undefined;
   const notes = new Conditions(record.conditions);
   const acted: string[] = [];
   const woke: string[] = [];
@@ -283,31 +260,28 @@ export async function superviseSession(
   const main =
     root === undefined ? undefined : await harness.conversation(ROOT_CONVERSATION_ID, context);
 
-  // A close a person asked for that an earlier instance did not finish, then the look at the live work itself: a dead
-  // run started again, a silent worker nudged, a person told once, a subagent nothing runs any more.
-  await finishInterruptedCloses(harness, deps.sandboxes, deps.workItems, context);
-  const graph = await harness.watchTaskGraph(context);
-  let look: MonitorOutcome;
-  try {
-    look = await lookAtSession({
-      harness,
-      workItems: deps.workItems,
-      graph: () => graph.value,
-      now,
-      context,
-      ...(config === undefined ? {} : { config }),
-      ...(deps.spend === undefined ? {} : { spend: deps.spend }),
-    });
-  } finally {
-    await graph.stop();
+  // A subagent its registry calls queued or running, with no live task to run it, will never report: a person hears
+  // so once. A report is a model turn, so a paused session says it when it may spend again.
+  const registry =
+    root === undefined
+      ? undefined
+      : await harness.snapshot(Subagents, ROOT_CONVERSATION_ID, context);
+  const liveAgents = Object.values(registry?.agents ?? {}).filter(
+    (agent) => agent.state === "queued" || agent.state === "running",
+  );
+  if (!paused && liveAgents.length > 0) {
+    const running = await liveSubagentRuns(harness, context);
+    for (const agent of liveAgents) {
+      if (running.has(agent.id)) continue;
+      const requestId = `${HOST_REQUEST_PREFIX.monitorReport}subagent:${agent.id}`;
+      if (await sayOnce(harness, main, strandedReport(agent), requestId, context))
+        woke.push(requestId);
+    }
   }
-  const fromLook = recorded(look, items);
-  acted.push(...fromLook.acted);
-  woke.push(...fromLook.woke);
 
-  // Scheduled instructions: one that asks a turn to look at this work is the cost the supervisor removes, and of two
-  // that would do the same thing the earlier one is kept. A chain a person's own cancellation stops is answered where
-  // they cancelled; one the session stops here is said here, once, so nothing lapses without a word.
+  // Of two scheduled instructions that would do the same thing the earlier one is kept. A chain a person's own
+  // cancellation stops is answered where they cancelled; one the session stops here is said here, once, so nothing
+  // lapses without a word.
   const schedules = await harness.commit((tx) => liveDeliveries(tx), context);
   const firstOf = new Map<string, LiveDelivery>();
   const stopping: Array<{
@@ -402,27 +376,6 @@ export async function superviseSession(
     if (said) woke.push(requestId);
   }
 
-  // An ended item whose own record still reports a failure, a wait or a hold it no longer has.
-  for (const item of items) {
-    if (!staleRecord(item)) continue;
-    const key = itemKey(item);
-    const id = `record:${key}`;
-    const signature = `${item.status}:${item.summary ?? ""}:${item.error ?? ""}:${item.held === true}`;
-    const at = notes.seen(id, signature, now);
-    if (notes.handled(id, signature)) continue;
-    await harness.commit(async (tx) => {
-      const current = (await tx.doc(WorkItems)).items[key];
-      if (current === undefined) return;
-      // The failure and the hold the record still reports are cleared whatever its summary says: an item that ended
-      // is not failed and waits for nothing, and a summary that already reads as the end does not prove otherwise.
-      delete current.error;
-      delete current.held;
-      if (current.summary !== endedSummary(current)) current.summary = endedSummary(current);
-    }, context);
-    notes.acted(id, signature, at, "corrected");
-    acted.push(`corrected the record of ${itemName(item)}`);
-  }
-
   const conditions = notes.store();
   if (conditions !== undefined) {
     await harness.commit(async (tx) => {
@@ -430,12 +383,8 @@ export async function superviseSession(
     }, context);
   }
 
-  const subagents = await harness.snapshot(Subagents, ROOT_CONVERSATION_ID, context);
-  const liveAgents = Object.values(subagents?.agents ?? {}).filter(
-    (record) => record.state === "queued" || record.state === "running",
-  ).length;
   return {
-    watched: items.filter(isLiveItem).length + schedules.length + liveAgents,
+    watched: schedules.length + liveAgents.length,
     acted,
     woke,
   };

@@ -26,7 +26,6 @@ import {
   searchConversations,
   searchConversationsTool,
 } from "../src/search.ts";
-import { WorkItems } from "../src/workitems.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -59,7 +58,7 @@ async function ask(conversation: Conversation, content: string) {
 const searchFrom = (harness: Harness, term: string) => searchConversations(harness, term, context);
 
 describe("conversation search", () => {
-  it("finds user and assistant messages across the main conversation and work items, skipping ownerless forks", async () => {
+  it("finds user and assistant messages across the main conversation and a person's chats, skipping ownerless forks", async () => {
     const harness = await openHarness([
       fauxAssistantMessage([fauxText("Postgres with one database per tenant.")]),
       fauxAssistantMessage([fauxText("Weather looks fine.")]),
@@ -72,29 +71,11 @@ describe("conversation search", () => {
       const fork = await root.fork(question.answer, { ownership: { kind: "ownerless" } }, context);
       await ask(fork, "What about the weather?");
 
-      // A work item conversation registered in WorkItems is searched, and PERSON_INPUT_KIND searches only the person's
-      // own text rather than private worker wrapper instructions.
-      const worker = await harness.createConversation(
-        { ownership: { kind: "ownerless" } },
-        context,
-      );
+      // A chat a person started is searched, and PERSON_INPUT_KIND searches only the person's own text rather than
+      // wrapper instructions around it.
+      const made = await harness.commit((tx) => createChat(tx), context);
+      const worker = (await harness.conversation(made.id, context))!;
       await worker.configure({ model }, context);
-      await harness.commit(async (tx) => {
-        const doc = await tx.doc(WorkItems);
-        doc.items["15"] = {
-          issue: 15,
-          title: "Retry migrations",
-          repo: "acme/web",
-          baseBranch: "main",
-          branch: "superagent/issue-15",
-          conversationId: worker.id,
-          sandboxId: "sb-15",
-          status: "running",
-          prepared: true,
-          pending: [],
-          handled: [],
-        };
-      }, context);
       const workerSubmission = await worker.submit(
         {
           type: "input",
@@ -121,7 +102,7 @@ describe("conversation search", () => {
         truncated: false,
         matches: [],
       });
-      // Matches across both the work item and the main conversation are returned newest-first.
+      // Matches across both the chat and the main conversation are returned newest-first.
       const databaseHits = await searchFrom(harness, "database");
       expect(databaseHits.truncated).toBe(false);
       expect(databaseHits.matches).toEqual([
@@ -177,7 +158,7 @@ describe("conversation search", () => {
 describe("history search subagent", () => {
   it("searches ordinary turns while excluding search turns and unowned conversations", async () => {
     const harness = await openHarness([
-      // An ordinary turn in a conversation that is not part of the session's work items.
+      // An ordinary turn in a conversation that is not one of the session's.
       fauxAssistantMessage([fauxText("Postgres replicas should stay regional.")]),
       // Seed, in the root: the decision.
       fauxAssistantMessage([fauxText("Decision: Postgres, one database per tenant.")]),

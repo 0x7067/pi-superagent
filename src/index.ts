@@ -1,8 +1,6 @@
 import { isInstanceRoute, sharedInstances } from "./instances.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
-import { closeFingerprint, parseEvent, verifySignature } from "./github/webhook.ts";
 import { REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
-import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
 import { sessionIndex } from "./session-index.ts";
 import { normalizeUsername } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
@@ -34,74 +32,6 @@ export default {
       if (env.GITHUB_REPO === "" || isInstanceRoute(url)) return sharedInstances(request, env);
     }
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
-
-    // GitHub signs its deliveries; Cloudflare Access must let this one path through.
-    if (url.pathname === "/api/github/webhook") {
-      if (request.method !== "POST") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
-      }
-      const body = await request.text();
-      const signed = await verifySignature(
-        body,
-        request.headers.get("X-Hub-Signature-256"),
-        env.GITHUB_WEBHOOK_SECRET ?? "",
-      );
-      if (!signed) return json({ error: "invalid signature" }, 401);
-      let payload: unknown;
-      try {
-        payload = JSON.parse(body);
-      } catch {
-        return json({ error: "invalid JSON" }, 400);
-      }
-      const event = parseEvent(request.headers.get("X-GitHub-Event"), payload);
-      if (event.kind === "ignored") return json({ result: `ignored: ${event.reason}` }, 200);
-      // One session per repository holds its work items.
-      const session = env.SESSIONS.getByName(repoSessionName(event.repo));
-      const verified =
-        event.kind === "closed"
-          ? { ...event, closed: { ...event.closed, delivery: await closeFingerprint(body) } }
-          : event;
-      return json(await session.github(verified), 200);
-    }
-
-    // Slack signs its events too; the same Access bypass applies to this path.
-    if (url.pathname === "/api/slack/events") {
-      if (request.method !== "POST") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
-      }
-      const body = await request.text();
-      const signed = await verifySlackSignature({
-        secret: env.SLACK_SIGNING_SECRET ?? "",
-        body,
-        timestamp: request.headers.get("X-Slack-Request-Timestamp"),
-        signature: request.headers.get("X-Slack-Signature"),
-        nowSeconds: Math.floor(Date.now() / 1000),
-      });
-      if (!signed) return json({ error: "invalid signature" }, 401);
-      let payload: unknown;
-      try {
-        payload = JSON.parse(body);
-      } catch {
-        return json({ error: "invalid JSON" }, 400);
-      }
-      const event = parseSlackEvent(payload);
-      if (event.kind === "challenge") return json({ challenge: event.challenge }, 200);
-      if (event.kind === "ignored") return json({ result: `ignored: ${event.reason}` }, 200);
-      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-      // Answered once the event is durably claimed and queued (the work's run is not awaited). A failure before
-      // that answers 500, so Slack redelivers; the claim makes the redelivery safe.
-      try {
-        return json(await session.slack(event), 200);
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            message: "Slack event failed",
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-        return json({ error: "event not taken" }, 500);
-      }
-    }
 
     // Every chat route spends model credits: only Cloudflare Access users and the admin token get through.
     const authorization = await authorize(request, env);

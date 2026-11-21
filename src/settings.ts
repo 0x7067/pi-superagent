@@ -12,6 +12,15 @@ export type WorkspaceSettings = {
   readonly maxDailySpend?: number;
 };
 
+/** The settings as a person wrote them, who wrote them and when: what the workspace keeps. */
+export type SettingsDocument = {
+  /** A YAML mapping of some of `SETTINGS_KEYS`. */
+  readonly text: string;
+  readonly by: string;
+  /** Unix milliseconds. */
+  readonly at: number;
+};
+
 /** Every key a workspace's settings document may hold. */
 export const SETTINGS_KEYS = ["maxDailySpend", "record"] as const;
 

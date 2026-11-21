@@ -21,6 +21,7 @@ import {
   type Tx,
   type ConversationId,
 } from "@earendil-works/pi-durable";
+import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createHandoffExtension } from "./handoff.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
@@ -62,13 +63,6 @@ import {
   scheduleTool,
 } from "./tools.ts";
 import { memoryExtension, memoryTools } from "./memory.ts";
-import {
-  createRepositoryExtension,
-  createWorkItemExtension,
-  workGitToken,
-  type WorkItemDeps,
-  type WorkItemExtension,
-} from "./workitems.ts";
 
 /**
  * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
@@ -121,7 +115,7 @@ export type AgentConfig = {
   readonly models?: Models;
   /** Model of the main chat agent. */
   readonly mainModel: ModelRef;
-  /** Model of subagents and work items. */
+  /** Model of subagents. */
   readonly workerModel: ModelRef;
   readonly maxSubagents: number;
   /** Prefix of every sandbox id, unique to the session. */
@@ -132,9 +126,9 @@ export type AgentConfig = {
   readonly codemodeSandbox?: CodemodeSandboxBase;
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
-  /** The GitHub side of work items; without it the session opens none. */
-  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack" | "readConfig">;
-  /** `owner/name` of the served repository, for the `gh` of a work item's worker; absent in a workspace without one. */
+  /** The GitHub connector of a workspace that serves a repository: what the `gh` tool reads through. */
+  readonly github?: GitHubPort;
+  /** `owner/name` of the served repository; absent in a workspace without one. */
   readonly repo?: string;
   /**
    * Whether the served repository is the one this deployment is built from, so the prompt may call it the agent's own
@@ -171,12 +165,9 @@ export type AgentConfig = {
 
 export type Agent = {
   readonly options: HarnessOptions;
-  readonly workItems: WorkItemExtension;
-  /** What work items need besides GitHub; `undefined` while GitHub or the sandbox is not configured. */
-  readonly workItemDeps: WorkItemDeps | undefined;
   /** The model a new main conversation of this session gets. */
   readonly mainModel: ModelRef;
-  /** The model of this session's work items and subagents. */
+  /** The model of this session's subagents. */
   readonly workerModel: ModelRef;
   /** Names of the tools a new main conversation of this session gets. */
   readonly mainTools: readonly string[];
@@ -208,12 +199,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sessionKey = config.sessionKey ?? "session";
   // What the code that starts a model turn reads, and what the one config read of every decision feeds.
   const spend = createSpendWatch(config.spend, config.spendClock);
-  const workItemDeps: WorkItemDeps | undefined =
-    config.workItems === undefined || sandboxes === undefined
-      ? undefined
-      : { ...config.workItems, sandboxes, workerModel, sessionKey, spend };
   const coding = createWorkerCoding(config.codemodeSandbox);
-  const workItems = createWorkItemExtension(workItemDeps, coding);
   const sessionTitles = createSessionTitleExtension(
     config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
     // The repository the deployment serves, so a session's title never names one it does not serve.
@@ -248,13 +234,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
    * every read of CI, checks and deploys is one seam, and a fix or a bound in it is a fix in both. It is offered even where GitHub is not configured, because a read that cannot
    * run must say so plainly rather than leave the agent to infer there is no CI.
    */
-  const gh: GhRunner = stateGhRunner({ github: config.workItems?.github, repo: config.repo });
+  const gh: GhRunner = stateGhRunner({ github: config.github, repo: config.repo });
   const stateTools = [
     createGhTool(gh),
     ...createRepositoryStateTools({
       gh,
       repo: config.repo ?? "",
-      baseBranch: async () => (await workItems.currentConfig())?.baseBranch ?? "main",
+      // The base branch the state tools compare against: the repository's own default.
+      baseBranch: async () => "main",
       deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
     }),
   ];
@@ -263,8 +250,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     tools: [...stateTools],
   });
   const supervisor = createSupervisorExtension({
-    workItems,
-    ...(sandboxes === undefined ? {} : { sandboxes }),
     ...(config.harness === undefined ? {} : { harness: config.harness }),
     spend,
   });
@@ -339,27 +324,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   for (const extension of coding.extensions) registry.install(extension);
   registry.install(subagents.worker);
   registry.install(subagents.guard);
-  registry.install(workItems.extension);
-  const repository = createRepositoryExtension({
-    github: config.workItems?.github,
-    deps: workItemDeps,
-    promote: workItems.promote,
-    currentConfig: workItems.currentConfig,
-    ...(config.workItems?.readConfig === undefined
-      ? {}
-      : { readConfig: config.workItems.readConfig }),
-    worker: workItems.worker,
-    decideAdmission: workItems.decideAdmission,
-    ...(config.conversations === undefined
-      ? {}
-      : { reconcileMerged: config.conversations.reconcileMerged }),
-  });
-  registry.install(repository.extension);
   const lifecycle =
     config.conversations === undefined ? undefined : conversationLifecycle(config.conversations);
   if (lifecycle !== undefined) registry.install(lifecycle.extension);
-  // Without GitHub the repository's tools could only fail, so the main agent does not get them.
-  const withGitHub = config.workItems?.github !== undefined;
   // The workspace's computer (ADR 0001): the conversations a person talks to run the workers' coding tools, behind
   // the same guard, on one sandbox the session keeps. Without sandboxes there is no computer, and the tools could only
   // fail. A repository's main conversation routes the work to workers and changes nothing itself (AGENTS.md), so it
@@ -381,7 +348,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       repositoryStateExtension,
       subagents.parent,
       ...(lifecycle === undefined ? [] : [lifecycle.extension]),
-      ...(withGitHub ? [repository.extension] : []),
     ],
     tools: [
       scheduleTool,
@@ -398,7 +364,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...stateTools,
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
-      ...(withGitHub ? repository.tools : []),
     ],
   };
   /** The main agent on the workspace's computer: every conversation a person talks to, but a repository's main one. */
@@ -409,8 +374,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         tools: [...defaultAgent.tools, ...computer.tools],
       }
     : defaultAgent;
+  // Until the root conversation takes the computer too, a repository's main conversation keeps none.
   const agentOf = (id: ConversationId) =>
-    withGitHub && id === ROOT_CONVERSATION_ID ? defaultAgent : computerAgent;
+    config.github !== undefined && id === ROOT_CONVERSATION_ID ? defaultAgent : computerAgent;
 
   /** A conversation a person talks to: the main agent, on the workspace's computer. */
   const configureMain = async (
@@ -439,21 +405,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       if (sandboxes === undefined) return undefined;
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
       if (assignment?.id === undefined) return undefined;
-      const git = assignment.github === true ? config.workItems?.git : undefined;
-      const token = git === undefined ? "" : await workGitToken(git);
-      return new SandboxExecutionEnv(
-        sandboxes(assignment.id, assignment.kind),
-        cwd,
-        git !== undefined
-          ? {
-              GH_TOKEN: token,
-              // Nimbus's git reads these; the container's git asks gh, through the credential helper.
-              GIT_USERNAME: git.username,
-              GIT_TOKEN: token,
-              ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
-            }
-          : {},
-      );
+      // No credential is put in a command's environment: a sandbox is readable by everything that runs on it.
+      return new SandboxExecutionEnv(sandboxes(assignment.id, assignment.kind), cwd, {});
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined
@@ -462,11 +415,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   };
   return {
     options,
-    workItems,
     supervisor,
     sessionTitles,
     personChats,
-    workItemDeps,
     mainModel: defaultAgent.model,
     workerModel,
     mainTools: agentOf(ROOT_CONVERSATION_ID).tools.map((tool) => tool.name),

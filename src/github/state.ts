@@ -382,8 +382,7 @@ export const createDeployStateTool = (deps: RepositoryStateDeps) =>
       "merge — by ancestry: which of the two contains the other and how many commits apart, never by comparing the " +
       "two strings. It also names the workflow runs covering the deployed commit, so a deploy run's own result is " +
       "readable. Use it before saying a deploy did not land, was rolled back, or is behind, instead of reasoning from " +
-      "a work item's stored commit or a version tag's look. It compares with the same gh api … compare call the " +
-      "session's own deploy alarm makes. A version tag that names no commit, a comparison GitHub refuses, or a commit " +
+      "a stored commit or a version tag's look. A version tag that names no commit, a comparison GitHub refuses, or a commit " +
       "the base branch does not contain is reported as no evidence, and a repository with no workflow for the " +
       "deployed commit is named as such rather than guessed at.",
     parameters: obj({

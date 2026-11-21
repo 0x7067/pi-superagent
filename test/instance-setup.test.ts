@@ -24,15 +24,14 @@ it("registers the private GitHub App under the repository owner with instance-sp
   expect(action.searchParams.get("state")).toBe("state-returned-by-github");
   expect(JSON.parse(form.manifest)).toMatchObject({
     public: false,
-    hook_attributes: {
-      active: true,
-      url: `${origin}/api/github/webhook?instance=be444783-f552-428f-a88c-22775bb4bda1`,
-    },
+    // The App subscribes to no events: they started work items, which left the core with the coding agent.
+    hook_attributes: { active: false },
     redirect_url: `${origin}${apiPath}/github/registered`,
     setup_url: `${origin}${apiPath}/github/installed`,
     callback_urls: [`${origin}${apiPath}/github/authorized`],
     default_permissions: { contents: "write", issues: "write", pull_requests: "write" },
   });
+  expect(JSON.parse(form.manifest)).not.toHaveProperty("default_events");
 });
 
 it("lets the browser drive Pi's built-in key sign-in and never echoes the secret back", async () => {

@@ -49,9 +49,8 @@
     // audience tag. Empty leaves only the admin token as the way in.
     "ACCESS_TEAM_DOMAIN": "pedroguimaraes.cloudflareaccess.com",
     "ACCESS_AUD": "28c82ee196c84468cb35119a5b5171aabedd52e8953f34e430479b55fcaacc09",
-    // The one repository this deployment serves (owner/name) and the bot account that acts on it.
+    // The one repository this deployment serves (owner/name), through the GitHub connector.
     "GITHUB_REPO": "0x7067/pi-superagent",
-    "GITHUB_BOT_LOGIN": "0x7067-superagent",
     "SHARED_INSTANCES": "true",
   },
   "exports": {
@@ -136,7 +135,6 @@
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
         "GITHUB_REPO": "0x7067/pi-superagent-local",
-        "GITHUB_BOT_LOGIN": "0x7067-superagent",
       },
       "observability": { "enabled": true },
     },
