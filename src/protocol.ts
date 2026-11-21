@@ -61,8 +61,11 @@ export type ApprovalOperation = {
   /** One sentence for the card. */
   readonly title: string;
   readonly inputs: readonly { readonly label: string; readonly value: string }[];
-  /** The message a person may edit before it goes: the argument that holds it, and its text. */
-  readonly body?: { readonly field: string; readonly text: string };
+  /**
+   * The message a person may edit before it goes: the argument that holds it, what the card calls it, and its text. It
+   * is not among `inputs`.
+   */
+  readonly body?: { readonly field: string; readonly label: string; readonly text: string };
 };
 
 /** The card of a parked call: what it would do, and what the person may answer. */
@@ -1060,7 +1063,10 @@ const approvalCard = (value: unknown): ApprovalCard => {
   const body = value.body;
   if (
     body !== undefined &&
-    (!isRecord(body) || typeof body.field !== "string" || typeof body.text !== "string")
+    (!isRecord(body) ||
+      typeof body.field !== "string" ||
+      typeof body.label !== "string" ||
+      typeof body.text !== "string")
   ) {
     throw invalid();
   }
@@ -1073,7 +1079,11 @@ const approvalCard = (value: unknown): ApprovalCard => {
     ...(body === undefined
       ? {}
       : {
-          body: { field: (body as { field: string }).field, text: (body as { text: string }).text },
+          body: {
+            field: (body as { field: string }).field,
+            label: (body as { label: string }).label,
+            text: (body as { text: string }).text,
+          },
         }),
     tool: value.tool,
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),

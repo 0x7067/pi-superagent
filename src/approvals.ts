@@ -269,25 +269,19 @@ function describeRuleChange(args: Args): Operation | undefined {
   return undefined;
 }
 
+/** What one tool's call would do outward, or undefined when it acts on nothing outside. */
+export type Describe = (args: Args) => Operation | undefined;
+export type Outward = Readonly<Record<string, Describe>>;
+
 /**
  * The tools whose calls act outward, and what each call would do. A tool that sends a message to someone else, deletes
  * a person's data, pays or buys adds its line here; a handoff to another bot or a message to a worker is internal and
- * asks nothing.
+ * asks nothing. A tool whose call carries the message itself names it as the operation's `body`, which the person may
+ * edit on the card before it goes.
  */
-export const OUTWARD: Readonly<Record<string, (args: Args) => Operation | undefined>> = {
+export const OUTWARD: Outward = {
   // A worker's own branch push is the work it was asked for; what `gh` writes to anyone else asks first.
   bash: (args) => (typeof args.command === "string" ? describeCommand(args.command) : undefined),
-  work_item_drop: (args) => ({
-    kind: "action",
-    action: "work_item_drop",
-    target: text(args.id),
-    title: `Stop work item ${text(args.id)} and close its pull request`,
-    inputs: [
-      { label: "Work item", value: text(args.id) },
-      { label: "Reason, posted on the pull request", value: text(args.reason) },
-    ],
-    body: { field: "reason", text: text(args.reason) },
-  }),
   approval_rules: describeRuleChange,
 };
 
@@ -313,31 +307,15 @@ const ruleOperation = (call: Call): Operation => ({
 export function review(
   call: Call,
   state: ApprovalRulesState,
+  outward: Outward = OUTWARD,
 ): { readonly operation: Operation; readonly asked?: ApprovalRule } | undefined {
-  const outward = OUTWARD[call.name]?.(call.arguments);
+  const described = outward[call.name]?.(call.arguments);
   // Turning Auto Review back on, or anything stricter, needs no one's OK; loosening always asks.
-  if (outward?.kind === "settings") return { operation: outward };
+  if (described?.kind === "settings") return { operation: described };
   if (state.autoReview === false) return undefined;
-  const asked = state.rules.find((rule) => rule.effect === "ask" && matches(rule, call, outward));
-  if (asked !== undefined) return { operation: outward ?? ruleOperation(call), asked };
-  return outward === undefined ? undefined : { operation: outward };
-}
-
-export function cardOf(
-  call: Call,
-  state: ApprovalRulesState,
-  expiresAt: number | undefined,
-): ApprovalCard {
-  // A parked call asked under the rules it met; if they changed since, it still shows what it would do.
-  const reviewed = review(call, state);
-  const operation =
-    reviewed?.operation ?? OUTWARD[call.name]?.(call.arguments) ?? ruleOperation(call);
-  return {
-    ...operation,
-    tool: call.name,
-    ...(expiresAt === undefined ? {} : { expiresAt }),
-    offerAlways: operation.kind !== "settings" && reviewed?.asked === undefined,
-  };
+  const asked = state.rules.find((rule) => rule.effect === "ask" && matches(rule, call, described));
+  if (asked !== undefined) return { operation: described ?? ruleOperation(call), asked };
+  return described === undefined ? undefined : { operation: described };
 }
 
 /** Whether a task in the graph is a call parked at this gate. */
@@ -348,27 +326,11 @@ export const parkedAtGate = (node: Pick<TaskGraphNode, "kind" | "state">): boole
     ({ signal, key }) => signal === ApprovalDecision.name && key === DECISION_KEY,
   );
 
-/** The call a tool task runs: the model's, from its assistant entry, or a nested call's, from its input. */
-export async function callOfTask(
-  tx: Pick<Tx, "task" | "entry">,
-  id: TaskId,
-): Promise<Call | undefined> {
-  const record = await tx.task(id);
-  if (record === undefined || record.kind !== ToolTask.definition.name) return undefined;
-  const input = record.input as
-    | { kind: "model"; assistant: number; callId: string }
-    | { kind: "nested"; call: { name: string; arguments: JsonObject } };
-  if (input.kind === "nested") return input.call;
-  const entry = await tx.entry(input.assistant as never);
-  const message = (entry?.model as unknown as readonly { role: string; content: unknown }[])?.[0];
-  if (message?.role !== "assistant" || !Array.isArray(message.content)) return undefined;
-  const call = (
-    message.content as readonly { type: string; id?: string; name?: string; arguments?: unknown }[]
-  ).find((part) => part.type === "toolCall" && part.id === input.callId);
-  return call === undefined
-    ? undefined
-    : { name: call.name ?? "", arguments: (call.arguments ?? {}) as JsonObject };
-}
+/**
+ * The memo that holds a parked call's card: what the gate decided to show, kept with the call's task, so whatever shows
+ * the question reads exactly that, and it goes with the task when the task ends.
+ */
+const CARD_MEMO = "approvals.card";
 
 /** The rule Always allow saves for this card: the same tool, operation and target. */
 export const ruleFromCard = (card: ApprovalCard): Omit<ApprovalRule, "id" | "at" | "by"> => ({
@@ -427,6 +389,8 @@ export type ApprovalsOptions = {
     conversationId: ConversationId,
     context: Context,
   ) => Promise<string | undefined>;
+  /** Outward tools besides `OUTWARD`'s, such as a connector's. */
+  readonly outward?: Outward;
 };
 
 const memoOnce = async <T extends string | number | boolean>(
@@ -438,10 +402,11 @@ const memoOnce = async <T extends string | number | boolean>(
 
 /** The gate: every tool call of a conversation that selects the extension passes it, after the other hooks. */
 export function approvalGate(options: ApprovalsOptions) {
+  const outward = { ...OUTWARD, ...options.outward };
   return hook(ToolTask, {
     beforeTool: async (call, api, context) => {
       const state = (await api.snapshot(ApprovalRules, context)) ?? emptyRules();
-      const reviewed = review(call, state);
+      const reviewed = review(call, state, outward);
       if (reviewed === undefined) return undefined;
       // A nested call's caller holds its own invocation while it waits, so a script never parks on a person.
       if (call.parent !== undefined) return { block: NOT_APPROVED.nested };
@@ -451,7 +416,9 @@ export function approvalGate(options: ApprovalsOptions) {
         const { decision, body } = decided.value;
         if (decision === "deny" || decision === "dismissed")
           return { block: NOT_APPROVED[decision] };
-        const field = reviewed.operation.body?.field;
+        // The edit applies to the message the card showed, the field the person saw.
+        const shown = (await api.memo<JsonObject>(CARD_MEMO, context)) as ApprovalCard | undefined;
+        const field = shown?.body?.field;
         return body === undefined || field === undefined
           ? undefined
           : { arguments: { ...(call.arguments as JsonObject), [field]: body } };
@@ -481,6 +448,14 @@ export function approvalGate(options: ApprovalsOptions) {
             context,
           )
         : undefined;
+      const card: ApprovalCard = {
+        ...reviewed.operation,
+        tool: call.name,
+        ...(until === undefined ? {} : { expiresAt: until }),
+        // Always allow saves an Allow rule, which an Ask first rule would overrule and a rule change cannot take.
+        offerAlways: reviewed.operation.kind !== "settings" && reviewed.asked === undefined,
+      };
+      await api.memo(CARD_MEMO, card as unknown as JsonObject, context);
       return {
         sleep: {
           signals: [ApprovalDecision.key(DECISION_KEY)],
@@ -582,6 +557,7 @@ export const approvalRulesTool: ToolRegistration = {
  * with exactly what the person approved.
  */
 export function createApprovals(options: ApprovalsOptions) {
+  // A rule change asks first, and so does every outward tool a connector adds.
   const extension = defineExtension({
     name: APPROVALS_EXTENSION,
     tools: [approvalRulesTool],
@@ -621,26 +597,22 @@ export type ParkedApproval = {
 
 /** The parked call `taskId` and its card, read in `tx`; undefined when the task is not a call waiting at this gate. */
 export async function parkedApproval(
-  tx: Pick<Tx, "task" | "entry" | "doc">,
+  tx: Pick<Tx, "task">,
   taskId: TaskId,
 ): Promise<ParkedApproval | undefined> {
   const record = await tx.task(taskId);
   if (record === undefined) return undefined;
-  const state = record.state as unknown as GateState;
-  if (!parkedAtGate({ kind: record.kind, state: state as TaskGraphNode["state"] }))
+  if (
+    !parkedAtGate({ kind: record.kind, state: record.state as unknown as TaskGraphNode["state"] })
+  )
     return undefined;
-  const call = await callOfTask(tx, taskId);
-  if (call === undefined) return undefined;
-  return {
-    taskId,
-    conversationId: record.conversationId,
-    card: cardOf(call, await tx.doc(ApprovalRules), state.until),
-  };
+  const card = record.memos?.[CARD_MEMO] as unknown as ApprovalCard | undefined;
+  return card === undefined ? undefined : { taskId, conversationId: record.conversationId, card };
 }
 
 /** Every call parked at the gate in one conversation, oldest first. */
 export async function parkedApprovals(
-  tx: Pick<Tx, "task" | "entry" | "doc" | "scanTasks">,
+  tx: Pick<Tx, "task" | "scanTasks">,
   conversationId: ConversationId,
 ): Promise<ParkedApproval[]> {
   const parked: ParkedApproval[] = [];

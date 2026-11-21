@@ -81,14 +81,16 @@ const recorder = (ran: Ran) => {
       return { output: [{ type: "text" as const, text: "ran" }] };
     },
   };
-  const drop: ToolRegistration = {
-    name: "work_item_drop",
-    description: "Stop a work item and close its pull request with the reason.",
-    parameters: obj({ id: str(), reason: str() }),
+  // A connector's tool that sends a message: its call carries the message, which the card lets a person edit.
+  const post: ToolRegistration = {
+    name: "post_message",
+    description: "Post a message in a channel.",
+    parameters: obj({ channel: str(), text: str() }),
     replay: "safe",
     execute: async (args) => {
-      ran.push(`drop: ${(args as { reason: string }).reason}`);
-      return { output: [{ type: "text" as const, text: "dropped" }] };
+      const { channel, text } = args as { channel: string; text: string };
+      ran.push(`post ${channel}: ${text}`);
+      return { output: [{ type: "text" as const, text: "posted" }] };
     },
   };
   const lookup: ToolRegistration = {
@@ -120,7 +122,7 @@ const recorder = (ran: Ran) => {
       };
     },
   };
-  return [bash, drop, lookup, scriptTool];
+  return [bash, post, lookup, scriptTool];
 };
 
 /** A session over `storage`: the approvals gate after the tools, as every conversation selects it. */
@@ -133,6 +135,16 @@ async function open(storage: Storage, clock: Clock, call: Call, ran: Ran) {
   const approvals = createApprovals({
     person: async (id, callContext) =>
       opened === undefined ? undefined : opened.commit((tx) => personOfTurn(tx, id), callContext),
+    outward: {
+      post_message: (args) => ({
+        kind: "message",
+        action: "post_message",
+        target: String(args.channel),
+        title: `Post in ${String(args.channel)}`,
+        inputs: [{ label: "Channel", value: String(args.channel) }],
+        body: { field: "text", label: "Message", text: String(args.text) },
+      }),
+    },
   });
   const tools = recorder(ran);
   const toolsExtension = defineExtension({ name: "test-tools", tools });
@@ -453,14 +465,18 @@ describe("approvals", () => {
   it("sends the message as the person edited it on the card", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];
-    const drop: Call = { name: "work_item_drop", args: { id: "#7", reason: "No longer needed" } };
-    const { harness, root } = await open(new MemoryStorage(), clock, drop, ran);
-    await ask(harness, root, "[Alice]\nDrop #7", "turn-1");
+    const post: Call = { name: "post_message", args: { channel: "#team", text: "Shipping today" } };
+    const { harness, root } = await open(new MemoryStorage(), clock, post, ran);
+    await ask(harness, root, "[Alice]\nTell the team", "turn-1");
     const [parked] = await parkedIn(harness, root);
-    expect(parked!.card.body).toEqual({ field: "reason", text: "No longer needed" });
-    expect(await decide(harness, parked!.taskId, "allow", "Superseded by #9")).toBe("delivered");
+    expect(parked!.card).toMatchObject({
+      kind: "message",
+      title: "Post in #team",
+      body: { field: "text", label: "Message", text: "Shipping today" },
+    });
+    expect(await decide(harness, parked!.taskId, "allow", "Shipping tomorrow")).toBe("delivered");
     await drain(harness);
-    expect(ran).toEqual(["drop: Superseded by #9"]);
+    expect(ran).toEqual(["post #team: Shipping tomorrow"]);
     await harness.close(context);
   });
 
