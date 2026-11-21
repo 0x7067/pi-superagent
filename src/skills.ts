@@ -225,20 +225,24 @@ export async function saveSkill(
  * (src/computer.ts): the reset erased the files, and the session still holds what was saved, as Grok Bot's Reset
  * rebuilds from the last saved data. It writes through the path a save does, so a bot's save meanwhile still ends the
  * file on the newest save, and a save whose write failed before the reset is listed once its file is written. An edit
- * made to a file on the computer and never saved goes with the reset. Answers how many skills it wrote.
+ * made to a file on the computer and never saved goes with the reset. Answers the skills it wrote, and those it could
+ * not.
  */
 export async function restoreSkillFiles(
   harness: DocumentReader & Pick<Harness, "commit">,
   env: ExecutionEnv,
   context: Context,
-): Promise<number> {
+): Promise<{ readonly written: readonly string[]; readonly failed: readonly string[] }> {
   const library = await harness.snapshot(SkillLibrary, context);
-  let written = 0;
+  const written: string[] = [];
+  const failed: string[] = [];
+  const commit: SkillCommit = (work) => harness.commit(work, context);
   for (const { name } of library?.skills ?? []) {
-    const commit: SkillCommit = (work) => harness.commit(work, context);
-    if ((await writeSkillFile(env, harness, commit, name, context)) !== undefined) written++;
+    // One that cannot be written is named, and the rest are still written.
+    const wrote = await writeSkillFile(env, harness, commit, name, context).catch(() => undefined);
+    (wrote === undefined ? failed : written).push(name);
   }
-  return written;
+  return { written, failed };
 }
 
 /** A skill's newest saved text, from the session: what a template carries of it. */

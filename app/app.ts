@@ -499,9 +499,14 @@ const controlMachine = async (
     if (!response.ok || record.ok !== true)
       return emptyMachine(textOf(record.error) || "The computer was not changed.");
     const ended = typeof record.ended === "number" ? record.ended : 0;
+    const unrestored = Array.isArray(record.unrestored)
+      ? record.unrestored.filter((each): each is string => typeof each === "string")
+      : [];
     const notice =
       action === "reset"
-        ? "Reset: the computer was erased, its saved skills written back."
+        ? unrestored.length === 0
+          ? "Reset: the computer was erased, its saved skills written back."
+          : `Reset: the computer was erased, but these saved skills could not be written back; save them again: ${unrestored.join(", ")}.`
         : `Recovered: ${ended === 1 ? "1 command, shell or server" : `${ended} commands, shells and servers`} ended, and the files stayed.`;
     const after = await readMachine(token, instance);
     return { ...after, notice };

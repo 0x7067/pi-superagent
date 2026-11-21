@@ -276,13 +276,20 @@ describe("Recover and Reset of the computer", () => {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
+      let holding = () => {};
+      const reached = new Promise<void>((resolve) => {
+        holding = resolve;
+      });
       workspace.sandboxes.onWrite = async (_id, path, content) => {
         if (path.endsWith(skillPath("weekly-summary")) && content.includes("Version A.")) {
           workspace.sandboxes.onWrite = undefined;
+          holding();
           await held;
         }
       };
       const reset = controlsOf(workspace).reset("reset in a test");
+      // Only once the reset is writing version A does the bot save version B.
+      await reached;
       const chat = await workspace.session.createConversation(
         { ownership: { kind: "ownerless" } },
         context,
@@ -317,6 +324,24 @@ describe("Recover and Reset of the computer", () => {
       // The file and the entry are the same save again.
       expect(skillFileOn(workspace)).toContain("Version B.");
       expect(await listed(workspace)).toEqual(["weekly-summary: Summarize the week: Version B."]);
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("Reset names a saved skill it could not write back, and still finishes", async () => {
+    const workspace = await openWorkspace(saving("Version A."));
+    try {
+      await ask(workspace.main, "Save that as a skill.");
+      workspace.sandboxes.onWrite = (_id, path) => {
+        if (path.endsWith(skillPath("weekly-summary"))) throw new Error("EIO: the write failed");
+      };
+
+      expect(await controlsOf(workspace).reset("reset in a test")).toEqual({
+        ok: true,
+        unrestored: ["weekly-summary"],
+      });
+      expect(skillFileOn(workspace)).toBe(undefined);
     } finally {
       await workspace.close();
     }

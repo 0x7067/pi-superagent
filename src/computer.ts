@@ -171,8 +171,11 @@ export const lowDiskReport = (disk: DiskUsage, biggest: readonly DiskEntry[]): s
 /** What a person can do to the computer from Settings → Computer. */
 export type ComputerAction = "recover" | "reset";
 
+/** What a reset could not put back: the saved skills whose files it could not write. */
+export type RestoreOutcome = { readonly unrestored?: readonly string[] };
+
 export type ComputerOutcome =
-  | { readonly ok: true; readonly ended?: number }
+  | ({ readonly ok: true; readonly ended?: number } & RestoreOutcome)
   /** `busy`: refused because a recovery or reset is still running. */
   | { readonly ok: false; readonly error: string; readonly busy?: true };
 
@@ -203,10 +206,13 @@ const errorText = (error: unknown): string =>
 export class ComputerControls {
   #running: ComputerAction | undefined;
   readonly #computer: () => SandboxPort;
-  readonly #restore: ((computer: SandboxPort) => Promise<void>) | undefined;
+  readonly #restore: ((computer: SandboxPort) => Promise<RestoreOutcome>) | undefined;
 
   /** `restore` puts back on an erased computer what the session keeps of it (src/computer-restore.ts). */
-  constructor(computer: () => SandboxPort, restore?: (computer: SandboxPort) => Promise<void>) {
+  constructor(
+    computer: () => SandboxPort,
+    restore?: (computer: SandboxPort) => Promise<RestoreOutcome>,
+  ) {
     this.#computer = computer;
     this.#restore = restore;
   }
@@ -237,14 +243,13 @@ export class ComputerControls {
   reset(reason: string): Promise<ComputerOutcome> {
     return this.#once("reset", async (computer) => {
       await computer.destroy(reason);
-      await this.#restore?.(computer);
-      return {};
+      return (await this.#restore?.(computer)) ?? {};
     });
   }
 
   async #once(
     action: ComputerAction,
-    work: (computer: SandboxPort) => Promise<{ readonly ended?: number }>,
+    work: (computer: SandboxPort) => Promise<{ readonly ended?: number } & RestoreOutcome>,
   ): Promise<ComputerOutcome> {
     if (this.#running !== undefined)
       return {

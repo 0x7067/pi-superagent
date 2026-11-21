@@ -37,7 +37,7 @@ test "Settings → Computer shows the disk, and Recover and Reset each ask first
   // Reset names what it erases and what stays, and the disk after it is nearly empty.
   tap "machine-reset-button"
   clock settle
-  expect text "machine-confirm-message" == "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills are written back. Conversations, the browser's sign-ins and connected apps stay."
+  expect text "machine-confirm-message" == "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills come back, and so do the MCP servers you added by command. Conversations, the browser's sign-ins and connected apps stay."
   expect text "machine-confirm-ok" == "Reset"
   tap "machine-confirm-ok"
   clock data

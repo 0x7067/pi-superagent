@@ -256,10 +256,16 @@ const SPEND_POOL = "spend-pool";
 const COMPUTER_USED = "computer-used";
 
 /** What the main conversation hears when a person recovered or reset the computer: its bots learn why work stopped. */
-const computerLine = (action: ComputerAction, by: string, ended: number | undefined): string =>
-  action === "recover"
+const computerLine = (
+  action: ComputerAction,
+  by: string,
+  outcome: { readonly ended?: number; readonly unrestored?: readonly string[] },
+): string => {
+  const { ended, unrestored = [] } = outcome;
+  return action === "recover"
     ? `The computer was recovered by ${by}: ${ended === 1 ? "1 command, shell or server" : `${ended ?? 0} commands, shells and servers`} running on it ended, and its files stayed.`
-    : `The computer was reset by ${by}: it was erased, files and installed tools included, and its saved skills were written back.`;
+    : `The computer was reset by ${by}: it was erased, files and installed tools included, and ${unrestored.length === 0 ? "its saved skills were written back" : `these saved skills could not be written back and need saving again: ${unrestored.join(", ")}`}.`;
+};
 
 /** The weekly pool a person set, kept in the workspace rather than in a repository. */
 type SpendPool = { readonly usd: number; readonly by: string; readonly at: number };
@@ -567,10 +573,10 @@ export class Session extends DurableObject<SessionEnv> {
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
     this.#computer = new ComputerControls(
       () => sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
-      async (computer) => {
-        if (this.#harness !== undefined)
-          await restoreComputer(this.#harness, computer, BACKGROUND_CONTEXT, reportError);
-      },
+      async (computer) =>
+        this.#harness === undefined
+          ? {}
+          : restoreComputer(this.#harness, computer, BACKGROUND_CONTEXT, reportError),
     );
     // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
     this.#pages = sqlitePageStore(this.ctx.storage);
@@ -1052,7 +1058,7 @@ export class Session extends DurableObject<SessionEnv> {
       input.action === "recover"
         ? await this.#computer.recover()
         : await this.#computer.reset(`reset by ${input.by} in Settings`);
-    if (outcome.ok) await this.#machineLine(computerLine(input.action, input.by, outcome.ended));
+    if (outcome.ok) await this.#machineLine(computerLine(input.action, input.by, outcome));
     return outcome;
   }
 

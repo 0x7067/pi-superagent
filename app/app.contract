@@ -2878,7 +2878,7 @@ component App
                   row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-reset"
                     column flex=1 min-width=0 gap=2
                       text "Reset" font-weight=500
-                      text "Erases the computer: every file, installed tool and server on it goes, and it starts empty but for your saved skills. Try Recover first." font-size=12 color="text.secondary"
+                      text "Erases the computer: every file, installed tool and server on it goes, and it starts empty but for your saved skills and the MCP servers you added by command. Try Recover first." font-size=12 color="text.secondary"
                     button press=askMachine("reset") disabled=(machineRunning != "" or pending(machineChanged)) buttonStyle="bordered" destructive=true testId="machine-reset-button"
                       text "Reset"
 
@@ -3047,7 +3047,7 @@ component App
           text "Cancel"
       // The platform's own confirmation of Recover or Reset, naming what each ends or erases and what it keeps.
       dialog id="machine-confirm" role="alertdialog" aria-label=(machineAsked == "reset" ? "Reset the computer?" : "Recover the computer?")
-        text (machineAsked == "reset" ? "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills are written back. Conversations, the browser's sign-ins and connected apps stay." : "Every command, shell and server running on the computer ends, and work a bot is doing there is interrupted. Its files stay.") testId="machine-confirm-message"
+        text (machineAsked == "reset" ? "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills come back, and so do the MCP servers you added by command. Conversations, the browser's sign-ins and connected apps stay." : "Every command, shell and server running on the computer ends, and work a bot is doing there is interrupted. Its files stay.") testId="machine-confirm-message"
         button press=confirmMachine destructive=(machineAsked == "reset") commandfor="machine-confirm" command="close" testId="machine-confirm-ok"
           text (machineAsked == "reset" ? "Reset" : "Recover")
         button commandfor="machine-confirm" command="close" testId="machine-confirm-cancel"
