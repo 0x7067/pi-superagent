@@ -5,7 +5,7 @@
 test "a Secure Form above the composer saves a key the bot never sees, and the Settings sheet then lists it"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-form"}
   reload
@@ -34,7 +34,7 @@ test "a Secure Form above the composer saves a key the bot never sees, and the S
 test "the Settings sheet adds and removes a connected app, an MCP server and a login, and says a refusal in the Worker's words"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   reload
   clock settle
@@ -85,7 +85,7 @@ test "the Settings sheet adds and removes a connected app, an MCP server and a l
 test "the Slack section shows the events URL, keeps the signing secret masked, and picks the bot that answers"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   reload
   clock settle

@@ -1,7 +1,7 @@
 // The workspace's computer: a bot hands its browser's screen to the person for a step only they can do, and the person
 // opens the same live screen from the workspace menu whenever they want to watch.
 test "a bot's hand-over of the browser's screen shows a Take over button with what to do there"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-computer"}
   reload
   clock settle

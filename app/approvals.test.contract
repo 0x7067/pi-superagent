@@ -1,7 +1,7 @@
 // A call parked at the approvals gate is a card in its conversation and a row under Needs you: the operation, its
 // inputs, the message a person may edit, a deadline for background work, and Allow once, Always allow or Deny.
 test "a parked call shows its operation and inputs, and Allow once answers that call"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
   clock settle
@@ -20,7 +20,7 @@ test "a parked call shows its operation and inputs, and Allow once answers that 
   expect text "approval-title" == "Post in #releases"
 
 test "a routine's drafted message expires, and goes with the words the person edited"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
   clock settle
@@ -36,7 +36,7 @@ test "a routine's drafted message expires, and goes with the words the person ed
   expect text "approval-title" == "Comment on pull request #12"
 
 test "Deny and Always allow are answers of their own"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
   clock settle

@@ -3,7 +3,7 @@ test "a speaker card's inline time and thread dividers are told in the viewer's 
   time-zone "America/Los_Angeles"
   locale "en-US"
   epoch "2023-11-14T23:00:00Z"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-zone"}
   reload
   clock settle
@@ -20,7 +20,7 @@ test "a message made after the app launched is of today once the clock passes mi
   time-zone "UTC"
   locale "en-US"
   epoch "2023-11-14T23:50:00Z"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-zone"}
   reload
   clock settle

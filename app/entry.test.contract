@@ -35,7 +35,7 @@ test "the root opens a workspace even when the deployment serves no repository"
   expect state spaceList.length == 1
   expect tree has "welcome"
 
-test "the root opens the workspace a person had open last, and lists every workspace when they come back to it"
+test "the root opens the newest workspace, remembers the one a person opens, and lists the rest when the open one is deleted"
   at "/"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
@@ -46,7 +46,7 @@ test "the root opens the workspace a person had open last, and lists every works
   clock until state live.status == "live" within 15000
   // With nothing remembered, the newest.
   expect state scopeId == "ws:ws-b"
-  expect state spaceList.length == 2
+  expect state lastSpace == "ws-b"
   // The workspace's own list, and its menu, reach the other one and the repository's.
   back
   clock settle
@@ -57,21 +57,27 @@ test "the root opens the workspace a person had open last, and lists every works
   clock until state scopeId == "ws:ws-a" within 15000
   clock until state live.status == "live" within 15000
   expect state lastSpace == "ws-a"
-  // Back past the workspace's own list is `/`, which now lists them all.
+  // Deleted, it leaves for the root, which lists what is left: the other workspace and the repository's.
   back
   clock settle
-  back
+  tap "workspace-menu-button"
+  tap "menu-config"
   clock settle
+  tap "workspace-delete"
+  type "workspace-delete-input" "New workspace"
+  tap "workspace-delete-confirm"
+  clock settle
+  clock data
   expect state atEntry == true
   expect tree has "no-repo-screen"
-  expect tree has "workspace-ws-a"
+  expect tree missing "workspace-ws-a"
   expect tree has "workspace-ws-b"
   expect text "workspace-repo-entry" == "acme/web"
-  // Opened afresh, the root goes back to the one they had open last.
+  // Opened afresh, the root finds the one it remembered gone, and opens the newest left.
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  expect state scopeId == "ws:ws-a"
+  expect state scopeId == "ws:ws-b"
 
 test "the repository's workspace lives under /repo, and an old link to one of its chats opens there"
   at "/chat/1"
