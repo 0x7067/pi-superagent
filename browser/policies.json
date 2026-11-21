@@ -3,5 +3,6 @@
   "PasswordManagerEnabled": false,
   "BrowserSignin": 0,
   "MetricsReportingEnabled": false,
-  "DefaultBrowserSettingEnabled": false
+  "DefaultBrowserSettingEnabled": false,
+  "PasswordLeakDetectionEnabled": false
 }
