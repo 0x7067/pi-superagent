@@ -142,9 +142,9 @@ everything else stays quiet and legible without competing for attention.
 
 ### Conversation Header and Editorial Thread
 
-- **Sticky glass header**: Holds the bot's picture and name and an `ⓘ`; either opens the chat's details panel. No model,
-  thinking level, tokens or cost shows anywhere in a chat: the person directs bots, not models, and spend belongs to
-  the workspace's settings.
+- **Sticky glass header**: Holds the bot's picture and name and an `ⓘ`; either opens the chat's details panel. The header
+  and the panel name no model, thinking level, tokens or cost: the person directs bots, not models, and the week's
+  spend belongs to the workspace's settings.
 - **Details panel** (Grok Bot's conversation details): closed by default, so a healthy chat gives it no room. On a
   wide window (`>= 1180pt`) it opens beside the chat, which narrows to make room, and the device remembers it open or
   closed and on which tab; on a narrower wide window it opens over the chat's trailing edge; on a phone it is a
@@ -157,11 +157,11 @@ everything else stays quiet and legible without competing for attention.
     own confirmation, and its `Run history`.
   - `Library`: the pages and files this bot made, newest first.
   - `Computer`: a still of the bot's own screen, read every 5 s only while the tab shows and never waking the browser,
-    with `Open computer` and `Teach a task`. On a wide web window `Open computer` shows the live screen over the chat:
-    it opens watching, `Take control` hands the person the mouse and keys, and `I'm done` hands it back and tells the
+    with `Open computer` and `Teach a task`. On a wide web window signed in through the browser, `Open computer` shows the
+    live screen over the chat once the bot's own screen is in front: it opens watching, `Take control` hands the person the mouse and keys, and `I'm done` hands it back and tells the
     bot, in the person's own message, to continue. `Teach a task` records a demonstration there, with its time,
-    `Stop and teach` and `Cancel`. A phone and the native app open the take-over page instead, which stays as their
-    view and the fallback.
+    `Stop & save` and `Cancel`. A phone, the native app, a device-token sign-in and a group open the take-over
+    page instead, which stays as their view and the fallback.
 - **Secondary status strip**: Appears beneath the header only while a settings override is in force, saying which
   keys, who set it and since when.
 - **Editorial Thread (`48rem` measure)**:

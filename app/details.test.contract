@@ -312,3 +312,68 @@ test "Teach a task records on the bot's screen, and Stop & save hands the bot wh
   request GET "/test/computer/record-cancel-40"
   clock until state teaching == false within 15000
   expect text "computer-note" == "The recording was discarded."
+
+test "I'm done is a message of its own: a draft that is only a quote stays in the composer"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  // A quote with no words yet: the composer's own send would clear it, and I'm done must not.
+  tap "quote-reply-5"
+  clock settle
+  tap "take-over-open-3"
+  clock settle
+  clock until state screenReady == true within 15000
+  expect text "computer-state" == "You're in control"
+  tap "computer-done"
+  clock settle
+  request GET "/test/prompt/1/I'm%20done%20on%20your%20screen.%20Please%20continue."
+  tap "computer-close"
+  clock settle
+  expect text "quote-draft-text" == "Sign in to OpenTable on the browser's screen, then tell me."
+
+test "a recording on one bot's screen keeps its controls in that bot's chat, and another bot's screen says so"
+  at "/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-teach"
+  clock settle
+  clock until state screenReady == true within 15000
+  tap "teach-start"
+  clock settle
+  clock until state teaching == true within 15000
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock settle
+  tap "computer-open"
+  clock settle
+  clock until state screenReady == true within 15000
+  expect tree has "teach-elsewhere"
+  expect tree missing "teach-recording"
+  expect tree missing "teach-stop"
+  expect tree missing "computer-teach-ask"
+  tap "computer-close"
+  clock settle
+  tap "conversation-40"
+  clock settle
+  clock until state live.active == 40 within 15000
+  clock settle
+  tap "computer-open"
+  clock settle
+  clock until state screenReady == true within 15000
+  // Back on Research's screen, the recording and its own controls are there.
+  expect tree has "teach-recording"
+  tap "teach-discard"
+  clock settle
+  request GET "/test/computer/record-cancel-40"

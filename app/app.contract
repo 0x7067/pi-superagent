@@ -767,11 +767,17 @@ component App
   state computerLive = false
   state inControl = false
   state screenError = ""
+  // The live screen shows, and takes input, only once the open bot's own screen is in front; a take-over asks for
+  // control, which is given then.
+  state screenReady = false
+  state controlWanted = false
   // Teach a task: the person says what they will show, records it, and the bot learns it. While it records, when it
   // started, and how long this view has watched it; a word on how it went.
   state teachAsking = false
   state teachDraft = ""
   state teachAt = 0
+  // The bot whose screen the recording is on: its controls show in that bot's chat alone, and it is stopped for it.
+  state teachBot = 0
   state teachSeconds = 0
   state teachNote = ""
 
@@ -839,6 +845,7 @@ component App
   mutation stillRead as shape Still then afterStill
   mutation screenOpened as shape Screen then afterScreenOpened
   mutation taught as shape Taught then afterTaught
+  mutation handedBack as shape Ack
 
   derive stackEntries = stack(nav)
   derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => (match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }) }
@@ -938,9 +945,12 @@ component App
   derive botLibrary = live.library.filter(l => l.conversationId == live.active)
   // The live screen is drawn inside the app where the app and the screen share a sign-in: a web page on a window
   // wide enough to work in it. A phone and a native app open the take-over page instead (src/browser.ts).
-  derive screenHere = wideWeb
+  // A device token reaches the Worker in a header no frame carries, so a person signed in by one, like a group with no
+  // screen of its own, keeps the take-over page.
+  derive screenHere = wideWeb and token == "" and not activeGroup
   derive screenSrc = `${live.computerBase}screen/`
-  derive teaching = teachAt != 0
+  derive teaching = teachAt != 0 and teachBot == live.active
+  derive teachElsewhere = teachAt != 0 and teachBot != live.active
   derive teachClock = `${floor(teachSeconds / 60)}:${teachSeconds % 60 < 10 ? "0" : ""}${teachSeconds % 60}`
 
   derive searchTerm = searchDraft.trim()
@@ -1085,7 +1095,7 @@ component App
   task followingChat when live.active != 0 key=`panel-${live.active}`
     after(1, resetPanel)
   // The webhook routines are read as the Details tab shows, and again after one is deleted.
-  task hooksLoading when started and panelShown and detailsTab == "details" and live.status == "live" key=`hooks-${instanceId}-${live.active}`
+  task hooksLoading when started and panelShown and detailsTab == "details" and live.status == "live" key=`hooks-${instanceId}-${live.active}-${live.newest}`
     after(1, loadHooks)
   // The still of the bot's screen is read as the Computer tab shows and every 5 s while it stays in view, never while
   // the panel is closed, another tab shows or the live screen is open.
@@ -1094,7 +1104,7 @@ component App
   task stillWatching when panelShown and detailsTab == "computer" and not computerLive and live.active != 0 key=`still-every-${instanceId}-${live.active}`
     every(5000, loadStill)
   // A demonstration counts its seconds while it records, and stops itself at ten minutes, as the recorder does.
-  task teachTicking when teaching key=`teach-${teachAt}`
+  task teachTicking when teachAt != 0 key=`teach-${teachAt}`
     every(1000, teachTick)
   task uncopyingHook when hookCopied != "" key=`hook-${hookCopied}`
     after(2000, clearHookCopied)
@@ -2183,9 +2193,13 @@ component App
     screenError = ""
     stillSrc = ""
     stillSeen = false
+    screenReady = false
+    controlWanted = false
     teachAsking = false
-    teachDraft = ""
     teachNote = ""
+    // What the person said they show belongs to the recording, which goes on while another chat is open.
+    if teachAt == 0
+      teachDraft = ""
   action openRoutine(key: string)
     routineOpen = key
   action closeRoutine
@@ -2199,9 +2213,11 @@ component App
     routineAimedId = id
     routineAimedTitle = title
     showModal("routine-delete")
+  // A routine's occurrence changes with each run, so the one deleted is the routine's occurrence as the confirmation is
+  // given, not the one the dialog opened on.
   action confirmRoutineDelete
     if routineAimed.startsWith("s:")
-      send cancelled = cancelSchedule(openId, routineAimedId)
+      send cancelled = cancelSchedule(openId, match live.scheduled.filter(s => `s:${s.routine}` == routineAimed).at(0) { case some(s) => s.id, case none => routineAimedId })
     if routineAimed.startsWith("h:")
       send hookDeleted = deleteHook(token, instanceId, routineAimedId)
     if routineOpen == routineAimed
@@ -2256,6 +2272,8 @@ component App
   action openComputer
     computerLive = true
     inControl = false
+    screenReady = false
+    controlWanted = false
     screenError = ""
     teachNote = ""
     send screenOpened = openScreen(token, instanceId, live.active)
@@ -2263,11 +2281,15 @@ component App
     match screenOpened
       case some(r)
         screenError = r.ok ? "" : r.error
-        // A demonstration already under way on this bot's screen picks up where it is, as the take-over page does.
-        if r.recordingAt != 0 and r.recordingBot == live.active
-          teachAt = r.recordingAt
+        screenReady = r.ok
+        inControl = r.ok and (controlWanted or (r.recordingAt != 0 and r.recordingBot == live.active))
+        controlWanted = false
+        // A demonstration under way picks up where it is, as the take-over page does, on whichever bot's screen it is
+        // recorded; one that ended elsewhere leaves no controls behind.
+        teachAt = r.ok ? r.recordingAt : teachAt
+        teachBot = r.ok ? r.recordingBot : teachBot
+        if r.ok and r.recordingAt != 0
           teachSeconds = max(0, floor((time.epochAtZero + performanceNow() - r.recordingAt) / 1000))
-          inControl = true
       case none
         screenError = ""
   action closeComputer
@@ -2275,17 +2297,19 @@ component App
     inControl = false
     teachAsking = false
   action takeControl
-    inControl = true
-    haptic("impact-light")
+    if screenReady
+      inControl = true
+      haptic("impact-light")
   // I'm done: the screen goes back to the bot, and the bot is told, in the person's own message, that it may continue
   // (https://docs.x.ai/grok-bot/computer-and-apps#take-over-for-a-sensitive-step).
   action handBack
     inControl = false
     teachAsking = false
-    if live.status == "live" and not pending(submitted)
+    // A send of its own: the composer's draft, its quote and its images are the person's, and stay where they are.
+    if live.status == "live" and not pending(handedBack)
       nearEnd = true
       haptic("impact-light")
-      send submitted = submitPrompt(openId, live.active, "I'm done on your screen. Please continue.", noShots, "", "")
+      send handedBack = submitPrompt(openId, live.active, "I'm done on your screen. Please continue.", noShots, "", "")
   // A take-over the bot asked for in the chat opens its screen here, in the panel's Computer tab.
   action takeOverHere
     detailsTab = "computer"
@@ -2294,7 +2318,7 @@ component App
     else
       detailsSheet = true
     openComputer()
-    takeControl()
+    controlWanted = true
   action teachFromPanel
     openComputer()
     askTeach()
@@ -2305,15 +2329,16 @@ component App
   action editTeachDraft(v: string)
     teachDraft = v
   action startTeach
-    if not pending(taught)
+    if screenReady and teachAt == 0 and not pending(taught)
       inControl = true
+      teachBot = live.active
       send taught = teach(token, instanceId, live.active, "start", "")
   action stopTeach
     if teaching and not pending(taught)
-      send taught = teach(token, instanceId, live.active, "stop", teachDraft.trim())
+      send taught = teach(token, instanceId, teachBot, "stop", teachDraft.trim())
   action cancelTeach
     if teaching and not pending(taught)
-      send taught = teach(token, instanceId, live.active, "cancel", "")
+      send taught = teach(token, instanceId, teachBot, "cancel", "")
     else
       teachAsking = false
       teachDraft = ""
@@ -2329,6 +2354,7 @@ component App
           else
             teachNote = r.steps > 0 ? `${live.activeTitle} has the ${r.steps} ${r.steps == 1 ? "step" : "steps"} you showed. It drafts a skill and asks you to approve it in the chat.` : "The recording was discarded."
             teachAt = 0
+            teachBot = 0
             teachSeconds = 0
             teachAsking = false
             teachDraft = ""
@@ -3189,8 +3215,11 @@ component App
                                 button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=(phone ? 36 : 26) padding="0 9px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`details-library-copy-${l.id}`
                                   Icon(kind=(libraryCopied == l.id ? "check" : "link"), size=12)
                                   text (libraryCopied == l.id ? "Copied" : "Shared")
+                      // A group has no screen of its own: each of its bots has one, in its own chat.
+                      if detailsTab == "computer" and activeGroup
+                        text "A group has no screen of its own. Open one of its bots to see that bot's computer." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="details-computer-group"
                       // Computer: a still of the bot's own screen, and the way into the live one.
-                      if detailsTab == "computer"
+                      if detailsTab == "computer" and not activeGroup
                         column gap=10 testId="details-computer"
                           if screenHere
                             button press=openComputer appearance="none" box-sizing="border-box" width="100%" padding=0 border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" aspect-ratio="16 / 10" display="flex" align-items="center" justify-content="center" transition="border-color 140ms ease" aria-label=`Open ${live.activeTitle}'s screen` testId="computer-preview"
@@ -3211,7 +3240,7 @@ component App
                             button press=openComputer appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-open"
                               Icon(kind="monitor", size=14)
                               text "Open computer"
-                            button press=teachFromPanel appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach"
+                            button press=teachFromPanel disabled=(teachAt != 0) appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach"
                               :hover
                                 background-color="surface.hover"
                               text "Teach a task"
@@ -3232,16 +3261,16 @@ component App
                         text activePicture font-size=17
                       text `${live.activeTitle}'s screen` font-size=15 font-weight=600 line-clamp=1 min-width=0 role="heading" aria-level=2 testId="computer-live-title"
                       text (teaching ? "Recording" : (inControl ? "You're in control" : "Watching")) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
-                    if not teaching and not teachAsking
+                    if not teaching and not teachAsking and not teachElsewhere and screenReady
                       button press=askTeach appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach-ask"
                         :hover
                           background-color="surface.hover"
                         text "Teach a task"
                     if inControl and not teaching
-                      button press=handBack disabled=(live.status != "live" or pending(submitted)) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
+                      button press=handBack disabled=(live.status != "live" or pending(handedBack)) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
                         text "I'm done"
                     if not inControl
-                      button press=takeControl appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-take-control"
+                      button press=takeControl disabled=(not screenReady) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-take-control"
                         text "Take control"
                     link href=live.computerUrl target="_blank" display="flex" align-items="center" justify-content="center" width=32 height=32 border-radius="radius.pill" color="text.secondary" aria-label="Open the computer in a new tab" testId="computer-new-tab"
                       Icon(kind="external", size=13)
@@ -3275,8 +3304,14 @@ component App
                         text "Cancel"
                   if teachNote != "" or screenError != ""
                     text (screenError != "" ? screenError : teachNote) role="status" font-size=13 color=(screenError != "" ? "signal.fail" : "text.secondary") padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="computer-note"
-                  // Watching, the screen takes no input: Take control hands it the mouse and keys.
-                  iframe src=screenSrc title=`${live.activeTitle}'s screen` flex=1 min-height=0 width="100%" border-width=0 background-color="surface.well" pointer-events=(inControl ? "auto" : "none") testId="computer-screen"
+                  if teachElsewhere
+                    text "A task is being recorded on another bot's screen. Stop or cancel it from that bot's chat." role="status" font-size=13 color="text.secondary" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="teach-elsewhere"
+                  if not screenReady and screenError == ""
+                    text `Opening ${live.activeTitle}'s screen…` font-size=13 color="text.secondary" padding="16px 12px" testId="computer-opening"
+                  // Watching, the screen takes no input: Take control hands it the mouse and keys. It is drawn only once
+                  // this bot's own screen is in front.
+                  if screenReady
+                      iframe src=screenSrc title=`${live.activeTitle}'s screen` flex=1 min-height=0 width="100%" border-width=0 background-color="surface.well" pointer-events=(inControl ? "auto" : "none") testId="computer-screen"
 
           if routeView(e.name) == "activity"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-screen"
