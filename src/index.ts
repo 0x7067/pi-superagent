@@ -25,6 +25,13 @@ export { SessionIndex } from "./session-index.ts";
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
 
+/**
+ * A path of the web app as its router declares them: no trailing slash but the root's, and one leading slash, so the
+ * redirect it makes never names another host (`//host`).
+ */
+const appPath = (pathname: string): string =>
+  `/${pathname.replace(/^\/+/u, "").replace(/\/+$/u, "")}`;
+
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 const triggersRoute = /^\/api\/triggers(?:\/([^/]+))?\/?$/;
 /** The served repository's workspace browser: its take-over page, screen and recovery (src/browser.ts). */
@@ -51,7 +58,14 @@ export default {
         return new Response(null, { status: 303, headers: { Location: "/setup" } });
       if (isInstanceRoute(url)) return sharedInstances(request, env);
     }
-    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+    if (!url.pathname.startsWith("/api/")) {
+      // The app's router matches a path only as written, and none of its routes ends in "/": `/ws/<id>/` would open
+      // no workspace. Such a path is the same page without its slash (wrangler.jsonc sends it here before the shell).
+      const page = appPath(url.pathname);
+      if (page !== url.pathname)
+        return new Response(null, { status: 308, headers: { Location: page + url.search } });
+      return env.ASSETS.fetch(request);
+    }
 
     // Every chat route spends model credits: only Cloudflare Access users and the admin token get through.
     const authorization = await authorize(request, env);
