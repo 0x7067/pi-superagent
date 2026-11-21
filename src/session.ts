@@ -36,6 +36,8 @@ import {
   pictureOf,
 } from "./person-chat.ts";
 import { forgetSharedNotesOf } from "./memory.ts";
+import { readGroup, sayInGroup } from "./group.ts";
+import { listBots } from "./handoff.ts";
 import { clearDraft, readDraft, writeDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
@@ -295,12 +297,16 @@ type RowAttributes = {
   readonly archived?: true;
   readonly pinnedAt?: number;
   readonly picture?: BotPicture;
+  readonly members?: readonly number[];
 };
 
-/** What a chat's own document adds to its row: the name and picture it shows and the two attributes of the list. */
+/**
+ * What a chat's own document adds to its row: the name and picture it shows and the two attributes of the list. A group
+ * chat shows its members where a bot shows its picture.
+ */
 const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
   title: chatName(chat),
-  picture: pictureOf(chat, id),
+  ...(chat.members === undefined ? { picture: pictureOf(chat, id) } : { members: chat.members }),
   ...(chat.archived === true ? { archived: true as const } : {}),
   ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
 });
@@ -318,6 +324,7 @@ const conversationSummary = (
   ...(row.archived === true ? { archived: true as const } : {}),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
   ...(row.picture === undefined ? {} : { picture: row.picture }),
+  ...(row.members === undefined ? {} : { members: row.members }),
 });
 
 /**
@@ -1339,12 +1346,35 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       case "conversation.create": {
         // A bot of the person's own: no task, no work item, its own transcript, and the name and picture they gave it.
+        // With members it is a group chat of those bots instead, each of which must be a bot of this workspace.
         // The snapshot goes out before the answer, so a client that opens the new bot finds it listed.
+        if (command.members !== undefined) {
+          const bots = new Set(
+            (await listBots(this.#harness, BACKGROUND_CONTEXT)).map(({ id }) => id),
+          );
+          const stranger = command.members.find((id) => !bots.has(id as ConversationId));
+          if (stranger !== undefined) {
+            this.#send(socket, {
+              type: "command.result",
+              command: command.type,
+              requestId: command.requestId,
+              ok: false,
+              error: {
+                code: "refused",
+                message: `Conversation ${stranger} is not a bot of this workspace.`,
+              },
+            });
+            return;
+          }
+        }
         const chat = await this.#harness.commit(
           (tx) =>
             createChat(tx, {
               ...(command.name === undefined ? {} : { name: command.name }),
               ...(command.picture === undefined ? {} : { picture: command.picture }),
+              ...(command.members === undefined
+                ? {}
+                : { members: command.members as ConversationId[] }),
             }),
           BACKGROUND_CONTEXT,
         );
@@ -1488,6 +1518,46 @@ export class Session extends DurableObject<SessionEnv> {
           command.conversationId as ConversationId,
         );
         const connection = connectionState(socket);
+        // A group chat runs no agent of its own: the message is recorded there as the person's and handed to each bot
+        // of the group, which answers in the group in its own name.
+        const group = await readGroup(this.#harness, conversation.id, BACKGROUND_CONTEXT);
+        if (group !== undefined) {
+          // A bot reads a group's messages as words: an image would reach none of them, so it is refused, not dropped.
+          if ((command.images?.length ?? 0) > 0) {
+            this.#send(socket, {
+              type: "command.result",
+              command: command.type,
+              requestId: command.requestId,
+              ok: false,
+              error: {
+                code: "refused",
+                message:
+                  "A group chat takes words only: send the image to one bot in its own chat.",
+              },
+            });
+            return;
+          }
+          await this.#listPrompt(conversation.id, command.content);
+          await this.#arm({ ...this.#harness.wake(), active: true });
+          await sayInGroup(
+            this.#harness,
+            group,
+            {
+              author: connection?.username ?? "Guest",
+              text: command.content,
+              requestId: command.requestId,
+            },
+            BACKGROUND_CONTEXT,
+          );
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: true,
+            conversationId: conversation.id,
+          });
+          return;
+        }
         // A person's message in a work item's conversation is a request to its worker, as one passed on from the chat
         // is: the harness prepares the sandbox, opens the pull request and answers. Any other conversation takes it.
         await this.#arm({ ...this.#harness.wake(), active: true });

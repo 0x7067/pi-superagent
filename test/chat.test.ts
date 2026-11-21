@@ -1129,6 +1129,7 @@ describe("chat application", () => {
               "bots",
               "message_bot",
               "create_bot",
+              "post_to_group",
               "deployed_version",
               "create_trigger",
               "list_triggers",
@@ -1582,6 +1583,99 @@ describe("chat application", () => {
       picture: defaultBotPicture(chat),
     });
     againSocket.close(1000, "test complete");
+  });
+
+  it("makes a group chat of two to six bots, and hands what a person writes there to each of them", async () => {
+    const sessionId = uniqueName("group-chat");
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "group-chat"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Summary = { id: number; title?: string; picture?: string; members?: number[] };
+    type Result = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+      error?: { message: string };
+    };
+    const result = (requestId: string) =>
+      messages.nextMatching<Result>(
+        ({ type, requestId: id }) => type === "command.result" && id === requestId,
+      );
+    socket.send(
+      JSON.stringify({ type: "conversation.create", requestId: "bot", name: "Research" }),
+    );
+    const bot = (await result("bot")).conversationId!;
+    // Only bots of this workspace can be members: a conversation that is none is refused by name.
+    socket.send(
+      JSON.stringify({
+        type: "conversation.create",
+        requestId: "stranger",
+        name: "Launch",
+        members: [1, 999],
+      }),
+    );
+    expect(await result("stranger")).toMatchObject({
+      ok: false,
+      error: { message: "Conversation 999 is not a bot of this workspace." },
+    });
+    socket.send(
+      JSON.stringify({
+        type: "conversation.create",
+        requestId: "group",
+        name: "Launch",
+        members: [1, bot],
+      }),
+    );
+    const listed = await messages.nextMatching<{
+      type: string;
+      session: { conversations: Summary[] };
+    }>(({ type }) => type === "session.snapshot");
+    const group = (await result("group")).conversationId!;
+    expect(listed.session.conversations.find(({ id }) => id === group)).toEqual({
+      id: group,
+      title: "Launch",
+      members: [1, bot],
+    });
+
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "plan",
+        conversationId: group,
+        content: "Plan the launch post.",
+      }),
+    );
+    expect(await result("plan")).toMatchObject({ ok: true, conversationId: group });
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const rows = await runInDurableObject(stub, (_instance, state) => {
+      const count = (sql: string, ...args: unknown[]) =>
+        state.storage.sql.exec<{ n: number }>(sql, ...args).toArray()[0]?.n;
+      return {
+        // The group's transcript holds the person's message and nothing the group's own agent said: it has none.
+        groupEntries: count("SELECT COUNT(*) AS n FROM entries WHERE conversation_id = ?", group),
+        groupSubmissions: count(
+          "SELECT COUNT(*) AS n FROM submissions WHERE conversation_id = ?",
+          group,
+        ),
+        // Each member got it, once, in its own conversation.
+        relayed: [1, bot].map((member) =>
+          count(
+            "SELECT COUNT(*) AS n FROM submissions WHERE conversation_id = ? AND record LIKE ?",
+            member,
+            `%"requestId":"group:1:${group}:%`,
+          ),
+        ),
+      };
+    });
+    expect(rows).toEqual({ groupEntries: 1, groupSubmissions: 0, relayed: [1, 1] });
+    socket.close(1000, "test complete");
   });
 
   it("makes a bot with the name and picture a person gave it, and changes its picture", async () => {

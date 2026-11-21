@@ -78,7 +78,8 @@ export async function listBots(harness: Harness, context: Context): Promise<Bot[
     if (record.id === ROOT_CONVERSATION_ID || record.owner !== undefined) continue;
     // A snapshot reads without creating: a conversation that is not a chat must not gain a chat's document.
     const chat = await harness.snapshot(PersonChat, record.id, context);
-    if (chat?.chat !== true || chat.archived === true) continue;
+    // A group chat is where bots talk together, not a bot to hand work to.
+    if (chat?.chat !== true || chat.archived === true || chat.members !== undefined) continue;
     bots.push({
       id: record.id,
       name: chatName(chat) || `Chat ${record.id}`,

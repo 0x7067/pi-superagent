@@ -52,6 +52,10 @@ export const isBotPicture = (value: unknown): value is BotPicture =>
 export const defaultBotPicture = (conversationId: number): BotPicture =>
   BOT_PICTURES[1 + (conversationId % (BOT_PICTURES.length - 1))]!;
 
+/** A group chat holds a person and this many bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat). */
+export const MIN_GROUP_BOTS = 2;
+export const MAX_GROUP_BOTS = 6;
+
 /** How long a bot's name may be: a name, not a paragraph. The list draws one line of it. */
 export const MAX_BOT_NAME_CHARACTERS = 80;
 
@@ -350,8 +354,10 @@ export interface ConversationSummary {
   readonly archived?: true;
   /** When the person pinned a chat, in Unix milliseconds: pinned chats sort above the rest, in this order. */
   readonly pinnedAt?: number;
-  /** A bot's picture: present on every chat a person keeps, which is a bot. */
+  /** A bot's picture: present on every chat a person keeps that is a bot. */
   readonly picture?: BotPicture;
+  /** A group chat's bots, by conversation id: present only on a group. */
+  readonly members?: readonly number[];
 }
 
 /** What a person asked for one of their bots, as the app sends it: one of the verbs on a chat of their own. */
@@ -580,6 +586,8 @@ export type ClientCommand =
       readonly requestId: string;
       readonly name?: string;
       readonly picture?: BotPicture;
+      /** A group chat of these bots instead of a bot: two to six of them, by conversation id. */
+      readonly members?: readonly number[];
     }
   | {
       /**
@@ -1100,6 +1108,10 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
     if (!isBotPicture(value.picture)) throw new Error("Conversation picture is invalid");
     summary.picture = value.picture;
   }
+  if (value.members !== undefined) {
+    if (!Array.isArray(value.members)) throw new Error("Conversation members are invalid");
+    summary.members = value.members.map((id) => requireId(id, "conversation.members"));
+  }
   return summary;
 };
 
@@ -1297,11 +1309,24 @@ export function parseClientCommand(message: string): ClientCommand {
       if (value.picture !== undefined && !isBotPicture(value.picture))
         throw new InvalidClientCommand("picture must be one of the bot pictures");
       const name = (value.name ?? "").trim().slice(0, MAX_BOT_NAME_CHARACTERS);
+      let members: number[] | undefined;
+      if (value.members !== undefined) {
+        if (!Array.isArray(value.members))
+          throw new InvalidClientCommand("members must be a list of conversation ids");
+        members = [...new Set(value.members.map((id) => requireId(id, "members")))];
+        if (members.length < MIN_GROUP_BOTS || members.length > MAX_GROUP_BOTS)
+          throw new InvalidClientCommand(
+            `a group chat holds ${MIN_GROUP_BOTS} to ${MAX_GROUP_BOTS} bots`,
+          );
+        if (value.picture !== undefined)
+          throw new InvalidClientCommand("a group chat wears no picture of its own");
+      }
       return {
         type: value.type,
         requestId,
         ...(name === "" ? {} : { name }),
         ...(value.picture === undefined ? {} : { picture: value.picture }),
+        ...(members === undefined ? {} : { members }),
       };
     }
     case "conversation.manage": {

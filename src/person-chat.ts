@@ -37,6 +37,11 @@ export type PersonChatValue = {
   picture?: BotPicture;
   /** The template the bot started from; absent for the general bot, which is the default template. */
   template?: string;
+  /**
+   * Present on a group chat (src/group.ts): the bots that talk in it with the person. A group is a chat a person keeps,
+   * not a bot: it has no picture of its own, no memory and no agent that answers.
+   */
+  members?: number[];
 };
 
 /** The name, picture and template a new bot starts with: each optional, since a bot can be made with none of them. */
@@ -44,6 +49,8 @@ export type BotIdentity = {
   readonly name?: string;
   readonly picture?: BotPicture;
   readonly template?: string;
+  /** A group chat's bots: present only on a group. */
+  readonly members?: readonly ConversationId[];
 };
 
 /** The picture a bot shows: the one it was given, or its own default. */
@@ -146,6 +153,7 @@ export async function createChat(tx: Tx, identity: BotIdentity = {}): Promise<Co
   if (name !== "") doc.rename = name;
   doc.picture = identity.picture ?? defaultBotPicture(chat.id);
   if (identity.template !== undefined) doc.template = identity.template;
+  if (identity.members !== undefined) doc.members = [...identity.members];
   return chat;
 }
 

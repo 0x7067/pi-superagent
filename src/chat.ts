@@ -22,6 +22,7 @@ import {
   type ConversationId,
 } from "@earendil-works/pi-durable";
 import { fetchUrlTool } from "./fetch.ts";
+import { createGroupExtension } from "./group.ts";
 import { createHandoffExtension } from "./handoff.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
 import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
@@ -232,6 +233,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sessionHarness = (): Harness | undefined => config.harness?.();
   const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
   const handoff = createHandoffExtension(sessionHarness);
+  const groups = createGroupExtension(sessionHarness);
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const triggers = createTriggerExtension({ url: config.triggerUrl ?? ((id) => triggerPath(id)) });
   const deployedVersionExtension = defineExtension({
@@ -326,6 +328,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(computerExtension);
   registry.install(skillsExtension);
   registry.install(handoff.extension);
+  registry.install(groups.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -372,6 +375,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       memoryExtension,
       handoff.extension,
       triggers.extension,
+      groups.extension,
       sessionTitles.extension,
       personChats.extension,
       deployedVersionExtension,
@@ -390,6 +394,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       fetchUrlTool,
       ...memoryTools,
       ...handoff.tools,
+      ...groups.tools,
       versionTool,
       ...triggers.tools,
       ...stateTools,
