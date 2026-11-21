@@ -6,6 +6,7 @@ import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import { grantRedirect } from "./pages.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { spendRoute } from "./spend-route.ts";
+import { computerAction, computerRoute } from "./computer-route.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi } from "./workspace-apps.ts";
 import {
@@ -26,7 +27,8 @@ import {
  * - `GET /api/workspaces`: the person's workspaces, newest first, and the repository this deployment serves, if any.
  * - `POST /api/workspaces` `{name?, id?}`: creates one. A client that sends its own `id` may repeat the request safely.
  * - `/api/workspaces/<id>/sessions`, `/sessions/repo` (the socket), `/identity`, `/config`, `/triggers[/<id>]`,
- *   `/spend`, `/voice-notes`, `/apps…`, `/pages/<item>` and the browser (`/computer/…`): the same calls a shared
+ *   `/spend`, `/voice-notes`, `/apps…`, `/pages/<item>`, the computer's Settings (`/machine…`) and its browser
+ *   (`/computer/…`): the same calls a shared
  *   instance answers under `/api/instances/<id>/`, so the app speaks to both one way.
  */
 
@@ -158,6 +160,9 @@ export async function workspaceApi(
       session,
       normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
     );
+  // The workspace's computer: its disk, Recover and Reset.
+  const machine = computerAction(operation);
+  if (machine !== undefined) return computerRoute(request.method, machine, session, by, reply);
   // The workspace's connected apps, MCP servers and vault.
   if (operation === "apps" || operation.startsWith("apps/"))
     return appsApi(request, session, by, operation.slice(4));

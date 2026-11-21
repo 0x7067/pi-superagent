@@ -466,10 +466,7 @@ async function startCommandServer(
   while (busy.has(port)) port++;
   if (port > LAST_BRIDGE_PORT)
     throw new McpRefusal("Every port for command servers is taken; remove one first");
-  const config = `${computer.root}/${bridgeConfigPath(name)}`;
-  await computer.write(`${computer.root}/${MCP_BRIDGE_PATH}`, MCP_BRIDGE);
-  await computer.write(config, `${JSON.stringify({ port, command })}\n`);
-  await servers.start(`node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`);
+  await launchBridge(computer, servers, name, port, command);
   for (let waited = 0; !(await servers.listening()).includes(port); waited += 500) {
     if (waited >= BRIDGE_START_MS) {
       await servers.stop(port);
@@ -478,6 +475,38 @@ async function startCommandServer(
     await wait(500);
   }
   return new URL(`http://localhost:${port}/mcp`);
+}
+
+/** Puts the bridge and its settings on the computer and starts it, on `port`, running `command`. */
+async function launchBridge(
+  computer: SandboxPort,
+  servers: SandboxServers,
+  name: string,
+  port: number,
+  command: string,
+): Promise<void> {
+  const config = `${computer.root}/${bridgeConfigPath(name)}`;
+  await computer.write(`${computer.root}/${MCP_BRIDGE_PATH}`, MCP_BRIDGE);
+  await computer.write(config, `${JSON.stringify({ port, command })}\n`);
+  await servers.start(`node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`);
+}
+
+/**
+ * Starts again, on the ports they were added on, the command servers of a computer that was erased (Settings →
+ * Computer → Reset): their bridges went with its files, and the servers stay the workspace's. Each command runs as it
+ * did when its server was added, so one that fetches its package (`npx -y …`) fetches it again.
+ */
+export async function relaunchCommandServers(
+  computer: SandboxPort,
+  servers: readonly McpServer[],
+): Promise<void> {
+  const host = computer.servers;
+  if (host === undefined) return;
+  for (const server of servers) {
+    const port = server.transport === "command" ? computerPort(new URL(server.url)) : undefined;
+    if (port === undefined || server.command === undefined) continue;
+    await launchBridge(computer, host, server.name, port, server.command);
+  }
 }
 
 /** What a person gives to add a server: its URL, or the command that starts it on the workspace's computer. */

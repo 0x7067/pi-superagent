@@ -16,6 +16,10 @@ export class MemorySandboxes {
   readonly files = new Map<string, Map<string, Uint8Array>>();
   readonly calls: ExecCall[] = [];
   readonly destroyed: string[] = [];
+  /** Sandboxes recovered (`SandboxPort.recover`), in order. */
+  readonly recovered: string[] = [];
+  /** Called as a recovery starts: a test holds one here to see what a second one meanwhile does. */
+  onRecover?: (sandboxId: string) => void | Promise<void>;
   /** Commands started under a key (`SandboxPort.runs`), each also among `calls`. */
   readonly starts: (ExecCall & { readonly key: string })[] = [];
   /** What became of each keyed command, by sandbox id and key; a pending `run` keeps it running. */
@@ -89,8 +93,11 @@ export class MemorySandboxes {
           this.#runs.set(`${id}/${key}`, run);
           const outcome = this.run(call);
           if (outcome instanceof Promise) {
+            // A command a recovery ended keeps no result its process would still have given.
             outcome.then(
-              (result) => (run.result = result),
+              (result) => {
+                if (run.failed !== true) run.result = result;
+              },
               () => (run.failed = true),
             );
           } else {
@@ -156,8 +163,27 @@ export class MemorySandboxes {
         }));
       },
       destroy: async () => {
+        // Its files, its commands and its servers all go: nothing was started on the new one.
         this.files.delete(id);
+        this.listening.delete(id);
+        for (const [key, run] of this.#runs)
+          if (key.startsWith(`${id}/`)) {
+            run.failed = true;
+            this.#runs.delete(key);
+          }
         this.destroyed.push(id);
+      },
+      // Every command still running ends without a result, as a killed process does; files and servers stay.
+      recover: async () => {
+        await this.onRecover?.(id);
+        let ended = 0;
+        for (const [key, run] of this.#runs)
+          if (key.startsWith(`${id}/`) && run.result === undefined && run.failed !== true) {
+            run.failed = true;
+            ended++;
+          }
+        this.recovered.push(id);
+        return ended;
       },
     };
     return port;

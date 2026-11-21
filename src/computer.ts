@@ -1,4 +1,5 @@
 import { type ConversationId, defineExtension, section, type Tx } from "@earendil-works/pi-durable";
+import type { SandboxPort } from "./sandbox/port.ts";
 import { SandboxAssignment } from "./subagents.ts";
 
 /**
@@ -57,3 +58,206 @@ export const computerExtension = defineExtension({
   name: "computer",
   sections: [section("computer", () => COMPUTER_GUIDE, { tag: false })],
 });
+
+/** Where a bot's use of the computer is recorded, for the supervisor to read its disk only after one. */
+export type ComputerUse = {
+  /** A conversation that runs on the computer is about to run a turn there. */
+  readonly mark: () => void;
+  /** Whether a bot used the computer since the last call, which this one clears. */
+  readonly take: () => Promise<boolean>;
+};
+
+/** The computer's disk: bytes taken, against the most it holds (Nimbus's is the 10 GB a Durable Object stores). */
+export type DiskUsage = { readonly used: number; readonly total: number };
+
+/** A file or folder on the computer, and the bytes it takes. */
+export type DiskEntry = { readonly path: string; readonly bytes: number };
+
+/**
+ * When the computer is almost full: a bot tells the person once at this share of the disk used, as Grok Bot's does
+ * (https://docs.x.ai/grok-bot/computer-and-apps#work-with-files), and is told again only after the disk fell below
+ * {@link DISK_CLEAR_PERCENT}, so a disk that hovers at the line is not a notice on every look.
+ */
+export const DISK_FULL_PERCENT = 90;
+export const DISK_CLEAR_PERCENT = 85;
+
+/** How many of the biggest entries the notice names. */
+const BIGGEST_COUNT = 5;
+
+export const diskPercent = ({ used, total }: DiskUsage): number =>
+  total <= 0 ? 0 : Math.round((used / total) * 100);
+
+/**
+ * `df -k /`'s line for `/`: Nimbus reports its SQLite filesystem's size as the storage limit and its available
+ * space as the limit less what the database takes, so what is taken is the size less what is available.
+ */
+export function parseDf(output: string): DiskUsage {
+  const row = output
+    .trim()
+    .split("\n")
+    .slice(1)
+    .map((line) => line.trim().split(/\s+/u))
+    .find((words) => words.at(-1) === "/");
+  // Read from the end, so a filesystem's name with a space in it moves nothing: size, used, available, use%, mount.
+  const size = Number(row?.at(-5));
+  const available = Number(row?.at(-3));
+  if (row === undefined || !Number.isFinite(size) || !Number.isFinite(available))
+    throw new Error(`df did not report the computer's disk: ${output.trim().slice(0, 200)}`);
+  const total = size * 1024;
+  return { used: Math.max(0, total - available * 1024), total };
+}
+
+/** The computer's disk now. */
+export async function diskUsage(computer: Pick<SandboxPort, "exec">): Promise<DiskUsage> {
+  const result = await computer.exec("df -k /", { timeoutMs: 30_000 });
+  if (result.exitCode !== 0)
+    throw new Error(`df failed: ${result.stderr.trim() || `exit ${result.exitCode}`}`);
+  return parseDf(result.stdout);
+}
+
+/**
+ * The biggest entries `du -k` listed, as a person would name them: only entries with nothing of theirs listed below
+ * them, so a home folder that holds the big ones is never named in their place. The listing goes three levels deep
+ * from `/` (`/home/user/<folder>`), and leaves out what takes less than a megabyte.
+ */
+export function parseBiggest(output: string, count = BIGGEST_COUNT): DiskEntry[] {
+  const listed = output.split("\n").flatMap((line) => {
+    const tab = line.indexOf("\t");
+    const kilobytes = Number(line.slice(0, tab));
+    const path = line.slice(tab + 1);
+    return tab <= 0 || !Number.isFinite(kilobytes) || path === "/" || path === ""
+      ? []
+      : [{ path, bytes: kilobytes * 1024 }];
+  });
+  const paths = listed.map(({ path }) => path);
+  return listed
+    .filter(({ path }) => !paths.some((other) => other.startsWith(`${path}/`)))
+    .sort((left, right) => right.bytes - left.bytes || left.path.localeCompare(right.path))
+    .slice(0, count);
+}
+
+/** The biggest files and folders on the computer, biggest first. */
+export async function biggestEntries(computer: Pick<SandboxPort, "exec">): Promise<DiskEntry[]> {
+  // A directory du could not read makes it exit 1 with the rest listed; what it listed is still the answer.
+  const result = await computer.exec("du -k -a -d 3 -t 1M --exclude=/proc --exclude=/dev /", {
+    timeoutMs: 120_000,
+  });
+  return parseBiggest(result.stdout);
+}
+
+/** Bytes as a person reads them: `4.1 GB`, `730.0 MB`, `12 KB`. */
+export const sizeWords = (bytes: number): string =>
+  bytes >= 1e9
+    ? `${(bytes / 1e9).toFixed(1)} GB`
+    : bytes >= 1e6
+      ? `${(bytes / 1e6).toFixed(1)} MB`
+      : `${Math.ceil(bytes / 1e3)} KB`;
+
+/**
+ * What the main conversation's bot is told when the computer crossed {@link DISK_FULL_PERCENT}: the disk and its
+ * biggest entries, to tell the person once and offer to delete. Deleting is the bot's own work on the computer, after
+ * the person's yes in the chat: the notice deletes nothing.
+ */
+export const lowDiskReport = (disk: DiskUsage, biggest: readonly DiskEntry[]): string =>
+  `[computer] The workspace's computer is almost full: ${sizeWords(disk.used)} of ${sizeWords(disk.total)} used ` +
+  `(${diskPercent(disk)}%). ` +
+  (biggest.length === 0
+    ? "No single file or folder of a megabyte or more stands out. "
+    : `Its biggest files and folders: ${biggest.map(({ path, bytes }) => `${path} (${sizeWords(bytes)})`).join(", ")}. `) +
+  "Tell the person once, in one short message, naming these with their sizes, and offer to delete them. Delete " +
+  "nothing unless they say yes, and then only what they said yes to. Your conversations are not on the computer, " +
+  "so no cleanup touches them.";
+
+/** What a person can do to the computer from Settings → Computer. */
+export type ComputerAction = "recover" | "reset";
+
+export type ComputerOutcome =
+  | { readonly ok: true; readonly ended?: number }
+  /** `busy`: refused because a recovery or reset is still running. */
+  | { readonly ok: false; readonly error: string; readonly busy?: true };
+
+/** The computer as Settings → Computer shows it: its disk when it answered, and the action under way, if any. */
+export type ComputerView = {
+  readonly disk?: DiskUsage;
+  readonly running?: ComputerAction;
+  readonly error?: string;
+};
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * Recover and Reset of the workspace's computer (Grok Bot's Settings → Computer,
+ * https://docs.x.ai/grok-bot/computer-and-apps#update-recover-or-reset-the-computer), as Nimbus can do them. Every
+ * write on Nimbus is already saved, so there is no "save what it can" step:
+ *
+ * - **Recover** ends every command, shell and server running on the computer and keeps every file: a computer stuck
+ *   on work that does not end starts fresh, and the work it interrupted fails where it ran, as a killed command does.
+ * - **Reset** erases the computer (Nimbus `destroy`): every file, installed tool and server goes, and it starts empty
+ *   on its next use.
+ *
+ * Neither touches the conversations, the browser and its sign-ins, connected apps or the vault, which live outside the
+ * computer. One runs at a time, as Grok Bot asks: a second one while one runs is refused.
+ */
+export class ComputerControls {
+  #running: ComputerAction | undefined;
+  readonly #computer: () => SandboxPort;
+
+  constructor(computer: () => SandboxPort) {
+    this.#computer = computer;
+  }
+
+  get running(): ComputerAction | undefined {
+    return this.#running;
+  }
+
+  async view(): Promise<ComputerView> {
+    const running = this.#running === undefined ? {} : { running: this.#running };
+    // A reset under way has the computer to itself: its disk is read once it is done.
+    if (this.#running === "reset") return running;
+    try {
+      return { ...running, disk: await diskUsage(this.#computer()) };
+    } catch (error) {
+      return { ...running, error: `The computer did not answer: ${errorText(error)}` };
+    }
+  }
+
+  recover(): Promise<ComputerOutcome> {
+    return this.#once("recover", async (computer) => {
+      if (computer.recover === undefined) throw new Error("This computer cannot be recovered");
+      return { ended: await computer.recover() };
+    });
+  }
+
+  /** Erases the computer; `after` sets up again on the empty computer what the session keeps on it. */
+  reset(
+    reason: string,
+    after?: (computer: SandboxPort) => Promise<void>,
+  ): Promise<ComputerOutcome> {
+    return this.#once("reset", async (computer) => {
+      await computer.destroy(reason);
+      await after?.(computer);
+      return {};
+    });
+  }
+
+  async #once(
+    action: ComputerAction,
+    work: (computer: SandboxPort) => Promise<{ readonly ended?: number }>,
+  ): Promise<ComputerOutcome> {
+    if (this.#running !== undefined)
+      return {
+        ok: false,
+        busy: true,
+        error: `The computer's ${this.#running === "reset" ? "reset" : "recovery"} is still running; wait for it to finish`,
+      };
+    this.#running = action;
+    try {
+      return { ok: true, ...(await work(this.#computer())) };
+    } catch (error) {
+      return { ok: false, error: errorText(error) };
+    } finally {
+      this.#running = undefined;
+    }
+  }
+}

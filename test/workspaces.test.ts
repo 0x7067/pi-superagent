@@ -228,6 +228,37 @@ describe("workspaces without a repository", () => {
       expect((await bob(`/api/workspaces/${id}${path}`)).status).toBe(404);
   });
 
+  it("answers Settings → Computer for its person alone, and says so when the computer cannot be reached", async () => {
+    const ana = as(person());
+    const bob = as(person());
+    const { id } = await create(ana);
+
+    // The test's sandbox Worker refuses every call: the view says the computer did not answer, and a recovery or a
+    // reset fails with its reason rather than claiming it ran.
+    const view = await ana(`/api/workspaces/${id}/machine`);
+    expect(view.status).toBe(200);
+    expect(((await view.json()) as { error?: string }).error).toMatch(/did not answer/u);
+    for (const action of ["recover", "reset"]) {
+      const refused = await ana(`/api/workspaces/${id}/machine/${action}`, { method: "POST" });
+      expect(refused.status).toBe(502);
+      expect(await refused.json()).toMatchObject({ ok: false });
+      expect((await ana(`/api/workspaces/${id}/machine/${action}`)).status).toBe(405);
+    }
+    expect((await ana(`/api/workspaces/${id}/machine/update`, { method: "POST" })).status).toBe(
+      404,
+    );
+    // Another person's computer is not found, and a page on another origin cannot reset it.
+    expect((await bob(`/api/workspaces/${id}/machine`)).status).toBe(404);
+    expect(
+      (
+        await ana(`/api/workspaces/${id}/machine/reset`, {
+          method: "POST",
+          headers: { Origin: "https://evil.example" },
+        })
+      ).status,
+    ).toBe(403);
+  });
+
   it("names itself in a trigger's URL, and a call with the key reaches its bot", async () => {
     const ana = as(person());
     const { id } = await create(ana);

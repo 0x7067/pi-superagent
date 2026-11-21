@@ -12,6 +12,7 @@ import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";
 import { spendRoute } from "./spend-route.ts";
+import { computerAction, computerRoute } from "./computer-route.ts";
 import { grantRedirect } from "./pages.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
@@ -234,6 +235,22 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
     const session = env.SESSIONS.getByName(sessionName(id));
     const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
     return spendRoute(request.method, () => request.text(), session, by, reply);
+  }
+
+  // The instance's computer: its disk, Recover and Reset, as the single-repository Worker's.
+  const machine = computerAction(operation ?? "");
+  if (machine !== undefined) {
+    const github = await store.instanceGitHub();
+    if (github === undefined || (await store.setupResult()) === undefined)
+      return reply({ error: "Finish setup to open chat" }, 404);
+    const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
+    return computerRoute(
+      request.method,
+      machine,
+      env.SESSIONS.getByName(sessionName(id)),
+      by,
+      reply,
+    );
   }
 
   // A voice note for the instance's session, as the single-repository Worker takes one.
