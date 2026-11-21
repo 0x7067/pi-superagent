@@ -504,6 +504,31 @@ export function botPost(
 }
 
 /**
+ * A group's message as a member bot reads it (src/group.ts): its input in the bot's own conversation, which starts the
+ * bot's turn for the group. The person reads the group, so the bot's own chat shows neither it nor that turn.
+ */
+export const GROUP_RELAY_KIND = "app.group-relay";
+
+/**
+ * Whether an entry opens a turn, and whose: `"group"` for a group's message to a member bot, `"chat"` for anything
+ * else that asks the bot to answer (a person's message, a scheduled instruction, a handoff), and `undefined` for what
+ * goes on inside a turn (an answer, a tool's result, the host's lines and its nudge after an empty answer).
+ */
+export function turnOpener(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+  readonly model?: readonly unknown[];
+}): "group" | "chat" | undefined {
+  if (entry.kind === GROUP_RELAY_KIND) return "group";
+  const person = personInput(entry);
+  if (person !== undefined) return person.author === "" ? undefined : "chat";
+  if (entry.kind === WORKER_INPUT_KIND) return undefined;
+  const first = entry.model?.[0];
+  if (!isRecord(first) || first.role !== "user") return undefined;
+  return first.content === EMPTY_ANSWER_NUDGE ? undefined : "chat";
+}
+
+/**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
  * item, such as putting it on hold. A passive entry, so it starts nothing and enters no model context.
  */
@@ -552,7 +577,13 @@ export interface QueuedInput {
 export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInput[] {
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
-    if (item.mode === "write" || item.entry?.kind === WORKER_INPUT_KIND) continue;
+    // A group's message to a member bot is the group's: the bot's own chat does not show it waiting either.
+    if (
+      item.mode === "write" ||
+      item.entry?.kind === WORKER_INPUT_KIND ||
+      item.entry?.kind === GROUP_RELAY_KIND
+    )
+      continue;
     const person = personInput(item.entry);
     const content =
       person === undefined

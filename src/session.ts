@@ -11,6 +11,8 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
+  type EntryRecord,
+  type Page,
   type Storage,
   type EntryId,
   Harness,
@@ -201,7 +203,7 @@ import {
   selectApprovals,
 } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
-import { entrySaid } from "./said.ts";
+import { entrySaid, lastSaidBack } from "./said.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -985,11 +987,11 @@ export class Session extends DurableObject<SessionEnv> {
               }
               continue;
             }
-            // A bot said something: its row shows the line now, on every client.
+            // A bot said something: its row shows its last line now, on every client. A line it said in a turn for a
+            // group is the group's, so the row reads its own chat for the line.
             if (change.type === "entry") {
-              const said = entrySaid(change.value);
-              if (said !== undefined)
-                void this.#sayInRow(change.value.conversationId, said).catch((error: unknown) =>
+              if (entrySaid(change.value) !== undefined)
+                void this.#sayInRow(change.value.conversationId).catch((error: unknown) =>
                   reportError("Sending a row's last line failed", error),
                 );
               continue;
@@ -2765,7 +2767,7 @@ export class Session extends DurableObject<SessionEnv> {
    * is the frame every client takes (`conversation.created`), whatever version it runs. A conversation no row shows, a
    * subagent's, sends nothing.
    */
-  async #sayInRow(conversationId: ConversationId, said: string): Promise<void> {
+  async #sayInRow(conversationId: ConversationId): Promise<void> {
     if (this.#deleting.has(conversationId)) return;
     const { record, forkTitle } = await this.#harness.commit(
       async (tx) => ({
@@ -2785,31 +2787,38 @@ export class Session extends DurableObject<SessionEnv> {
             ? undefined
             : { title: forkTitle };
     if (row === undefined) return;
+    const said = await this.#lastSaid(conversationId);
+    if (said === "") return;
     this.#broadcast({
       type: "conversation.created",
       conversation: { ...conversationSummary(record, row), said },
     });
   }
 
-  /** The last thing a conversation's bot said, as its row shows it, from the newest entries back; "" for nothing. */
+  /**
+   * The last thing a conversation's bot said in its own chat, as its row shows it, from the newest entries back; ""
+   * for nothing (src/said.ts).
+   */
   async #lastSaid(conversationId: ConversationId): Promise<string> {
     return this.#harness.commit(async (tx) => {
-      let cursor: Cursor | undefined;
+      let page: Page<EntryRecord, Cursor> | undefined;
+      let index = 0;
       let read = 0;
-      do {
-        const page = await tx.scanEntries(
-          { conversationId, order: "descending" },
-          SAID_PAGE_SIZE,
-          cursor,
-        );
-        for (const entry of page.items) {
-          const said = entrySaid(entry);
-          if (said !== undefined) return said;
+      return lastSaidBack(async () => {
+        if (page === undefined || index === page.items.length) {
+          if (read >= SAID_SCAN_LIMIT || (page !== undefined && page.next === undefined))
+            return undefined;
+          page = await tx.scanEntries(
+            { conversationId, order: "descending" },
+            SAID_PAGE_SIZE,
+            page?.next,
+          );
+          index = 0;
+          read += page.items.length;
+          if (page.items.length === 0) return undefined;
         }
-        read += page.items.length;
-        cursor = page.next;
-      } while (cursor !== undefined && read < SAID_SCAN_LIMIT);
-      return "";
+        return page.items[index++];
+      });
     }, BACKGROUND_CONTEXT);
   }
 

@@ -1686,6 +1686,8 @@ const messagesOf = (
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
       author,
+      speakerName: row.speaker?.name ?? "",
+      speakerPicture: row.speaker?.picture ?? "",
       initial: initialChar(author === "" ? who : author),
       mine: role === "user" && (author === "" || author === who),
       tools,

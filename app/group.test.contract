@@ -40,8 +40,39 @@ test "a group chat picks two to six bots, and a bot answers there in its own nam
   clock until state live.entries.length == 2 within 15000
   clock settle
   expect state live.entries.1.label == "🤖 Main"
+  expect state live.entries.1.speakerName == "Main"
+  expect state live.entries.1.speakerPicture == "🤖"
   // A group's row menu has no picture to change.
   tap "row-actions-41"
   clock settle
   expect tree missing "chat-picture-41"
   expect tree has "chat-rename-41"
+
+// A bot reads a group's message in its own conversation, but the person reads the group there: the bot's own chat
+// shows only what was said to the person (https://docs.x.ai/grok-bot/chat-and-collaboration#keep-replies-in-the-group).
+test "a bot's own chat leaves out the turn it took for a group"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-group-member"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect state live.entries.length == 4
+  expect text "text-3-0" == "Morning, kim."
+  expect text "text-7-0" == "Nothing since this morning."
+  expect tree missing "text-5-0"
+  expect tree missing "bubble-4"
+
+test "each answer in a group wears the name and picture of the bot that gave it"
+  at "/chat/41"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-group-chat"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect text "speaker-name-3" == "Researcher"
+  expect text "speaker-picture-3" == "🔭"
+  expect text "speaker-name-4" == "Main"
+  expect text "speaker-picture-4" == "🤖"

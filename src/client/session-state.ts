@@ -26,6 +26,7 @@ import {
   personInput,
   PERSON_INPUT_KIND,
   WORKER_INPUT_KIND,
+  turnOpener,
   workItemFailure,
   workItemNote,
   type ConversationSummary,
@@ -90,8 +91,8 @@ export interface TranscriptEntry {
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
   readonly toolResult?: TranscriptToolResult;
-  /** Who said it, when a bot spoke in a group chat: its picture and name, which the row shows for its label. */
-  readonly speaker?: string;
+  /** Who said it, when a bot spoke in a group chat: its picture and name, which the row shows above its words. */
+  readonly speaker?: { readonly name: string; readonly picture: string };
 }
 
 /** Entries the client has not loaded, between two it has: `after` and `upTo` are exclusive. */
@@ -321,11 +322,7 @@ export function conversationSnapshot(
   const usage = view.docs["pi.usage"] as unknown as UsageState | undefined;
   return {
     id,
-    entries: view.items.flatMap((item) =>
-      item.kind === "entry" && item.entry.kind !== WORKER_INPUT_KIND
-        ? [transcriptEntry(item.entry)]
-        : [],
-    ),
+    entries: chatEntries(view.items).map(transcriptEntry),
     earlier: view.items[0]?.kind === "earlier",
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
     live: liveConversation(live.run !== undefined, partial, live.generation?.retry),
@@ -349,6 +346,26 @@ export function conversationSnapshot(
     ...(usage === undefined ? {} : { usage }),
     ...(failure === undefined ? {} : { failure }),
   };
+}
+
+/**
+ * The entries a person reads in a conversation, oldest first. A group's message to a member bot opens a turn the bot
+ * takes for the group, where the person reads it: that turn is not part of the bot's own chat, up to the next turn
+ * something else opens. A gap ends what is known of a turn, so the entries after it show.
+ */
+function chatEntries(items: TranscriptView["items"]): EntryRecord[] {
+  const shown: EntryRecord[] = [];
+  let group = false;
+  for (const item of items) {
+    if (item.kind !== "entry") {
+      group = false;
+      continue;
+    }
+    const opens = turnOpener(item.entry);
+    if (opens !== undefined) group = opens === "group";
+    if (!group && item.entry.kind !== WORKER_INPUT_KIND) shown.push(item.entry);
+  }
+  return shown;
 }
 
 const RUN_FAILURE_REASONS: Record<RunFailure["reason"], string> = {
@@ -426,7 +443,7 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       ...base,
       role: "assistant",
       text: posted.text,
-      speaker: `${posted.picture} ${posted.name}`,
+      speaker: { name: posted.name, picture: posted.picture },
       timestamp: posted.at,
     };
   // A machine line one of the main agent's controls wrote into a work item's conversation: quiet, outside model context.

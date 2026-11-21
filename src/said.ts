@@ -1,5 +1,5 @@
 import { Marked, type Token, type Tokens } from "marked";
-import { botPost } from "./protocol.ts";
+import { botPost, turnOpener } from "./protocol.ts";
 
 /**
  * What a chat's row in the sidebar says under its name: one line of the last thing its bot said, as Grok Bot's roster
@@ -33,14 +33,38 @@ export function entrySaid(entry: {
   return line === "" ? undefined : line;
 }
 
-/** The last thing said among entries, oldest first, or "" when nothing was. */
+/**
+ * The last thing a bot said in its own chat, among entries oldest first, or "" when nothing was. A turn a group's
+ * message opened is the group's (`turnOpener`): what the bot said in it is not its chat's.
+ */
 export const lastSaid = (entries: readonly Parameters<typeof entrySaid>[0][]): string => {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const said = entrySaid(entries[index]!);
-    if (said !== undefined) return said;
+  let said = "";
+  let group = false;
+  for (const entry of entries) {
+    const opens = turnOpener(entry);
+    if (opens !== undefined) group = opens === "group";
+    const line = group ? undefined : entrySaid(entry);
+    if (line !== undefined) said = line;
   }
-  return "";
+  return said;
 };
+
+/**
+ * The same, read from the newest entry back, as a store pages a transcript: `next` gives each entry, newest first, and
+ * `undefined` past the oldest it will read. A line counts once the turn it is in is known not to be a group's.
+ */
+export async function lastSaidBack(
+  next: () => Promise<Parameters<typeof entrySaid>[0] | undefined>,
+): Promise<string> {
+  let candidate: string | undefined;
+  for (let entry = await next(); entry !== undefined; entry = await next()) {
+    candidate ??= entrySaid(entry);
+    const opens = turnOpener(entry);
+    if (opens === "group") candidate = undefined;
+    else if (opens === "chat" && candidate !== undefined) return candidate;
+  }
+  return candidate ?? "";
+}
 
 /** Markdown as one line of plain text, cut at `SAID_CHARACTERS` with an ellipsis. */
 export function saidLine(markdown: string): string {

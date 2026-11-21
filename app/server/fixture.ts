@@ -74,6 +74,9 @@
 // s-said holds Main and a bot, "Release notes", that each answered in Markdown: the snapshot lists each with one line
 // of the last thing it said, as plain text, as the Worker lists it (src/said.ts). A message to Main there is answered in
 // Markdown, and every socket is sent Main's row with that answer's line (conversation.created), as the Worker sends it.
+// s-group-chat holds a group, Launch, of Main and the person's bot Researcher (40), where each answered the person.
+// s-group-member holds Main's own chat after it took a turn for a group: the group's message reached it as its input
+// (app.group-relay) and it answered there, between two exchanges with the person, which are all its chat shows.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
 // prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -517,6 +520,12 @@ function selectScenario(scenario: string) {
   forkedConversations.clear();
   forkSeq = 0;
   personChats.length = 0;
+  // s-group-chat keeps a bot of the person's and a group of it with Main, where both answered.
+  if (scenario === "s-group-chat")
+    personChats.push(
+      { id: 40, title: "Researcher", picture: "🔭" },
+      { id: 41, title: "Launch", members: [1, 40] },
+    );
   deletedChats.clear();
   // s-config's snapshot also carries the week's model spend against a $50 pool, as the Worker sends it while the
   // workspace has one.
@@ -892,6 +901,47 @@ const view = (socket: Socket, conversationId: number): unknown => {
       user(2, 2, "[kim]\nDraft the release notes"),
       assistant(3, 2, "## Release notes\n- `v2` is ready: **fixes** and features."),
     ];
+  if (socket.data.id === "s-group-chat" && conversationId === 41) {
+    const posted = (id: number, from: number, name: string, picture: string, text: string) => ({
+      id,
+      conversationId,
+      kind: "app.bot-post",
+      data: { from, name, picture, text, at: stamp(id) },
+    });
+    entries = [
+      {
+        id: 2,
+        conversationId,
+        kind: "app.person-input",
+        data: { author: "kim", text: "Plan the launch post.", images: [], at: stamp(2) },
+      },
+      posted(
+        3,
+        40,
+        "Researcher",
+        "🔭",
+        "Three sources found: the changelog, the beta notes and the pricing page.",
+      ),
+      posted(4, 1, "Main", "🤖", "I will draft from those and share it here."),
+    ];
+  }
+  if (socket.data.id === "s-group-member" && conversationId === 1) {
+    const relayed = "[group Launch · id 41 · hop 1] kim:\nPlan the launch post.";
+    entries = [
+      user(2, 1, "[kim]\nMorning."),
+      assistant(3, 1, "Morning, kim."),
+      {
+        id: 4,
+        conversationId: 1,
+        kind: "app.group-relay",
+        data: { group: 41, hop: 1, from: "kim", text: "Plan the launch post." },
+        model: [{ role: "user", content: relayed, timestamp: stamp(4) }],
+      },
+      assistant(5, 1, "Posted my plan in the group."),
+      user(6, 1, "[kim]\nAnything new?"),
+      assistant(7, 1, "Nothing since this morning."),
+    ];
+  }
   if (socket.data.id === "s-people" && conversationId === 1) {
     // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
     entries = [

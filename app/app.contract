@@ -154,6 +154,9 @@ shape Message
   author: string
   initial: string
   mine: bool
+  // The bot that said it in a group chat, by name and picture; "" for anything else.
+  speakerName: string
+  speakerPicture: string
   tools: Execution[]
   toolsRunning: bool
   toolsFailed: bool
@@ -2427,6 +2430,14 @@ component App
                                 text p.text overflow-wrap="break-word" min-width=0 testId=`text-${m.id}-${p.idx}`
                         if m.role != "user" and m.role != "note" and m.label != ""
                           column gap=8 padding="0 14px" testId=`prose-${m.id}`
+                            // In a group chat, each answer wears the name and picture of the bot that gave it.
+                            if m.role == "assistant" and m.speakerName != ""
+                              row align-items="center" gap=8 testId=`speaker-${m.id}`
+                                text m.speakerPicture font-size=18 line-height="22px" aria-hidden=true testId=`speaker-picture-${m.id}`
+                                text m.speakerName font-size=13 font-weight=600 color="text.primary" testId=`speaker-name-${m.id}`
+                                if m.at != 0
+                                  row font-size=12 color="text.tertiary"
+                                    Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                             if m.role != "assistant"
                               row align-items="center" gap=8
                                 text m.label font-size=12 font-weight=600 color="text.secondary" padding="2px 8px" border-radius="radius.pill" background-color="surface.chip" testId=`role-${m.id}`
@@ -2448,7 +2459,7 @@ component App
                                     background-color="surface.well"
                                   Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
                                   text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
-                                button press=quoteReply("Agent", m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                                button press=quoteReply((m.speakerName != "" ? m.speakerName : "Agent"), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
                                   :hover
                                     opacity=1
                                     background-color="surface.well"
@@ -2461,7 +2472,7 @@ component App
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
                             if selShown and selEntry == m.id
-                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection("Agent"), dismiss=clearSelection, hold=holdSelection)
+                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.speakerName != "" ? m.speakerName : "Agent")), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         // A trigger the bot made: its URL, and the key the bot never sees, with the one button that copies it.
