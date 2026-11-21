@@ -893,6 +893,12 @@ component App
     after(1, openRouted)
   task aliasing when routeView(top(nav).name) == "session" key=`${top(nav).id}`
     after(1, alias)
+  // Settings → Computer reads the computer whenever it opens, and every 5 s while a recovery or reset runs, so the sheet
+  // shows it done without being opened again.
+  task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${top(nav).id}`
+    after(1, loadMachine)
+  task machineWaiting when routeView(top(nav).name) == "machine" and machineRunning != "" key=`machine-wait-${top(nav).id}`
+    every(5000, loadMachine)
   // Clear minted one-time device token when the device sheet closes.
   task leavingDevice when shownToken != "" and routeView(top(nav).name) != "device" key=`${top(nav).id}`
     after(1, clearToken)
@@ -1276,6 +1282,8 @@ component App
     machineError = ""
     machineNotice = ""
     nav = push(nav, instancePath(instanceId, "/machine"))
+  // The sheet reads the computer as it opens, from the menu or a reload of its address, and again while an action runs.
+  action loadMachine
     if not pending(machineRead)
       send machineRead = readMachine(token, instanceId)
   action afterMachineRead

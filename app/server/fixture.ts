@@ -13,7 +13,8 @@
 //                                    conversation 1 asking for a Linear API key; answering it adds that connector.
 //   GET /api/machine, POST /api/machine/recover | reset  the workspace's computer (src/computer-route.ts): 2.4 GB of
 //                                    10 GB used; s-machine-full opens 93% full, and s-machine-busy with a reset running,
-//                                    so every action answers 409. A reset leaves 0.2 GB.
+//                                    so every action answers 409 until /test/mode {"machine": ""} ends it. A reset
+//                                    leaves 0.2 GB.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
@@ -2022,6 +2023,7 @@ const server = Bun.serve<Data>({
             scenario?: string;
             served?: boolean;
             voice?: string;
+            machine?: string;
           }) => {
             if (body.voice !== undefined) mode.voice = body.voice;
             if (body.cookie !== undefined) mode.cookie = body.cookie;
@@ -2043,6 +2045,9 @@ const server = Bun.serve<Data>({
               libraryShares = 0;
               selectScenario(body.scenario);
             }
+            // The computer's action under way ends, or starts, as another person's would.
+            if (body.machine === "" || body.machine === "recover" || body.machine === "reset")
+              machine.running = body.machine;
             if (body.served !== undefined) mode.served = body.served;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;
