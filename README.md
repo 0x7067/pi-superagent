@@ -1107,7 +1107,10 @@ prompt reads it.
   Research, or `+<id>`), as an input that says it is untrusted content from outside and whether the sender's domain
   passed DMARC, with the body inside a boundary the sender cannot know. It lands once per Message-ID (request id
   `email:<SHA-256>`). Up to ten attachments of up to 10 MB each are saved on the workspace's computer, under
-  `email/<date>-<hash>/`.
+  `email/<date>-<hash>/`. A workspace-wide record of each Message-ID (`app.email-deliveries`) makes a
+  redelivery a no-op. Mail to `<address>+<trigger id>` fires that event trigger, with the email as its payload, as
+  Grok Bot's routine watches an alias. While the workspace may not spend (the trigger gate: a ceiling, a provider's
+  refusal, a mute), mail is kept in the bot's conversation as context (`app.email-held`) and read on its next turn.
 - **Out.** A bot sends with `send_email`, from its own `+tag` so an answer comes back to it, threaded under the email
   it answers. A person reviews every email first: the call's arguments are the draft. Until the approvals gate (ADR
   1.  parks the call for a person, `holdOutwardEmail` refuses it, and the bot hands the person the draft to send.
