@@ -9,6 +9,7 @@ import {
   type Harness,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { type BotPicture, defaultBotPicture, MAX_BOT_NAME_CHARACTERS } from "./protocol.ts";
 import { sessionTitleFromAnswer, sessionTitleInstruction } from "./session-title.ts";
 import { BACKGROUND, textOf } from "./subagents.ts";
 
@@ -17,7 +18,10 @@ const done = { status: "terminal", outcome: { status: "completed", result: null 
 /** A title is a handful of words: a model answer longer than this is cut, not stored whole. */
 const MAX_REQUEST_CHARACTERS = 2_000;
 
-/** What a chat a person started keeps: the two names it can carry and the two attributes of its row. */
+/**
+ * What a chat a person started keeps: the two names it can carry, the two attributes of its row, and the identity that
+ * makes it a bot (ADR 0001, "A bot is a chat a person keeps"): its picture and the template it started from.
+ */
 export type PersonChatValue = {
   /** Present on every chat a person started, and on no other conversation. */
   chat?: true;
@@ -29,7 +33,31 @@ export type PersonChatValue = {
   archived?: true;
   /** When the person pinned the chat, in Unix milliseconds: pinned chats sort above the rest, in this order. */
   pinnedAt?: number;
+  /** The bot's picture. A chat an older version made has none and shows `defaultBotPicture` of its id. */
+  picture?: BotPicture;
+  /** The template the bot started from; absent for the general bot, which is the default template. */
+  template?: string;
+  /**
+   * Present on a group chat (src/group.ts): the bots that talk in it with the person. A group is a chat a person keeps,
+   * not a bot: it has no picture of its own, no memory and no agent that answers.
+   */
+  members?: number[];
+  /** The code of the template this bot was shared as: sharing again updates it, and deleting the bot deletes it. */
+  shared?: string;
 };
+
+/** The name, picture and template a new bot starts with: each optional, since a bot can be made with none of them. */
+export type BotIdentity = {
+  readonly name?: string;
+  readonly picture?: BotPicture;
+  readonly template?: string;
+  /** A group chat's bots: present only on a group. */
+  readonly members?: readonly ConversationId[];
+};
+
+/** The picture a bot shows: the one it was given, or its own default. */
+export const pictureOf = (chat: PersonChatValue, id: ConversationId): BotPicture =>
+  chat.picture ?? defaultBotPicture(id);
 
 /**
  * A chat a person started in this repository's session: a conversation of their own, which no task owns and no work
@@ -52,7 +80,7 @@ export const PersonChat = defineDoc<PersonChatValue>({
 });
 
 /** How long a name a person gives a chat may be: a name, not a paragraph. The list draws one line of it. */
-export const MAX_CHAT_NAME_CHARACTERS = 80;
+export const MAX_CHAT_NAME_CHARACTERS = MAX_BOT_NAME_CHARACTERS;
 
 /**
  * The name the list and the conversation's heading show for a chat: the person's own while they set one, else the
@@ -66,6 +94,7 @@ export const chatName = (chat: PersonChatValue): string => (chat.rename ?? chat.
  */
 export type ChatChange =
   | { readonly kind: "rename"; readonly title: string }
+  | { readonly kind: "picture"; readonly picture: BotPicture }
   | { readonly kind: "archive"; readonly archived: boolean }
   | { readonly kind: "pin"; readonly pinned: boolean };
 
@@ -84,6 +113,9 @@ export function applyChatChange(chat: PersonChatValue, change: ChatChange, now: 
       delete chat.title;
       return;
     }
+    case "picture":
+      chat.picture = change.picture;
+      return;
     case "archive":
       if (change.archived) chat.archived = true;
       else delete chat.archived;
@@ -110,12 +142,20 @@ export const isChat = async (
 ): Promise<boolean> => (await harness.snapshot(PersonChat, id, context))?.chat === true;
 
 /**
- * Creates a chat of the person's own. The conversation is ownerless, so the session answers it as it answers the main
- * conversation, and the document marks it as a chat rather than a leftover that no task ever owned.
+ * Creates a bot: a chat of the person's own. The conversation is ownerless, so the session answers it as it answers the
+ * main conversation, and the document marks it as a chat rather than a leftover that no task ever owned. A name given
+ * here is the person's (`rename`), so the agent never renames it; without one the agent names it after its first
+ * message. Every bot gets a picture, its own default when none is given.
  */
-export async function createChat(tx: Tx): Promise<ConversationRecord> {
+export async function createChat(tx: Tx, identity: BotIdentity = {}): Promise<ConversationRecord> {
   const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
-  (await tx.doc(PersonChat, chat.id)).chat = true;
+  const doc = await tx.doc(PersonChat, chat.id);
+  doc.chat = true;
+  const name = (identity.name ?? "").trim().slice(0, MAX_CHAT_NAME_CHARACTERS);
+  if (name !== "") doc.rename = name;
+  doc.picture = identity.picture ?? defaultBotPicture(chat.id);
+  if (identity.template !== undefined) doc.template = identity.template;
+  if (identity.members !== undefined) doc.members = [...identity.members];
   return chat;
 }
 

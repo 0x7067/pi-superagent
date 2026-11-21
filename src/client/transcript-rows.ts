@@ -362,7 +362,7 @@ export function transcriptRows(
     rows.push({
       ...base,
       entryIds: [entry.id],
-      label: roleLabel(entry.role),
+      label: entry.speaker ?? roleLabel(entry.role),
       detail: "",
       text: entry.text,
       ...(entry.usage === undefined ? {} : { usage: entry.usage }),

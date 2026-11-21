@@ -42,9 +42,9 @@ export const conversationLabel = (
   }
   if (id === ROOT_CONVERSATION_ID && inRepository) return "Chat";
   if (id === ROOT_CONVERSATION_ID) return `Main conversation (id: ${id})`;
-  // A chat a person started is named after its first message; one the agent has not named yet reads "New chat".
+  // A chat a person started is named after its first message; one nobody has named yet reads "New bot".
   if (title !== undefined && title !== "") return title;
-  if (owner === undefined) return inRepository ? "New chat" : `Conversation (id: ${id})`;
+  if (owner === undefined) return inRepository ? "New bot" : `Conversation (id: ${id})`;
   return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
 };
 

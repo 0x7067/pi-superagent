@@ -1,0 +1,47 @@
+// A group chat of two to six bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat): a sheet picks
+// its bots, its row wears no picture of its own, and a bot's answer there shows in the bot's own name and picture.
+
+test "a group chat picks two to six bots, and a bot answers there in its own name"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  tap "new-bot"
+  clock settle
+  type "new-bot-input" "Researcher"
+  tap "new-bot-create"
+  clock until state live.active == 40 within 15000
+  clock settle
+  tap "workspace-menu-button"
+  clock settle
+  tap "menu-new-group"
+  clock settle
+  // One bot is not a group: Create waits for the second.
+  type "new-group-name" "Launch"
+  tap "new-group-bot-1"
+  clock settle
+  expect text "new-group-create" == "Create with 1 bots"
+  tap "new-group-bot-40"
+  clock settle
+  expect text "new-group-create" == "Create with 2 bots"
+  tap "new-group-create"
+  clock until state live.active == 41 within 15000
+  clock settle
+  expect text "row-title-41" == "Launch"
+  expect text "row-picture-41" == "👥"
+  expect text "row-phrase-41" == "2 bots"
+  request GET "/test/received/conversation.create/2"
+  // The person writes; Main answers in the group, labelled with its picture and name.
+  type "composer" "Plan the launch post"
+  tap "send"
+  clock until state live.entries.length == 2 within 15000
+  clock settle
+  expect state live.entries.1.label == "🤖 Main"
+  // A group's row menu has no picture to change.
+  tap "row-actions-41"
+  clock settle
+  expect tree missing "chat-picture-41"
+  expect tree has "chat-rename-41"

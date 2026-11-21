@@ -7,7 +7,7 @@ test "the app opens on the repository: its name alone, its main chat, and zero N
   clock until state live.status == "live" within 15000
   expect text "repo-name" == "web"
   expect tree missing "session-title"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect tree missing "attention"
   expect tree missing "token-screen"
   expect tree missing "connection"
@@ -773,7 +773,7 @@ test "choosing a conversation switches the transcript on the same socket"
   clock settle
   clock until state live.status == "live" within 15000
   // The one create control is the header's New chat; there is no second one beside the list.
-  expect tree has "new-chat"
+  expect tree has "new-bot"
   expect tree missing "new-conversation"
   tap "conversation-2"
   clock +1
@@ -847,7 +847,7 @@ test "Workspace rows keep every active work item in place (including ones in Nee
   clock settle
   clock until state live.rows.length == 7 within 15000
   expect state live.rows.0.id == 1
-  expect state live.rows.0.title == "Main chat"
+  expect state live.rows.0.title == "Main"
   // Waiting items lead Workspace with an amber dot AND have actionable cards in Needs you (3 shown, Show 2 more for the rest).
   expect tree has "need-i-4"
   expect tree missing "need-i-5"
@@ -923,7 +923,7 @@ test "Done folds in place: the folded rows keep their room, so opening and closi
   expect tree missing "conversation-7"
   expect tree missing "conversation-8"
   expect text "attention-heading" == "Needs you (5)"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect state live.doneCount == 2
   // A phone folds the same section with the same room: only the sidebar's width changes.
   resize 390x844
@@ -943,7 +943,7 @@ test "Needs you cards offer 1-click Start and PR links on wide sidebars, and for
   expect tree has "need-act-p-17"
   expect tree has "need-act-i-4"
   // Even with 5 Needs you items on a 390x844 phone, Main chat and Workspace stay right below the horizontal strip.
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   // Clicking 1-click Start right on the card starts the proposal immediately!
   tap "need-act-p-17"
   clock until state live.active == 1 within 15000
@@ -1278,7 +1278,7 @@ test "unified sidebar Search filters Workspace items live, searches messages acr
   // After 250 ms, full-session message hits stream inline into the sidebar.
   clock +300
   clock data
-  expect text "hit-title-1-2" == "Main chat"
+  expect text "hit-title-1-2" == "Main"
   expect text "hit-snippet-1-2" == "Is the **disk** fix in?"
   expect text "hit-title-2-4" == "Free the runner's disk"
   expect text "hit-who-2-4" == "Agent"
@@ -1636,12 +1636,12 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   clock +10
   // The control sits in the sidebar's header row, at the top where a person looks first: the search field keeps its own
   // row beneath it, Needs you keeps the strip below that, and the list's first row is still Main chat.
-  expect tree has "new-chat"
+  expect tree has "new-bot"
   expect tree has "search-input"
   expect state searchDraft == ""
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect state live.rows.length == 3
   // A phone has no sidebar toggle, and the control does not become one.
   expect tree missing "sidebar-toggle-chats"
@@ -1649,13 +1649,13 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   // hint.
   resize 1280x840
   clock settle
-  expect tree has "new-chat"
+  expect tree has "new-bot"
   expect tree has "sidebar-toggle-chats"
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
   expect tree has "need-i-2"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect state live.rows.length == 3
 
 test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
@@ -1671,8 +1671,8 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect text "repo-name" == "pi-superagent"
   expect layout "sidebar-header" height == 60
   expect layout "repo-name" width == 262
-  expect layout "new-chat" width == 44
-  expect layout "new-chat" height == 44
+  expect layout "new-bot" width == 44
+  expect layout "new-bot" height == 44
   expect layout "workspace-menu-button" width == 44
   expect layout "workspace-menu-button" height == 44
   expect tree has "search-input"
@@ -1686,18 +1686,20 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "header-title" width == 145
   expect layout "repo-name" width == 145
   expect layout "repo-name" height == 22
-  expect layout "new-chat" width == 44
-  expect layout "new-chat" height == 44
+  expect layout "new-bot" width == 44
+  expect layout "new-bot" height == 44
   expect layout "workspace-menu-button" width == 32
   expect layout "workspace-menu-button" height == 32
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   // The fold control leads the same row, before the name; the name's 145 points are what is left beside it.
   expect tree has "sidebar-toggle-chats"
   // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   // A wider window keeps the sidebar its 300 points, so the same name measures the same there.
@@ -1707,7 +1709,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "sidebar-header" height == 60
   expect layout "header-title" width == 145
   expect layout "repo-name" width == 145
-  expect layout "new-chat" width == 44
+  expect layout "new-bot" width == 44
   expect layout "workspace-menu-button" width == 32
   expect tree has "sidebar-toggle-chats"
   // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
@@ -1724,7 +1726,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "header-title" width == 145
   expect layout "repo-name" width == 145
   expect layout "repo-name" height == 22
-  expect layout "new-chat" width == 44
+  expect layout "new-bot" width == 44
   expect layout "workspace-menu-button" width == 32
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer and no work item"
@@ -1735,17 +1737,19 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   // It opens on a fresh transcript, in a chat of its own listed under Workspace beside Main chat, and nothing is a
   // work item: Needs you still holds only the request that was already waiting.
-  expect text "conversation-heading" == "New chat"
+  expect text "conversation-heading" == "New bot"
   expect enabled "composer"
   expect state live.entries.length == 0
   expect state live.rows.length == 4
   expect state live.rows.1.id == 40
-  expect state live.rows.1.title == "New chat"
+  expect state live.rows.1.title == "New bot"
   expect state live.needs.length == 1
   // Its first message titles it, as the agent names a conversation after what was asked.
   type "composer" "Retry the deploy after the rollback"
@@ -1763,7 +1767,9 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "new-chat"
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
   type "composer" "Retry the deploy after the rollback"
@@ -1774,7 +1780,7 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   // the control sits in keeps the search field and the Needs you section as they were.
   expect text "row-title-40" == "Retry the deploy"
   expect text "conversation-heading" == "Retry the deploy"
-  expect text "row-title-1" == "Main chat"
+  expect text "row-title-1" == "Main"
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect text "attention-heading" == "Needs you"

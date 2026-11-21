@@ -19,6 +19,46 @@ import type {
 
 export const ROOT_CONVERSATION_ID = 1;
 
+/**
+ * A bot's picture (ADR 0001, "A bot is a chat a person keeps"): one of these characters, which every platform draws
+ * without an image to load. Grok Bot lets a person pick a shape and colour for a new Bot's picture
+ * (https://docs.x.ai/grok-bot/bots#create-a-bot); a fixed set of emoji is the same choice with nothing to store or
+ * generate.
+ */
+export const BOT_PICTURES = [
+  "🤖",
+  "🦊",
+  "🦉",
+  "🐙",
+  "🐝",
+  "🌱",
+  "🔭",
+  "📚",
+  "🧭",
+  "🛠️",
+  "🎨",
+  "📈",
+] as const;
+export type BotPicture = (typeof BOT_PICTURES)[number];
+
+/** The main conversation is the workspace's primary bot, and these are its name and picture. */
+export const MAIN_BOT_NAME = "Main";
+export const MAIN_BOT_PICTURE: BotPicture = "🤖";
+
+export const isBotPicture = (value: unknown): value is BotPicture =>
+  typeof value === "string" && (BOT_PICTURES as readonly string[]).includes(value);
+
+/** The picture a bot shows until a person picks one: the same for one conversation everywhere, and Main's never. */
+export const defaultBotPicture = (conversationId: number): BotPicture =>
+  BOT_PICTURES[1 + (conversationId % (BOT_PICTURES.length - 1))]!;
+
+/** A group chat holds a person and this many bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat). */
+export const MIN_GROUP_BOTS = 2;
+export const MAX_GROUP_BOTS = 6;
+
+/** How long a bot's name may be: a name, not a paragraph. The list draws one line of it. */
+export const MAX_BOT_NAME_CHARACTERS = 80;
+
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
   /** Runs one work item; filed under the main conversation. */
@@ -267,6 +307,33 @@ export function personInput(
   };
 }
 
+/** An answer a member bot posted in a group (src/group.ts): a passive entry of the group's transcript, in the bot's own name. */
+export const BOT_POST_KIND = "app.bot-post";
+
+export type BotPost = {
+  readonly from: number;
+  readonly name: string;
+  readonly picture: BotPicture;
+  readonly text: string;
+  readonly at: number;
+};
+
+export function botPost(
+  entry: { readonly kind: string; readonly data?: unknown } | undefined,
+): BotPost | undefined {
+  if (entry?.kind !== BOT_POST_KIND || !isRecord(entry.data)) return undefined;
+  const { from, name, picture, text, at } = entry.data;
+  if (
+    typeof from !== "number" ||
+    typeof name !== "string" ||
+    !isBotPicture(picture) ||
+    typeof text !== "string" ||
+    typeof at !== "number"
+  )
+    return undefined;
+  return { from, name, picture, text, at };
+}
+
 /**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
  * item, such as putting it on hold. A passive entry, so it starts nothing and enters no model context.
@@ -347,11 +414,16 @@ export interface ConversationSummary {
   readonly archived?: true;
   /** When the person pinned a chat, in Unix milliseconds: pinned chats sort above the rest, in this order. */
   readonly pinnedAt?: number;
+  /** A bot's picture: present on every chat a person keeps that is a bot. */
+  readonly picture?: BotPicture;
+  /** A group chat's bots, by conversation id: present only on a group. */
+  readonly members?: readonly number[];
 }
 
-/** What a person asked for one of their chats, as the app sends it: one of the four verbs on a chat of their own. */
+/** What a person asked for one of their bots, as the app sends it: one of the verbs on a chat of their own. */
 export type ChatManageAction =
   | { readonly kind: "rename"; readonly title: string }
+  | { readonly kind: "picture"; readonly picture: BotPicture }
   | { readonly kind: "archive"; readonly archived: boolean }
   | { readonly kind: "pin"; readonly pinned: boolean }
   | { readonly kind: "delete" };
@@ -626,9 +698,16 @@ export type ClientCommand =
       readonly fromEntryId?: number;
     }
   | {
-      /** A chat of the person's own in this repository's session: a fresh transcript, no work item behind it. */
+      /**
+       * A bot of the person's own: a fresh transcript, no work item behind it, with the name and picture they gave it.
+       * Without a name the agent names it after its first message; without a picture it gets one of its own.
+       */
       readonly type: "conversation.create";
       readonly requestId: string;
+      readonly name?: string;
+      readonly picture?: BotPicture;
+      /** A group chat of these bots instead of a bot: two to six of them, by conversation id. */
+      readonly members?: readonly number[];
     }
   | {
       /**
@@ -1248,6 +1327,14 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
       throw new Error("Conversation pinnedAt is invalid");
     summary.pinnedAt = value.pinnedAt;
   }
+  if (value.picture !== undefined) {
+    if (!isBotPicture(value.picture)) throw new Error("Conversation picture is invalid");
+    summary.picture = value.picture;
+  }
+  if (value.members !== undefined) {
+    if (!Array.isArray(value.members)) throw new Error("Conversation members are invalid");
+    summary.members = value.members.map((id) => requireId(id, "conversation.members"));
+  }
   return summary;
 };
 
@@ -1521,11 +1608,41 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(fromEntryId === undefined ? {} : { fromEntryId }),
       };
     }
-    case "conversation.create":
-      return { type: value.type, requestId };
+    case "conversation.create": {
+      if (value.name !== undefined && typeof value.name !== "string")
+        throw new InvalidClientCommand("name must be a string");
+      if (value.picture !== undefined && !isBotPicture(value.picture))
+        throw new InvalidClientCommand("picture must be one of the bot pictures");
+      const name = (value.name ?? "").trim().slice(0, MAX_BOT_NAME_CHARACTERS);
+      let members: number[] | undefined;
+      if (value.members !== undefined) {
+        if (!Array.isArray(value.members))
+          throw new InvalidClientCommand("members must be a list of conversation ids");
+        members = [...new Set(value.members.map((id) => requireId(id, "members")))];
+        if (members.length < MIN_GROUP_BOTS || members.length > MAX_GROUP_BOTS)
+          throw new InvalidClientCommand(
+            `a group chat holds ${MIN_GROUP_BOTS} to ${MAX_GROUP_BOTS} bots`,
+          );
+        if (value.picture !== undefined)
+          throw new InvalidClientCommand("a group chat wears no picture of its own");
+      }
+      return {
+        type: value.type,
+        requestId,
+        ...(name === "" ? {} : { name }),
+        ...(value.picture === undefined ? {} : { picture: value.picture }),
+        ...(members === undefined ? {} : { members }),
+      };
+    }
     case "conversation.manage": {
       const action = value.action as
-        | { kind?: unknown; title?: unknown; archived?: unknown; pinned?: unknown }
+        | {
+            kind?: unknown;
+            title?: unknown;
+            archived?: unknown;
+            pinned?: unknown;
+            picture?: unknown;
+          }
         | undefined;
       if (!isRecord(action)) throw new InvalidClientCommand("action must be an object");
       const conversationId = requireId(value.conversationId, "conversationId");
@@ -1537,6 +1654,16 @@ export function parseClientCommand(message: string): ClientCommand {
           requestId,
           conversationId,
           action: { kind: "rename", title: action.title },
+        };
+      }
+      if (action.kind === "picture") {
+        if (!isBotPicture(action.picture))
+          throw new InvalidClientCommand("picture must be one of the bot pictures");
+        return {
+          type: value.type,
+          requestId,
+          conversationId,
+          action: { kind: "picture", picture: action.picture },
         };
       }
       if (action.kind === "archive" || action.kind === "pin") {

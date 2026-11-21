@@ -23,6 +23,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { createApprovals } from "./approvals.ts";
 import { fetchUrlTool } from "./fetch.ts";
+import { createGroupExtension } from "./group.ts";
+import { createTemplateExtension, type TemplateStore } from "./templates.ts";
 import { createHandoffExtension } from "./handoff.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
 import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
@@ -123,6 +125,8 @@ export function modelRef(name: string | undefined): ModelRef {
 
 export type AgentConfig = {
   readonly conversations?: ConversationLifecycle;
+  /** Where bot templates are kept (src/templates.ts); without it a bot can neither share nor import one. */
+  readonly templates?: TemplateStore;
   readonly models?: Models;
   /** Model of the main chat agent. */
   readonly mainModel: ModelRef;
@@ -250,6 +254,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const cancelScheduleTool = createCancelScheduleTool(sessionHarness);
   const handoff = createHandoffExtension(sessionHarness);
   const pages = createPagesExtension(config.pages);
+  const groups = createGroupExtension(sessionHarness);
+  const templates = createTemplateExtension({
+    harness: sessionHarness,
+    store: () => config.templates,
+  });
   const changeScheduleTool = createChangeScheduleTool(sessionHarness);
   const triggers = createTriggerExtension({ url: config.triggerUrl ?? ((id) => triggerPath(id)) });
   const deployedVersionExtension = defineExtension({
@@ -347,6 +356,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(skillsExtension);
   registry.install(pages.extension);
   registry.install(handoff.extension);
+  registry.install(groups.extension);
+  registry.install(templates.extension);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -396,6 +407,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     memoryExtension,
     handoff.extension,
     triggers.extension,
+    groups.extension,
+    templates.extension,
     sessionTitles.extension,
     personChats.extension,
     deployedVersionExtension,
@@ -420,6 +433,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       fetchUrlTool,
       ...memoryTools,
       ...handoff.tools,
+      ...groups.tools,
+      ...templates.tools,
       versionTool,
       ...triggers.tools,
       ...stateTools,

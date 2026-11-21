@@ -34,7 +34,11 @@ import {
   PersonChat,
   PERSON_CHAT_KIND,
   type PersonChatValue,
+  pictureOf,
 } from "./person-chat.ts";
+import { forgetSharedNotesOf } from "./memory.ts";
+import { readGroup, sayInGroup } from "./group.ts";
+import { listBots } from "./handoff.ts";
 import { clearDraft, readDraft, writeDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import { slackClient, type SlackPort } from "./slack/client.ts";
@@ -55,7 +59,7 @@ import {
   repoSessionName,
   type GitHubEvent,
 } from "./github/webhook.ts";
-import { sessionIndex } from "./session-index.ts";
+import { sessionIndex, templateStore } from "./session-index.ts";
 import { instanceFromSessionName, type InstanceId } from "./instances.ts";
 import { instanceModels } from "./instance-inference.ts";
 import type { CredentialStore } from "@earendil-works/pi-ai";
@@ -79,6 +83,7 @@ import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
+  type BotPicture,
   type ChatManageAction,
   InvalidClientCommand,
   inSession,
@@ -108,10 +113,10 @@ import {
   snapshotPath,
 } from "./pages.ts";
 import { sqlitePageStore } from "./pages-store.ts";
-import { listBots } from "./handoff.ts";
 import {
   cancelInstruction,
   DeliverScheduledInstruction,
+  liveDeliveries,
   PausedSchedules,
   pausedInstructions,
   pauseInstruction,
@@ -120,6 +125,7 @@ import {
   RoutineRuns,
   type ScheduledInstruction,
   ScheduledList,
+  stopDelivery,
 } from "./schedule.ts";
 import {
   createTrigger,
@@ -318,11 +324,21 @@ const configOverrideSetLine = (by: string, keys: readonly string[]): string =>
 const configOverrideClearedLine = (by: string): string =>
   `${CONFIG_PATH} override cleared by ${by}: the file decides alone again.`;
 
-/** What a chat's own document adds to its row: the name it shows and the two attributes of the list. */
-const chatSummary = (
-  chat: PersonChatValue,
-): { readonly title: string; readonly archived?: true; readonly pinnedAt?: number } => ({
+type RowAttributes = {
+  readonly title?: string;
+  readonly archived?: true;
+  readonly pinnedAt?: number;
+  readonly picture?: BotPicture;
+  readonly members?: readonly number[];
+};
+
+/**
+ * What a chat's own document adds to its row: the name and picture it shows and the two attributes of the list. A group
+ * chat shows its members where a bot shows its picture.
+ */
+const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
   title: chatName(chat),
+  ...(chat.members === undefined ? { picture: pictureOf(chat, id) } : { members: chat.members }),
   ...(chat.archived === true ? { archived: true as const } : {}),
   ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
 });
@@ -330,7 +346,7 @@ const chatSummary = (
 /** One row of the session's list: what the record says, and what the conversation's own document adds to it. */
 const conversationSummary = (
   conversation: ConversationRecord,
-  row: { readonly title?: string; readonly archived?: true; readonly pinnedAt?: number } = {},
+  row: RowAttributes = {},
 ): ConversationSummary => ({
   id: conversation.id,
   ...(conversation.owner === undefined
@@ -339,6 +355,8 @@ const conversationSummary = (
   ...(row.title === undefined || row.title === "" ? {} : { title: row.title }),
   ...(row.archived === true ? { archived: true as const } : {}),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
+  ...(row.picture === undefined ? {} : { picture: row.picture }),
+  ...(row.members === undefined ? {} : { members: row.members }),
 });
 
 /**
@@ -475,6 +493,7 @@ export class Session extends DurableObject<SessionEnv> {
     this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
     const agent = createAgent({
       repo: this.#repo,
+      templates: templateStore(this.env),
       ...(models === undefined ? {} : { models }),
       spend: {
         ...(spent === undefined ? {} : { state: spent }),
@@ -774,7 +793,7 @@ export class Session extends DurableObject<SessionEnv> {
                     type: "conversation.created",
                     conversation: conversationSummary(
                       { id: change.conversationId },
-                      chatSummary(chat),
+                      chatSummary(chat, change.conversationId),
                     ),
                   });
                 }
@@ -1440,9 +1459,39 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       case "conversation.create": {
-        // A chat of the person's own in this repository's session: no task, no work item, and its own transcript. The
-        // snapshot goes out before the answer, so a client that opens the new chat finds it listed.
-        const chat = await this.#harness.commit((tx) => createChat(tx), BACKGROUND_CONTEXT);
+        // A bot of the person's own: no task, no work item, its own transcript, and the name and picture they gave it.
+        // With members it is a group chat of those bots instead, each of which must be a bot of this workspace.
+        // The snapshot goes out before the answer, so a client that opens the new bot finds it listed.
+        if (command.members !== undefined) {
+          const bots = new Set(
+            (await listBots(this.#harness, BACKGROUND_CONTEXT)).map(({ id }) => id),
+          );
+          const stranger = command.members.find((id) => !bots.has(id as ConversationId));
+          if (stranger !== undefined) {
+            this.#send(socket, {
+              type: "command.result",
+              command: command.type,
+              requestId: command.requestId,
+              ok: false,
+              error: {
+                code: "refused",
+                message: `Conversation ${stranger} is not a bot of this workspace.`,
+              },
+            });
+            return;
+          }
+        }
+        const chat = await this.#harness.commit(
+          (tx) =>
+            createChat(tx, {
+              ...(command.name === undefined ? {} : { name: command.name }),
+              ...(command.picture === undefined ? {} : { picture: command.picture }),
+              ...(command.members === undefined
+                ? {}
+                : { members: command.members as ConversationId[] }),
+            }),
+          BACKGROUND_CONTEXT,
+        );
         await this.#broadcastSessionSnapshot();
         this.#send(socket, {
           type: "command.result",
@@ -1658,6 +1707,46 @@ export class Session extends DurableObject<SessionEnv> {
           command.conversationId as ConversationId,
         );
         const connection = connectionState(socket);
+        // A group chat runs no agent of its own: the message is recorded there as the person's and handed to each bot
+        // of the group, which answers in the group in its own name.
+        const group = await readGroup(this.#harness, conversation.id, BACKGROUND_CONTEXT);
+        if (group !== undefined) {
+          // A bot reads a group's messages as words: an image would reach none of them, so it is refused, not dropped.
+          if ((command.images?.length ?? 0) > 0) {
+            this.#send(socket, {
+              type: "command.result",
+              command: command.type,
+              requestId: command.requestId,
+              ok: false,
+              error: {
+                code: "refused",
+                message:
+                  "A group chat takes words only: send the image to one bot in its own chat.",
+              },
+            });
+            return;
+          }
+          await this.#listPrompt(conversation.id, command.content);
+          await this.#arm({ ...this.#harness.wake(), active: true });
+          await sayInGroup(
+            this.#harness,
+            group,
+            {
+              author: connection?.username ?? "Guest",
+              text: command.content,
+              requestId: command.requestId,
+            },
+            BACKGROUND_CONTEXT,
+          );
+          this.#send(socket, {
+            type: "command.result",
+            command: command.type,
+            requestId: command.requestId,
+            ok: true,
+            conversationId: conversation.id,
+          });
+          return;
+        }
         // A new message instead of an answer closes the conversation's open cards, as Grok Bot's do: the run that waits
         // on them goes on, and reads this message next instead of waiting behind a question nobody is answering.
         await this.#arm({ ...this.#harness.wake(), active: true });
@@ -1811,11 +1900,23 @@ export class Session extends DurableObject<SessionEnv> {
       return;
     }
     // Everything still running for the chat stops first: its own turn and queued messages, then the subagents it
-    // started. What a person asked for in a chat does not outlive the chat.
-    const children = await this.#harness.commit(
-      (tx) => stopRunningSubagents(tx, id),
-      BACKGROUND_CONTEXT,
-    );
+    // started. What a person asked for in a chat does not outlive the chat. A bot's deletion erases its routines and
+    // its memory too (https://docs.x.ai/grok-bot/bots#delete-a-bot): its routines stop now, so none is delivered while
+    // its rows wait for the restart, and the shared facts it saved leave the workspace's document. Its own memory is a
+    // document of its conversation, and goes with the conversation's rows.
+    const { children, routines } = await this.#harness.commit(async (tx) => {
+      await forgetSharedNotesOf(tx, id);
+      return {
+        children: await stopRunningSubagents(tx, id),
+        routines: await liveDeliveries(tx, id),
+      };
+    }, BACKGROUND_CONTEXT);
+    for (const routine of routines) {
+      if (!routine.cancelled) await stopDelivery(this.#harness, routine, BACKGROUND_CONTEXT);
+    }
+    // A bot shared as a template takes the template with it, so its link stops working, as Grok Bot's deletion does.
+    const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
+    if (shared !== undefined) await templateStore(this.env).delete(shared);
     await (await this.#harness.conversation(id, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
     for (const child of children)
       await (
@@ -2097,7 +2198,9 @@ export class Session extends DurableObject<SessionEnv> {
       conversations.push(
         conversationSummary(
           record,
-          chat?.chat === true ? chatSummary(chat) : { title: forkTitles[String(record.id)] },
+          chat?.chat === true
+            ? chatSummary(chat, record.id)
+            : { title: forkTitles[String(record.id)] },
         ),
       );
     }

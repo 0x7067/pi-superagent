@@ -51,6 +51,8 @@ import { DeliverScheduledInstruction, RoutineRuns } from "../src/schedule.ts";
 import { SUPERVISOR_INTERVAL_MS } from "../src/supervisor.ts";
 import { Anchor, BACKGROUND, SandboxAssignment, Subagents } from "../src/subagents.ts";
 import { PersonChat } from "../src/person-chat.ts";
+import { BotMemory, SharedMemory } from "../src/memory.ts";
+import { defaultBotPicture } from "../src/protocol.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
 import { parkedApprovals } from "../src/approvals.ts";
 
@@ -969,7 +971,10 @@ describe("chat application", () => {
     const chat = made.conversationId ?? 0;
     expect(chat).not.toBe(0);
     // The chat is listed with no owner; the leftover of the older version stays out of it.
-    expect(listedNow.session.conversations).toEqual([{ id: 1 }, { id: chat }]);
+    expect(listedNow.session.conversations).toEqual([
+      { id: 1 },
+      { id: chat, picture: defaultBotPicture(chat) },
+    ]);
     expect(
       await refused({ type: "conversation.open", requestId: "open-chat", conversationId: chat }),
     ).toMatchObject({ ok: true });
@@ -1017,7 +1022,10 @@ describe("chat application", () => {
       type: string;
       session: { conversations: Array<{ id: number }> };
     }>(({ type }) => type === "session.snapshot");
-    expect(swept.session.conversations).toEqual([{ id: 1 }, { id: chat }]);
+    expect(swept.session.conversations).toEqual([
+      { id: 1 },
+      { id: chat, picture: defaultBotPicture(chat) },
+    ]);
     const stored = await runInDurableObject(
       env.SESSIONS.getByName(sessionName(sessionId)),
       (_instance, state) =>
@@ -1326,6 +1334,10 @@ describe("chat application", () => {
               "forget",
               "bots",
               "message_bot",
+              "create_bot",
+              "post_to_group",
+              "share_bot",
+              "import_bot",
               "deployed_version",
               "create_trigger",
               "list_triggers",
@@ -1778,14 +1790,177 @@ describe("chat application", () => {
       ({ type }) => type === "session.snapshot",
     );
     expect(final.session.conversations).toHaveLength(2);
-    expect(final.session.conversations[1]).toEqual({ id: chat, title: "Deploys" });
+    // Every chat is a bot, and a bot always shows a picture: one made without one shows its own default.
+    expect(final.session.conversations[1]).toEqual({
+      id: chat,
+      title: "Deploys",
+      picture: defaultBotPicture(chat),
+    });
     againSocket.close(1000, "test complete");
+  });
+
+  it("makes a group chat of two to six bots, and hands what a person writes there to each of them", async () => {
+    const sessionId = uniqueName("group-chat");
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "group-chat"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Summary = { id: number; title?: string; picture?: string; members?: number[] };
+    type Result = {
+      type: string;
+      requestId?: string;
+      ok?: boolean;
+      conversationId?: number;
+      error?: { message: string };
+    };
+    const result = (requestId: string) =>
+      messages.nextMatching<Result>(
+        ({ type, requestId: id }) => type === "command.result" && id === requestId,
+      );
+    socket.send(
+      JSON.stringify({ type: "conversation.create", requestId: "bot", name: "Research" }),
+    );
+    const bot = (await result("bot")).conversationId!;
+    // Only bots of this workspace can be members: a conversation that is none is refused by name.
+    socket.send(
+      JSON.stringify({
+        type: "conversation.create",
+        requestId: "stranger",
+        name: "Launch",
+        members: [1, 999],
+      }),
+    );
+    expect(await result("stranger")).toMatchObject({
+      ok: false,
+      error: { message: "Conversation 999 is not a bot of this workspace." },
+    });
+    socket.send(
+      JSON.stringify({
+        type: "conversation.create",
+        requestId: "group",
+        name: "Launch",
+        members: [1, bot],
+      }),
+    );
+    const listed = await messages.nextMatching<{
+      type: string;
+      session: { conversations: Summary[] };
+    }>(({ type }) => type === "session.snapshot");
+    const group = (await result("group")).conversationId!;
+    expect(listed.session.conversations.find(({ id }) => id === group)).toEqual({
+      id: group,
+      title: "Launch",
+      members: [1, bot],
+    });
+
+    socket.send(
+      JSON.stringify({
+        type: "prompt.submit",
+        requestId: "plan",
+        conversationId: group,
+        content: "Plan the launch post.",
+      }),
+    );
+    expect(await result("plan")).toMatchObject({ ok: true, conversationId: group });
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const rows = await runInDurableObject(stub, (_instance, state) => {
+      const count = (sql: string, ...args: unknown[]) =>
+        state.storage.sql.exec<{ n: number }>(sql, ...args).toArray()[0]?.n;
+      return {
+        // The group's transcript holds the person's message and nothing the group's own agent said: it has none.
+        groupEntries: count("SELECT COUNT(*) AS n FROM entries WHERE conversation_id = ?", group),
+        groupSubmissions: count(
+          "SELECT COUNT(*) AS n FROM submissions WHERE conversation_id = ?",
+          group,
+        ),
+        // Each member got it, once, in its own conversation.
+        relayed: [1, bot].map((member) =>
+          count(
+            "SELECT COUNT(*) AS n FROM submissions WHERE conversation_id = ? AND record LIKE ?",
+            member,
+            `%"requestId":"group:1:${group}:%`,
+          ),
+        ),
+      };
+    });
+    expect(rows).toEqual({ groupEntries: 1, groupSubmissions: 0, relayed: [1, 1] });
+    socket.close(1000, "test complete");
+  });
+
+  it("makes a bot with the name and picture a person gave it, and changes its picture", async () => {
+    const sessionId = uniqueName("make-bot");
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "make-bot"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    await messages.skipConnectFrames();
+    type Summary = { id: number; title?: string; picture?: string };
+    type Result = { type: string; requestId?: string; ok?: boolean; conversationId?: number };
+    const result = (requestId: string) =>
+      messages.nextMatching<Result>(
+        ({ type, requestId: id }) => type === "command.result" && id === requestId,
+      );
+    socket.send(
+      JSON.stringify({
+        type: "conversation.create",
+        requestId: "make",
+        name: "  Researcher  ",
+        picture: "🔭",
+      }),
+    );
+    const listed = await messages.nextMatching<{
+      type: string;
+      session: { conversations: Summary[] };
+    }>(({ type }) => type === "session.snapshot");
+    const made = await result("make");
+    expect(made.ok).toBe(true);
+    // The person's name is the bot's: trimmed, and no first message renames it.
+    expect(listed.session.conversations.find(({ id }) => id === made.conversationId)).toEqual({
+      id: made.conversationId,
+      title: "Researcher",
+      picture: "🔭",
+    });
+
+    socket.send(
+      JSON.stringify({
+        type: "conversation.manage",
+        requestId: "picture",
+        conversationId: made.conversationId,
+        action: { kind: "picture", picture: "📚" },
+      }),
+    );
+    const row = await messages.nextMatching<{ type: string; conversation: Summary }>(
+      ({ type }) => type === "conversation.created",
+    );
+    expect(row.conversation).toMatchObject({ id: made.conversationId, picture: "📚" });
+    expect(await result("picture")).toMatchObject({ ok: true });
+
+    // A picture outside the set is refused before it reaches the session, as any invalid command is.
+    socket.send(
+      JSON.stringify({ type: "conversation.create", requestId: "odd", picture: "<img>" }),
+    );
+    expect(
+      await messages.nextMatching<{ type: string; error?: { code: string } }>(
+        ({ type }) => type === "error",
+      ),
+    ).toMatchObject({ error: { code: "invalid_command" } });
   });
 
   it("removes a chat of the person's own for good, quietly, and refuses one a fork still reads", async () => {
     const sessionId = uniqueName("remove-chat");
     // A chat the person started that owns a conversation (what a subagent it started is), and another whose message
     // was forked into a conversation of its own: the fork reads its history.
+    const templates = env.SESSION_INDEX.getByName("templates");
+    await templates.putTemplate("t_deadbeef00", "{}", 1);
     const seeded = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
       await harness.root(BACKGROUND_CONTEXT);
       const opened = await harness.commit(async (tx) => {
@@ -1814,6 +1989,36 @@ describe("chat application", () => {
           kind: "app.person-input",
           data: { author: "Alice", text: "Tidy the deploy", images: [], at: 1 },
         });
+        // A bot shared as a template: deleting it deletes the template.
+        (await tx.doc(PersonChat, chat.id)).shared = "t_deadbeef00";
+        // What a bot keeps besides its transcript: its memory, a fact it shared with every bot, and a routine.
+        (await tx.doc(BotMemory, chat.id)).notes.push({
+          id: "m1",
+          kind: "rule",
+          text: "Deploy on Tuesdays.",
+          at: 1,
+        });
+        (await tx.doc(SharedMemory)).notes.push(
+          { id: "m2", kind: "fact", text: "Alice is in Lisbon.", at: 1, by: chat.id },
+          {
+            id: "m3",
+            kind: "fact",
+            text: "Alice's name is Alice.",
+            at: 1,
+            by: ROOT_CONVERSATION_ID,
+          },
+        );
+        await tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: "schedule:routine",
+            conversationId: chat.id,
+            instruction: "Check the deploy.",
+            runAt: Date.parse("2099-01-01T08:00:00.000Z"),
+            recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" },
+          },
+          { ownership: { kind: "conversation" }, conversationId: chat.id, background: true },
+        );
         const forked = await tx.createConversation({ ownership: { kind: "ownerless" } });
         (await tx.doc(PersonChat, forked.id)).chat = true;
         const at = await tx.appendEntry(forked.id, {
@@ -1904,6 +2109,19 @@ describe("chat application", () => {
           .toArray()[0]?.n,
     );
     expect(running).toBe(0);
+    // A bot's deletion stops its routines at once, so none is delivered while its rows wait for the restart.
+    const routines = await runInDurableObject(
+      env.SESSIONS.getByName(sessionName(sessionId)),
+      (_instance, state) =>
+        state.storage.sql
+          .exec<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM tasks WHERE conversation_id = ? AND status != 'terminal' AND record LIKE '%deliver-scheduled%'",
+            seeded.chat,
+          )
+          .toArray()[0]?.n,
+    );
+    expect(routines).toBe(0);
+    expect(await templates.template("t_deadbeef00")).toBeUndefined();
 
     // The session, opened again, removes the chat's own rows and the conversation it owned, and keeps the rest.
     const stub = env.SESSIONS.getByName(sessionName(sessionId));
@@ -1939,6 +2157,22 @@ describe("chat application", () => {
     expect(rows.conversations).not.toContain(seeded.child);
     expect(rows.conversations).toContain(seeded.forked);
     expect(rows.entries).toBe(0);
+    // Its memory went with its conversation: no document and no task of it is left.
+    const kept = await runInDurableObject(stub, (_instance, state) => ({
+      documents: state.storage.sql
+        .exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM documents WHERE scope_kind = 'conversation' AND owner_id = ?",
+          seeded.chat,
+        )
+        .toArray()[0]?.n,
+      tasks: state.storage.sql
+        .exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM tasks WHERE conversation_id = ?",
+          seeded.chat,
+        )
+        .toArray()[0]?.n,
+    }));
+    expect(kept).toEqual({ documents: 0, tasks: 0 });
     // Its transcript is unreachable: nothing opens the chat.
     expect(
       await (async () => {
@@ -1966,6 +2200,11 @@ describe("chat application", () => {
     );
     expect(main).toBe(0);
     reopenedSocket.close(1000, "test complete");
+    // The workspace's shared memory keeps only what other bots saved.
+    const shared = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness.snapshot(SharedMemory, BACKGROUND_CONTEXT),
+    );
+    expect(shared?.notes.map(({ id }) => id)).toEqual(["m3"]);
   });
 
   it("restores typing presence after Durable Object eviction", async () => {

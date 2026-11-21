@@ -8,7 +8,8 @@ import {
   verifySignature,
 } from "./github/webhook.ts";
 import { parseSlackEvent, verifySlackSignature } from "./slack/events.ts";
-import { sessionIndex } from "./session-index.ts";
+import { sessionIndex, templateStore } from "./session-index.ts";
+import { templatePreview } from "./templates.ts";
 import { normalizeUsername } from "./identity.ts";
 import { spendRoute } from "./spend-route.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
@@ -148,6 +149,18 @@ export default {
         },
         200,
       );
+    }
+
+    // A bot template's preview, by the link a bot shares (src/templates.ts): everything the template holds, which is
+    // everything an import would add, behind the same sign-in as every other route.
+    const templateMatch = /^\/api\/templates\/([^/]+)$/u.exec(url.pathname);
+    if (templateMatch !== null) {
+      if (request.method !== "GET") {
+        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
+      }
+      const template = await templatePreview(templateStore(env), templateMatch[1]!);
+      if (template === undefined) return json({ error: "No template has this code" }, 404);
+      return json({ code: templateMatch[1], template }, 200);
     }
 
     // Lets the chat name a signed-in person without asking: the part of their Access email before the @.
