@@ -12,6 +12,7 @@ import {
 import {
   AgentDoc,
   type AgentChange,
+  type AgentState,
   configure,
   type Conversation,
   type ConversationId,
@@ -1187,6 +1188,46 @@ describe("chat application", () => {
       },
     });
     socket.close(1000, "test complete");
+  });
+
+  it("gives a chat an earlier deployment configured the tools and sections it gained, on the same model", async () => {
+    const sessionId = uniqueName("chat-tools-change");
+    const { chat, before } = await seedSession(
+      sessionId,
+      createChatHarnessOptions(),
+      async (harness) => {
+        await harness.root(BACKGROUND_CONTEXT);
+        const chat = await harness.commit(async (tx) => {
+          const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
+          (await tx.doc(PersonChat, chat.id)).chat = true;
+          // The chat as a deployment before memory configured it: what the session gives its main conversation
+          // today, on the same model, but without memory's tools or its section.
+          const main = JSON.parse(
+            JSON.stringify(await tx.doc(AgentDoc, ROOT_CONVERSATION_ID)),
+          ) as AgentState;
+          const agent = await tx.doc(AgentDoc, chat.id);
+          agent.model = main.model;
+          agent.thinkingLevel = main.thinkingLevel;
+          agent.tools = (main.tools as string[]).filter(
+            (name) => name !== "remember" && name !== "forget",
+          );
+          agent.extensions = (main.extensions as string[]).filter((name) => name !== "memory");
+          return chat.id;
+        }, BACKGROUND_CONTEXT);
+        return { chat, before: await harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT) };
+      },
+    );
+    expect(before?.model).toEqual(modelRef(env.MAIN_MODEL));
+    expect(before?.tools).not.toContain("remember");
+    expect(before?.extensions).not.toContain("memory");
+
+    // The Session opens again, as it does after a deploy, before anything reads the chat.
+    const after = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+    );
+    expect(after?.model).toEqual(modelRef(env.MAIN_MODEL));
+    expect(after?.tools).toEqual(expect.arrayContaining(["remember", "forget"]));
+    expect(after?.extensions).toContain("memory");
   });
 
   it("moves other conversations on another provider to the worker model when the session opens", async () => {
