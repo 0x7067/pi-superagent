@@ -114,6 +114,8 @@ export type ScheduledInstruction = {
    * run history is kept under while each occurrence's `id` changes. Absent: the instruction's own id is its routine's.
    */
   readonly routine?: string;
+  /** A person asked to run this routine once without advancing its schedule. */
+  readonly trial?: true;
 };
 
 /** The id of the routine an instruction is an occurrence of: stable across its runs, changes and a pause. */
@@ -478,7 +480,13 @@ export const RoutineRuns = defineDocFamily<{ runs: StoredRun[] }, null>({
  * running entry. A one-off is no routine a person can look back at, so it keeps none.
  */
 async function recordRun(tx: Tx, instruction: ScheduledInstruction, run: StoredRun): Promise<void> {
-  if (instruction.recurrence === undefined) return;
+  if (instruction.recurrence === undefined && !instruction.trial) return;
+  if (
+    instruction.trial &&
+    run.outcome !== "running" &&
+    !(await trialSource(tx, routineOf(instruction)))
+  )
+    return;
   const history = await tx.doc(
     RoutineRuns,
     instruction.conversationId,
@@ -519,6 +527,12 @@ export const DeliverScheduledInstruction = defineTask<
       });
       if (until !== undefined) return runtime.sleepUntil(until, { phase: "mark" }, context);
       await runtime.commit(async (tx) => {
+        if (task.input.trial && !(await trialSource(tx, routineOf(task.input)))) {
+          return {
+            status: "terminal",
+            outcome: { status: "aborted", reason: "The routine is gone" },
+          };
+        }
         // Paused: this delivery does not run and arms no successor; resuming starts the instruction again.
         if ((await tx.doc(PausedSchedules)).paused.some(({ id }) => id === task.input.id)) {
           return { status: "terminal", outcome: { status: "aborted", reason: PAUSED_REASON } };
@@ -736,6 +750,7 @@ const deliveryKind = (): string => DeliverScheduledInstruction.definition.name;
 export async function liveDeliveries(
   tx: Tx,
   conversationId?: ConversationId,
+  includeTrials = false,
 ): Promise<LiveDelivery[]> {
   const active = new Set((await tx.doc(ScheduleDeliveries)).active.map((each) => each.scheduleId));
   const found: LiveDelivery[] = [];
@@ -754,6 +769,7 @@ export async function liveDeliveries(
       for (const record of page.items) {
         if (record.kind !== deliveryKind()) continue;
         const instruction = record.input as ScheduledInstruction;
+        if (instruction.trial && !includeTrials) continue;
         found.push({
           taskId: record.id,
           instruction,
@@ -767,6 +783,55 @@ export async function liveDeliveries(
     } while (cursor !== undefined);
   }
   return found;
+}
+
+/** Find the routine by its stable ID, including a paused routine whose delivery has already stopped. */
+async function trialSource(
+  tx: Tx,
+  routine: string,
+  deliveries?: LiveDelivery[],
+): Promise<ScheduledInstruction | undefined> {
+  const paused = (await tx.doc(PausedSchedules)).paused.find((each) => routineOf(each) === routine);
+  if (paused !== undefined) return paused;
+  return (deliveries ?? (await liveDeliveries(tx))).find(
+    ({ instruction, cancelled }) =>
+      !cancelled && !instruction.trial && routineOf(instruction) === routine,
+  )?.instruction;
+}
+
+/** Queue one test through the regular scheduler, with nothing to change or reschedule. */
+export async function testInstruction(
+  tx: Tx,
+  routine: string,
+  now: number,
+): Promise<"started" | "already" | "missing"> {
+  const deliveries = await liveDeliveries(tx, undefined, true);
+  const source = await trialSource(tx, routine, deliveries);
+  if (source === undefined) return "missing";
+  if (
+    deliveries.some(
+      ({ instruction, cancelled }) =>
+        !cancelled && instruction.trial && routineOf(instruction) === routine,
+    )
+  )
+    return "already";
+  await tx.createTask(
+    DeliverScheduledInstruction,
+    {
+      id: `${HOST_REQUEST_PREFIX.schedule}test:${crypto.randomUUID()}`,
+      conversationId: source.conversationId,
+      instruction: source.instruction,
+      runAt: now,
+      routine,
+      trial: true,
+    },
+    {
+      ownership: { kind: "conversation" },
+      conversationId: source.conversationId,
+      background: true,
+    },
+  );
+  return "started";
 }
 
 /** How a delivery that has ended did so: `undefined` while none with that id has. */
@@ -1075,7 +1140,7 @@ export class ScheduledList {
   /** Notes a delivery task's new state; true when the list a person sees changed. */
   track(task: Parameters<typeof scheduledSummary>[0]): boolean {
     const id = (task.input as ScheduledInstruction).id;
-    const summary = scheduledSummary(task);
+    const summary = (task.input as ScheduledInstruction).trial ? undefined : scheduledSummary(task);
     if (summary === undefined) return this.#byId.delete(id);
     const before = this.#byId.get(id);
     this.#byId.set(id, summary);

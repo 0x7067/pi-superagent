@@ -157,6 +157,7 @@ import {
   type ScheduledInstruction,
   ScheduledList,
   stopDelivery,
+  testInstruction,
 } from "./schedule.ts";
 import {
   createTrigger,
@@ -2244,6 +2245,23 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "schedule.test": {
+        const outcome = await this.#harness.commit(
+          (tx) => testInstruction(tx, command.scheduleId, Date.now()),
+          BACKGROUND_CONTEXT,
+        );
+        if (outcome === "missing") throw new InvalidClientCommand("This routine is no longer here");
+        if (outcome === "already")
+          throw new InvalidClientCommand("A test of this routine is already running");
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
       case "schedule.cancel":
       case "schedule.pause":
       case "schedule.resume": {
@@ -2593,7 +2611,7 @@ export class Session extends DurableObject<SessionEnv> {
       if (this.#workspace !== undefined) await releasePrimaryBot(tx, id);
       return {
         children: await stopRunningSubagents(tx, id),
-        routines: await liveDeliveries(tx, id),
+        routines: await liveDeliveries(tx, id, true),
       };
     }, BACKGROUND_CONTEXT);
     for (const routine of routines) {

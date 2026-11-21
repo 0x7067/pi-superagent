@@ -1761,7 +1761,9 @@ const scheduledTwo = (): unknown[] => [
     timezone: "Portugal",
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
-    runs: routineRuns(),
+    runs: testedRoutines.has("sch-1")
+      ? [{ id: "sch-test", outcome: "succeeded", at: 1_700_050_000_000 }, ...routineRuns()]
+      : routineRuns(),
     // Research's routine, in its whole words.
     conversationId: 40,
     instruction: "Dependency check\nRun pnpm outdated and list what has a security fix.",
@@ -1780,6 +1782,7 @@ const scheduledTwo = (): unknown[] => [
 const scheduledCancelled = new Set<string>();
 /** The instructions a person paused in this test, as the Worker marks them in the list. */
 const scheduledPaused = new Set<string>();
+const testedRoutines = new Set<string>();
 const scheduledLeft = (): unknown[] =>
   scheduledTwo()
     .filter((each) => !scheduledCancelled.has((each as { id: string }).id))
@@ -2290,6 +2293,11 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       rules: { autoReview: approvalRules.autoReview, rules: approvalRules.rules },
     });
+  } else if (command.type === "schedule.test") {
+    testedRoutines.add(String(command.scheduleId));
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "schedule.cancel") {
     // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
     lastCancelled = String(command.scheduleId);
@@ -2678,6 +2686,7 @@ const server = Bun.serve<Data>({
             if (body.scenario !== undefined) {
               scheduledCancelled.clear();
               scheduledPaused.clear();
+              testedRoutines.clear();
               lastCancelled = "";
               decidedTasks.clear();
               lastDecided = undefined;

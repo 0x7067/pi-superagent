@@ -900,6 +900,8 @@ component App
   state detailsTab = "details" persist
   // The routine whose detail the panel shows: `s:<routine>` for a scheduled one, `h:<id>` for a webhook; none while "".
   state routineOpen = ""
+  state routineTesting = ""
+  state routineTestError = ""
   // The routine a person is deleting, which the platform's own confirmation names, and the id its deletion takes.
   state routineAimed = ""
   state routineAimedId = ""
@@ -960,6 +962,7 @@ component App
   mutation typed as shape Ack queue
   mutation cancelled as shape Ack
   mutation pausedSchedule as shape Ack
+  mutation testedSchedule as shape Ack then afterTestRoutine
   mutation libraryManaged as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
@@ -2639,8 +2642,26 @@ component App
       teachDraft = ""
   action openRoutine(key: string)
     routineOpen = key
+    routineTestError = ""
   action closeRoutine
     routineOpen = ""
+  action draftRoutine(prefix: string)
+    if not message.startsWith(prefix)
+      editMessage(`${prefix}${message}`)
+    closeDetails()
+    focus("composer")
+  action testRoutine(id: string)
+    routineTesting = `s:${id}`
+    routineTestError = ""
+    send testedSchedule = testSchedule(openId, id)
+  action afterTestRoutine
+    match testedSchedule
+      case some(r)
+        if not r.ok and routineOpen == routineTesting
+          routineTestError = r.error
+      case none
+        routineTestError = ""
+    routineTesting = ""
   // A pause keeps the routine and its schedule; a resume runs it again at its next time.
   action pauseRoutine(id: string, paused: bool)
     send pausedSchedule = pauseSchedule(openId, id, not paused)
@@ -3604,7 +3625,11 @@ component App
                       // Details: the bot's routines, each opened as a detail of its own.
                       if detailsTab == "details" and routineOpen == ""
                         column gap=6 testId="details-routines"
-                          text "Routines" font-size=12 font-weight=600 color="text.secondary" padding="0 4px" role="heading" aria-level=3
+                          row align-items="center" justify-content="space-between" gap=6 padding="0 4px"
+                            text "Routines" font-size=12 font-weight=600 color="text.secondary" role="heading" aria-level=3
+                            if activeOwn or live.active == 1
+                              button press=draftRoutine("Set up a routine to ") buttonStyle="glass" testId="routine-add"
+                                text "Add routine"
                           if botScheds.length == 0 and botHooks.length == 0
                             text "Routines are tasks this bot runs on a schedule, or when its webhook is called. Ask it in chat to set one up." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="routines-empty"
                           for s in botScheds key=s.routine
@@ -3657,10 +3682,17 @@ component App
                                     text "Next run"
                                     Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId="routine-next-date", timeId="routine-next-time", seconds=false)
                               row gap=8 flex-wrap="wrap"
+                                if not phone
+                                  button press=testRoutine(s.routine) disabled=(live.status != "live" or pending(testedSchedule) or s.runs.filter(r => r.outcome == "running").length > 0) buttonStyle="bordered" testId="routine-test"
+                                    text ((routineTesting == routineOpen or s.runs.filter(r => r.outcome == "running").length > 0) ? "Running…" : "Test routine")
+                                button press=draftRoutine(`Edit your routine: ${s.title} (${s.routine})\n\n`) buttonStyle="bordered" testId="routine-edit"
+                                  text "Edit routine"
                                 button press=pauseRoutine(s.id, s.paused) disabled=(live.status != "live") buttonStyle="bordered" testId="routine-pause"
                                   text (s.paused ? "Resume routine" : "Pause routine")
                                 button press=askRoutineDelete(`s:${s.routine}`, s.id, s.title) disabled=(live.status != "live") buttonStyle="bordered" destructive=true testId="routine-delete"
                                   text "Delete routine"
+                              if routineTestError != ""
+                                text routineTestError role="alert" font-size=13 color="signal.fail" testId="routine-test-error"
                               column gap=4 testId="routine-runs"
                                 text "Run history" font-size=11 font-weight=600 color="text.tertiary"
                                 if s.runs.length == 0
@@ -3692,6 +3724,8 @@ component App
                                   text "Authorization: Bearer <key>" font-family="Ioskeley Mono" font-size=12 color="text.primary" user-select="text"
                                 text "The key was shown once, when this routine was made. A lost key means making another." font-size=12 line-height="17px" color="text.tertiary" testId="routine-webhook-key"
                               row gap=8 flex-wrap="wrap"
+                                button press=draftRoutine(`Edit your routine: ${h.instruction} (${h.id})\n\n`) buttonStyle="bordered" testId="routine-edit"
+                                  text "Edit routine"
                                 button press=askRoutineDelete(`h:${h.id}`, h.id, h.instruction) buttonStyle="bordered" destructive=true testId="routine-delete"
                                   text "Delete routine"
                           // A routine that ended or was deleted elsewhere leaves nothing to show; the list is one tap back.

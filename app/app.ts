@@ -1397,7 +1397,9 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   }
   if (
     parsed.type === "command.result" &&
-    (parsed.command === "conversation.manage" || parsed.command === "approval.decide")
+    (parsed.command === "conversation.manage" ||
+      parsed.command === "approval.decide" ||
+      parsed.command === "schedule.test")
   ) {
     const pending = runtime.manages.get(parsed.requestId);
     runtime.manages.delete(parsed.requestId);
@@ -3265,6 +3267,18 @@ const sources: Sources = {
         ...(edited && decision !== "deny" ? { body } : {}),
       });
       if (!sent) {
+        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.manages.set(requestId, { settle: resolve });
+    });
+  },
+  testSchedule: ([id, scheduleId]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      if (!sendFrame(runtime, { type: "schedule.test", requestId, scheduleId })) {
         resolve(ack(false, runtime.state.error ?? "The session is not connected"));
         return;
       }

@@ -24,12 +24,14 @@ import {
   firstRunAt,
   nextRecurrenceRunAt,
   PausedSchedules,
+  pauseInstruction,
   ScheduleDeliveries,
   RoutineRuns,
   routineOf,
   ScheduledList,
   type ScheduleRecurrence,
   type ScheduledInstruction,
+  testInstruction,
 } from "../src/schedule.ts";
 import {
   createCancelScheduleTool,
@@ -1258,6 +1260,45 @@ async function openScheduleTools() {
     },
   };
 }
+
+describe("testing a routine", () => {
+  it.each([false, true])("runs once without moving its schedule (paused=%s)", async (paused) => {
+    const { faux, session, main, deliver, answers, live } = await openScheduleTools();
+    const id = "schedule:existing";
+    const runAt = NOW + DAY_MS;
+    faux.setResponses([fauxAssistantMessage([fauxText("Checked the oven.")])]);
+    try {
+      const original = {
+        id,
+        instruction: "Check the oven",
+        runAt,
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" } as const,
+      };
+      await deliver(original);
+      if (paused) await session.commit((tx) => pauseInstruction(tx, id), context);
+      const runTest = (routine: string) =>
+        session.commit((tx) => testInstruction(tx, routine, NOW), context);
+      expect(await runTest("schedule:missing")).toBe("missing");
+      expect(await Promise.all([runTest(id), runTest(id)])).toEqual(["started", "already"]);
+      await drain(session);
+      expect(await answers()).toEqual(["Checked the oven."]);
+      const runs = await session.commit(async (tx) => {
+        const history = await tx.doc(RoutineRuns, main.id, id, null);
+        return history.runs.map((run) => ({ ...run }));
+      }, context);
+      expect(runs).toEqual([
+        { id: expect.stringContaining("test:"), at: NOW, outcome: "succeeded" },
+      ]);
+      expect((await live()).map(({ input }) => input)).toEqual([
+        { ...original, conversationId: main.id },
+      ]);
+      const document = await session.snapshot(PausedSchedules, context);
+      expect(document?.paused).toEqual(paused ? [{ ...original, conversationId: main.id }] : []);
+    } finally {
+      await session.close(context);
+    }
+  });
+});
 
 describe("the schedule tools", () => {
   it("lists what is scheduled with its id, its words, when it is next due and its cadence", async () => {
