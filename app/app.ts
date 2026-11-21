@@ -1846,6 +1846,15 @@ const cadenceOf = ({ every, days, time }: ScheduledSummary): string =>
       ? "Once"
       : `Every ${every}`;
 
+/**
+ * The words that name a routine's timezone after its time, `Lisbon time` or `New York time`, shown when it is not the
+ * viewer's own; empty for an instruction with no such time.
+ */
+const zoneOf = (timezone: string | undefined): string =>
+  timezone === undefined
+    ? ""
+    : `${(timezone.split("/").at(-1) ?? timezone).replaceAll("_", " ")} time`;
+
 /** How a run went, in the words its row shows: a failed run says why. */
 const runLabelOf = (run: ScheduledRun): string =>
   run.outcome === "running"
@@ -1945,6 +1954,8 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       title: each.title,
       nextAt: each.nextAt,
       cadence: cadenceOf(each),
+      zone: zoneOf(each.timezone),
+      zoneOffset: each.utcOffset ?? 0,
       paused: each.paused === true,
       routine: each.routine,
       runs: (each.runs ?? []).map((run) => ({
