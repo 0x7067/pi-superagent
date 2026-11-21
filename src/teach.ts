@@ -48,34 +48,63 @@ const clock = (ms: number): string => {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 };
 
-const what = (target: StepTarget): string => {
-  const kind =
-    target.role ??
-    (target.tag === "a"
-      ? "link"
-      : target.tag === "input" || target.tag === "textarea" || target.tag === "select"
-        ? "field"
-        : target.tag);
-  const named = target.label ?? target.name ?? target.id;
-  return named === undefined ? kind : `${kind} "${named}"`;
+/**
+ * The words of the pages a demonstration passed through are the pages', not the person's: a page names its own
+ * elements, and its script can report any step it likes through the recorder's binding. So each step stays one line of
+ * the person's message: what a page wrote is quoted, an address is one only when it parses as http(s), and a word that
+ * names a kind of element or a key is used only when it is one.
+ */
+const quoted = (words: string): string => JSON.stringify(words);
+const WORD = /^[A-Za-z][A-Za-z0-9-]{0,29}$/u;
+const KEY = /^[A-Za-z0-9+]{1,20}$/u;
+
+/** An address a page gave, as http(s) writes it, or undefined for anything else. */
+const address = (href: string | undefined): string | undefined => {
+  if (href === undefined) return undefined;
+  try {
+    const url = new URL(href);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
-/** One step as the bot reads it: when, and what the person did. */
+const what = (target: StepTarget): string => {
+  const tag = WORD.test(target.tag) ? target.tag.toLowerCase() : "element";
+  const kind =
+    target.role !== undefined && WORD.test(target.role)
+      ? target.role
+      : tag === "a"
+        ? "link"
+        : tag === "input" || tag === "textarea" || tag === "select"
+          ? "field"
+          : tag;
+  const named = target.label ?? target.name ?? target.id;
+  return named === undefined ? kind : `${kind} ${quoted(named)}`;
+};
+
+/** One step as the bot reads it, on one line: when, and what the person did. */
 export function describeStep(step: DemonstrationStep, startedAt: number): string {
   const at = clock(step.at - startedAt);
   switch (step.kind) {
-    case "page":
-      return `${at} reached ${step.url}${step.title === "" ? "" : ` ("${step.title}")`}`;
-    case "click":
-      return `${at} clicked ${what(step.target)}${step.target.href === undefined ? "" : ` → ${step.target.href}`}`;
-    case "submit":
-      return `${at} submitted the ${what(step.target)}${step.target.href === undefined ? "" : ` to ${step.target.href}`}`;
+    case "page": {
+      const url = address(step.url) ?? quoted(step.url);
+      return `${at} reached ${url}${step.title === "" ? "" : ` (${quoted(step.title)})`}`;
+    }
+    case "click": {
+      const href = address(step.target.href);
+      return `${at} clicked ${what(step.target)}${href === undefined ? "" : ` → ${href}`}`;
+    }
+    case "submit": {
+      const href = address(step.target.href);
+      return `${at} submitted the ${what(step.target)}${href === undefined ? "" : ` to ${href}`}`;
+    }
     case "key":
-      return `${at} pressed ${step.key} in ${what(step.target)}`;
+      return `${at} pressed ${KEY.test(step.key) ? step.key : quoted(step.key)} in ${what(step.target)}`;
     case "input":
       return step.value === undefined
         ? `${at} filled ${what(step.target)} (a secret: not recorded)`
-        : `${at} set ${what(step.target)} to ${JSON.stringify(step.value)}`;
+        : `${at} set ${what(step.target)} to ${quoted(step.value)}`;
   }
 }
 
