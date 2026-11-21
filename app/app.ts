@@ -1581,6 +1581,24 @@ function mediaSource(href: string): URL | undefined {
   }
 }
 
+/** Replace only the reference suffix. Exact can already read an inline link's original label. */
+function resolvedReference({ raw, href }: Tokens.Link | Tokens.Image): string {
+  const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
+  if (opening < 0) return raw;
+  let nesting = 1;
+  for (const part of raw.slice(opening + 1).matchAll(/\\.|[\[\]]/gsu)) {
+    if (part[0] === "[") nesting++;
+    if (part[0] === "]" && --nesting === 0) {
+      const end = opening + part.index + 2;
+      const label = raw.slice(0, end);
+      const rest = raw.slice(end);
+      if (rest.startsWith("(") || (rest === "" && label.startsWith("[^"))) return raw;
+      return `${label}(<${href.replace(/[<>\s]/gu, encodeURIComponent)}>)`;
+    }
+  }
+  return raw;
+}
+
 /** Keep references clickable when each Markdown fragment is drawn on its own. */
 function resolvedMarkdown(source: string, tokens: Token[]): string {
   let cursor = 0;
@@ -1600,15 +1618,10 @@ function resolvedMarkdown(source: string, tokens: Token[]): string {
       if (start < 0) continue;
       result += source.slice(cursor, start);
       cursor = start + token.raw.length;
-      if (token.type === "link" || token.type === "image") {
-        const link = token as Tokens.Link | Tokens.Image;
-        if (link.raw.startsWith("[") || link.raw.startsWith("![")) {
-          const href = link.href.replace(/[<>\s]/gu, encodeURIComponent);
-          result += `${link.type === "image" ? "!" : ""}[${link.text}](<${href}>)`;
-          continue;
-        }
-      }
-      result += token.raw;
+      result +=
+        token.type === "link" || token.type === "image"
+          ? resolvedReference(token as Tokens.Link | Tokens.Image)
+          : token.raw;
     }
   };
   write(tokens);
@@ -1634,14 +1647,24 @@ function replyBlocks(
   };
   // Read the full turn so a blank line inside a fenced block stays part of its code.
   const markdown = readMarkdown(source);
-  const hasReferences = Object.keys(markdown.links).length > 0;
+  const hasReferences = Object.keys(markdown.links).some((label) => !label.startsWith("^"));
+  const footnotes = markdown.flatMap(({ type, raw }) => {
+    const marker = type === "def" ? /^ {0,3}(\[\^[^\]\s]+\]):/u.exec(raw)?.[1] : undefined;
+    return marker === undefined ? [] : [{ marker, definition: raw.trimEnd() }];
+  });
+  const prose = (raw: string, tokens: Token[]): string => {
+    const content = (hasReferences ? resolvedMarkdown(raw, tokens) : raw).trimEnd();
+    const notes = footnotes
+      .filter(({ marker }) => content.includes(marker))
+      .map(({ definition }) => definition);
+    return notes.length === 0 ? content : `${content}\n\n${notes.join("\n")}`;
+  };
   let rich = hasReferences;
   for (const token of markdown) {
     if (token.type === "space" || token.type === "def") continue;
     if (token.type === "table") {
       const { header, rows } = token as Tokens.Table;
-      const cells = (row: Tokens.TableCell[]) =>
-        row.map((cell) => (hasReferences ? resolvedMarkdown(cell.text, cell.tokens) : cell.text));
+      const cells = (row: Tokens.TableCell[]) => row.map((cell) => prose(cell.text, cell.tokens));
       add("table", "", "", [cells(header), ...rows.map(cells)]);
       rich = true;
     } else if (token.type === "code") {
@@ -1678,7 +1701,7 @@ function replyBlocks(
           continue;
         }
       }
-      add("prose", (hasReferences ? resolvedMarkdown(token.raw, [token]) : token.raw).trimEnd());
+      add("prose", prose(token.raw, [token]));
     }
   }
   if (rich) return blocks;

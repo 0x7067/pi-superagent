@@ -1180,7 +1180,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
         3,
         1,
         [
-          "## Three ways to take notes\n\nThe **offline** choice depends on your workflow. See [the guide][docs].",
+          "## Three ways to take notes[^source]\n[^source]: https://example.com/compatibility\n\nThe **offline** choice depends on your workflow. See [the guide][docs] or [closing bracket \\] syntax](https://example.com/regex).",
           "| App | Price | Offline use | Export |\n| --- | --- | --- | --- |\n| **Obsidian** | Free | Local files | Markdown |\n| [Notion][notion] | Free tier | Selected pages | Markdown and CSV |\n| Evernote | Free tier | Varies by plan | ENEX and HTML |",
           "```python\nprint('first line')\n\nprint('last line')\n```",
           `![Comparison chart](http://127.0.0.1:${PORT}/qa/chart.png)`,
