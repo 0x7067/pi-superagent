@@ -294,8 +294,17 @@ describe("deleting a workspace", () => {
     expect(listed.workspaces.map(({ id: each }) => each)).toEqual([other]);
     for (const path of ["", "/sessions", "/config", "/triggers", "/spend", "/apps"])
       expect((await ana(`/api/workspaces/${id}${path}`)).status).toBe(404);
-    // Its trigger and its page link stop working.
+    // Its trigger, its Slack events URL and its page link stop working.
     expect((await hook()).status).toBe(404);
+    const slack = await worker.fetch(
+      new Request(`https://agent.example/api/hooks/slack?workspace=${id}`, {
+        method: "POST",
+        body: JSON.stringify({ type: "url_verification", challenge: "c" }),
+        headers: { "Content-Type": "application/json" },
+      }),
+      env,
+    );
+    expect(slack.status).toBe(404);
     expect((await page()).status).toBe(404);
     // Its computer is destroyed, and its browser stopped without saving and its saved profile deleted.
     expect(await nimbus.destroyed()).toBe("This workspace was deleted");
