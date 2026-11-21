@@ -1512,7 +1512,8 @@ export class Session extends DurableObject<SessionEnv> {
   /** Closes a conversation's screen on the workspace's browser, as the conversation closes or is deleted. */
   async #closeScreen(id: ConversationId): Promise<void> {
     try {
-      await browserPort(this.env.BROWSER, this.ctx.id.toString()).close(id);
+      // Through the workspace's reach: a deleted workspace's erasure resets the browser, screens and all, itself.
+      await this.#reach.wrap(browserPort(this.env.BROWSER, this.ctx.id.toString())).close(id);
     } catch (error) {
       // A screen left open is a window nobody drives, closed with Chrome; the conversation's close stands.
       reportError("Closing a conversation's browser screen failed", error);

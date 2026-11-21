@@ -20,6 +20,7 @@ import type { BrowserComputer } from "../src/sandbox/browser.ts";
 import { secretBox } from "../src/secrets.ts";
 import { saveLogin } from "../src/vault.ts";
 import { createAgent } from "../src/chat.ts";
+import { forkFromApp } from "../src/fork.ts";
 import {
   BROWSER_IDLE_STOP_MS,
   BrowserCore,
@@ -686,6 +687,8 @@ describe("the workspace's browser", () => {
 
     await browser.reset();
     expect(container.saved).toBeUndefined();
+    // Its screens go with it, as a deleted workspace's erasure resets its browser.
+    expect(container.screens.size).toBe(0);
     container.commands.length = 0;
     expect((await browser.run(1, ["cookies"])).output).toBe("");
     expect(container.commands).not.toContain("browser restore");
@@ -1694,6 +1697,28 @@ describe("the bots' tools on their own screens", () => {
     expect(handedOver).toContain(`https://bots.example/api/computer/?chat=${bot}`);
     // The main chat's page stayed where it was.
     expect(container.screenOf(1).url).toBe("https://news.example/");
+
+    // A fork runs its parent's agent, on a screen of its own: its browsing leaves the parent's page where it is.
+    const from = (
+      await harness.commit((tx) => tx.scanEntries({ conversationId: chat.id }, 50), context)
+    ).items.find((entry) => entry.kind !== "pi.tool-result")!;
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("browser_open", { url: "https://shop.example/" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("At the shop.")]),
+    ]);
+    const { conversationId: forked } = await forkFromApp(
+      harness,
+      { conversationId: chat.id, entryId: from.id, direction: "Open the shop instead", by: "ada" },
+      context,
+    );
+    // The fork answers its person's direction in a run of its own.
+    await vi.waitFor(() => expect(container.sessions.has(`bot${forked}`)).toBe(true));
+    await harness.waitForIdle(context);
+    expect(Number(forked)).not.toBe(bot);
+    expect(container.screenOf(Number(forked)).url).toBe("https://shop.example/");
+    expect(container.screenOf(bot).url).toBe("https://github.com/login");
     await harness.close(context);
   });
 });
