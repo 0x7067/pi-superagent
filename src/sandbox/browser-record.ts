@@ -4,7 +4,8 @@
  * the workspace's browser, this records what they do as steps (the pages they open, what they click, type, choose and
  * submit) and a picture of each page they reach, for up to ten minutes. The bot then drafts a skill from the steps.
  *
- * It reads Chrome over its DevTools protocol, on one connection to the browser: every tab is attached, gets a binding
+ * It reads Chrome over its DevTools protocol, on one connection to the browser: the tab of the screen the person
+ * demonstrates on, and every tab opened from it, is attached, gets a binding
  * (`Runtime.addBinding`) and a small script on every document (`Page.addScriptToEvaluateOnNewDocument`) that reports
  * the person's clicks, changes and submits to it. A typed value is kept, except in a password field or one whose name
  * says it holds a secret, whose value never leaves the page. Pictures are JPEGs of the page
@@ -151,6 +152,8 @@ type Target = {
   readonly type: string;
   readonly url: string;
   readonly title: string;
+  /** The tab that opened this one, when a page did. */
+  readonly openerId: string;
 };
 
 const decodeBase64 = (data: string): Uint8Array =>
@@ -166,6 +169,7 @@ export class DemonstrationRecorder {
   readonly #sink: DemonstrationSink;
   readonly #now: () => number;
   readonly #until: number;
+  readonly #screen: (() => string | undefined) | undefined;
   #next = 1;
   readonly #waiting = new Map<number, (message: unknown) => void>();
   /** Pages by target id, with the address their last step was recorded at. */
@@ -180,12 +184,21 @@ export class DemonstrationRecorder {
   constructor(
     socket: DevtoolsSocket,
     sink: DemonstrationSink,
-    options: { readonly now: () => number; readonly until: number },
+    options: {
+      readonly now: () => number;
+      readonly until: number;
+      /**
+       * The tab of the screen the person demonstrates on: only it, and the tabs opened from a recorded one, are
+       * recorded, so another bot working on its own screen meanwhile is not taken for the person. Every tab without it.
+       */
+      readonly screen?: () => string | undefined;
+    },
   ) {
     this.#socket = socket;
     this.#sink = sink;
     this.#now = options.now;
     this.#until = options.until;
+    this.#screen = options.screen;
     let ended = () => {};
     this.closed = new Promise((resolve) => (ended = resolve));
     socket.addEventListener("message", (event) => this.#message(event.data));
@@ -200,7 +213,7 @@ export class DemonstrationRecorder {
     socket.addEventListener("error", end);
   }
 
-  /** Starts watching every tab: the ones open now and every one opened later. */
+  /** Starts watching the tabs: the ones open now and every one opened later. */
   async start(): Promise<void> {
     await this.#call("Target.setDiscoverTargets", { discover: true });
   }
@@ -292,9 +305,18 @@ export class DemonstrationRecorder {
       type: text(field(info, "type")),
       url: text(field(info, "url")),
       title: text(field(info, "title")),
+      openerId: text(field(info, "openerId")),
     };
     if (target.type !== "page" || target.targetId === "") return;
     const known = this.#pages.get(target.targetId);
+    // Looked at on every change until it is in scope: a screen opened again gets its id only once Chrome made it.
+    if (
+      known === undefined &&
+      this.#screen !== undefined &&
+      target.targetId !== this.#screen() &&
+      !this.#pages.has(target.openerId)
+    )
+      return;
     this.#pages.delete(target.targetId);
     this.#pages.set(target.targetId, target);
     if (known === undefined)

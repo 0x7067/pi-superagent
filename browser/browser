@@ -7,7 +7,13 @@
 #                      hand the same tar.gz to the object on its own (start.sh), when the profile changed since it was
 #                      last handed over or saved; --close closes Chrome first, else Chrome runs on
 #   browser restore    replace the profile with the tar.gz on stdin (Chrome must not be running)
-#   browser ab ARGS    run agent-browser on the running Chrome
+#   browser screen SESSION [ID]
+#                      open a window of its own for the bot whose agent-browser session is SESSION, or take its tab ID,
+#                      pin the session to it, and print its tab's DevTools id
+#   browser ab SESSION ARGS
+#                      run agent-browser in SESSION, on its screen; exits 3 when it has none open in this Chrome
+#   browser close SESSION ID
+#                      close the tab ID and end SESSION
 #   browser tabs       the open tabs, as DevTools lists them (JSON)
 #   browser cdp ID     one DevTools command on the tab ID: the JSON message on stdin, its answer on stdout
 # exec passes no environment but PATH, so everything this needs is set here.
@@ -17,6 +23,8 @@ PROFILE=/home/browser/profile
 CDP=http://127.0.0.1:9222
 # Root's only (start.sh): the key and address of the object's hand-over, and what was last handed over.
 STATE=/run/browser
+# The bots' screens Chrome runs now: a file a session, holding the id of the tab `screen` opened for it.
+SCREENS=$STATE/screens
 
 # Bounded, so a Chrome that hangs reads as down instead of holding the caller.
 cdp_up() { curl -sf --max-time 2 "$CDP/json/version" >/dev/null 2>&1; }
@@ -24,9 +32,20 @@ chrome_running() { pgrep -u browser -f "user-data-dir=$PROFILE" >/dev/null 2>&1;
 
 # Chrome writes cookie changes to disk about every 30 s; only a clean exit writes the rest. A signal loses them, and
 # with them a sign-in made just before (docs/research/voxl-spike.md), so the close goes over CDP.
+# The whole browser's DevTools socket.
+browser_ws() { curl -sf --max-time 2 "$CDP/json/version" | sed -n 's/.*"webSocketDebuggerUrl": *"\([^"]*\)".*/\1/p'; }
+
 close_chrome() {
   if cdp_up; then
-    ws=$(curl -sf --max-time 2 "$CDP/json/version" | sed -n 's/.*"webSocketDebuggerUrl": *"\([^"]*\)".*/\1/p')
+    ws=$(browser_ws)
+    # The bots' screens close first: Chrome opens the windows it closed with as it starts again (RestoreOnStartup), and
+    # they would stand beside the ones the object opens for the bots. A sign-in is in the cookies, which stay.
+    for record in "$SCREENS"/*; do
+      [ -f "$record" ] || continue
+      echo "{\"id\":1,\"method\":\"Target.closeTarget\",\"params\":{\"targetId\":\"$(cat "$record")\"}}" |
+        timeout 5 websocat -n -1 "$ws" >/dev/null 2>&1 || true
+      rm -f "$record"
+    done
     echo '{"id":1,"method":"Browser.close"}' | timeout 10 websocat -1 "$ws" >/dev/null 2>&1 || true
   fi
   i=0
@@ -67,6 +86,15 @@ stamp() {
     -o -name GrShaderCache -o -name GraphiteDawnCache -o -name ShaderCache -o -name DawnGraphiteCache \
     -o -name DawnWebGPUCache -o -name CacheStorage -o -name ScriptCache -o -name "Singleton*" \) -prune \
     -o -type f -printf "%p %s %T@\n"' sh | sort | md5sum
+}
+
+# An agent-browser session's name, as the object gives it (bot<conversation>), on stdout; anything else stops here.
+session_name() {
+  case "$1" in '' | *[!A-Za-z0-9_-]*) echo "browser: a session is named with letters, digits, - and _" >&2; exit 2 ;; esac
+  printf '%s' "$1"
+}
+tab_id() {
+  case "$1" in '' | *[!A-Za-z0-9]*) echo "browser: a tab id is letters and digits" >&2; exit 2 ;; esac
 }
 
 case "${1:-}" in
@@ -144,20 +172,64 @@ case "${1:-}" in
     # The object holds this profile already: it is handed over again only once it changes.
     stamp > "$STATE/handed"
     ;;
+  screen)
+    session=$(session_name "${2:-}")
+    if [ -n "${3:-}" ]; then
+      # A tab the session switched to: it becomes its screen.
+      tab_id "$3"
+      target=$3
+    else
+      # A window, not a tab: Chrome stops drawing a tab its window does not show and slows its timers, so each bot's
+      # page is the shown tab of a window of its own while another bot works in another window.
+      answer=$(echo '{"id":1,"method":"Target.createTarget","params":{"url":"about:blank","newWindow":true,"windowState":"maximized"}}' |
+        timeout 10 websocat -n -1 "$(browser_ws)")
+      target=$(printf '%s' "$answer" | sed -n 's/.*"targetId": *"\([0-9A-Za-z]*\)".*/\1/p')
+      [ -n "$target" ] || { echo "browser: Chrome opened no window: $answer" >&2; exit 1; }
+    fi
+    # The session starts over, bound and then pinned to this tab before anything else can open a window: a session
+    # that pins as it first attaches opens a stray tab of its own, one that is not pinned follows the window Chrome
+    # shows last, and one whose Chrome restarted reattaches on its own (agent-browser 0.43.0, measured).
+    agent-browser --session "$session" --cdp 9222 close >/dev/null 2>&1 || true
+    agent-browser --session "$session" --cdp 9222 tab "$target" >/dev/null
+    agent-browser --session "$session" --cdp 9222 --pin-tab tab "$target" >/dev/null
+    mkdir -p "$SCREENS"
+    printf '%s' "$target" > "$SCREENS/$session"
+    printf '%s\n' "$target"
+    ;;
   ab)
-    shift
-    exec agent-browser --cdp 9222 "$@"
+    session=$(session_name "${2:-}")
+    shift 2
+    # Only on the session's screen, open in this Chrome: after a restart of Chrome or of the container the object
+    # opens the bot another first, and the session never attaches on its own.
+    record=$(cat "$SCREENS/$session" 2>/dev/null || true)
+    if [ -z "$record" ] || ! curl -sf --max-time 5 "$CDP/json/list" | grep -q "\"id\": *\"$record\""; then
+      echo "browser: $session has no screen open" >&2
+      exit 3
+    fi
+    # Pinned: another bot's session cannot take this tab, and once it closes the command fails with tab_gone rather
+    # than act on another bot's page. agent-browser keeps the binding across a restart of the session's daemon.
+    exec agent-browser --session "$session" --cdp 9222 --pin-tab "$@"
+    ;;
+  close)
+    session=$(session_name "${2:-}")
+    tab_id "${3:-}"
+    echo "{\"id\":1,\"method\":\"Target.closeTarget\",\"params\":{\"targetId\":\"$3\"}}" |
+      timeout 10 websocat -n -1 "$(browser_ws)" >/dev/null || true
+    rm -f "$SCREENS/$session"
+    # Ends the session's daemon and its pin; Chrome, which the session only attached to, runs on.
+    agent-browser --session "$session" --cdp 9222 close >/dev/null 2>&1 || true
     ;;
   tabs)
     exec curl -sf --max-time 5 "$CDP/json/list"
     ;;
   cdp)
-    # The message comes on stdin, so a value it types (a vault login's password) is never a process's argument.
-    case "${2:-}" in '' | *[!A-Za-z0-9]*) echo "browser: cdp needs a tab id" >&2; exit 2 ;; esac
-    exec timeout 10 websocat -n -1 "ws://127.0.0.1:9222/devtools/page/$2"
+    # The message comes on stdin, so a value it types (a vault login's password) is never a process's argument. The
+    # answer may be a screenshot, larger than websocat's default 64 KiB message.
+    tab_id "${2:-}"
+    exec timeout 10 websocat -n -1 -B 33554432 "ws://127.0.0.1:9222/devtools/page/$2"
     ;;
   *)
-    echo "usage: browser start|save|push [--close]|restore|ab ARGS|tabs|cdp ID" >&2
+    echo "usage: browser start|save|push [--close]|restore|screen SESSION [ID]|ab SESSION ARGS|close SESSION ID|tabs|cdp ID" >&2
     exit 2
     ;;
 esac

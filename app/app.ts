@@ -1596,9 +1596,11 @@ const CREATE_TRIGGER_TOOL = "create_trigger";
 
 /**
  * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind
- * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot.
+ * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot. It
+ * opens on the screen of the chat open in the app, as each bot browses in a window of its own.
  */
-const computerUrl = (instance: string): string => `${origin}${instanceApi(instance)}/computer/`;
+const computerUrl = (instance: string, chat: number): string =>
+  `${origin}${instanceApi(instance)}/computer/?chat=${chat}`;
 
 const costFormatter = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -1906,7 +1908,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       activeId !== ROOT_CONVERSATION_ID &&
       activeSummary.owner === undefined,
     ...detailsOf(active),
-    computerUrl: computerUrl(runtime.instanceId),
+    computerUrl: computerUrl(runtime.instanceId, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",

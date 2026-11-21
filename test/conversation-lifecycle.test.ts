@@ -20,6 +20,7 @@ const model = { provider: "faux", modelId: "faux-1" };
 
 it("closes only the named chat, retains its transcript, and requires explicit permission to delete", async () => {
   const queued: number[] = [];
+  const closed: number[] = [];
   const models = createModels();
   const faux = fauxProvider();
   models.setProvider(faux.provider);
@@ -28,6 +29,10 @@ it("closes only the named chat, retains its transcript, and requires explicit pe
     conversations: {
       queueDeletion: async (id) => {
         queued.push(id);
+      },
+      // The session closes the chat's browser screen here.
+      closed: async (id) => {
+        closed.push(id);
       },
     },
   });
@@ -81,7 +86,8 @@ it("closes only the named chat, retains its transcript, and requires explicit pe
     expect(await ask(`Close chat ${target}`, "close", target)).toContain(
       "Its transcript is still readable",
     );
-    // The named chat is history now, and the other one is untouched.
+    // The named chat is history now, its screen closed, and the other one is untouched.
+    expect(closed).toEqual([target]);
     expect((await harness.snapshot(SandboxAssignment, target, context))?.historical).toBe(true);
     expect((await harness.snapshot(SandboxAssignment, unrelated, context))?.historical).not.toBe(
       true,
