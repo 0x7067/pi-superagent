@@ -12,9 +12,12 @@
 //                                    (src/workspace-apps.ts), kept here in memory. s-form opens with one Secure Form for
 //                                    conversation 1 asking for a Linear API key; answering it adds that connector.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
-//                    "sessions": string, "socket": string, "scenario": string, "served": bool}
+//                    "sessions": string, "socket": string, "scenario": string, "served": bool,
+//                    "workspaceDelete": string}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
 //        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
+//        workspaceDelete: how DELETE /api/workspaces/<id> answers: "ok" (the workspace leaves the list) or "refused"
+//          (500 with the Worker's error).
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
 //        cookie: behind Cloudflare Access: demand the cookie "CF_Authorization" on every API request and socket, and refuse a
 //          bearer token or ?token= (the Worker never reads one there). The Exact web test harness serves the page from
@@ -160,6 +163,7 @@ const mode = {
   scenario: "s-alpha",
   served: true,
   voice: "ok",
+  workspaceDelete: "ok",
 };
 /** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
 const EMPTY_ANSWER_NUDGE =
@@ -1976,8 +1980,10 @@ const server = Bun.serve<Data>({
             scenario?: string;
             served?: boolean;
             voice?: string;
+            workspaceDelete?: string;
           }) => {
             if (body.voice !== undefined) mode.voice = body.voice;
+            if (body.workspaceDelete !== undefined) mode.workspaceDelete = body.workspaceDelete;
             if (body.cookie !== undefined) mode.cookie = body.cookie;
             if (body.sessions !== undefined) mode.sessions = body.sessions;
             if (body.socket !== undefined) mode.socket = body.socket;
@@ -2171,6 +2177,16 @@ const server = Bun.serve<Data>({
         workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}/chat/1` })),
         ...(mode.served ? { repository: { name: "acme/web", url: "/chat/1" } } : {}),
       });
+    }
+    // Deleting one: it leaves the list, and none of its routes answers; one already gone is not found.
+    const deleting = /^\/api\/workspaces\/([^/]+)\/?$/u.exec(url.pathname);
+    if (deleting !== null && request.method === "DELETE") {
+      const at = workspaces.findIndex((each) => each.id === deleting[1]);
+      if (at === -1) return json({ error: "Not found" }, 404);
+      if (mode.workspaceDelete === "refused")
+        return json({ error: "The workspace could not be deleted right now." }, 500);
+      workspaces.splice(at, 1);
+      return json({ deleted: true });
     }
     const space = /^\/api\/workspaces\/([^/]+)(\/.*)$/u.exec(url.pathname);
     if (space !== null && !workspaces.some((each) => each.id === space[1]))

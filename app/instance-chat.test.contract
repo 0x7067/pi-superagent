@@ -38,6 +38,92 @@ test "a person with no repository makes a workspace and lands on its main bot"
   expect text "repo-name" == "New workspace"
   expect tree has "menu-new-workspace"
 
+test "a person deletes a workspace of their own from its settings, confirming with its name, and lands on their workspaces"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"served": false, "scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"}
+  reload
+  clock settle
+  clock data
+  expect tree has "workspace-6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  tap "workspace-6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect text "workspace-delete-caption" == "Deletes this workspace and everything it holds, for good."
+  tap "workspace-delete"
+  clock settle
+  // The confirmation names everything that goes, and only the workspace's own name confirms it.
+  expect text "workspace-delete-message" == "“New workspace” and everything it holds are deleted for good: its bots and their chats, memory and routines, its triggers and email address, its pages and their links, its connected apps and their sign-ins, its computer and its browser, and the templates its bots shared. Type its name to confirm."
+  expect disabled "workspace-delete-confirm"
+  type "workspace-delete-input" "New work"
+  expect disabled "workspace-delete-confirm"
+  type "workspace-delete-input" "New workspace"
+  expect enabled "workspace-delete-confirm"
+  tap "workspace-delete-confirm"
+  clock settle
+  clock data
+  expect state instanceId == ""
+  expect tree has "no-repo-screen"
+  expect tree missing "workspace-6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  expect text "no-repo" == "A workspace holds your bots, their chats and their computer. Make one to start."
+
+test "a workspace's deletion that is cancelled or refused keeps it, and the repository's workspace offers none"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The repository's workspace is not one a person created: its settings offer no deletion.
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect tree missing "workspace-delete-section"
+  tap "config-cancel"
+  clock settle
+  tap "workspace-menu-button"
+  tap "menu-workspace-6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  // Cancelled: nothing goes.
+  tap "workspace-delete"
+  clock settle
+  type "workspace-delete-input" "New workspace"
+  tap "workspace-delete-cancel"
+  clock settle
+  clock data
+  expect state instanceId == "ws:6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  expect tree has "config-screen"
+  // Refused: the sheet says why, and the workspace stays open and listed.
+  request POST "/test/mode" {"workspaceDelete": "refused"}
+  tap "workspace-delete"
+  clock settle
+  expect disabled "workspace-delete-confirm"
+  type "workspace-delete-input" "New workspace"
+  tap "workspace-delete-confirm"
+  clock settle
+  clock data
+  expect text "workspace-delete-error" == "The workspace could not be deleted right now."
+  expect state instanceId == "ws:6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+  tap "config-cancel"
+  clock settle
+  clock data
+  tap "workspace-menu-button"
+  clock settle
+  expect tree has "menu-workspace-6f1d2c3b-4a59-4e0f-9b7a-1c2d3e4f5a6b"
+
 test "a person in the repository's workspace opens a workspace of their own from the menu, and returns"
   at "/chat/1"
   size 1280x840
