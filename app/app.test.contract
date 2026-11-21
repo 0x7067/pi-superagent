@@ -857,7 +857,7 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   expect text "work-title-5" == "Fix login redirect"
   expect text "work-doing-5" == "Running a tool"
   expect text "scheduled-title-sch1" == "Dependency check"
-  expect text "scheduled-cadence-sch1" == "Every weekday"
+  expect text "scheduled-cadence-sch1" == "Weekdays at 08:00 Lisbon time"
   // Clicking a piece of work closes the sheet and opens its conversation.
   tap "work-5"
   clock +1
@@ -865,6 +865,36 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   clock until state live.active == 5 within 15000
   expect tree missing "activity-screen"
   expect state routed == "5"
+
+
+test "a routine on chosen days names its timezone when the viewer is in another, even one at the same offset"
+  time-zone "Europe/London"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.length == 2 within 15000
+  tap "background-pulse"
+  clock settle
+  // 08:00 is Lisbon's. London shares its offset in November but not its rules, so the row says whose time it is.
+  expect text "scheduled-cadence-sch1" == "Weekdays at 08:00 Lisbon time"
+  expect text "scheduled-cadence-sch2" == "Once"
+
+test "a routine on chosen days in the viewer's own timezone shows its time alone, whatever name the Worker gave the zone"
+  time-zone "Europe/Lisbon"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.length == 2 within 15000
+  tap "background-pulse"
+  clock settle
+  // The fixture names the zone Portugal; this host spells it Europe/Lisbon, the viewer's own, so no zone is named.
+  expect text "scheduled-cadence-sch1" == "Weekdays at 08:00"
 
 
 test "a scheduled row's long press offers the platform's own Cancel, and cancelling takes the row away at once"
@@ -918,7 +948,7 @@ test "a scheduled row's menu pauses and resumes it, and its Recent runs say how 
   clock until state live.scheduled.0.paused == true within 15000
   // A paused row keeps its words and cadence, and says Paused where its next time was.
   expect text "scheduled-paused-sch1" == "Paused"
-  expect text "scheduled-cadence-sch1" == "Every weekday"
+  expect text "scheduled-cadence-sch1" == "Weekdays at 08:00 Lisbon time"
   expect tree missing "scheduled-time-sch1"
   // A pause keeps the routine's history open under it.
   expect text "run-outcome-sch0" == "Succeeded"
