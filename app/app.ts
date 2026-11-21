@@ -1606,13 +1606,12 @@ const linesOf = (prefix: string, paragraphs: readonly string[]) =>
 /** The browser can show these sources directly, with ordinary links as the fallback for other destinations. */
 function mediaSource(href: string): URL | undefined {
   try {
+    const relative = /^\/(?![\/\\])/u.test(href);
+    if (!relative && !/^https?:\/\//iu.test(href)) return undefined;
     const url = new URL(href, "https://local.invalid");
     const fixture = url.origin === origin && url.hostname === "127.0.0.1";
     if ((!fixture && url.protocol !== "https:") || url.username || url.password) return undefined;
-    if (
-      url.origin === "https://local.invalid" &&
-      (!href.startsWith("/") || url.pathname.startsWith("//"))
-    )
+    if (relative && (url.origin !== "https://local.invalid" || url.pathname.startsWith("//")))
       return undefined;
     return url;
   } catch {
@@ -1679,12 +1678,13 @@ function replyBlocks(
   paragraphs: readonly string[],
 ): Result<"follow">["liveBlocks"] {
   const blocks: Result<"follow">["liveBlocks"] = [];
-  const add = (kind: string, text: string, url = "", rows: string[][] = []) => {
+  const add = (kind: string, text: string, url = "", rows: string[][] = [], detail = "") => {
     blocks.push({
       idx: blocks.length,
       kind,
       text,
       url,
+      detail,
       rows: rows.map((cells, idx) => ({
         idx,
         cells: cells.map((text, column) => ({ column, text })),
@@ -1724,7 +1724,8 @@ function replyBlocks(
       add("table", "", "", [cells(header), ...rows.map(cells)]);
       rich = true;
     } else if (token.type === "code") {
-      add("code", token.text);
+      const code = token as Tokens.Code;
+      add("code", code.text, "", [], code.lang?.trim().split(/\s+/u, 1)[0]?.slice(0, 32) ?? "");
       rich = true;
     } else {
       const part =
@@ -1737,26 +1738,39 @@ function replyBlocks(
         media === undefined || footnotes.has(media.raw) ? undefined : mediaSource(media.href);
       if (src && media) {
         const path = src.pathname.toLowerCase();
-        const kind = /\.(mp4|webm|mov|m4v)$/.test(path)
-          ? "video"
-          : /\.(mp3|m4a|aac|wav|ogg|opus)$/.test(path)
-            ? "audio"
-            : media.type === "image"
-              ? src.origin === "https://local.invalid" || src.origin === origin
-                ? "image"
-                : "external-image"
-              : /\.(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt)$/.test(path)
-                ? "file"
-                : "";
-        if (kind !== "") {
-          const href =
-            src.origin === "https://local.invalid"
-              ? `${src.pathname}${src.search}${src.hash}`
-              : src.href;
-          add(kind, media.text, href);
-          rich = true;
-          continue;
+        const sameSite = src.origin === "https://local.invalid" || src.origin === origin;
+        const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
+        let kind = "link";
+        if (media.type === "image" || /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension)) {
+          kind = sameSite ? "image" : "external-image";
+        } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
+          kind = "video";
+        } else if (/^(mp3|m4a|aac|wav|ogg|opus|flac)$/u.test(extension)) {
+          kind = "audio";
+        } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
+          kind = "file";
         }
+        const href =
+          src.origin === "https://local.invalid"
+            ? `${src.pathname}${src.search}${src.hash}`
+            : src.href;
+        const title =
+          media.text !== "" && media.text !== media.href
+            ? media.text
+            : kind === "link"
+              ? sameSite
+                ? src.pathname
+                : src.hostname
+              : (src.pathname.split("/").at(-1) ?? "");
+        const detail =
+          kind === "file"
+            ? [extension.toUpperCase(), sameSite ? "" : src.hostname].filter(Boolean).join(" · ")
+            : sameSite
+              ? ""
+              : src.hostname;
+        add(kind, title, href, [], detail);
+        rich = true;
+        continue;
       }
       add("prose", prose(token.raw, [token]));
     }

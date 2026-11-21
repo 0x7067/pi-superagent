@@ -11,6 +11,11 @@ test "rich replies show a table, preserve code spacing and open media on a narro
   expect text "text-3-1" == "The **offline** choice depends on your workflow. See [the guide](<https://example.com/notes-guide>) or [closing bracket \\] syntax](<https://example.com/regex>)."
   expect tree has "text-3-2"
   expect layout "text-3-2" width <= 320
+  expect text "text-3-3-language" == "python"
+  tap "text-3-3-copy"
+  expect text "text-3-3-copy-label" == "Copied"
+  clock +2001
+  expect text "text-3-3-copy-label" == "Copy code"
   expect text "text-3-3" == "print('first line')\n\nprint('last line')"
   expect tree has "text-3-5-video"
   expect tree has "text-3-6-audio"
@@ -20,10 +25,17 @@ test "rich replies show a table, preserve code spacing and open media on a narro
   tap "lightbox-close"
   expect state lightboxSrc == ""
 
-  expect text "text-3-8" == "Open image: Vendor diagram"
+  expect text "text-3-7-detail" == "PDF"
+  expect text "text-3-8-title" == "Vendor diagram"
+  expect tree has "text-3-10"
+  expect text "text-3-10-detail" == "example.com"
+  expect text "text-3-10-link" == "Markdown formatting guide"
+  expect layout "text-3-10" width <= 320
+  expect text "text-3-11-load" == "Load audio"
+  expect tree missing "text-3-11-audio"
 
   expect text "text-3-9" == "Write `[^source]` to cite a note. See [`[` operator](<https://example.com/notes-guide>) and [`]` operator](<https://example.com/notes-guide>) plus [title](<https://example.com/title>). Another source[2]. Search [backslash](<https://example.com/search?q=foo%5C.bar>)."
-  expect text "text-3-10" == "1. https://example.com/compatibility\n2. https://example.com/second-source"
+  expect text "text-3-12" == "1. https://example.com/compatibility\n2. https://example.com/second-source"
   request GET "/qa/chart.png"
   request GET "/qa/demo.mp4"
   request GET "/qa/notes.mp3"

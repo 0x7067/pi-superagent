@@ -1191,6 +1191,8 @@ const view = (socket: Socket, conversationId: number): unknown => {
           `[Download the report](http://127.0.0.1:${PORT}/qa/report.pdf)`,
           "![Vendor diagram](https://media.example.com/vendor.png)",
           'Write `[^source]` to cite a note. See [`[` operator][^docs] and [`]` operator][^docs] plus [title](https://example.com/title "What does ( mean?"). Another source[^example]. Search [backslash](https://example.com/search?q=foo\\\\.bar).',
+          "[Markdown formatting guide](https://example.com/markdown)",
+          "[Remote recording](https://media.example.com/interview.mp3)",
           "[^notion]: https://notion.so\n[^docs]: https://example.com/notes-guide\n[^example]: https://example.com/second-source\n[^example]: https://example.com/repeated",
         ].join("\n\n"),
       ),
