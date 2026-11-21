@@ -16,6 +16,9 @@ import {
   MemoryStorage,
   type Storage,
 } from "@earendil-works/pi-durable";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
+import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { describe, expect, it } from "vitest";
 import {
   createTrigger,
@@ -43,7 +46,11 @@ const sha256 = async (text: string): Promise<string> =>
     .join("");
 
 /** A workspace whose bots answer from a faux model and manage triggers with their own tools. */
-async function openWorkspace(storage: Storage = new MemoryStorage()) {
+async function openWorkspace(
+  storage: Storage = new MemoryStorage(),
+  // With a code mode sandbox, the bots also run scripts, as they do on the workspace's computer.
+  codemodeSandbox?: CodemodeSandboxBase,
+) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -52,10 +59,18 @@ async function openWorkspace(storage: Storage = new MemoryStorage()) {
   });
   const registry = createRegistry();
   registry.install(triggers.extension);
+  const code =
+    codemodeSandbox === undefined
+      ? undefined
+      : createCodemodeExtension({ sandbox: codemodeSandbox, models: false });
+  if (code !== undefined) registry.install(code);
   const harness = await Harness.open(storage, { models, registry }, context);
   const root = await harness.root(context);
   await root.configure(
-    { model: { provider: "faux", modelId: "faux-1" }, tools: triggers.tools },
+    {
+      model: { provider: "faux", modelId: "faux-1" },
+      tools: [...(code?.tools ?? []), ...triggers.tools],
+    },
     context,
   );
   const other =
@@ -158,6 +173,43 @@ async function wirePayload(
 }
 
 describe("event triggers", () => {
+  // The key reaches the person only through the app, which reads it from the model's own call: a script's call would
+  // make a trigger whose key nobody is ever shown.
+  it("makes a trigger only from the model's own call, never from a script, and hands its key to the person", async () => {
+    const codemodeSandbox = createInlineCodemodeSandbox();
+    const world = await openWorkspace(new MemoryStorage(), codemodeSandbox);
+    world.faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("codemode", {
+            code: `return await tools.create_trigger({ instruction: "Triage it" }).then(() => "MADE", (error) => "REFUSED: " + error.message);`,
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage(
+        [fauxToolCall("create_trigger", { instruction: "Triage the new Sentry issue" })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Made it.")]),
+    ]);
+    try {
+      await world.ask("Make a trigger for Sentry");
+      const [scripted, direct] = await world.results(world.root.id);
+      expect(scripted!.text).not.toContain("MADE");
+      expect(direct!.isError).toBe(false);
+      expect((direct!.details as { key: string }).key).toMatch(/^pst_[0-9a-f]{64}$/u);
+      // One trigger: the model's. The script made none.
+      const stored = await world.harness.snapshot(Triggers, world.root.id, context);
+      expect(stored?.triggers).toEqual([
+        expect.objectContaining({ instruction: "Triage the new Sentry issue" }),
+      ]);
+    } finally {
+      await world.harness.close(context);
+      await codemodeSandbox.close();
+    }
+  });
+
   it("lets a bot make, list and delete its own triggers, storing only the key's hash", async () => {
     const world = await openWorkspace();
     world.faux.setResponses([
