@@ -33,7 +33,7 @@ import {
 const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
-export const workspaceRoute = /^\/api\/workspaces(?:\/([^/]+)(?:\/(.+?))?)?\/?$/u;
+export const workspaceRoute = /^\/api\/workspaces(?:\/([^/]+)(?:\/(.*))?)?\/?$/u;
 
 type WorkspaceEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "VERSION" | "GITHUB_REPO" | "BROWSER">;
 
@@ -52,7 +52,15 @@ export async function workspaceApi(
     return reply({ error: "Cross-origin request" }, 403);
   const owner = workspaceOwner(authorization);
   const directory = workspaceDirectory(env);
-  const [, id, operation] = match;
+  const [, id, rest] = match;
+  // The browser's pages keep their trailing slash: the take-over page loads its screen from `screen/` beside it, so
+  // `computer/` is the page and `computer` a redirect to it. Every other call reads the same with or without one.
+  const operation =
+    rest === undefined || rest === ""
+      ? undefined
+      : rest.startsWith(BROWSER_PATH)
+        ? rest
+        : rest.replace(/\/$/u, "");
 
   if (id === undefined) {
     if (request.method === "GET")

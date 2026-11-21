@@ -214,7 +214,16 @@ describe("workspaces without a repository", () => {
     // A voice note is a POST of its recording.
     expect((await ana(`/api/workspaces/${id}/voice-notes`)).status).toBe(405);
     // The browser's take-over page is under the workspace's path, with its trailing slash.
-    expect((await ana(`/api/workspaces/${id}/computer`)).status).toBe(308);
+    const bare = await ana(`/api/workspaces/${id}/computer`);
+    expect(bare.status).toBe(308);
+    expect(new URL(bare.headers.get("Location")!, "https://example.com").pathname).toBe(
+      `/api/workspaces/${id}/computer/`,
+    );
+    // With the slash, the page itself, whose screen loads from `screen/` beside it.
+    const page = await ana(`/api/workspaces/${id}/computer/`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Content-Type")).toMatch(/^text\/html/u);
+    expect(await page.text()).toContain('src="screen/"');
     for (const path of ["/spend", "/apps", "/pages/nothing", "/voice-notes", "/computer/"])
       expect((await bob(`/api/workspaces/${id}${path}`)).status).toBe(404);
   });
