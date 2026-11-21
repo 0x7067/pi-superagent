@@ -96,6 +96,31 @@ describe("workspaces without a repository", () => {
     ]);
   });
 
+  it("keeps concurrent first-run retries in one private workspace", async () => {
+    const owner = as(person());
+    const stranger = as(person());
+    const id = crypto.randomUUID();
+    const workspace = { id, name: "First run" };
+    const made = await Promise.all(Array.from({ length: 24 }, () => create(owner, workspace)));
+    expect(made.every((each) => each.id === id && each.url === made[0]?.url)).toBe(true);
+    const directory = (await (await owner("/api/workspaces")).json()) as { workspaces: Listed[] };
+    expect(directory.workspaces).toEqual([made[0]]);
+
+    const path = `/api/workspaces/${id}`;
+    const responses = await Promise.all(
+      Array.from({ length: 24 }, (_, index) =>
+        index % 2 === 0 ? owner(`${path}/sessions`) : stranger(`${path}/sessions`),
+      ),
+    );
+    expect(responses.map(({ status }) => status)).toEqual(
+      Array.from({ length: 24 }, (_, index) => (index % 2 === 0 ? 200 : 404)),
+    );
+    for (const response of responses.filter((_, index) => index % 2 === 0))
+      expect(await response.json()).toMatchObject({
+        sessions: [{ id: "repo", title: "First run", repo: "" }],
+      });
+  });
+
   it("keeps its settings in the workspace and refuses a key that is not one", async () => {
     const ana = as(person());
     const { id } = await create(ana);

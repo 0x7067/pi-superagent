@@ -90,7 +90,7 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     // `/*/`: a path that ends in a slash, which the Worker sends to the app's own path (src/index.ts's appPath).
-    "run_worker_first": ["/api/*", "/*/"],
+    "run_worker_first": ["/api/*", "/chat/*", "/sessions/*", "/*/"],
   },
   "observability": {
     "enabled": true,

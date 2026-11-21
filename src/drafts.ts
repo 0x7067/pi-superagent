@@ -62,8 +62,19 @@ export async function readDraft(
  * Stores what a person is writing. A save of nothing is a clear: a person who empties the composer leaves no draft
  * behind, and one who sends a message has it cleared by the send.
  */
-export async function writeDraft(tx: Tx, person: string, draft: Draft): Promise<void> {
+export async function writeDraft(
+  tx: Tx,
+  person: string,
+  draft: Draft,
+  onlyConversation?: number,
+): Promise<void> {
   const stored = await tx.doc(Drafts, person, null);
+  if (
+    onlyConversation !== undefined &&
+    stored.conversationId &&
+    stored.conversationId !== onlyConversation
+  )
+    return;
   const empty = isDraftEmpty(draft);
   stored.text = empty ? undefined : draft.text;
   stored.quoteAuthor = empty ? undefined : draft.quoteAuthor;
@@ -80,6 +91,6 @@ export async function writeDraft(tx: Tx, person: string, draft: Draft): Promise<
 }
 
 /** Ends a person's draft: they sent it, or emptied the composer. */
-export async function clearDraft(tx: Tx, person: string): Promise<void> {
-  await writeDraft(tx, person, EMPTY_DRAFT);
+export async function clearDraft(tx: Tx, person: string, conversationId?: number): Promise<void> {
+  await writeDraft(tx, person, EMPTY_DRAFT, conversationId);
 }

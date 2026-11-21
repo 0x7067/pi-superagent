@@ -913,6 +913,7 @@ export type ClientCommand =
       /** The person's draft is gone: they sent it, or emptied the composer. */
       readonly type: "draft.clear";
       readonly requestId: string;
+      readonly conversationId?: number;
     }
   | {
       /**
@@ -1888,7 +1889,13 @@ export function parseClientCommand(message: string): ClientCommand {
     case "draft.save":
       return { type: value.type, requestId, draft: requireDraft(value.draft) };
     case "draft.clear":
-      return { type: value.type, requestId };
+      return {
+        type: value.type,
+        requestId,
+        ...(value.conversationId === undefined
+          ? {}
+          : { conversationId: requireId(value.conversationId, "conversationId") }),
+      };
     case "approval.decide": {
       const decision = value.decision;
       if (decision !== "allow" && decision !== "always" && decision !== "deny") {

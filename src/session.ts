@@ -2347,7 +2347,10 @@ export class Session extends DurableObject<SessionEnv> {
       case "draft.clear": {
         const person = connectionState(socket)?.draftPrincipal;
         if (person === undefined) throw new Error("Sign in as a person to clear a private draft");
-        await this.#harness.commit((tx) => clearDraft(tx, person), BACKGROUND_CONTEXT);
+        await this.#harness.commit(
+          (tx) => clearDraft(tx, person, command.conversationId),
+          BACKGROUND_CONTEXT,
+        );
         this.#send(socket, {
           type: "command.result",
           command: command.type,

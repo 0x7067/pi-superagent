@@ -1173,6 +1173,26 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(3, 4, "I retried the charge in the webhook handler."),
     ];
   }
+  if (socket.data.id === "s-rich-reply" && conversationId === 1)
+    entries = [
+      user(2, 1, "Compare three note-taking apps, then show me the files."),
+      assistant(
+        3,
+        1,
+        [
+          "## Three ways to take notes[^source]\n[^source]: https://example.com/compatibility\n\nThe **offline** choice depends on your workflow. See [the guide][^docs] or [closing bracket \\] syntax](https://example.com/regex).",
+          "| App | Price | Offline use | Export |\n| --- | --- | --- | --- |\n| **Obsidian** | Free | Local files | Markdown |\n| [Notion][^notion] | Free tier | Selected pages | Markdown and CSV |\n| Evernote | Free tier | Varies by plan | ENEX and HTML |",
+          "```python\nprint('first line')\n\nprint('last line')\n```",
+          `![Comparison chart](http://127.0.0.1:${PORT}/qa/chart.png)`,
+          `[Quick demo](http://127.0.0.1:${PORT}/qa/demo.mp4)`,
+          `[Listen to the notes](http://127.0.0.1:${PORT}/qa/notes.mp3)`,
+          `[Download the report](http://127.0.0.1:${PORT}/qa/report.pdf)`,
+          "![Vendor diagram](https://media.example.com/vendor.png)",
+          'Write `[^source]` to cite a note. See [`[` operator][^docs] and [`]` operator][^docs] plus [title](https://example.com/title "What does ( mean?"). Another source[^example]. Search [backslash](https://example.com/search?q=foo\\\\.bar).',
+          "[^notion]: https://notion.so\n[^docs]: https://example.com/notes-guide\n[^example]: https://example.com/second-source\n[^example]: https://example.com/repeated",
+        ].join("\n\n"),
+      ),
+    ];
   if (socket.data.id === "s-said" && conversationId === 1)
     entries = [
       user(2, 1, "[kim]\nWhere is the deploy?"),
@@ -2330,9 +2350,15 @@ const handle = (socket: Socket, raw: string): void => {
     drafts.set(socket.data.username, command.draft);
     send(socket, { ...result, ok: true });
   } else if (command.type === "draft.clear") {
-    drafts.delete(socket.data.username);
-    lastDraft = null;
-    lastDraftOf = socket.data.username;
+    const owner = socket.data.username;
+    if (
+      command.conversationId === undefined ||
+      drafts.get(owner)?.conversationId === command.conversationId
+    ) {
+      drafts.delete(owner);
+      lastDraft = null;
+      lastDraftOf = owner;
+    }
     send(socket, { ...result, ok: true });
   } else if (command.type === "conversation.manage") {
     // The four things a person may do to a chat of their own, as the Worker does them: the name the person's wins,
@@ -2601,6 +2627,17 @@ const server = Bun.serve<Data>({
   fetch(request, srv) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    const media = {
+      "/qa/chart.png": "photo.png",
+      "/qa/demo.mp4": "reply-demo.mp4",
+      "/qa/notes.mp3": "reply-notes.mp3",
+      "/qa/report.pdf": "reply-report.pdf",
+    }[url.pathname];
+    if (request.method === "GET" && media !== undefined) {
+      return new Response(Bun.file(new URL(`../fixtures/${media}`, import.meta.url)), {
+        headers: cors,
+      });
+    }
     if (url.pathname === "/test/mode" && request.method === "POST") {
       return request
         .json()

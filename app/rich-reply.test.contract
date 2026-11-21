@@ -1,0 +1,45 @@
+test "rich replies show a table, preserve code spacing and open media on a narrow phone"
+  size 320x800
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-rich-reply"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect text "text-3-0" == "## Three ways to take notes[1]"
+  expect text "text-3-1" == "The **offline** choice depends on your workflow. See [the guide](<https://example.com/notes-guide>) or [closing bracket \\] syntax](<https://example.com/regex>)."
+  expect tree has "text-3-2"
+  expect layout "text-3-2" width <= 320
+  expect text "text-3-3" == "print('first line')\n\nprint('last line')"
+  expect tree has "text-3-5-video"
+  expect tree has "text-3-6-audio"
+  expect text "text-3-7-link" == "Download the report"
+  tap "text-3-4"
+  expect tree has "lightbox-image"
+  tap "lightbox-close"
+  expect state lightboxSrc == ""
+
+  expect text "text-3-8" == "Open image: Vendor diagram"
+
+  expect text "text-3-9" == "Write `[^source]` to cite a note. See [`[` operator](<https://example.com/notes-guide>) and [`]` operator](<https://example.com/notes-guide>) plus [title](<https://example.com/title>). Another source[2]. Search [backslash](<https://example.com/search?q=foo%5C.bar>)."
+  expect text "text-3-10" == "1. https://example.com/compatibility\n2. https://example.com/second-source"
+  request GET "/qa/chart.png"
+  request GET "/qa/demo.mp4"
+  request GET "/qa/notes.mp3"
+  request GET "/qa/report.pdf"
+
+test "a selected table cell can be quoted"
+  size 1280x840
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-rich-reply"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  tap "text-3-2-cell-1-0" drag 82 0 from 1 10 mouse
+  expect tree has "selection-quote-3"
+  expect state selText == "Obsidian"
+  tap "selection-use-3"
+  expect text "quote-draft-author" == "Quoted from Agent"

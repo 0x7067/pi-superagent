@@ -15,10 +15,16 @@ test "the root makes a person's first workspace and opens its Main, which greets
   expect state live.active == 1
   expect tree has "welcome"
   expect tree missing "empty"
-  expect text "starter-0" == "Every weekday at 8:00, send me a short brief of the day's top tech news, with links."
+  expect tree has "starter-0"
+  expect tree has "starter-1"
+  expect tree has "starter-2"
+  expect tree has "starter-own"
   // A first task goes into the composer, for the person to change and send.
   tap "starter-2"
-  expect state message == "Find a 20-minute dinner I can cook from pantry staples, and save the recipe to the Library."
+  expect state sendable == true
+  expect state live.entries.length == 0
+  type "composer" "A first task I edited"
+  expect state message == "A first task I edited"
   // With words in the composer, no first task is offered to replace them.
   expect tree missing "starter-0"
   // Once Main has a conversation, the greeting gives way to it.

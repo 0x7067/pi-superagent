@@ -18,13 +18,13 @@ const SANDBOX_ROOT = "/home/user";
 const NIMBUS_TENANT = "superagent";
 const NIMBUS_SUBJECT = "agent";
 
-/** The sandbox profile: tools install on first use, and only these runtimes may. */
+/** Start with Python available to shell tools. Other approved runtimes can be installed when a task needs them. */
 export const NIMBUS_CONFIG: NimbusConfig = {
   sandboxes: {
     default: {
       root: SANDBOX_ROOT,
       runtimes: {
-        preinstall: [],
+        preinstall: ["python"],
         onDemand: true,
         allow: ["node", "bun", "npm", "git", "python", "ruby", "clang", "shell"],
       },

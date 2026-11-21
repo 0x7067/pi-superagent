@@ -105,6 +105,15 @@ shape Shot
   name: string
   bytes: number
 
+shape ComposerDraft
+  key: string
+  scope: string
+  conversation: number
+  text: string
+  quoteAuthor: string
+  quoteText: string
+  shots: Shot[]
+
 shape SelPart
   entry: number
   line: number
@@ -140,6 +149,21 @@ shape VoiceSent
   ok: bool
   error: string
 
+shape ReplyCell
+  column: number
+  text: string
+
+shape ReplyRow
+  idx: number
+  cells: ReplyCell[]
+
+shape ReplyBlock
+  idx: number
+  kind: string
+  text: string
+  url: string
+  rows: ReplyRow[]
+
 shape Message
   id: number
   entryIds: number[]
@@ -152,6 +176,7 @@ shape Message
   quoteAuthor: string
   quoteText: string
   lines: Line[]
+  blocks: ReplyBlock[]
   photos: Photo[]
   author: string
   initial: string
@@ -531,6 +556,7 @@ shape Live
   runningTurn: number
   runningVerb: string
   liveText: string
+  liveBlocks: ReplyBlock[]
   liveSteps: number
   retrying: string
   compacting: string
@@ -582,10 +608,17 @@ fn quoteHard(body: string): string = quoteHead(body).length > 200 ? quoteHead(bo
 fn quoteCut(body: string): string = quoteHard(body) == "" ? quoteHead(body).slice(0, 200) : quoteHard(body)
 fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteHard(body) != quoteHead(body) or quoteLines(body).length > 2) ? "…" : "")
 
-// What a new workspace's Main says before its person has said anything.
-fn welcomeLines(): string[] = ["Hi, I'm **Main**, the first bot of this workspace. I work on its own computer: I can browse the web, run code, keep files and remember how you like things done.", "Ask me the way you'd ask a coworker: say what you want back, which sources to use, and when to check with you. When a result is right, ask me to do it again on a schedule.", "A few things to start with:"]
-// First tasks a new workspace's Main offers: tapping one puts it in the composer to edit and send.
-fn starterTasks(): string[] = ["Every weekday at 8:00, send me a short brief of the day's top tech news, with links.", "Compare three note-taking apps on price, offline use and export, as a short table.", "Find a 20-minute dinner I can cook from pantry staples, and save the recipe to the Library.", "Write a script that renames photos by the date they were taken, and show it working on sample files."]
+// A new workspace starts with a short introduction from Main and examples the person can edit before sending.
+shape StarterTask
+  title: string
+  outcome: string
+  prompt: string
+
+fn starterTasks(): StarterTask[] = [
+  StarterTask(title="Get help with a task", outcome="Research a choice and explain the trade-offs.", prompt="Compare three note-taking apps on price, offline use and export. Check the vendors' current documentation, link each source, and show the trade-offs in a short table. Don't create any accounts."),
+  StarterTask(title="Give a bot a recurring job", outcome="Try a briefing before putting it on a schedule.", prompt="Make a sample morning briefing on the top tech news, with links. Show me what it would cover before setting up a schedule."),
+  StarterTask(title="Plan a team of bots", outcome="Split a larger project into clear roles.", prompt="Propose a team of bots for planning a product launch. Give each bot a job, describe handoffs, and show where I should review the work. Wait for me before creating the bots.")
+]
 
 // The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
 fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
@@ -642,6 +675,13 @@ component App
   state selEntry = 0
   state selParts: SelPart[] = []
   state sending = ""
+  state sendingScope = ""
+  state sendingChat = 0
+  state composerScope = ""
+  state composerChat = 0
+  state parkedDrafts: ComposerDraft[] = []
+  state recoveringShotDraft = ""
+  state recoveringShotSequence = 0
   state shots: Shot[] = []
   state shotError = ""
   // A voice note while it is recorded: the microphone's track, the recorder, and what went wrong. Each take has a file
@@ -894,7 +934,8 @@ component App
   // of a restored draft are read and freed through the same seam.
   mutation savedDraft as shape Ack then afterSavedDraft
   mutation droppedDraft as shape Ack then afterDroppedDraft
-  mutation clearedDraft as shape Ack then afterClearedDraft
+  mutation clearedDraft as shape Ack
+  mutation parkedDraft as shape Ack
   mutation restoredShots as shape RestoredShots then afterRestoredShots
   mutation forgottenShots as shape Ack
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
@@ -1092,11 +1133,13 @@ component App
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
   derive statusStripOn = live.configKeys != ""
-  derive sendable = canSend and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+  derive composerHere = composerScope == openId and composerChat == live.active
+  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   // What the composer holds, as one string. The draft is written when this changes and compared against the last one
   // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
   // and the images are in it because a reload must give them back with the words.
-  derive draftKey = `${live.active}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
+  derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
+  derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
   derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
   derive targetMounted = resolvedTarget != 0
@@ -1206,11 +1249,13 @@ component App
   // clears it in the same breath, which is why a sent message leaves no draft behind.
   task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
     after(1, clearWorkspaceAfterReset)
-  task savingDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
+  task changingComposer when live.active != 0 and not composerHere key=`${openId}|${live.active}`
+    after(1, selectComposer)
+  task savingDraft when started and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
     after(800, saveDraftNow)
   // The session's draft comes back to the composer once per arrival, and only in the conversation it was written in: a
   // link to another chat opens that chat, and the draft waits where it belongs.
-  task restoringDraft when started and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
+  task restoringDraft when started and composerHere and not pending(restoredShots) and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
     after(1, restoreDraftNow)
   // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
   // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
@@ -1987,6 +2032,8 @@ component App
     if typingOn
       send typed = setTyping(openId, typingIn, false)
       typingOn = false
+  action focusStarterComposer
+    focus("composer")
   action useStarter(text: string)
     if message.trim() == ""
       message = text
@@ -2009,7 +2056,9 @@ component App
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
       nearEnd = true
-      sending = message
+      sending = draftKey
+      sendingScope = composerScope
+      sendingChat = composerChat
       haptic("impact-light")
       send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
   // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
@@ -2103,22 +2152,55 @@ component App
         if routed != `${forkedConversation}`
           nav = onDetail ? replace(nav, scopePath(scopeId, `/chat/${forkedConversation}`)) : go(nav, scopePath(scopeId, `/chat/${forkedConversation}`))
   action afterSubmit
-    if match submitted { case some(r) => r.ok, case none => false }
-      if message == sending
+    if match submitted { case some(r) => r.ok, case none => false } and sending != ""
+      let finished = parkedDrafts.filter(d => d.key == sending)
+      if draftKey == sending
         let sent = shots.map(s => s.path)
         message = ""
         shots = []
         shotError = ""
         quoteAuthor = ""
         quoteText = ""
-        // The draft was this message, so it goes with it: a reload must not bring back words already sent, and the
-        // image bytes go too, now that the message carries them.
-        send clearedDraft = clearDraft(openId)
+        savedDraftKey = draftKey
+        send clearedDraft = clearDraft(sendingScope, sendingChat)
         if sent.length > 0
           send forgottenShots = forgetShots(sent)
-        savedDraftKey = draftKey
+      else if finished.length > 0
+        let sent = match finished.at(0) { case some(d) => d.shots.map(s => s.path), case none => [] }
+        if sent.length > 0
+          send forgottenShots = forgetShots(sent)
+        parkedDrafts = parkedDrafts.filter(d => d.key != sending)
+        send clearedDraft = clearDraft(sendingScope, sendingChat)
+    sending = ""
+  action selectComposer
+    if live.active != 0 and not composerHere
+      let destinationScope = openId
+      let destinationChat = live.active
+      let previous = parkedDrafts.filter(d => d.scope == destinationScope and d.conversation == destinationChat).at(0)
+      let otherDrafts = parkedDrafts.filter(d => d.scope != destinationScope or d.conversation != destinationChat)
+      if composerChat != 0 and draftContent
+        parkedDrafts = otherDrafts.concat([ComposerDraft(key=draftKey, scope=composerScope, conversation=composerChat, text=message, quoteAuthor=quoteAuthor, quoteText=quoteText, shots=shots)])
+      else
+        parkedDrafts = otherDrafts
+      if composerChat != 0 and draftKey != savedDraftKey and not pending(submitted)
+        if draftContent
+          send parkedDraft = saveDraft(composerScope, composerChat, message, quoteAuthor, quoteText, shots)
+        else
+          send clearedDraft = clearDraft(composerScope, composerChat)
+      if composerScope != destinationScope
+        restoredDraftSeq = 0
+      composerScope = destinationScope
+      composerChat = destinationChat
+      message = match previous { case some(d) => d.text, case none => "" }
+      quoteAuthor = match previous { case some(d) => d.quoteAuthor, case none => "" }
+      quoteText = match previous { case some(d) => d.quoteText, case none => "" }
+      shots = match previous { case some(d) => d.shots, case none => [] }
+      shotError = ""
+      savedDraftKey = match previous { case some(d) => d.key, case none => `${destinationScope}|${destinationChat}||||` }
   action clearWorkspaceAfterReset
     handledWorkspaceReset = live.workspaceResetSeq
+    recoveringShotDraft = ""
+    parkedDrafts = parkedDrafts.filter(d => d.scope != openId)
     let paths = shots.map(s => s.path)
     message = ""
     shots = []
@@ -2131,7 +2213,7 @@ component App
   action saveDraftNow
     savingDraftKey = draftKey
     if message.trim() == "" and quoteText == "" and shots.length == 0
-      send droppedDraft = clearDraft(openId)
+      send droppedDraft = clearDraft(openId, live.active)
     else
       send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots)
   action afterSavedDraft
@@ -2140,29 +2222,31 @@ component App
   action afterDroppedDraft
     if match droppedDraft { case some(r) => r.ok, case none => false }
       savedDraftKey = savingDraftKey
-  action afterClearedDraft
-    if match clearedDraft { case some(r) => r.ok, case none => false }
-      savedDraftKey = draftKey
   // A restored draft fills only what the person has not already written: a snapshot landing while they type must not
   // overwrite the sentence it interrupted.
   action restoreDraftNow
-    restoredDraftSeq = live.draftSeq
     if message == ""
       message = live.draftText
     if quoteText == "" and live.draftQuoteText != ""
       quoteAuthor = live.draftQuoteAuthor
       quoteText = live.draftQuoteText
     if shots.length == 0 and live.draftImages.length > 0
+      recoveringShotDraft = `${composerScope}|${composerChat}`
+      recoveringShotSequence = live.draftSeq
       send restoredShots = readDraftImages(live.draftImages)
+    else
+      restoredDraftSeq = live.draftSeq
     savedDraftKey = draftKey
   action afterRestoredShots
-    match restoredShots
-      case some(r)
-        if shots.length == 0
-          shots = r.shots
-        savedDraftKey = draftKey
-      case none
-        savedDraftKey = draftKey
+    if recoveringShotDraft == `${composerScope}|${composerChat}` and recoveringShotSequence == live.draftSeq
+      restoredDraftSeq = recoveringShotSequence
+      match restoredShots
+        case some(r)
+          if shots.length == 0
+            shots = r.shots
+          savedDraftKey = draftKey
+        case none
+          savedDraftKey = draftKey
   action attachImage
     showPicker("attach")
   action picked(files: Picked[])
@@ -2213,7 +2297,7 @@ component App
     shotError = ""
     send forgottenShots = forgetShots([path])
   action openRouted
-    if canSend and routed != `${live.active}`
+    if canSend and routed != "" and routed != `${live.active}`
       if typingOn
         send typed = setTyping(openId, typingIn, false)
         typingOn = false
@@ -2371,6 +2455,15 @@ component App
     if live.status == "live" and not pending(made)
       newBotDraft = ""
       showModal("new-bot")
+  action startWithBot(id: number)
+    close("new-bot")
+    follow(scopePath(scopeId, `/chat/${id}`))
+  action startGroupFromPicker
+    close("new-bot")
+    askNewGroup()
+  action startImportFromPicker
+    close("new-bot")
+    askImport()
   action editNewBot(v: string)
     newBotDraft = v
   // A group chat of two to six bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat): a sheet
@@ -2391,6 +2484,7 @@ component App
   action createBot
     if live.status == "live" and not pending(made)
       send made = createChat(openId, newBotDraft.trim())
+      close("new-bot")
   action afterMade
     let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
     if created != 0
@@ -2723,7 +2817,7 @@ component App
                 // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
                 // the ⋯ menu, in the accent that marks it as the action rather than a third glyph, on its own row above
                 // the search field so it displaces neither the field nor the list.
-                button press=newBot disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="New bot" testId="new-bot"
+                button press=newBot disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Start a chat" testId="new-bot"
                   :hover
                     background-color="surface.hover"
                   Icon(kind="compose", size=17)
@@ -2973,16 +3067,19 @@ component App
                     if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == "" and live.active == 1 and scopeId.startsWith("ws:")
                       column gap=12 padding="8px 14px 24px" testId="welcome"
                         text "Main" font-size=13 font-weight=600 color="text.secondary"
-                        for p in welcomeLines() key=p
-                          text p markup="markdown" line-height="25px" color="text.primary" overflow-wrap="break-word"
-                        // Offered while the composer is empty, so a first task never replaces words the person wrote.
+                        text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height="25px" color="text.primary"
                         if message.trim() == ""
-                          column gap=8 align-items="flex-start"
-                            for t, i in starterTasks() key=t
-                              button press=useStarter(t) appearance="none" text-align="start" min-height=(phone ? 44 : 36) padding="8px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" color="text.primary" font-size=14 transition="background-color 140ms ease" testId=`starter-${i}`
+                          column gap=8
+                            text "What would you like help with?" font-size=15 font-weight=600 color="text.primary"
+                            for t, i in starterTasks() key=t.title
+                              button press=useStarter(t.prompt) appearance="none" text-align="start" min-height=44 padding="8px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" color="text.primary" testId=`starter-${i}`
                                 :hover
                                   background-color="surface.hover"
-                                text t
+                                column gap=3
+                                  text t.title font-weight=600
+                                  text t.outcome font-size=13 color="text.secondary"
+                            button press=focusStarterComposer buttonStyle="glass" align-self="flex-start" min-height=44 testId="starter-own"
+                              text "Type your own answer"
                     else if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
@@ -3020,8 +3117,8 @@ component App
                             if m.photos.length > 0
                               row gap=8 flex-wrap="wrap"
                                 for ph in m.photos key=ph.key
-                                  button press=openLightbox(ph.src) appearance="none" padding=0 border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
-                                    image ph.src max-width=320 max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
+                                  button press=openLightbox(ph.src) appearance="none" padding=0 max-width="100%" border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
+                                    image ph.src max-width="min(100%, 20rem)" max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
                             for p in m.lines key=p.key
                               text p.text user-select="text" line-height="23px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             if m.lines.length > 0
@@ -3067,10 +3164,11 @@ component App
                                 if m.at != 0
                                   row font-size=12 color="text.tertiary"
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
-                            for p in m.lines key=p.key
-                              if m.role == "assistant"
-                                text p.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
-                              else
+                            if m.role == "assistant"
+                              for block in m.blocks key=block.idx
+                                ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id), viewImage=openLightbox)
+                            else
+                              for p in m.lines key=p.key
                                 text p.text user-select="text" line-height="23px" color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             for d in m.diagnostics key=d.key
                               text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" testId=`diag-${m.id}-${d.key}`
@@ -3206,7 +3304,8 @@ component App
                     if live.responding
                       column gap=6 padding="0 14px" testId="live-message"
                         if live.liveText != ""
-                          text live.liveText markup="markdown" line-height="25px" color="text.primary" overflow-wrap="break-word" testId="live-text"
+                          for block in live.liveBlocks key=block.idx
+                            ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=markSelection(0), viewImage=openLightbox)
                         // What the turn is doing and for how long: one quiet line that updates in place. Nothing
                         // announces the wait, and the words are the capsule's own.
                         text runningLine font-size=13 color="text.secondary" testId="live-status"
@@ -4175,15 +4274,30 @@ component App
                     button press=saveLogin buttonStyle="bordered-prominent" align-self="flex-start" disabled=(addName.trim() == "" or addHost.trim() == "" or addSecret == "" or not appsReady) testId="apps-add-submit"
                       text "Save login"
 
-      // The platform's own prompt for a new bot: its name. Its picture is its own until the person picks another in its
-      // row's menu, and its job is the first message the person sends it.
-      dialog id="new-bot" role="alertdialog" aria-label="New bot"
-        input value=newBotDraft input=editNewBot placeholder="Name" aria-label="Bot name" maxlength=80 autofocus=true testId="new-bot-input"
-        text "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message." font-size=13 color="text.secondary" testId="new-bot-hint"
-        button press=createBot buttonStyle="filled" commandfor="new-bot" command="close" testId="new-bot-create"
-          text "Create"
-        button commandfor="new-bot" command="close" testId="new-bot-cancel"
-          text "Cancel"
+      // One picker reaches a bot already on the roster, a new bot, a group, or an imported template.
+      dialog id="new-bot" aria-label="Start a chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
+        column gap=12
+          text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
+          row gap=8 flex-wrap="wrap"
+            button press=startGroupFromPicker buttonStyle="glass" min-height=44 testId="picker-group"
+              text "Create group chat"
+            button press=startImportFromPicker buttonStyle="glass" min-height=44 testId="picker-import"
+              text "Import a bot"
+          if groupCandidates.length > 0
+            scroll max-height=176 aria-label="Your bots"
+              column gap=4
+                for r in groupCandidates key=r.id
+                  button press=startWithBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 testId=`picker-bot-${r.id}`
+                    text r.picture
+                    text r.title
+          text "Create a bot" font-size=14 font-weight=600 role="heading" aria-level=3
+          input value=newBotDraft input=editNewBot submit=createBot placeholder="Name" aria-label="Bot name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-bot-input"
+          text "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message." font-size=13 color="text.secondary" testId="new-bot-hint"
+          row gap=8 justify-content="flex-end"
+            button commandfor="new-bot" command="close" buttonStyle="bordered" testId="new-bot-cancel"
+              text "Cancel"
+            button press=createBot buttonStyle="bordered-prominent" testId="new-bot-create"
+              text "Create"
       // A sheet that makes a group chat: its name, and two to six of the workspace's bots.
       dialog id="new-group" aria-label="New group chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="new-group"
         column gap=12
@@ -4286,6 +4400,55 @@ component App
               image "symbol:close"
           if lightboxSrc != ""
             image lightboxSrc max-width="84vw" max-height="76vh" width="auto" height="auto" border-radius="radius.sheet" object-fit="contain" aria-label="Full size attachment" testId="lightbox-image"
+
+component ReplyContent
+  props
+    block: ReplyBlock
+    node: string
+    selected: action
+    viewImage: action
+  action selectBlock(s: Selection)
+    selected(block.idx, s)
+  action selectCell(row: number, column: number, s: Selection)
+    let columns = match block.rows.at(0) { case some(header) => header.cells.length, case none => 0 }
+    // Cell positions sort between this block and the following prose when they are selected together.
+    let position = (row * columns + column + 1) / (block.rows.length * columns + 1)
+    selected(block.idx + position, s)
+  view
+    if block.kind == "prose"
+      text block.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="anywhere" selectionchange=selectBlock testId=node
+    if block.kind == "table"
+      view role="region" aria-label="Table in reply" tabindex=0 overflow-x="auto" min-width=0 max-width="100%" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
+        table width="100%" border-spacing=0 font-size=14 line-height="21px"
+          for r in block.rows key=r.idx
+            tr background-color=(r.idx == 0 ? "surface.chip" : (r.idx % 2 == 0 ? "surface.well" : "surface.card"))
+              for cell in r.cells key=cell.column
+                if r.idx == 0
+                  th scope="col" padding="9px 8px" text-align="start" min-width=56
+                    text cell.text markup="markdown" font-weight=650 overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
+                else
+                  td padding="9px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair"
+                    text cell.text markup="markdown" overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
+    if block.kind == "code"
+      text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" background-color="surface.well" padding="12px 14px" border-radius="radius.card" selectionchange=selectBlock testId=node
+    if block.kind == "image"
+      column align-items="flex-start" gap=5 min-width=0
+        button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
+          image block.url max-width="100%" max-height="24rem" width="auto" height="auto" object-fit="contain" display="block" aria-label=block.text
+        if block.text != ""
+          text block.text font-size=13 color="text.secondary" overflow-wrap="anywhere"
+    if block.kind == "external-image"
+      button press=viewImage(block.url) appearance="none" display="flex" align-items="center" align-self="flex-start" min-height=44 padding="8px 12px" gap=8 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" testId=node
+        Icon(kind="arrow", size=15)
+        text (block.text == "" ? "Open external image" : `Open image: ${block.text}`) font-size=14 overflow-wrap="break-word"
+    if block.kind == "video" or block.kind == "audio" or block.kind == "file"
+      column gap=7 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
+        if block.kind == "video"
+          video block.url controls=true playsinline=true preload="none" width="100%" max-height="24rem" aria-label=block.text testId=`${node}-video`
+        if block.kind == "audio"
+          audio src=block.url controls=true preload="none" width="100%" aria-label=block.text testId=`${node}-audio`
+        link href=block.url target="_blank" rel="noopener noreferrer" min-height=44 display="flex" align-items="center" font-size=14 color="fill.accent" text-decoration="underline" testId=`${node}-link`
+          text (block.text != "" ? block.text : "Open media") overflow-wrap="anywhere"
 
 component Gate
   props

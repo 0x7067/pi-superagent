@@ -1,5 +1,6 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
+import type { Token, Tokens } from "marked";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
@@ -27,6 +28,7 @@ import {
   summarizeWorkCapsule,
   toolTarget,
 } from "./shared/client/work-capsules.ts";
+import { readMarkdown } from "./shared/said.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
   completeImageBytes,
@@ -1506,6 +1508,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   runningTurn: 0,
   runningVerb: "",
   liveText: "",
+  liveBlocks: [],
   liveSteps: 0,
   retrying: "",
   compacting: "",
@@ -1560,6 +1563,179 @@ const initialChar = (name: string): string => {
 
 const linesOf = (prefix: string, paragraphs: readonly string[]) =>
   paragraphs.map((text, idx) => ({ key: `${prefix}-${idx}`, idx, text }));
+
+/** The browser can show these sources directly, with ordinary links as the fallback for other destinations. */
+function mediaSource(href: string): URL | undefined {
+  try {
+    const url = new URL(href, "https://local.invalid");
+    const fixture = url.origin === origin && url.hostname === "127.0.0.1";
+    if ((!fixture && url.protocol !== "https:") || url.username || url.password) return undefined;
+    if (
+      url.origin === "https://local.invalid" &&
+      (!href.startsWith("/") || url.pathname.startsWith("//"))
+    )
+      return undefined;
+    return url;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Keep the label's escapes and code spans while passing the lexer’s destination to Exact. */
+function linkMarkdown(
+  { raw, href }: Tokens.Link | Tokens.Image,
+  citation: (raw: string) => string | undefined,
+): string {
+  const marker = citation(raw);
+  if (marker !== undefined) return marker;
+  const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
+  if (opening < 0) return raw;
+  let nesting = 1;
+  const syntax = /\\.|(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|[\[\]]/gu;
+  for (const part of raw.slice(opening + 1).matchAll(syntax)) {
+    if (part[0] === "[") nesting++;
+    if (part[0] === "]" && --nesting === 0) {
+      const label = raw.slice(0, opening + part.index + 2);
+      return `${label}(<${href.replace(/[<>\s\\]/gu, encodeURIComponent)}>)`;
+    }
+  }
+  return raw;
+}
+
+/** Resolve links from parsed tokens and keep code, escaped text and raw HTML as source. */
+function resolveReplyLinks(
+  source: string,
+  tokens: Token[],
+  citation: (raw: string) => string | undefined,
+): string {
+  let cursor = 0;
+  let result = "";
+  const write = (parts: Token[]) => {
+    for (const token of parts) {
+      const guarded = ["link", "image", "code", "codespan", "escape", "html"].includes(token.type);
+      if (!guarded) {
+        if (token.type === "list") {
+          for (const item of (token as Tokens.List).items) write(item.tokens);
+        } else if ("tokens" in token && Array.isArray(token.tokens)) {
+          write(token.tokens);
+        }
+        continue;
+      }
+      const start = source.indexOf(token.raw, cursor);
+      if (start < 0) continue;
+      result += source.slice(cursor, start);
+      cursor = start + token.raw.length;
+      result +=
+        token.type === "link" || token.type === "image"
+          ? linkMarkdown(token as Tokens.Link | Tokens.Image, citation)
+          : token.raw;
+    }
+  };
+  write(tokens);
+  return result + source.slice(cursor);
+}
+
+function replyBlocks(
+  source: string,
+  paragraphs: readonly string[],
+): Result<"follow">["liveBlocks"] {
+  const blocks: Result<"follow">["liveBlocks"] = [];
+  const add = (kind: string, text: string, url = "", rows: string[][] = []) => {
+    blocks.push({
+      idx: blocks.length,
+      kind,
+      text,
+      url,
+      rows: rows.map((cells, idx) => ({
+        idx,
+        cells: cells.map((text, column) => ({ column, text })),
+      })),
+    });
+  };
+  // Read the full turn so a blank line inside a fenced block stays part of its code.
+  const markdown = readMarkdown(source);
+  const hasDefinitions = Object.keys(markdown.links).length > 0;
+  const footnotes = new Map<string, string>();
+  for (const { type, raw } of markdown) {
+    const prefix = type === "def" ? /^ {0,3}(\[\^[^\]\s]+\]):[ \t]*/u.exec(raw) : null;
+    const marker = prefix?.[1];
+    if (prefix && marker !== undefined && !footnotes.has(marker)) {
+      footnotes.set(marker, raw.slice(prefix[0].length).trim());
+    }
+  }
+  const cited = new Map<string, number>();
+  const citation = (raw: string): string | undefined => {
+    if (!footnotes.has(raw)) return undefined;
+    const number = cited.get(raw) ?? cited.size + 1;
+    cited.set(raw, number);
+    return `[${number}]`;
+  };
+  let rich = false;
+  const prose = (raw: string, tokens: Token[]): string => {
+    const source = raw.trimEnd();
+    const text = hasDefinitions ? resolveReplyLinks(source, tokens, citation) : source;
+    if (text !== source) rich = true;
+    return text;
+  };
+  for (const token of markdown) {
+    if (token.type === "space" || token.type === "def") continue;
+    if (token.type === "table") {
+      const { header, rows } = token as Tokens.Table;
+      const cells = (row: Tokens.TableCell[]) => row.map((cell) => prose(cell.text, cell.tokens));
+      add("table", "", "", [cells(header), ...rows.map(cells)]);
+      rich = true;
+    } else if (token.type === "code") {
+      add("code", token.text);
+      rich = true;
+    } else {
+      const part =
+        token.type === "paragraph" && token.tokens?.length === 1 ? token.tokens[0] : undefined;
+      const media =
+        part?.type === "image" || part?.type === "link"
+          ? (part as Tokens.Image | Tokens.Link)
+          : undefined;
+      const src =
+        media === undefined || footnotes.has(media.raw) ? undefined : mediaSource(media.href);
+      if (src && media) {
+        const path = src.pathname.toLowerCase();
+        const kind = /\.(mp4|webm|mov|m4v)$/.test(path)
+          ? "video"
+          : /\.(mp3|m4a|aac|wav|ogg|opus)$/.test(path)
+            ? "audio"
+            : media.type === "image"
+              ? src.origin === "https://local.invalid" || src.origin === origin
+                ? "image"
+                : "external-image"
+              : /\.(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt)$/.test(path)
+                ? "file"
+                : "";
+        if (kind !== "") {
+          const href =
+            src.origin === "https://local.invalid"
+              ? `${src.pathname}${src.search}${src.hash}`
+              : src.href;
+          add(kind, media.text, href);
+          rich = true;
+          continue;
+        }
+      }
+      add("prose", prose(token.raw, [token]));
+    }
+  }
+  if (rich) {
+    if (cited.size > 0) {
+      add(
+        "prose",
+        [...cited].map(([marker, number]) => `${number}. ${footnotes.get(marker)}`).join("\n"),
+      );
+    }
+    return blocks;
+  }
+  // Ordinary replies keep their paragraph boundaries, selection indices and normal Markdown formatting.
+  blocks.length = 0;
+  for (const paragraph of paragraphs) add("prose", paragraph);
+  return blocks;
+}
 
 const clipped = (words: string, limit = 120): string => {
   const line = words.replace(/\s+/g, " ").trim();
@@ -1985,6 +2161,7 @@ const messagesOf = (
       quoteAuthor,
       quoteText,
       lines: linesOf(`m-${row.id}`, paragraphs),
+      blocks: role === "assistant" ? replyBlocks(row.text, paragraphs) : [],
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
       author,
@@ -2395,6 +2572,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     runningTurn,
     runningVerb,
     liveText: active?.live?.text ?? "",
+    liveBlocks: active?.live?.text ? replyBlocks(active.live.text, [active.live.text]) : [],
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
@@ -2980,10 +3158,14 @@ const sources: Sources = {
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
-  clearDraft: ([id]) => {
+  clearDraft: ([id, conversationId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, { type: "draft.clear", requestId: crypto.randomUUID() });
+    const sent = sendFrame(runtime, {
+      type: "draft.clear",
+      requestId: crypto.randomUUID(),
+      conversationId,
+    });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   /**
