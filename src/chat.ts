@@ -21,6 +21,7 @@ import {
   type Tx,
   type ConversationId,
 } from "@earendil-works/pi-durable";
+import { createApprovals } from "./approvals.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createHandoffExtension } from "./handoff.ts";
 import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
@@ -65,6 +66,7 @@ import { memoryExtension, memoryTools } from "./memory.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
+  personOfTurn,
   workGitToken,
   type WorkItemDeps,
   type WorkItemExtension,
@@ -207,7 +209,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     config.workItems === undefined || sandboxes === undefined
       ? undefined
       : { ...config.workItems, sandboxes, workerModel, sessionKey, spend };
-  const coding = createWorkerCoding(config.codemodeSandbox);
+  // The gate every conversation passes last. Who is in a run is read through the session's Harness: a hook reads only
+  // documents, and the submissions of a run are not one. Without a Harness nobody is, and an approval expires.
+  const approvals = createApprovals({
+    person: async (conversationId, context) => {
+      const harness = config.harness?.();
+      return harness === undefined
+        ? undefined
+        : harness.commit((tx) => personOfTurn(tx, conversationId), context);
+    },
+  });
+  const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
   const workItems = createWorkItemExtension(workItemDeps, coding);
   const sessionTitles = createSessionTitleExtension(
     config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
@@ -352,6 +364,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       : { reconcileMerged: config.conversations.reconcileMerged }),
   });
   registry.install(repository.extension);
+  registry.install(approvals.extension);
   const lifecycle =
     config.conversations === undefined ? undefined : conversationLifecycle(config.conversations);
   if (lifecycle !== undefined) registry.install(lifecycle.extension);
@@ -364,22 +377,24 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const hasComputer = sandboxes !== undefined;
   // Skills are files on the computer: a conversation without one has nowhere to keep or read them.
   const computer = coding.agent([guardExtension, computerExtension, skillsExtension], skillTools);
+  // The main agent's own extensions; the approvals gate is selected after them, and after the computer's, so it runs last.
+  const mainExtensions = [
+    chatExtension,
+    memoryExtension,
+    handoff.extension,
+    triggers.extension,
+    sessionTitles.extension,
+    personChats.extension,
+    deployedVersionExtension,
+    repositoryStateExtension,
+    subagents.parent,
+    ...(lifecycle === undefined ? [] : [lifecycle.extension]),
+    ...(withGitHub ? [repository.extension] : []),
+  ];
   const defaultAgent = {
     model: config.mainModel ?? modelRef(undefined),
     thinkingLevel: THINKING_LEVEL,
-    extensions: [
-      chatExtension,
-      memoryExtension,
-      handoff.extension,
-      triggers.extension,
-      sessionTitles.extension,
-      personChats.extension,
-      deployedVersionExtension,
-      repositoryStateExtension,
-      subagents.parent,
-      ...(lifecycle === undefined ? [] : [lifecycle.extension]),
-      ...(withGitHub ? [repository.extension] : []),
-    ],
+    extensions: [...mainExtensions, approvals.extension],
     tools: [
       scheduleTool,
       listSchedulesTool,
@@ -396,13 +411,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
       ...(withGitHub ? repository.tools : []),
+      approvals.tool,
     ],
   };
   /** The main agent on the workspace's computer: every conversation a person talks to, but a repository's main one. */
   const computerAgent = hasComputer
     ? {
         ...defaultAgent,
-        extensions: [...defaultAgent.extensions, ...computer.extensions],
+        // `computer.extensions` ends with the approvals gate (createWorkerCoding).
+        extensions: [...mainExtensions, ...computer.extensions],
         tools: [...defaultAgent.tools, ...computer.tools],
       }
     : defaultAgent;
@@ -425,7 +442,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     models: () => spend.models(config.models ?? models),
     registry,
     settings: {
-      extensions: [chatExtension],
+      extensions: [chatExtension, approvals.extension],
       // While the session may not spend, a refusal is not retried: the wait is the pause, not the retry policy.
       get retry() {
         return spend.spend() === undefined ? undefined : { enabled: false };

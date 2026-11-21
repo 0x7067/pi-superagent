@@ -481,6 +481,34 @@ does not apply, changes nothing when it is called twice, and is stored on the it
 The app shows them where it already shows state: a held item reads as held, its queued count falls as requests are
 cancelled, and a stopped turn stops reading as running. `work_items` carries the hold and the queue position.
 
+### Approvals
+
+An outward call asks the person first, as Grok Bot's Auto Review does
+([approvals](https://docs.x.ai/grok-bot/approvals-security-and-privacy#review-an-action)): what `gh` writes from a
+worker's `bash` (a comment, a pull request, a merge, a close, a deletion, any `gh api` that is not a read), a change to
+the rules that lets more run on its own, anything an Ask first rule matches, and every tool a connector adds to the
+outward list in [`src/approvals.ts`](src/approvals.ts). A worker's push to its own branch is the work it was asked for
+and asks nothing, nor does a message to a worker, a subagent or another bot. Every conversation selects the gate last,
+so the call runs with exactly the arguments the person saw.
+
+- **The gate parks the call.** It is pi-durable 1.6.0's: a `beforeTool` hook returns
+  `{ sleep: { signals, until } }`, the call's task sleeps holding no invocation and survives an eviction, and the
+  person's answer is a signal to that task. The card it shows is kept in the task's memos, so the app reads exactly
+  what the gate decided, and it goes with the task. A script's nested call (code mode) cannot wait, so it is refused
+  with that reason.
+- **The card** sits in the conversation over the composer, and leads Needs you: the operation, its inputs, and Allow
+  once, Always allow, which saves an Allow rule for that tool, operation and target in the same commit as the answer,
+  or Deny. A message whose tool carries its words is a draft (Send, Discard), and the person may edit the words before
+  it goes. A second answer, from another device, finds the first: the call runs once.
+- **Background work expires.** A call whose run answers no person's message (a routine, a report, an incoming event)
+  expires 30 minutes after it asked, and the model reads that it was not approved in time; a person's own request
+  waits for them. A message from background work always waits, even under an Allow rule. A person's new message
+  instead of an answer closes the conversation's open cards, and the run goes on to read it.
+- **Rules** live in one session document, up to 20 Ask first and 20 Allow automatically rules: the person's words,
+  the tool, and optionally the operation, the target and text the arguments contain. The person sets them in chat
+  (`approval_rules`, which asks first before it adds an Allow rule, removes one or turns Auto Review off) or with
+  Always allow on a card. Ask first wins over Allow automatically. Auto Review is on by default.
+
 ### The session supervises its own work
 
 The session's supervision is harness code, not a prompt: one durable supervisor task per session

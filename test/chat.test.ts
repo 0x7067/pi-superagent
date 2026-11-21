@@ -7,6 +7,7 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
+  fauxToolCall,
   type Message,
 } from "@earendil-works/pi-ai";
 import {
@@ -51,6 +52,7 @@ import { SUPERVISOR_INTERVAL_MS } from "../src/supervisor.ts";
 import { Anchor, BACKGROUND, SandboxAssignment, Subagents } from "../src/subagents.ts";
 import { PersonChat } from "../src/person-chat.ts";
 import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
+import { parkedApprovals } from "../src/approvals.ts";
 
 type ProtocolMessage = {
   readonly type?: string;
@@ -350,6 +352,131 @@ describe("chat application", () => {
         ),
     );
     expect(deliveries.every((record) => record.abortRequested === true)).toBe(true);
+  });
+
+  it("shows a call parked at the approvals gate after an eviction, and takes an answer only from a verified person", async () => {
+    const sessionId = uniqueName("approval");
+    const models = createModels();
+    const faux = fauxProvider();
+    // The model asks to turn Auto Review off: a change of the rules that loosens them, so it waits for a person.
+    faux.setResponses([
+      fauxAssistantMessage([fauxToolCall("approval_rules", { action: "auto_review", on: false })], {
+        stopReason: "toolUse",
+      }),
+    ]);
+    models.setProvider(faux.provider);
+    const taskId = await seedSession(
+      sessionId,
+      createChatHarnessOptions({ models }),
+      async (harness) => {
+        const root = await openRoot(harness, { model: { provider: "faux", modelId: "faux-1" } });
+        await root.submit(
+          {
+            type: "input",
+            content: "Scheduled instruction due now: turn Auto Review off",
+            requestId: "routine",
+          },
+          BACKGROUND_CONTEXT,
+        );
+        for (;;) {
+          const next = new Promise<void>((resolve) => {
+            const observation = harness.observeCommits({
+              advance: () => {
+                observation.detach();
+                resolve();
+              },
+              end: () => resolve(),
+            });
+          });
+          const [parked] = await harness.commit(
+            (tx) => parkedApprovals(tx, root.id),
+            BACKGROUND_CONTEXT,
+          );
+          if (parked !== undefined) return parked.taskId as number;
+          await next;
+        }
+      },
+    );
+
+    // The session that opens next finds the call still waiting, and carries its card in the activity it sends.
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const connect = async (client: string, identity?: string, principal?: string) => {
+      const response = await stub.fetch(sessionSocketUrl(sessionId, client, client), {
+        headers: {
+          Upgrade: "websocket",
+          ...(identity === undefined ? {} : { "x-superagent-identity": identity }),
+          ...(principal === undefined ? {} : { "x-superagent-draft-principal": principal }),
+        },
+      });
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      return { socket, messages };
+    };
+    const person = await connect("kim", "kim@example.com", "kim%40example.com");
+    const snapshot = await person.messages.nextMatching<{
+      type: string;
+      session: {
+        activity: {
+          tasks: Record<
+            string,
+            { approval?: { kind: string; offerAlways: boolean; expiresAt?: number } }
+          >;
+        };
+      };
+    }>((message) => message.type === "session.snapshot");
+    const card = snapshot.session.activity.tasks[String(taskId)]?.approval;
+    expect(card).toMatchObject({ kind: "settings", offerAlways: false });
+    // A routine asked: the card expires.
+    expect(card?.expiresAt).toBeGreaterThan(0);
+
+    const answer = async (
+      messages: ReturnType<typeof jsonMessages>,
+      socket: WebSocket,
+      requestId: string,
+      decision: "allow" | "always" | "deny",
+      id = taskId,
+    ) => {
+      socket.send(JSON.stringify({ type: "approval.decide", requestId, taskId: id, decision }));
+      return messages.nextMatching<{
+        type: string;
+        requestId?: string;
+        ok?: boolean;
+        error?: { code: string };
+      }>((message) => message.type === "command.result" && message.requestId === requestId);
+    };
+    // Nothing checks who sends a signal, so the session does: a connection with no verified person answers nothing,
+    // and neither does the admin token, a service.
+    const stranger = await connect("guest");
+    expect(await answer(stranger.messages, stranger.socket, "stranger", "allow")).toMatchObject({
+      ok: false,
+      error: { code: "command_failed" },
+    });
+    const service = await connect("ops", "admin token");
+    expect(await answer(service.messages, service.socket, "service", "allow")).toMatchObject({
+      ok: false,
+      error: { code: "command_failed" },
+    });
+    service.socket.close(1000, "test complete");
+    // A rule change offers no Always allow, and a task that is not parked here has no card to answer.
+    expect(await answer(person.messages, person.socket, "always", "always")).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect(await answer(person.messages, person.socket, "missing", "allow", 999_999)).toMatchObject(
+      {
+        ok: false,
+        error: { code: "not_found" },
+      },
+    );
+    person.socket.close(1000, "test complete");
+    stranger.socket.close(1000, "test complete");
+
+    // Still parked: none of those answers reached the call.
+    const still = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness.commit((tx) => parkedApprovals(tx, ROOT_CONVERSATION_ID), BACKGROUND_CONTEXT),
+    );
+    expect(still.map(({ taskId: id }) => id)).toEqual([taskId]);
   });
 
   it("keeps drafts scoped to verified people even when their display names are identical", async () => {
@@ -1135,6 +1262,7 @@ describe("chat application", () => {
               "subagent_stop",
               "subagent_result",
               "conversation_manage",
+              "approval_rules",
               // A session with no repository runs its main conversation on the workspace's computer (ADR 0001).
               "codemode",
               "read",

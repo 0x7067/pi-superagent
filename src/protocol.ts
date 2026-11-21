@@ -45,7 +45,40 @@ export type ActivityTask = TaskGraphNode & {
   readonly subject?: number;
   /** The name of the work it serves when its conversation has no other: a subagent's label. */
   readonly label?: string;
+  /** A tool call parked at the approvals gate: the card it shows until a person answers. */
+  readonly approval?: ApprovalCard;
 };
+
+/** Why a call asks first. */
+export type ApprovalKind = "message" | "action" | "delete" | "payment" | "settings" | "rule";
+
+/** What an outward call would do, as its approval card shows it. */
+export type ApprovalOperation = {
+  readonly kind: ApprovalKind;
+  /** The operation a rule names: `gh pr comment`, `work_item_drop`. */
+  readonly action: string;
+  readonly target?: string;
+  /** One sentence for the card. */
+  readonly title: string;
+  readonly inputs: readonly { readonly label: string; readonly value: string }[];
+  /**
+   * The message a person may edit before it goes: the argument that holds it, what the card calls it, and its text. It
+   * is not among `inputs`.
+   */
+  readonly body?: { readonly field: string; readonly label: string; readonly text: string };
+};
+
+/** The card of a parked call: what it would do, and what the person may answer. */
+export type ApprovalCard = ApprovalOperation & {
+  readonly tool: string;
+  /** When the call stops waiting: work no person is in. Absent, it waits for an answer. */
+  readonly expiresAt?: number;
+  /** Whether Always allow may save a rule: not for a change of the rules, and not against an Ask first rule. */
+  readonly offerAlways: boolean;
+};
+
+/** The longest message a person's edit on an approval card may carry. */
+export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
 
 /** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
 export interface ActivityGraph {
@@ -606,6 +639,17 @@ export type ClientCommand =
       /** The person's draft is gone: they sent it, or emptied the composer. */
       readonly type: "draft.clear";
       readonly requestId: string;
+    }
+  | {
+      /**
+       * A person answers a call parked at the approvals gate, by its task id: Allow once, Always allow (which saves an
+       * Allow rule), or Deny. `body` is their edit of the card's message, sent instead of the model's.
+       */
+      readonly type: "approval.decide";
+      readonly requestId: string;
+      readonly taskId: number;
+      readonly decision: "allow" | "always" | "deny";
+      readonly body?: string;
     };
 export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
 
@@ -891,6 +935,7 @@ const commandTypes = new Set<ClientCommandType>([
   "schedule.cancel",
   "draft.save",
   "draft.clear",
+  "approval.decide",
 ]);
 
 const requireCommandType = (value: unknown): ClientCommandType => {
@@ -985,6 +1030,67 @@ const taskGraphState = (value: unknown): TaskGraphState => {
   throw new Error("Activity task status is invalid");
 };
 
+const APPROVAL_KINDS = new Set<string>([
+  "message",
+  "action",
+  "delete",
+  "payment",
+  "settings",
+  "rule",
+]);
+
+const approvalCard = (value: unknown): ApprovalCard => {
+  const invalid = () => new Error("Activity task approval is invalid");
+  if (
+    !isRecord(value) ||
+    typeof value.kind !== "string" ||
+    !APPROVAL_KINDS.has(value.kind) ||
+    typeof value.action !== "string" ||
+    typeof value.title !== "string" ||
+    typeof value.tool !== "string" ||
+    typeof value.offerAlways !== "boolean" ||
+    !Array.isArray(value.inputs) ||
+    (value.target !== undefined && typeof value.target !== "string") ||
+    (value.expiresAt !== undefined && !Number.isFinite(value.expiresAt))
+  ) {
+    throw invalid();
+  }
+  const inputs = value.inputs.map((input) => {
+    if (!isRecord(input) || typeof input.label !== "string" || typeof input.value !== "string")
+      throw invalid();
+    return { label: input.label, value: input.value };
+  });
+  const body = value.body;
+  if (
+    body !== undefined &&
+    (!isRecord(body) ||
+      typeof body.field !== "string" ||
+      typeof body.label !== "string" ||
+      typeof body.text !== "string")
+  ) {
+    throw invalid();
+  }
+  return {
+    kind: value.kind as ApprovalKind,
+    action: value.action,
+    ...(value.target === undefined ? {} : { target: value.target as string }),
+    title: value.title,
+    inputs,
+    ...(body === undefined
+      ? {}
+      : {
+          body: {
+            field: (body as { field: string }).field,
+            label: (body as { label: string }).label,
+            text: (body as { text: string }).text,
+          },
+        }),
+    tool: value.tool,
+    ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
+    offerAlways: value.offerAlways,
+  };
+};
+
 const parseActivityGraph = (value: unknown): ActivityGraph => {
   if (!isRecord(value) || !isRecord(value.tasks)) throw new Error("Activity graph is invalid");
   const tasks: Record<string, ActivityTask> = {};
@@ -1006,6 +1112,8 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
     if (candidate.label !== undefined && typeof candidate.label !== "string") {
       throw new Error("Activity task label is invalid");
     }
+    const approval =
+      candidate.approval === undefined ? undefined : approvalCard(candidate.approval);
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,
@@ -1023,6 +1131,7 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
       ) as unknown as TaskGraphNode["conversations"],
       ...(subject === undefined ? {} : { subject }),
       ...(candidate.label === undefined ? {} : { label: candidate.label }),
+      ...(approval === undefined ? {} : { approval }),
     };
   }
   return { tasks };
@@ -1369,6 +1478,27 @@ export function parseClientCommand(message: string): ClientCommand {
       return { type: value.type, requestId, draft: requireDraft(value.draft) };
     case "draft.clear":
       return { type: value.type, requestId };
+    case "approval.decide": {
+      const decision = value.decision;
+      if (decision !== "allow" && decision !== "always" && decision !== "deny") {
+        throw new InvalidClientCommand("decision must be allow, always or deny");
+      }
+      if (value.body !== undefined && typeof value.body !== "string") {
+        throw new InvalidClientCommand("body must be text");
+      }
+      if (typeof value.body === "string" && value.body.length > MAX_APPROVAL_BODY_CHARACTERS) {
+        throw new InvalidClientCommand(
+          `body cannot exceed ${MAX_APPROVAL_BODY_CHARACTERS} characters`,
+        );
+      }
+      return {
+        type: value.type,
+        requestId,
+        taskId: requireId(value.taskId, "taskId"),
+        decision,
+        ...(value.body === undefined ? {} : { body: value.body as string }),
+      };
+    }
     default:
       throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }

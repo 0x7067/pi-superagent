@@ -220,6 +220,13 @@ shape Row
   pinned: bool
   archived: bool
 
+shape DecisionInput
+  key: string
+  label: string
+  value: string
+
+// An approval (kind "approve") is a call parked until a person answers: its task, what it would do, its inputs, the
+// message a person may edit before it goes, and the answers it offers. Every other kind leaves these empty.
 shape Decision
   key: string
   identity: string
@@ -229,6 +236,16 @@ shape Decision
   label: string
   prompt: string
   url: string
+  taskId: number
+  heading: string
+  inputs: DecisionInput[]
+  bodyLabel: string
+  body: string
+  editable: bool
+  offerAlways: bool
+  allowLabel: string
+  denyLabel: string
+  expiresAt: number
 
 shape Sched
   id: string
@@ -442,6 +459,11 @@ component App
   state forkAt = 0
   state forkDirection = ""
   state forkExcerpt = ""
+  // The message of the approval card a person is editing, and which card it is.
+  state approvalEdit = ""
+  state approvalEditFor = ""
+  state approvalAnswering = ""
+  state approvalError = ""
 
   resource list = listSessions(token, instanceId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
@@ -477,6 +499,7 @@ component App
   mutation abandoned as shape Stall then afterAbandon
   mutation forked as shape Forked then afterForked
   mutation checked as shape Watch then afterChecked
+  mutation decided as shape Ack then afterDecided
 
   derive stackEntries = stack(nav)
   derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => "" }
@@ -1223,6 +1246,25 @@ component App
       sending = ""
       sendingAnswer = ""
       send submitted = submitPrompt(openId, 1, prompt, noShots, "", "")
+  action editApproval(identity: string, v: string)
+    approvalEditFor = identity
+    approvalEdit = v
+  // The answer leaves the card at once; the session's graph drops the call as it runs, expires or ends. A refusal brings
+  // the card back with the Worker's words.
+  action decide(d: Decision, decision: string)
+    if live.status == "live" and not pending(decided)
+      let edited = approvalEditFor == d.identity and approvalEdit != d.body
+      haptic("impact-light")
+      approvalError = ""
+      approvalAnswering = d.identity
+      answered = answered.concat([d.identity])
+      send decided = decideApproval(openId, d.taskId, decision, edited ? approvalEdit : d.body, edited)
+  action afterDecided
+    let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
+    if refused != ""
+      answered = answered.filter(a => a != approvalAnswering)
+      approvalError = refused
+    approvalAnswering = ""
   action putOff(key: string)
     passed = `${passed}${key}|`
     haptic("selection")
@@ -1851,47 +1893,92 @@ component App
                             row position="absolute" left=0 right=0 bottom=0 height=2 overflow="hidden" aria-hidden=true testId="decision-drain"
                               row width="100%" height=2 background-color="fill.accent" animation="drain 3000ms linear both"
                         else
-                          column gap=8 padding="12px 16px" testId="decision"
-                            row gap=12 align-items=(wide and not answerKind ? "center" : "flex-start") flex-direction=(wide and not answerKind ? "row" : "column")
-                              column flex=(wide and not answerKind ? 1 : "none") width=(wide and not answerKind ? "auto" : "100%") min-width=0 gap=4
-                                row gap=8 align-items="center" width="100%"
-                                  text (d.kind == "answer" ? "Question from worker" : (d.kind == "review" ? "Ready for review" : "Proposed work")) font-size=12 font-weight=600 color="signal.wait" flex=1
-                                  if availableDecisions.length > 1
-                                    row gap=4 align-items="center" testId="decision-stepper"
-                                      button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Previous proposal" testId="decision-prev"
-                                        :hover
-                                          background-color="surface.hover"
-                                        Icon(kind="chevron-left", size=12)
-                                      text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.secondary" testId="decision-step-count"
-                                      button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Next proposal" testId="decision-next"
-                                        :hover
-                                          background-color="surface.hover"
-                                        Icon(kind="chevron-right", size=12)
-                                  if answerKind
-                                    button press=putOff(d.key) appearance="none" min-height=28 padding="0 11px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="decision-later"
+                          if d.kind == "approve"
+                            column gap=10 padding="12px 16px" testId="approval"
+                              row gap=8 align-items="center" width="100%"
+                                text d.heading font-size=12 font-weight=600 color="signal.wait" flex=1 testId="approval-heading"
+                                if availableDecisions.length > 1
+                                  row gap=4 align-items="center" testId="decision-stepper"
+                                    button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Previous" testId="decision-prev"
                                       :hover
                                         background-color="surface.hover"
-                                        color="text.primary"
-                                      text "Not now"
-                                text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=(answerKind ? 3 : 2) testId="decision-title"
-                                if not answerKind
-                                  text d.sub font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
-                              if not answerKind
-                                row gap=8 align-items="center" justify-content="flex-end" align-self=(wide ? "center" : "flex-end") flex-shrink=0
-                                  button press=putOff(d.key) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="decision-later"
+                                      Icon(kind="chevron-left", size=12)
+                                    text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.secondary" testId="decision-step-count"
+                                    button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Next" testId="decision-next"
+                                      :hover
+                                        background-color="surface.hover"
+                                      Icon(kind="chevron-right", size=12)
+                              text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=3 testId="approval-title"
+                              if d.inputs.length > 0
+                                column gap=4 max-height=160 overflow="auto" testId="approval-inputs"
+                                  for i in d.inputs key=i.key
+                                    column gap=1
+                                      text i.label font-size=11 font-weight=600 color="text.tertiary"
+                                      text i.value font-size=13 color="text.primary" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=4 testId=`approval-input-${i.key}`
+                              if d.editable
+                                column gap=4
+                                  text d.bodyLabel font-size=11 font-weight=600 color="text.tertiary"
+                                  textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=38 padding="8px 10px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=14 line-height="20px" testId="approval-body"
+                              if d.expiresAt != 0
+                                row gap=4 align-items="center" font-size=12 color="text.secondary" testId="approval-expiry"
+                                  text "Background work. Not done unless answered by"
+                                  Stamp(at=d.expiresAt, day=today, offset=time.utcOffset, dateId="approval-expiry-date", timeId="approval-expiry-time", seconds=false)
+                              if approvalError != ""
+                                text approvalError role="alert" font-size=12 color="signal.fail" testId="approval-error"
+                              row gap=8 align-items="center" justify-content="flex-end" flex-wrap="wrap"
+                                button press=decide(d, "deny") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-deny"
+                                  :hover
+                                    background-color="surface.hover"
+                                  text d.denyLabel
+                                if d.offerAlways
+                                  button press=decide(d, "always") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-always"
                                     :hover
                                       background-color="surface.hover"
-                                    text "Not now"
-                                  if d.kind == "start"
-                                    button press=startProposal(d.key, d.prompt) disabled=(live.status != "live" or pending(submitted)) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="decision-go"
-                                      text d.label
-                                  if d.kind == "review"
-                                    if d.url != ""
-                                      link href=d.url display="flex" align-items="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="decision-go"
+                                    text "Always allow"
+                                button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="approval-allow"
+                                  text d.allowLabel
+                          else
+                            column gap=8 padding="12px 16px" testId="decision"
+                              row gap=12 align-items=(wide and not answerKind ? "center" : "flex-start") flex-direction=(wide and not answerKind ? "row" : "column")
+                                column flex=(wide and not answerKind ? 1 : "none") width=(wide and not answerKind ? "auto" : "100%") min-width=0 gap=4
+                                  row gap=8 align-items="center" width="100%"
+                                    text (d.kind == "answer" ? "Question from worker" : (d.kind == "review" ? "Ready for review" : "Proposed work")) font-size=12 font-weight=600 color="signal.wait" flex=1
+                                    if availableDecisions.length > 1
+                                      row gap=4 align-items="center" testId="decision-stepper"
+                                        button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Previous proposal" testId="decision-prev"
+                                          :hover
+                                            background-color="surface.hover"
+                                          Icon(kind="chevron-left", size=12)
+                                        text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.secondary" testId="decision-step-count"
+                                        button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Next proposal" testId="decision-next"
+                                          :hover
+                                            background-color="surface.hover"
+                                          Icon(kind="chevron-right", size=12)
+                                    if answerKind
+                                      button press=putOff(d.key) appearance="none" min-height=28 padding="0 11px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="decision-later"
+                                        :hover
+                                          background-color="surface.hover"
+                                          color="text.primary"
+                                        text "Not now"
+                                  text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=(answerKind ? 3 : 2) testId="decision-title"
+                                  if not answerKind
+                                    text d.sub font-size=13 color="text.secondary" line-clamp=2 testId="decision-sub"
+                                if not answerKind
+                                  row gap=8 align-items="center" justify-content="flex-end" align-self=(wide ? "center" : "flex-end") flex-shrink=0
+                                    button press=putOff(d.key) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="decision-later"
+                                      :hover
+                                        background-color="surface.hover"
+                                      text "Not now"
+                                    if d.kind == "start"
+                                      button press=startProposal(d.key, d.prompt) disabled=(live.status != "live" or pending(submitted)) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="decision-go"
                                         text d.label
-                                        Icon(kind="external", size=13)
-                                    else
-                                      text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
+                                    if d.kind == "review"
+                                      if d.url != ""
+                                        link href=d.url display="flex" align-items="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="decision-go"
+                                          text d.label
+                                          Icon(kind="external", size=13)
+                                      else
+                                        text "No address for the pull request" font-size=13 color="text.secondary" testId="decision-go"
                     // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
                     if forking
                       column pointer-events="auto" border-radius="radius.float" border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="12px 14px" gap=8 animation="fadein 410ms ease both" testId="fork-box"

@@ -1,0 +1,669 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxText,
+  fauxToolCall,
+  type FauxResponseStep,
+} from "@earendil-works/pi-ai/providers/faux";
+import {
+  configure,
+  type Conversation,
+  createRegistry,
+  defineExtension,
+  Harness,
+  type JsonObject,
+  MemoryStorage,
+  type Storage,
+  type StorageWrite,
+  type TaskId,
+  type ToolRegistration,
+} from "@earendil-works/pi-durable";
+import { obj, str } from "@earendil-works/pi-schema";
+import { describe, expect, it } from "vitest";
+import {
+  ApprovalRules,
+  BACKGROUND_EXPIRY_MS,
+  createApprovals,
+  type Decision,
+  decideApproval,
+  describeCommand,
+  dismissApprovals,
+  NOT_APPROVED,
+  type ParkedApproval,
+  parkedApprovals,
+} from "../src/approvals.ts";
+import { admitPrompt, personOfTurn } from "../src/workitems.ts";
+import { crashable, runningPhase } from "./crash.ts";
+import { drain } from "./drain.ts";
+
+const context = BACKGROUND_CONTEXT;
+const NOW = 1_800_000_000_000;
+const PERSON = "alice@example.com";
+const COMMENT = 'gh pr comment 12 --body "Thanks for the review"';
+
+type Clock = { at: number };
+type Call = { readonly name: string; readonly args: JsonObject };
+
+/** What the session's outward tools did: one line per call that ran. */
+type Ran = string[];
+
+const textOf = (content: unknown): string =>
+  Array.isArray(content)
+    ? content.map((part: { type: string; text?: string }) => part.text ?? "").join("")
+    : String(content);
+
+/**
+ * A model that makes `call` once per person message and then answers with the tool result it got, so the answer says
+ * what the call returned. A message that names another call (`run <json>`) makes that one instead.
+ */
+const script =
+  (call: Call): FauxResponseStep =>
+  (request) => {
+    const last = request.messages.at(-1);
+    if (last?.role === "toolResult")
+      return fauxAssistantMessage([fauxText(`Result: ${textOf(last.content)}`)]);
+    const asked = textOf(last?.content);
+    const named = /run (\{.*\})$/s.exec(asked)?.[1];
+    const next = named === undefined ? call : (JSON.parse(named) as Call);
+    return fauxAssistantMessage([fauxToolCall(next.name, next.args)], { stopReason: "toolUse" });
+  };
+
+const recorder = (ran: Ran) => {
+  const bash: ToolRegistration = {
+    name: "bash",
+    description: "Run a command.",
+    parameters: obj({ command: str() }),
+    replay: "unsafe",
+    execute: async (args) => {
+      ran.push(`bash: ${(args as { command: string }).command}`);
+      return { output: [{ type: "text" as const, text: "ran" }] };
+    },
+  };
+  // A connector's tool that sends a message: its call carries the message, which the card lets a person edit.
+  const post: ToolRegistration = {
+    name: "post_message",
+    description: "Post a message in a channel.",
+    parameters: obj({ channel: str(), text: str() }),
+    replay: "safe",
+    execute: async (args) => {
+      const { channel, text } = args as { channel: string; text: string };
+      ran.push(`post ${channel}: ${text}`);
+      return { output: [{ type: "text" as const, text: "posted" }] };
+    },
+  };
+  const lookup: ToolRegistration = {
+    name: "lookup",
+    description: "Look something up.",
+    parameters: obj({ term: str() }),
+    replay: "safe",
+    execute: async (args) => {
+      ran.push(`lookup: ${(args as { term: string }).term}`);
+      return { output: [{ type: "text" as const, text: "found" }] };
+    },
+  };
+  // A script tool, as code mode is: it makes its calls nested, and awaiting them holds its own invocation.
+  const scriptTool: ToolRegistration = {
+    name: "script",
+    description: "Run a script that calls bash.",
+    parameters: obj({ command: str() }),
+    replay: "safe",
+    execute: async (args, api, callContext) => {
+      const nested = await api.executeTool(
+        "bash",
+        { command: (args as { command: string }).command },
+        callContext,
+        { key: "only" },
+      );
+      const said = nested.diagnostics.map((diagnostic) => diagnostic.message).join(" ");
+      return {
+        output: [{ type: "text" as const, text: nested.isError ? `failed: ${said}` : "ok" }],
+      };
+    },
+  };
+  return [bash, post, lookup, scriptTool];
+};
+
+/** A session over `storage`: the approvals gate after the tools, as every conversation selects it. */
+async function open(storage: Storage, clock: Clock, call: Call, ran: Ran) {
+  const faux = fauxProvider();
+  faux.setResponses(Array.from({ length: 40 }, () => script(call)));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  let opened: Harness | undefined;
+  const approvals = createApprovals({
+    person: async (id, callContext) =>
+      opened === undefined ? undefined : opened.commit((tx) => personOfTurn(tx, id), callContext),
+    outward: {
+      post_message: (args) => ({
+        kind: "message",
+        action: "post_message",
+        target: String(args.channel),
+        title: `Post in ${String(args.channel)}`,
+        inputs: [{ label: "Channel", value: String(args.channel) }],
+        body: { field: "text", label: "Message", text: String(args.text) },
+      }),
+    },
+  });
+  const tools = recorder(ran);
+  const toolsExtension = defineExtension({ name: "test-tools", tools });
+  const registry = createRegistry();
+  registry.install(toolsExtension);
+  registry.install(approvals.extension);
+  // The host wakes the Harness itself, as the Durable Object's alarm does: no timer runs for a sleep.
+  const quietWaiters: (() => void)[] = [];
+  const harness = await Harness.open(
+    storage,
+    {
+      models,
+      registry,
+      now: () => clock.at,
+      onWake: (wake) => {
+        if (wake.active) return;
+        for (const resolve of quietWaiters.splice(0)) resolve();
+      },
+    },
+    context,
+  );
+  opened = harness;
+  /** Resolves once nothing can run: whatever is left sleeps, holding no invocation. */
+  const quiet = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (!harness.wake().active) resolve();
+      else quietWaiters.push(resolve);
+    });
+  // The conversation's agent is set once, when it is created: a reopened host finds it as stored.
+  const root = await harness.root(context, {
+    init: (tx, id) =>
+      configure(tx, id, {
+        model: { provider: "faux", modelId: "faux-1" },
+        extensions: [toolsExtension, approvals.extension],
+        tools: [...tools, approvals.tool],
+      }),
+  });
+  return { harness, root, quiet };
+}
+
+/** A person's message: their run is not background, and a card it raises waits for them. */
+const ask = (harness: Harness, root: Conversation, content: string, requestId: string) =>
+  admitPrompt(harness, root, { content, requestId }, PERSON, context);
+
+/** Background work's message: a routine's, which no person is in. */
+const routine = (root: Conversation, content: string, requestId: string) =>
+  root.submit({ type: "input", content, requestId }, context);
+
+/** Resolves at the harness's next published commit. */
+const nextCommit = (harness: Harness): Promise<void> =>
+  new Promise<void>((resolve) => {
+    const observation = harness.observeCommits({
+      advance: () => {
+        observation.detach();
+        resolve();
+      },
+      end: () => resolve(),
+    });
+  });
+
+/** Resolves with the conversation's parked calls once there is one, looking again at each commit. */
+async function parkedIn(harness: Harness, root: Conversation): Promise<ParkedApproval[]> {
+  for (;;) {
+    const next = nextCommit(harness);
+    const parked = await harness.commit((tx) => parkedApprovals(tx, root.id), context);
+    if (parked.length > 0) return parked;
+    await next;
+  }
+}
+
+const decide = (
+  harness: Harness,
+  taskId: TaskId,
+  decision: Exclude<Decision, "dismissed">,
+  body?: string,
+) =>
+  harness.commit(
+    (tx) =>
+      decideApproval(tx, {
+        taskId,
+        decision,
+        by: "Alice",
+        now: NOW,
+        ...(body === undefined ? {} : { body }),
+      }),
+    context,
+  );
+
+/** The text of the conversation's tool results, oldest first. */
+async function toolResults(harness: Harness, root: Conversation): Promise<string[]> {
+  const page = await harness.commit(
+    (tx) => tx.scanEntries({ conversationId: root.id, order: "ascending" }, 200),
+    context,
+  );
+  return page.items
+    .filter((entry) => entry.kind === "pi.tool-result")
+    .map((entry) =>
+      textOf((entry.model as unknown as { content: unknown }[] | undefined)?.[0]?.content),
+    );
+}
+
+const comment: Call = { name: "bash", args: { command: COMMENT } };
+
+describe("approvals", () => {
+  it("parks a person's outward call with no deadline, and Allow once runs it exactly once", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+
+    const [parked] = await parkedIn(harness, root);
+    expect(ran).toEqual([]);
+    expect(parked!.card).toMatchObject({
+      kind: "message",
+      action: "gh pr comment",
+      target: "#12",
+      title: "Comment on pull request #12",
+      offerAlways: true,
+      inputs: expect.arrayContaining([{ label: "Message", value: "Thanks for the review" }]),
+    });
+    // The person is in this run: the card waits for them, with no deadline.
+    expect(parked!.card.expiresAt).toBeUndefined();
+    const task = await harness.getTask(parked!.taskId, context);
+    expect(task?.state).toMatchObject({ status: "sleeping" });
+    expect(task?.state).not.toHaveProperty("until");
+
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("delivered");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    // A second answer, from another device, finds the first: nothing runs again.
+    expect(await decide(harness, parked!.taskId, "deny")).toBe("closed");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    expect(await toolResults(harness, root)).toEqual(["ran"]);
+    await harness.close(context);
+  });
+
+  it("keeps a parked call across an eviction and a host that dies as it parks, then runs it once", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const storage = new MemoryStorage();
+    // The first host dies at the commit that parks the call; the second as the approved call records its intent.
+    const parks = (writes: readonly StorageWrite[]) =>
+      writes.some(
+        (write) =>
+          write.type === "task" &&
+          write.value.kind === "pi.tool" &&
+          write.value.state.status === "sleeping",
+      );
+    const crash = crashable(storage, [
+      parks,
+      (writes) => runningPhase(writes, "pi.tool") === "execute",
+    ]);
+
+    const first = await open(crash.storage, clock, comment, ran);
+    await ask(first.harness, first.root, "[Alice]\nThank the reviewer on #12", "turn-1");
+    await crash.died();
+    await first.harness.closed;
+    crash.revive();
+
+    // The restarted host asks the gate again and parks the call: the commit that parked it was lost with the host.
+    const second = await open(crash.storage, clock, comment, ran);
+    second.harness.resume();
+    const [parked] = await parkedIn(second.harness, second.root);
+    expect(ran).toEqual([]);
+    // An eviction while it waits: the object closes and opens again, and the call is still waiting, holding nothing.
+    await second.harness.close(context);
+    const third = await open(crash.storage, clock, comment, ran);
+    third.harness.resume();
+    const [still] = await parkedIn(third.harness, third.root);
+    expect(still!.taskId).toBe(parked!.taskId);
+    // The reopened gate runs again, finds no answer and parks again: nothing runs while the person decides.
+    await third.quiet();
+    expect(ran).toEqual([]);
+    expect(await third.harness.commit((tx) => parkedApprovals(tx, third.root.id), context)).toEqual(
+      [still],
+    );
+
+    // The approval lands; the host dies as the call records its intent, and the next one runs it once.
+    expect(await decide(third.harness, still!.taskId, "allow")).toBe("delivered");
+    third.harness.resume();
+    await crash.died();
+    await third.harness.closed;
+    crash.revive();
+    const fourth = await open(crash.storage, clock, comment, ran);
+    fourth.harness.resume();
+    await drain(fourth.harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    expect(await toolResults(fourth.harness, fourth.root)).toEqual(["ran"]);
+    await fourth.harness.close(context);
+  });
+
+  it("Always allow runs the call and saves an Allow rule, so the same call runs on its own next time", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(await decide(harness, parked!.taskId, "always")).toBe("delivered");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    const rules = await harness.snapshot(ApprovalRules, context);
+    expect(rules?.rules).toEqual([
+      expect.objectContaining({
+        effect: "allow",
+        tool: "bash",
+        action: "gh pr comment",
+        target: "#12",
+        by: "Alice",
+      }),
+    ]);
+
+    await ask(harness, root, "[Alice]\nThank them again", "turn-2");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`, `bash: ${COMMENT}`]);
+    expect(await harness.commit((tx) => parkedApprovals(tx, root.id), context)).toEqual([]);
+    await harness.close(context);
+  });
+
+  it("Deny runs nothing and tells the model the person said no", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    const submission = await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(await decide(harness, parked!.taskId, "deny")).toBe("delivered");
+    await drain(harness);
+    expect(ran).toEqual([]);
+    const [result] = await toolResults(harness, root);
+    expect(result).toContain(NOT_APPROVED.deny);
+    const settled = await harness.commit((tx) => tx.submission(submission), context);
+    expect(settled?.status).toBe("done");
+    await harness.close(context);
+  });
+
+  it("expires a background approval after 30 minutes with a clear result, and a late answer lands nowhere", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await routine(root, "Scheduled instruction due now: thank the reviewer on #12", "routine-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(parked!.card.expiresAt).toBe(NOW + BACKGROUND_EXPIRY_MS);
+
+    // A minute short of the deadline it is still waiting.
+    clock.at = NOW + BACKGROUND_EXPIRY_MS - 60_000;
+    harness.resume();
+    expect(await harness.commit((tx) => parkedApprovals(tx, root.id), context)).toHaveLength(1);
+
+    clock.at = NOW + BACKGROUND_EXPIRY_MS + 1;
+    harness.resume();
+    await drain(harness);
+    expect(ran).toEqual([]);
+    const [result] = await toolResults(harness, root);
+    expect(result).toContain(NOT_APPROVED.expired);
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("closed");
+    await drain(harness);
+    expect(ran).toEqual([]);
+    await harness.close(context);
+  });
+
+  it("a message from background work waits even under an Allow rule; the person's own runs on it", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await harness.commit(async (tx) => {
+      const state = await tx.doc(ApprovalRules);
+      state.rules.push({
+        id: "1",
+        effect: "allow",
+        when: "comments on #12",
+        tool: "bash",
+        action: "gh pr comment",
+        at: NOW,
+      });
+      state.next = 2;
+    }, context);
+    await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+
+    await routine(root, "Scheduled instruction due now: thank the reviewer on #12", "routine-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    expect(parked!.card.expiresAt).toBe(NOW + BACKGROUND_EXPIRY_MS);
+    await harness.close(context);
+  });
+
+  it("an Ask first rule stops a call that asks nothing by itself, and offers no Always allow", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const lookup: Call = { name: "lookup", args: { term: "salaries" } };
+    const { harness, root } = await open(new MemoryStorage(), clock, lookup, ran);
+    await ask(harness, root, "[Alice]\nLook up the weather", "turn-0");
+    await drain(harness);
+    expect(ran).toEqual(["lookup: salaries"]);
+
+    await harness.commit(async (tx) => {
+      const state = await tx.doc(ApprovalRules);
+      state.rules.push({
+        id: "1",
+        effect: "ask",
+        when: "Ask before looking up salaries",
+        tool: "lookup",
+        contains: "salaries",
+        at: NOW,
+      });
+    }, context);
+    await ask(harness, root, "[Alice]\nLook it up again", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(parked!.card).toMatchObject({ kind: "rule", offerAlways: false, title: "Use lookup" });
+    expect(await decide(harness, parked!.taskId, "always")).toBe("invalid");
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("delivered");
+    await drain(harness);
+    expect(ran).toEqual(["lookup: salaries", "lookup: salaries"]);
+    await harness.close(context);
+  });
+
+  it("sends the message as the person edited it on the card", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const post: Call = { name: "post_message", args: { channel: "#team", text: "Shipping today" } };
+    const { harness, root } = await open(new MemoryStorage(), clock, post, ran);
+    await ask(harness, root, "[Alice]\nTell the team", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(parked!.card).toMatchObject({
+      kind: "message",
+      title: "Post in #team",
+      body: { field: "text", label: "Message", text: "Shipping today" },
+    });
+    expect(await decide(harness, parked!.taskId, "allow", "Shipping tomorrow")).toBe("delivered");
+    await drain(harness);
+    expect(ran).toEqual(["post #team: Shipping tomorrow"]);
+    await harness.close(context);
+  });
+
+  it("closes the open card when the person sends a new message instead of answering", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+    await parkedIn(harness, root);
+    expect(await dismissApprovals(harness, root.id, "Alice", context)).toBe(1);
+    await ask(
+      harness,
+      root,
+      `[Alice]\nrun ${JSON.stringify({ name: "lookup", args: { term: "x" } })}`,
+      "turn-2",
+    );
+    await drain(harness);
+    expect(ran).toEqual(["lookup: x"]);
+    const [first] = await toolResults(harness, root);
+    expect(first).toContain(NOT_APPROVED.dismissed);
+    await harness.close(context);
+  });
+
+  it("refuses an outward call a script makes, since a script cannot wait for a person", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const call: Call = { name: "script", args: { command: COMMENT } };
+    const { harness, root } = await open(new MemoryStorage(), clock, call, ran);
+    await ask(harness, root, "[Alice]\nThank the reviewer", "turn-1");
+    await drain(harness);
+    expect(ran).toEqual([]);
+    const [result] = await toolResults(harness, root);
+    expect(result).toContain(NOT_APPROVED.nested);
+    await harness.close(context);
+  });
+
+  it("keeps a denial when the rules change before the call wakes", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await ask(harness, root, "[Alice]\nThank the reviewer on #12", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    // The denial and Auto Review turned off land together: the call, woken under rules that ask nothing, stays denied.
+    await harness.commit(async (tx) => {
+      expect(
+        await decideApproval(tx, {
+          taskId: parked!.taskId,
+          decision: "deny",
+          by: "Alice",
+          now: NOW,
+        }),
+      ).toBe("delivered");
+      (await tx.doc(ApprovalRules)).autoReview = false;
+    }, context);
+    await drain(harness);
+    expect(ran).toEqual([]);
+    expect((await toolResults(harness, root))[0]).toContain(NOT_APPROVED.deny);
+    await harness.close(context);
+  });
+
+  it("lets a script's call that an Allow rule covers run, since it needs no wait", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const call: Call = { name: "script", args: { command: COMMENT } };
+    const { harness, root } = await open(new MemoryStorage(), clock, call, ran);
+    await harness.commit(async (tx) => {
+      (await tx.doc(ApprovalRules)).rules.push({
+        id: "1",
+        effect: "allow",
+        when: "comments on #12",
+        tool: "bash",
+        action: "gh pr comment",
+        target: "#12",
+        at: NOW,
+      });
+    }, context);
+    await ask(harness, root, "[Alice]\nThank the reviewer", "turn-1");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    await harness.close(context);
+  });
+
+  it("asks for a line of several writes when an Allow rule covers only one of them", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const both = `${COMMENT} && gh issue close 4`;
+    const call: Call = { name: "bash", args: { command: both } };
+    const { harness, root } = await open(new MemoryStorage(), clock, call, ran);
+    await harness.commit(async (tx) => {
+      (await tx.doc(ApprovalRules)).rules.push({
+        id: "1",
+        effect: "allow",
+        when: "comments on #12",
+        tool: "bash",
+        action: "gh pr comment",
+        target: "#12",
+        at: NOW,
+      });
+    }, context);
+    await ask(harness, root, "[Alice]\nThank and close", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(ran).toEqual([]);
+    // No one rule covers both writes, so Always allow is not offered.
+    expect(parked!.card).toMatchObject({ action: "gh", offerAlways: false });
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("delivered");
+    await drain(harness);
+    expect(ran).toEqual([`bash: ${both}`]);
+    await harness.close(context);
+  });
+
+  it("asks before a rule change that loosens review, and makes a stricter one at once", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const stricter: Call = {
+      name: "approval_rules",
+      args: { action: "add", effect: "ask", when: "Ask before any lookup", tool: "lookup" },
+    };
+    const { harness, root } = await open(new MemoryStorage(), clock, stricter, ran);
+    await ask(harness, root, "[Alice]\nAsk me before any lookup", "turn-1");
+    await drain(harness);
+    expect((await harness.snapshot(ApprovalRules, context))?.rules).toEqual([
+      expect.objectContaining({ effect: "ask", tool: "lookup", when: "Ask before any lookup" }),
+    ]);
+
+    const looser = { name: "approval_rules", args: { action: "auto_review", on: false } };
+    await ask(harness, root, `[Alice]\nrun ${JSON.stringify(looser)}`, "turn-2");
+    const [parked] = await parkedIn(harness, root);
+    expect(parked!.card).toMatchObject({ kind: "settings", offerAlways: false });
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("delivered");
+    await drain(harness);
+    expect((await harness.snapshot(ApprovalRules, context))?.autoReview).toBe(false);
+    await harness.close(context);
+  });
+});
+
+describe("which commands write", () => {
+  it("names gh's writes and lets its reads through", () => {
+    expect(describeCommand("gh pr view 12 --json state")).toBeUndefined();
+    expect(describeCommand("gh api /repos/o/r/pulls/12")).toBeUndefined();
+    expect(describeCommand("gh api -X GET /repos/o/r/issues")).toBeUndefined();
+    expect(describeCommand("git push origin superagent/12")).toBeUndefined();
+    expect(describeCommand("gh issue comment 3 -R o/r -b hi")).toMatchObject({
+      kind: "message",
+      action: "gh issue comment",
+      target: "o/r#3",
+    });
+    expect(describeCommand("gh pr merge 12 --squash")).toMatchObject({
+      kind: "action",
+      action: "gh pr merge",
+      target: "#12",
+    });
+    expect(describeCommand("gh api repos/o/r/issues/3/comments -f body=hi")).toMatchObject({
+      kind: "action",
+      action: "gh api POST",
+      target: "repos/o/r/issues/3/comments",
+    });
+    expect(describeCommand("gh api --method DELETE repos/o/r/git/refs/heads/x")).toMatchObject({
+      kind: "delete",
+    });
+    // Text passed as data is not a command: a search for a gh command asks nothing.
+    expect(describeCommand("rg 'gh issue comment' README.md")).toBeUndefined();
+    expect(describeCommand('grep -rn "gh pr merge" src')).toBeUndefined();
+    expect(describeCommand("GH_REPO=o/r env gh pr close 5")).toMatchObject({
+      action: "gh pr close",
+    });
+    // A write the lexer cannot follow, inside a substitution, still asks.
+    expect(describeCommand('echo "$(gh issue close 4)"')).toMatchObject({
+      action: "gh issue close",
+    });
+    // A launcher runs gh from its arguments, and eval runs its words as a line.
+    expect(describeCommand("echo 12 | xargs -I{} gh pr comment {} -b hi")).toMatchObject({
+      action: "gh pr comment",
+    });
+    expect(describeCommand("timeout 30 gh pr merge 12")).toMatchObject({ action: "gh pr merge" });
+    expect(describeCommand("eval gh issue close 4")).toMatchObject({ action: "gh issue close" });
+    // Several writes in one line are one operation that lists each.
+    expect(describeCommand("gh pr comment 1 -b a && gh issue delete 2")).toMatchObject({
+      kind: "delete",
+      action: "gh",
+      parts: [
+        expect.objectContaining({ action: "gh pr comment", target: "#1" }),
+        expect.objectContaining({ action: "gh issue delete", target: "#2" }),
+      ],
+    });
+    // A write inside a quoted script, or after another command, is found too.
+    expect(describeCommand("cd repo && sh -c 'gh issue close 4'")).toMatchObject({
+      action: "gh issue close",
+    });
+  });
+});
