@@ -1,12 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { InstanceId, InstanceOwner, InstanceSummary } from "./instances.ts";
 import type { GitHubSetup } from "./instance-github.ts";
-import {
-  GitHubSetupError,
-  installationToken,
-  writePolicy,
-  type GitHubConnection,
-} from "./github/app.ts";
+import { installationToken, type GitHubConnection } from "./github/app.ts";
 import {
   durableCredentials,
   instanceModels,
@@ -45,8 +40,7 @@ const workspaceSummary = (row: WorkspaceRow): WorkspaceSummary => {
 
 /**
  * A word of a title that is shaped like a repository: `owner/name` in GitHub's characters — the owner's letters,
- * digits and hyphens, the name's letters, digits, hyphens, underscores and dots — as `.pi/superagent.yml` checks a
- * `repo` and `GITHUB_REPO` carries it.
+ * digits and hyphens, the name's letters, digits, hyphens, underscores and dots — as `GITHUB_REPO` carries it.
  */
 const NAMED_REPOSITORY = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/u;
 
@@ -72,6 +66,7 @@ export function namesAnotherRepository(title: string, repo: string): boolean {
 
 export type FinishedSetup = {
   readonly selection: InstanceModel;
+  /** The pull request that added the repository's policy, for a setup finished before the policy left. */
   readonly policyPull?: string;
 };
 
@@ -368,19 +363,7 @@ export class SessionIndex extends DurableObject<Env> {
             ok: false,
             message: "This repository is already connected to a shared instance.",
           };
-        let policyPull: string | undefined;
-        try {
-          policyPull = await writePolicy(github, instance);
-        } catch (error) {
-          return {
-            ok: false,
-            message:
-              error instanceof GitHubSetupError
-                ? error.message
-                : "Could not set up the repository policy. Try again.",
-          };
-        }
-        const result = { selection, ...(policyPull === undefined ? {} : { policyPull }) };
+        const result = { selection };
         await this.ctx.storage.put("finished-setup", result);
         return { ok: true, result };
       } finally {

@@ -1,5 +1,3 @@
-import type { AdmissionMessage } from "../admission.ts";
-import { imagesIn } from "../admission.ts";
 import {
   httpTemporary,
   TemporaryTransportError,
@@ -11,7 +9,6 @@ export interface GitHubPort {
   readFile(path: string, ref?: string): Promise<string | null>;
   /** An issue's or pull request's comments, oldest first, with the ids they are written under. */
   comments(issue: number): Promise<IssueComment[]>;
-  threadMessages(issue: number): Promise<AdmissionMessage[]>;
   /** Writes a new comment and returns the id it is written under. */
   comment(issue: number, body: string): Promise<number>;
   /** Rewrites a comment in place; `false` when GitHub no longer has it. */
@@ -297,38 +294,6 @@ export function githubClient(options: {
       );
       if (response.status === 404) return null;
       return (await ok(response, `read ${path}`)).text();
-    },
-    threadMessages: async (issue) => {
-      const response = await ok(await call(`/issues/${issue}`), `read issue #${issue}`);
-      const source = (await response.json()) as {
-        title: string;
-        body: string | null;
-        user: { login: string };
-      };
-      const body = `${source.title}\n\n${source.body ?? ""}`;
-      const messages: AdmissionMessage[] = [
-        { id: `issue:${issue}`, author: source.user.login, text: body, images: imagesIn(body) },
-      ];
-      for (let page = 1; ; page++) {
-        const result = await ok(
-          await call(`/issues/${issue}/comments?per_page=100&page=${page}`),
-          `read thread #${issue}`,
-        );
-        const comments = (await result.json()) as Array<{
-          id: number;
-          body: string | null;
-          user: { login: string };
-        }>;
-        messages.push(
-          ...comments.map((comment) => ({
-            id: `comment:${comment.id}`,
-            author: comment.user.login,
-            text: comment.body ?? "",
-            images: imagesIn(comment.body ?? ""),
-          })),
-        );
-        if (comments.length < 100) return messages;
-      }
     },
     comments: async (issue) => {
       const written: IssueComment[] = [];

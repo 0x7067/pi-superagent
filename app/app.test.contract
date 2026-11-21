@@ -1439,8 +1439,8 @@ test "a config override says so in the status strip with who and when, and the c
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  // The one line a person reads: which keys, by whom, since when, and the action that clears the override.
-  expect text "config-override-label" == "Config override:"
+  // The one line a person reads: which settings, by whom, since when, and the action that clears them.
+  expect text "config-override-label" == "Settings:"
   expect text "config-override-keys" == "record"
   expect text "config-override-by" == "by kim"
   expect text "config-override-clear" == "Clear"
@@ -1450,37 +1450,37 @@ test "a config override says so in the status strip with who and when, and the c
   clock settle
   clock data
   expect tree has "config-screen"
-  expect text "config-caption" == "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read."
-  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  expect text "config-caption" == "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting."
+  expect text "config-file-keys" == "The settings: maxDailySpend, record"
   expect text "config-in-force-text" == "record: true"
-  // A key the file does not define is refused, with the message, and the sheet keeps what was typed.
+  // A key that is no setting is refused, with the message, and the sheet keeps what was typed.
   type "config-input" "merge: auto"
   tap "config-save"
   clock data
-  expect text "config-error" == "superagent.yml: an override may not name `merge`, which this file does not define"
+  expect text "config-error" == "settings: `merge` is not a setting; the settings are maxDailySpend, record"
   // A readable one is kept, and says so.
   type "config-input" "record: false"
   tap "config-save"
   clock data
-  expect text "config-saved" == "Override saved."
+  expect text "config-saved" == "Settings saved."
   expect text "config-in-force-text" == "record: false"
   tap "config-cancel"
   clock settle
   clock data
   expect text "config-override-keys" == "record"
-  // Clearing it there restores the file, and the line goes.
+  // Clearing them there leaves no settings, and the line goes.
   tap "config-override-open"
   clock settle
   clock data
   tap "config-clear"
   clock data
-  expect text "config-saved" == "Override cleared."
+  expect text "config-saved" == "Settings cleared."
   tap "config-cancel"
   clock settle
   clock data
   expect tree missing "config-override-line"
 
-test "a config sheet lists the keys the file defines and refuses an override it cannot parse"
+test "a settings sheet lists the settings and refuses a document it cannot parse"
   time-zone "UTC"
   locale "en-US"
   at "/"
@@ -1494,11 +1494,11 @@ test "a config sheet lists the keys the file defines and refuses an override it 
   clock settle
   clock data
   expect tree has "config-screen"
-  expect text "config-file-keys" == "The file defines: repo, mention, allow, record"
+  expect text "config-file-keys" == "The settings: maxDailySpend, record"
   type "config-input" "record: ["
   tap "config-save"
   clock data
-  expect text "config-error" == "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)"
+  expect text "config-error" == "settings: Flow sequence in block collection must be inside brackets"
   expect tree missing "config-in-force"
 
 test "a phone's Chats list carries a New chat control in its header, above the search field and away from Needs you"

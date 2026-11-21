@@ -83,7 +83,7 @@ const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
 /** The session's config override, as the Worker keeps it; `s-config` starts with one in force. */
 type FixtureOverride = { readonly text: string; readonly by: string; readonly at: number };
-const configFile = { keys: ["repo", "mention", "allow", "record"] as string[], problem: "" };
+const configFile = { keys: ["maxDailySpend", "record"] as string[], problem: "" };
 let configOverride: FixtureOverride | null = null;
 
 /** The keys a document names, as the Worker's own parse reads them: one per line, before its colon. */
@@ -2062,7 +2062,8 @@ const server = Bun.serve<Data>({
       return json({ error: "Not found" }, 404);
     const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
     if (apiPath === "/api/config") {
-      // The Worker's own answers: the file's keys, and the override a person set, refused when it cannot be read.
+      // The Worker's own answers: the settings a workspace may hold, and the ones a person set, refused when they cannot
+      // be read.
       if (request.method === "GET") {
         return json({
           file:
@@ -2097,8 +2098,7 @@ const server = Bun.serve<Data>({
             return json(
               {
                 ok: false,
-                error:
-                  "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)",
+                error: "settings: Flow sequence in block collection must be inside brackets",
               },
               400,
             );
@@ -2108,7 +2108,7 @@ const server = Bun.serve<Data>({
               {
                 ok: false,
                 error:
-                  "superagent.yml: an override may not name \`merge\`, which this file does not define",
+                  "settings: \`merge\` is not a setting; the settings are maxDailySpend, record",
               },
               400,
             );

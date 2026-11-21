@@ -974,7 +974,7 @@ component App
     match configSaved
       case some(r)
         configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Override saved." : ""
+        configNotice = r.ok ? "Settings saved." : ""
         if r.ok
           send configRead = readConfig(token, instanceId)
       case none
@@ -987,7 +987,7 @@ component App
     match configCleared
       case some(r)
         configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Override cleared." : ""
+        configNotice = r.ok ? "Settings cleared." : ""
         if r.ok
           configInForce = ""
           configBy = ""
@@ -1440,7 +1440,7 @@ component App
                 button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-profile"
                   text `Display name (${who})`
                 button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-config"
-                  text "Session config"
+                  text "Workspace settings"
                 hr
                 // Every workspace of the person's, the repository's first, and a new one: where a person switches.
                 if spaceRepo != "" and instanceId != ""
@@ -1671,7 +1671,7 @@ component App
                   // A config override is in force: which keys, who set it, since when, and the action that clears it.
                   if live.configKeys != ""
                     row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
-                      text "Config override:" color="signal.wait" font-weight=500 testId="config-override-label"
+                      text "Settings:" color="signal.wait" font-weight=500 testId="config-override-label"
                       text live.configKeys font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="config-override-keys"
                       text `by ${live.configBy}` color="text.secondary" testId="config-override-by"
                       Stamp(at=live.configSince, day=today, offset=time.utcOffset, dateId="config-override-date", timeId="config-override-time", seconds=false)
@@ -2091,20 +2091,20 @@ component App
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
                   image "symbol:close"
-                text "Session config" font-size=17 font-weight=600 role="heading" aria-level=1
+                text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
                 button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
                   text "Save"
               column gap=10 box-sizing="border-box" padding="16px 20px" max-width="30rem" width="100%" margin="0 auto"
-                text "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read." font-size=14 color="text.secondary" testId="config-caption"
+                text "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting." font-size=14 color="text.secondary" testId="config-caption"
                 if configFileKeys != ""
-                  text `The file defines: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
+                  text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
                 if configFileProblem != ""
                   text `The file cannot be read: ${configFileProblem}` role="alert" font-size=12 color="signal.fail" overflow-wrap="anywhere" testId="config-file-problem"
                 if configInForce != ""
                   row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
                     text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
                     text configInForce font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
-                textarea value=configDraft input=editConfigDraft aria-label="Config override" placeholder="record: false" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
+                textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
                 if configError != ""
                   text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
                 if configNotice != ""

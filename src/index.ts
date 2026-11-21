@@ -106,13 +106,13 @@ export default {
     }
 
     /**
-     * The session's config override: `.pi/superagent.yml`'s own keys, kept in the session so a person can repair a
-     * file they cannot commit. Read by the app's config screen, written by an admitted person or the admin token.
+     * The repository workspace's settings (src/settings.ts): the spend ceiling and the mute, kept in the session. Read by
+     * the app's settings screen, written by a signed-in person or the admin token.
      */
     if (url.pathname === "/api/config") {
       if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
       const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-      // The name the override shows as its author: the signed-in person, or the token that wrote it.
+      // The name the settings show as their author: the signed-in person, or the token that wrote them.
       const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
       const body = request.method === "PUT" ? await verified.text() : "";
       if (request.method === "GET") {

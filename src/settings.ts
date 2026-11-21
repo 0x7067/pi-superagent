@@ -29,7 +29,7 @@ export class SettingsError extends Error {}
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The mapping a settings text holds; every scalar stays text, as `.pi/superagent.yml` reads it. */
+/** The mapping a settings text holds; every scalar stays text, so `0x7067` is not read as a number. */
 function mapping(text: string): Record<string, unknown> {
   let raw: unknown;
   try {

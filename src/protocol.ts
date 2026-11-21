@@ -660,7 +660,7 @@ export type ServerEvent =
          * for a build without a tag.
          */
         readonly version?: string;
-        /** The config override in force over `.pi/superagent.yml`; absent while there is none. */
+        /** The workspace's settings a person set; absent while there are none. */
         readonly config?: {
           /** The keys it sets. */
           readonly keys: readonly string[];

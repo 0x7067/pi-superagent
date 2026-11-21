@@ -518,7 +518,6 @@ describe("Ravn instance ownership", () => {
       await actor.updateGitHubSetup(undefined, {
         kind: "connected",
         revision: "connected-test-fixture",
-        policy: { kind: "existing" },
         connection: {
           app: {
             id: 11,
