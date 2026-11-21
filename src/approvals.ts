@@ -389,9 +389,30 @@ function describeRuleChange(args: Args): Operation | undefined {
   return undefined;
 }
 
-/** What one tool's call would do outward, or undefined when it acts on nothing outside. */
-export type Describe = (args: Args) => Operation | undefined;
+/**
+ * What one tool's call would do outward, or undefined when it acts on nothing outside. `name` is the tool's, for a line
+ * that covers several tools by a prefix.
+ */
+export type Describe = (args: Args, name: string) => Operation | undefined;
+/**
+ * The outward tools by name. A key ending in `*` covers every tool whose name starts with the rest, for tools a
+ * workspace adds by name, such as an MCP server's (`mcp__*`); a tool's own name wins over a prefix.
+ */
 export type Outward = Readonly<Record<string, Describe>>;
+
+/** The line of `outward` that describes the tool `name`: its own, else the longest prefix that covers it. */
+export function outwardLine(outward: Outward, name: string): Describe | undefined {
+  const own = outward[name];
+  if (own !== undefined) return own;
+  let found: { readonly prefix: string; readonly describe: Describe } | undefined;
+  for (const [key, describe] of Object.entries(outward)) {
+    if (!key.endsWith("*")) continue;
+    const prefix = key.slice(0, -1);
+    if (name.startsWith(prefix) && (found === undefined || prefix.length > found.prefix.length))
+      found = { prefix, describe };
+  }
+  return found?.describe;
+}
 
 /**
  * The tools whose calls act outward, and what each call would do. A tool that sends a message to someone else, deletes
@@ -429,7 +450,7 @@ export function review(
   state: ApprovalRulesState,
   outward: Outward = OUTWARD,
 ): { readonly operation: Operation; readonly asked?: ApprovalRule } | undefined {
-  const described = outward[call.name]?.(call.arguments);
+  const described = outwardLine(outward, call.name)?.(call.arguments, call.name);
   // Turning Auto Review back on, or anything stricter, needs no one's OK; loosening always asks.
   if (described?.kind === "settings") return { operation: described };
   if (state.autoReview === false) return undefined;

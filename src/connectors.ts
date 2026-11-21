@@ -8,6 +8,7 @@ import {
   section,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import type { Outward } from "./approvals.ts";
 import { isLocalHost, MAX_FETCH_BYTES } from "./fetch.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
 
@@ -315,6 +316,38 @@ export type ConnectorToolsConfig = {
   readonly box: () => SecretBox;
   /** The Worker's network; tests pass a stub. */
   readonly fetch?: FetchLike;
+};
+
+/**
+ * `http_request` is outward when it changes something: a write acts as the person who connected the app, so the
+ * approvals gate asks first. A GET or a HEAD only reads, and asks nothing.
+ */
+export const connectorOutward: Outward = {
+  [HTTP_REQUEST_TOOL_NAME]: (args) => {
+    const method = typeof args.method === "string" ? args.method.toUpperCase() : "";
+    if (method === "GET" || method === "HEAD") return undefined;
+    const url = typeof args.url === "string" ? args.url : "";
+    let target = url;
+    try {
+      const parsed = new URL(url);
+      target = `${parsed.host}${parsed.pathname}`;
+    } catch {
+      // An address that does not parse is shown as the model wrote it; the tool refuses it when it runs.
+    }
+    return {
+      kind: method === "DELETE" ? "delete" : "action",
+      action: `${HTTP_REQUEST_TOOL_NAME} ${method}`,
+      target,
+      title: `${method} ${target}`,
+      inputs: [
+        { label: "Method", value: method },
+        { label: "URL", value: url },
+        ...(typeof args.body === "string" && args.body !== ""
+          ? [{ label: "Body", value: args.body }]
+          : []),
+      ],
+    };
+  },
 };
 
 /** `http_request`: one call to the API of a connected app, signed on the way out. */

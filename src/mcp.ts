@@ -20,6 +20,7 @@ import {
   removeConnector,
   type FetchLike,
 } from "./connectors.ts";
+import type { Outward } from "./approvals.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
 
 /**
@@ -170,9 +171,32 @@ export function sdkMcpPort(fetch: FetchLike): McpPort {
   };
 }
 
+/** What every MCP tool's name starts with. */
+export const MCP_TOOL_PREFIX = "mcp__";
+
+/**
+ * Every MCP server's tool is outward: a server is code of someone else's that acts with the workspace's token, and
+ * what one of its tools does cannot be told from its name. The approvals gate asks before each call.
+ */
+export const mcpOutward: Outward = {
+  [`${MCP_TOOL_PREFIX}*`]: (args, name) => {
+    const [server = "", tool = ""] = name.slice(MCP_TOOL_PREFIX.length).split("__");
+    return {
+      kind: "action",
+      action: name,
+      target: server,
+      title: `Use ${tool} on the MCP server ${server}`,
+      inputs: Object.entries(args).map(([label, value]) => ({
+        label,
+        value: typeof value === "string" ? value : JSON.stringify(value),
+      })),
+    };
+  },
+};
+
 /** A tool's name as the model calls it: `mcp__<server>__<tool>`, in the characters and length providers accept. */
 export function mcpToolName(server: string, tool: string): string {
-  return `mcp__${server}__${tool.replace(/[^A-Za-z0-9_-]/gu, "_")}`.slice(
+  return `${MCP_TOOL_PREFIX}${server}__${tool.replace(/[^A-Za-z0-9_-]/gu, "_")}`.slice(
     0,
     MAX_TOOL_NAME_CHARACTERS,
   );

@@ -35,6 +35,8 @@ import {
   parkedApprovals,
 } from "../src/approvals.ts";
 import { admitPrompt, personOfTurn } from "../src/workitems.ts";
+import { createAgent } from "../src/chat.ts";
+import { type McpPort, type McpServer, mcpToolName } from "../src/mcp.ts";
 import { crashable, runningPhase } from "./crash.ts";
 import { drain } from "./drain.ts";
 
@@ -665,5 +667,117 @@ describe("which commands write", () => {
     expect(describeCommand("cd repo && sh -c 'gh issue close 4'")).toMatchObject({
       action: "gh issue close",
     });
+  });
+});
+
+describe("the workspace's own outward tools", () => {
+  /** A bot whose model makes the calls in `steps`, with a stand-in network and MCP server that record what reached them. */
+  async function openBot(steps: FauxResponseStep[]) {
+    const faux = fauxProvider();
+    faux.setResponses(steps);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const sent: string[] = [];
+    const called: string[] = [];
+    const mcp: McpPort = {
+      list: async () => ({ tools: [], instructions: "" }),
+      call: async (_url, tool) => {
+        called.push(tool);
+        return { content: [{ type: "text", text: "done" }] };
+      },
+    };
+    let harness: Harness | undefined;
+    const agent = createAgent({
+      mainModel: { provider: "faux", modelId: "faux-1" },
+      workerModel: { provider: "faux", modelId: "faux-1" },
+      harness: () => harness,
+      fetch: async (request) => {
+        sent.push(`${request.method} ${request.url}`);
+        return new Response("{}", { status: 200 });
+      },
+      mcp,
+    });
+    const server: McpServer = {
+      id: "m1",
+      name: "tracker",
+      transport: "http",
+      url: "https://mcp.tracker.example/mcp",
+      instructions: "",
+      tools: [
+        {
+          name: "create_issue",
+          description: "Create an issue.",
+          inputSchema: { type: "object", properties: { title: { type: "string" } } },
+        },
+      ],
+      by: "ada",
+      at: NOW,
+      listedAt: NOW,
+    };
+    // The server's tools are installed before the bot exists, so the bot is configured with them.
+    agent.mcp.refresh([server]);
+    harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
+    const root = await harness.root(context);
+    return { harness, root, sent, called };
+  }
+
+  const once = (call: Call): FauxResponseStep[] => [
+    () => fauxAssistantMessage([fauxToolCall(call.name, call.args)], { stopReason: "toolUse" }),
+    () => fauxAssistantMessage([fauxText("Done.")]),
+  ];
+
+  it("parks a POST through http_request on a card, and lets a GET run", async () => {
+    const bot = await openBot([
+      ...once({
+        name: "http_request",
+        args: {
+          method: "POST",
+          url: "https://api.tracker.example/issues",
+          body: '{"title":"Bug"}',
+        },
+      }),
+    ]);
+    await bot.root.submit({ type: "input", content: "File the bug." }, context);
+    const [parked] = await parkedIn(bot.harness, bot.root);
+    expect(parked!.card).toMatchObject({
+      kind: "action",
+      tool: "http_request",
+      action: "http_request POST",
+      target: "api.tracker.example/issues",
+    });
+    // The request waits for the person: nothing reached the network.
+    expect(bot.sent).toEqual([]);
+    await bot.harness.close(context);
+
+    const reader = await openBot([
+      ...once({
+        name: "http_request",
+        args: { method: "GET", url: "https://api.tracker.example/issues" },
+      }),
+    ]);
+    const settled = await (
+      await reader.root.submit({ type: "input", content: "List the bugs." }, context)
+    ).wait(context);
+    expect(settled.status).toBe("done");
+    expect(
+      await reader.harness.commit((tx) => parkedApprovals(tx, reader.root.id), context),
+    ).toEqual([]);
+    await reader.harness.close(context);
+  });
+
+  it("parks every MCP tool call on a card before it reaches the server", async () => {
+    const tool = mcpToolName("tracker", "create_issue");
+    const bot = await openBot([
+      () =>
+        fauxAssistantMessage([fauxToolCall("tool_search", { query: "tracker issue" })], {
+          stopReason: "toolUse",
+        }),
+      ...once({ name: tool, args: { title: "Bug" } }),
+    ]);
+    await bot.root.submit({ type: "input", content: "File the bug in the tracker." }, context);
+    const [parked] = await parkedIn(bot.harness, bot.root);
+    expect(parked!.card).toMatchObject({ kind: "action", tool, action: tool, target: "tracker" });
+    expect(bot.called).toEqual([]);
+    await bot.harness.close(context);
   });
 });

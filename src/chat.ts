@@ -28,12 +28,13 @@ import { createGroupExtension } from "./group.ts";
 import { createTemplateExtension, type TemplateStore } from "./templates.ts";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
+  connectorOutward,
   Connectors,
   createConnectorExtension,
   type FetchLike,
   signingFetch,
 } from "./connectors.ts";
-import { type McpPort, type McpRegistry, mcpRegistry, sdkMcpPort } from "./mcp.ts";
+import { type McpPort, type McpRegistry, mcpOutward, mcpRegistry, sdkMcpPort } from "./mcp.ts";
 import { type SecretBox, secretBox } from "./secrets.ts";
 import { createVaultExtension, type LoginBrowser } from "./vault.ts";
 import { createHandoffExtension } from "./handoff.ts";
@@ -271,7 +272,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
             context,
           );
     },
-    outward: emailOutward,
+    outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
   const workItems = createWorkItemExtension(workItemDeps, coding);
