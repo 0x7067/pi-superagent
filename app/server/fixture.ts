@@ -82,6 +82,8 @@
 // s-group-member holds Main's own chat after it took a turn for a group: the group's message reached it as its input
 // (app.group-relay) and it answered there, between two exchanges with the person, which are all its chat shows.
 // s-group-triggers holds Main's own chat after two of a group's turns, each of which made a trigger.
+// s-script-image holds a turn whose script took a screenshot and showed it with image(): the result carries the image,
+// as code mode gives it to the model, and the bot says it is above.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
 // prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -1266,6 +1268,24 @@ const view = (socket: Socket, conversationId: number): unknown => {
       ]),
       made(11, "t2", "1-production", "pst_production"),
       assistant(12, 1, "Posted the production webhook in Launch."),
+    ];
+  }
+  if (socket.data.id === "s-script-image" && conversationId === 1) {
+    const script = {
+      id: "s1",
+      name: "codemode",
+      arguments: { code: "image(await tools.browser_screenshot({}));" },
+    };
+    const ran = resulting(3, script, "Script completed");
+    entries = [
+      user(2, 1, "[kim]\nShow me the page in a script."),
+      requesting(3, "", [script]),
+      {
+        ...ran,
+        id: 4,
+        model: [{ ...ran.model[0]!, content: [...ran.model[0]!.content, image()] }],
+      },
+      assistant(5, 1, "The screenshot is above."),
     ];
   }
   if (socket.data.id === "s-people" && conversationId === 1) {

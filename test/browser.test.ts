@@ -1378,16 +1378,17 @@ async function openWorkspace(
   const models = createModels();
   models.setProvider(faux.provider);
   const browser = new MemoryBrowser();
+  const sandboxes = new MemorySandboxes();
   const agent = createAgent({
     mainModel: model,
     workerModel: model,
     sessionKey: "test",
-    sandboxes: new MemorySandboxes().provider,
+    sandboxes: sandboxes.provider,
     browser: { browser, takeOverUrl },
     ...options,
   });
   const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
-  return { harness, browser, agent, root: await harness.root(context) };
+  return { harness, browser, agent, sandboxes, root: await harness.root(context) };
 }
 
 async function say(conversation: Conversation, content: string): Promise<void> {
@@ -1512,6 +1513,15 @@ describe("the bots' browser tools", () => {
       await say(world.root, "Look at the page in a script.");
       expect(returned).toContain(`"type":"image","mimeType":"image/png","length":${PIXEL.length}`);
       expect(shown).toEqual({ type: "image", data: PIXEL, mimeType: "image/png" });
+      // image() saved it on the computer and named where, so the bot can hand the file on.
+      const saved =
+        /\[Image saved to (\/tmp\/pi-codemode-[^ ]+\/image-1\.png) \(image\/png, \d+ bytes\)\]/u.exec(
+          returned,
+        )?.[1];
+      expect(returned).not.toContain("could not be saved");
+      expect(saved).toBeDefined();
+      const computer = [...world.sandboxes.files.values()].find((files) => files.has(saved!));
+      expect(computer?.get(saved!)).toEqual(Uint8Array.from(atob(PIXEL), (c) => c.charCodeAt(0)));
     } finally {
       await world.harness.close(context);
       await codemodeSandbox.close();

@@ -29,6 +29,10 @@ export class MemorySandboxes {
    * write that failed and left the file as it was.
    */
   onWrite?: (sandboxId: string, path: string, content: string) => void | Promise<void>;
+  /** Directories made (`SandboxPort.mkdir`), with their mode, by sandbox id and path. */
+  readonly directories = new Map<string, Map<string, number>>();
+  /** Called before a directory is made: a rejection is a mkdir that failed. */
+  onMkdir?: (sandboxId: string, path: string) => void | Promise<void>;
   /** Servers listening on each sandbox's ports (`SandboxPort.servers`), by sandbox id and port. */
   readonly listening = new Map<string, Map<number, (request: Request) => Promise<Response>>>();
   /** Commands started as servers, each also among `calls`. */
@@ -114,10 +118,21 @@ export class MemorySandboxes {
         await this.onWrite?.(id, path, new TextDecoder().decode(bytes));
         files().set(path, bytes);
       },
+      mkdir: async (path, mode) => {
+        await this.onMkdir?.(id, path);
+        let made = this.directories.get(id);
+        if (made === undefined) this.directories.set(id, (made = new Map()));
+        made.set(path, mode);
+      },
       stat: async (path) => {
+        if (this.directories.get(id)?.has(path) === true)
+          return { kind: "directory", size: 0, mtimeMs: 1 };
         const bytes = files().get(path);
         if (bytes !== undefined) return { kind: "file", size: bytes.byteLength, mtimeMs: 1 };
-        const isDirectory = [...files().keys()].some((file) => file.startsWith(`${path}/`));
+        // A parent of a file, or of a directory `mkdir` made, is a directory too.
+        const isDirectory = [...files().keys(), ...(this.directories.get(id)?.keys() ?? [])].some(
+          (file) => file.startsWith(`${path}/`),
+        );
         return isDirectory || path === "/home/user" || path === "/workspace"
           ? { kind: "directory", size: 0, mtimeMs: 1 }
           : null;
@@ -125,15 +140,28 @@ export class MemorySandboxes {
       list: async (path) => {
         const prefix = `${path}/`;
         const names = new Map<string, "file" | "directory">();
-        for (const file of files().keys()) {
+        // Made directories are entries too, empty ones and the parents `mkdir` made with them.
+        for (const file of [...files().keys(), ...(this.directories.get(id)?.keys() ?? [])]) {
           if (!file.startsWith(prefix)) continue;
           const rest = file.slice(prefix.length);
           const slash = rest.indexOf("/");
-          if (slash === -1) names.set(rest, names.get(rest) ?? "file");
+          if (slash === -1)
+            names.set(
+              rest,
+              this.directories.get(id)?.has(file) === true
+                ? "directory"
+                : (names.get(rest) ?? "file"),
+            );
           else names.set(rest.slice(0, slash), "directory");
         }
-        // A directory exists here while a file is under it; the root always does.
-        if (names.size === 0 && path !== "/home/user" && path !== "/workspace") return null;
+        // A directory exists here while it was made or a file is under it; the root always does.
+        if (
+          names.size === 0 &&
+          this.directories.get(id)?.has(path) !== true &&
+          path !== "/home/user" &&
+          path !== "/workspace"
+        )
+          return null;
         return [...names].map(([name, kind]) => ({
           name,
           kind,
@@ -144,6 +172,7 @@ export class MemorySandboxes {
       destroy: async () => {
         // Its files, its commands and its servers all go: nothing was started on the new one.
         this.files.delete(id);
+        this.directories.delete(id);
         this.listening.delete(id);
         for (const [key, run] of this.#runs)
           if (key.startsWith(`${id}/`)) {

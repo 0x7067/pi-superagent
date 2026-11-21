@@ -60,6 +60,11 @@ export interface ExecutionRow {
   /** The nested tool calls as pretty JSON, "" when there are none. */
   readonly nested: string;
   readonly diagnostics: readonly DiagnosticRow[];
+  /**
+   * The images the result carries: a screenshot, or what a script showed with `image()`. The model sees them in the
+   * result, so the person sees them in the step.
+   */
+  readonly images: readonly TranscriptImage[];
 }
 
 export interface TranscriptRow {
@@ -270,6 +275,7 @@ function executionRow(
     details: details === undefined ? "" : pretty(details),
     nested: committed?.nestedCalls === undefined ? "" : pretty(committed.nestedCalls),
     diagnostics: diagnosticRows(result?.diagnostics ?? progress?.diagnostics),
+    images: result?.images ?? [],
   };
 }
 
