@@ -457,6 +457,8 @@ const formId = (taskId: TaskId): string => `form_${taskId}`;
 export function createRequestSecretTool(): ToolRegistration<object, null, FormCheckpoint> {
   return {
     name: REQUEST_SECRET_TOOL_NAME,
+    // Only the model calls it, never a script: it parks on a Secure Form, which a script cannot wait for.
+    callers: ["model"],
     description:
       "Ask the person for a secret through a Secure Form in the app, never in the chat: a login for a site (kind " +
       "login), or an API key or token for a host's API (kind secret). The person types it into a masked form; it goes " +

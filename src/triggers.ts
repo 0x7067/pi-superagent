@@ -444,6 +444,8 @@ export type TriggerToolsConfig = {
 export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration[] {
   const create: ToolRegistration = {
     name: CREATE_TRIGGER_TOOL_NAME,
+    // Only the model calls it, never a script: the app shows the new key from this call's result.
+    callers: ["model"],
     description:
       "Make an event trigger for this conversation: a URL and a bearer key that another service (Linear, Sentry, " +
       "PagerDuty, a script, any webhook) calls with an HTTP POST to start your work. Each call delivers its body to " +
