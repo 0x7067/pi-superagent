@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   BrowserCore,
   type BrowserStatus,
@@ -25,6 +25,13 @@ const EXEC_TIMEOUT_MS = 120_000;
 const DEVTOOLS_PORT = 9223;
 /** SQLite rows hold at most 2 MB: a profile is kept in chunks below that. */
 const CHUNK_BYTES = 1_000_000;
+/**
+ * The address the container hands its profile to (browser/browser's `push`): no host on the internet, but an intercept
+ * of the container's outbound HTTP that reaches {@link BrowserProfile}.
+ */
+const PROFILE_HOST = "profile.browser.internal";
+/** The largest profile a container may hand over: an RPC argument is at most 32 MiB, and a saved one is about 2 MB. */
+const MAX_HANDED_PROFILE_BYTES = 16 * 1024 * 1024;
 
 /** The saved Chrome profile, in this object's SQLite storage. */
 function sqlProfile(sql: SqlStorage): ProfileStore {
@@ -34,6 +41,7 @@ function sqlProfile(sql: SqlStorage): ProfileStore {
   sql.exec(
     "CREATE TABLE IF NOT EXISTS browser_profile_saved (at INTEGER NOT NULL, bytes INTEGER NOT NULL)",
   );
+  sql.exec("CREATE TABLE IF NOT EXISTS browser_profile_key (key TEXT NOT NULL)");
   return {
     read: () => {
       // The chunks as stored, streamed to the container one after another: no second copy of the whole profile.
@@ -64,6 +72,11 @@ function sqlProfile(sql: SqlStorage): ProfileStore {
       sql
         .exec<{ at: number; bytes: number }>("SELECT at, bytes FROM browser_profile_saved")
         .toArray()[0],
+    key: () => sql.exec<{ key: string }>("SELECT key FROM browser_profile_key").toArray()[0]?.key,
+    setKey: (key) => {
+      sql.exec("DELETE FROM browser_profile_key");
+      if (key !== undefined) sql.exec("INSERT INTO browser_profile_key (key) VALUES (?)", key);
+    },
   };
 }
 
@@ -169,11 +182,25 @@ export class BrowserComputer extends DurableObject<Env> {
       now: () => Date.now(),
       setAlarm: (at) => ctx.storage.setAlarm(at),
       running: () => container.running,
-      start: async () => {
+      start: async (key) => {
         const image = container.images.browser;
         if (image === undefined) throw new Error("No browser image is configured");
+        // The container hands its profile over on its own as it stops, and while it runs: to this object, through an
+        // intercept that lasts as long as the container. Its key reaches only the container's root (browser/start.sh).
+        const exports = ctx.exports as unknown as {
+          readonly BrowserProfile: (options: { props: BrowserProfileProps }) => Fetcher;
+        };
+        await container.interceptOutboundHttp(
+          PROFILE_HOST,
+          exports.BrowserProfile({ props: { object: ctx.id.toString() } }),
+        );
         // 1 vCPU and 6 GiB: Chrome renders in software, and a busy page takes a core (docs/research/voxl-spike.md).
-        container.start({ image, instance: "standard-2", enableInternet: true });
+        container.start({
+          image,
+          instance: "standard-2",
+          enableInternet: true,
+          env: { PROFILE_KEY: key, PROFILE_URL: `http://${PROFILE_HOST}/profile` },
+        });
         await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
       },
       stop: async () => {
@@ -283,10 +310,45 @@ export class BrowserComputer extends DurableObject<Env> {
   stop(): Promise<void> {
     return this.#core.stop();
   }
+  /** A profile the running container handed over on its own, through {@link BrowserProfile}: true when kept. */
+  handOver(key: string, profile: Uint8Array): boolean {
+    return this.#core.handOver(key, profile);
+  }
   reset(): Promise<void> {
     return this.#core.reset();
   }
   status(): BrowserStatus {
     return this.#core.status();
+  }
+}
+
+/** Which object a container's profile goes to. */
+export type BrowserProfileProps = { readonly object: string };
+
+/**
+ * Where a browser container's `POST http://profile.browser.internal/profile` arrives (browser/browser's `push`): the
+ * profile, as a tar.gz, with the key its object gave it as a bearer token. It goes to that object, which keeps it only
+ * under that key ({@link BrowserCore.handOver}): anything else in the container, a web page Chrome shows included, can
+ * reach this address, but not the key.
+ */
+export class BrowserProfile extends WorkerEntrypoint<Env, BrowserProfileProps> {
+  override async fetch(request: Request): Promise<Response> {
+    if (request.method !== "POST" || new URL(request.url).pathname !== "/profile")
+      return new Response(null, { status: 404 });
+    const key = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
+    if (key === undefined) return new Response(null, { status: 401 });
+    const declared = Number(request.headers.get("Content-Length"));
+    if (!(declared > 0 && declared <= MAX_HANDED_PROFILE_BYTES))
+      return new Response(null, { status: 413 });
+    const profile = new Uint8Array(await request.arrayBuffer());
+    if (profile.length !== declared) return new Response(null, { status: 400 });
+    // `ctx.exports` is typed for the agent Worker's module (worker-configuration.d.ts); this is the sandbox Worker's.
+    const namespace = (
+      this.ctx.exports as unknown as {
+        readonly BrowserComputer: DurableObjectNamespace<BrowserComputer>;
+      }
+    ).BrowserComputer;
+    const object = namespace.get(namespace.idFromString(this.ctx.props.object));
+    return new Response(null, { status: (await object.handOver(key, profile)) ? 204 : 403 });
   }
 }
