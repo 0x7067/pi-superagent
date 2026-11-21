@@ -30,6 +30,9 @@ export default defineConfig({
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
+      // Tests reach no network, and a binding that is always remote (Workers AI) would start a proxy session to the
+      // deployed account, which needs a login and passes Cloudflare Access. Every binding is simulated or a stand-in.
+      remoteBindings: false,
       miniflare: {
         bindings: {
           OPENCODE_API_KEY: "test-opencode-key",
