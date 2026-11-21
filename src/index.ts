@@ -40,10 +40,12 @@ export default {
     const page = PAGE_ROUTE.exec(url.pathname);
     if (page !== null) return servePage(request, env, page);
 
+    // A shared deployment hosts Ravn instances beside everything else: the instance router takes its own paths, and the
+    // rest of the API, a person's workspaces among it, answers as on any deployment, with or without a repository.
     if (env.SHARED_INSTANCES === "true") {
       if (url.pathname === "/" && request.method === "GET")
         return new Response(null, { status: 303, headers: { Location: "/setup" } });
-      if (env.GITHUB_REPO === "" || isInstanceRoute(url)) return sharedInstances(request, env);
+      if (isInstanceRoute(url)) return sharedInstances(request, env);
     }
     if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
 

@@ -453,6 +453,10 @@ The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.
 shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
 using the `ravn` profile in the Cloudflare CLI. Staging deployment and test cleanup leave production alone.
 
+The instance router answers only its own paths (`/setup`, `/api/instances`). Everything else answers as on any
+deployment, so staging, which serves no repository, also hosts a person's workspaces: `POST /api/workspaces` makes
+one and the app opens it at `/ws/<id>/chat/1`.
+
 ## Serve a repository
 
 A workspace serves a repository through the GitHub connector: the repository this deployment is built for
