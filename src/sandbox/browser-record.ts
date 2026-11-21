@@ -170,6 +170,10 @@ export class DemonstrationRecorder {
   readonly #now: () => number;
   readonly #until: number;
   readonly #screen: (() => string | undefined) | undefined;
+  /** Tabs found in the screen's window, though no recorded tab opened them: the person's own new tabs. */
+  readonly #inWindow = new Set<string>();
+  /** Tabs whose window was asked for, once each. */
+  readonly #asked = new Set<string>();
   #next = 1;
   readonly #waiting = new Map<number, (message: unknown) => void>();
   /** Pages by target id, with the address their last step was recorded at. */
@@ -314,9 +318,12 @@ export class DemonstrationRecorder {
       known === undefined &&
       this.#screen !== undefined &&
       target.targetId !== this.#screen() &&
-      !this.#pages.has(target.openerId)
-    )
+      !this.#pages.has(target.openerId) &&
+      !this.#inWindow.has(target.targetId)
+    ) {
+      void this.#window(info, target.targetId);
       return;
+    }
     this.#pages.delete(target.targetId);
     this.#pages.set(target.targetId, target);
     if (known === undefined)
@@ -325,6 +332,25 @@ export class DemonstrationRecorder {
     if (known?.url === target.url || !/^https?:/u.test(target.url)) return;
     this.#step({ kind: "page", at: this.#now(), url: target.url, title: target.title });
     this.#later(() => void this.#capture(target.targetId, target.url), FRAME_DELAY_MS);
+  }
+
+  /**
+   * Records a tab no recorded tab opened, as Chrome's own New Tab makes, when it is in the screen's window: the
+   * person's, then, and not another bot's in a window of its own.
+   */
+  async #window(info: unknown, targetId: string): Promise<void> {
+    const screen = this.#screen?.();
+    if (screen === undefined || this.#asked.has(targetId)) return;
+    this.#asked.add(targetId);
+    const windowOf = async (id: string) =>
+      field(
+        field(await this.#call("Browser.getWindowForTarget", { targetId: id }), "result"),
+        "windowId",
+      );
+    const [its, screens] = await Promise.all([windowOf(targetId), windowOf(screen)]);
+    if (typeof its !== "number" || its !== screens) return;
+    this.#inWindow.add(targetId);
+    this.#target(info);
   }
 
   async #instrument(sessionId: string): Promise<void> {

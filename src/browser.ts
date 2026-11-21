@@ -298,8 +298,10 @@ export async function browserRoute(
   if (rest === "record" && request.method === "POST")
     return json(await stub.record((await chatOf(request)).bot));
   if (rest === "screens" && request.method === "GET") return json(await stub.screens());
-  if (rest === "show" && request.method === "POST")
-    return json({ shown: await stub.show((await chatOf(request)).bot) });
+  if (rest === "show" && request.method === "POST") {
+    await stub.show((await chatOf(request)).bot);
+    return json({ ok: true });
+  }
   if (rest === "record/stop" && request.method === "POST") {
     const { body, bot } = await chatOf(request);
     const description =
@@ -312,11 +314,12 @@ export async function browserRoute(
         },
         400,
       );
-    const demonstration = await stub.stopRecording();
-    if (demonstration === undefined)
-      return json({ ok: false, error: "Nothing is being recorded" }, 404);
+    const stopped = await stub.stopRecording();
+    if (stopped === undefined) return json({ ok: false, error: "Nothing is being recorded" }, 404);
+    // To the bot whose screen it was recorded on, whichever screen the page shows now.
+    const { bot: recordedFor, ...demonstration } = stopped;
     const identity = request.headers.get(IDENTITY_HEADER);
-    const result = await teacher.session.demonstrated(bot, {
+    const result = await teacher.session.demonstrated(recordedFor ?? bot, {
       author: teacher.author,
       ...(identity === null || identity === "" ? {} : { identity }),
       description,
@@ -432,6 +435,8 @@ function takeOverPage(): Response {
   const clock = (ms) => Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
   function recording(at) {
     started = at;
+    // The demonstration goes to the bot whose screen it is recorded on: the screen stays until it stops.
+    screens.disabled = true;
     task.hidden = false;
     teach.textContent = "Stop and teach";
     clearInterval(ticking);
@@ -462,6 +467,7 @@ function takeOverPage(): Response {
       note.textContent = "That did not work: " + error.message;
     } finally {
       started = 0;
+      screens.disabled = false;
       teach.textContent = "Teach a task";
       teach.disabled = false;
     }

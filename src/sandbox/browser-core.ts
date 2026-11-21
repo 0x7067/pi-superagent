@@ -341,7 +341,7 @@ export class BrowserCore {
    * on. `undefined` when none was recorded. It stays kept, stopped, until {@link forgetRecording} says the bot has it,
    * so a hand-off that failed is made again from the same demonstration by the next stop.
    */
-  stopRecording(): Promise<Demonstration | undefined> {
+  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
     return this.#touch(async () => {
       const recorder = this.#recorder;
       this.#recorder = undefined;
@@ -350,7 +350,12 @@ export class BrowserCore {
       const kept = this.#host.demonstration.read();
       if (kept === undefined) return undefined;
       this.#host.demonstration.end(this.#host.now());
-      return { ...kept, endedAt: this.#host.demonstration.ended() ?? this.#host.now() };
+      const bot = this.#host.demonstration.bot();
+      return {
+        ...kept,
+        endedAt: this.#host.demonstration.ended() ?? this.#host.now(),
+        ...(bot === undefined ? {} : { bot }),
+      };
     });
   }
 
@@ -499,17 +504,11 @@ export class BrowserCore {
   }
 
   /**
-   * Puts the bot's screen in front, where a person watching the computer sees it, opened again if Chrome closed it.
-   * False when the bot never had one.
+   * Puts the bot's screen in front, where a person watching the computer sees it: opened again if Chrome closed it, and
+   * opened blank for a bot that never browsed, so the person never acts on another bot's page in its place.
    */
-  show(bot: number): Promise<boolean> {
-    if (this.#host.screens.get(bot) === undefined) return Promise.resolve(false);
-    return this.#use(() =>
-      this.#turn(bot, async () => {
-        await this.#front(await this.#screen(bot));
-        return true;
-      }),
-    );
+  show(bot: number): Promise<void> {
+    return this.#use(() => this.#turn(bot, async () => this.#front(await this.#screen(bot))));
   }
 
   /** The bots' screens, with the page each shows; one Chrome has no more lists the page it opens on again. */

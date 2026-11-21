@@ -344,8 +344,8 @@ export class BrowserComputer extends DurableObject<Env> {
   cdp(page: string, method: string, params?: Record<string, unknown>): Promise<unknown> {
     return this.#core.cdp(page, method, params);
   }
-  /** Puts the bot's screen in front for a person watching; false when it has none. */
-  show(bot: number): Promise<boolean> {
+  /** Puts the bot's screen in front for a person watching, opening one for a bot that has none. */
+  show(bot: number): Promise<void> {
     return this.#core.show(bot);
   }
   screens(): Promise<ScreenSummary[]> {
@@ -363,7 +363,7 @@ export class BrowserComputer extends DurableObject<Env> {
     return this.#core.record(bot);
   }
   /** Stops it and hands it over; `undefined` when nothing was recorded. It is kept until `forgetRecording`. */
-  stopRecording(): Promise<Demonstration | undefined> {
+  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
     return this.#core.stopRecording();
   }
   /** Forgets the demonstration that started at `startedAt`, once the bot has it. */

@@ -56,6 +56,8 @@ const JPEG = new Uint8Array([
 type FakeTab = {
   url: string;
   title: string;
+  /** The Chrome window it is in. */
+  window: number;
   opener?: string;
   fields: string[];
   focused?: string;
@@ -74,7 +76,7 @@ class FakeDevtools {
   readonly sent: { method: string; sessionId?: string; params: Record<string, unknown> }[] = [];
   readonly pages = new Map<
     string,
-    { url: string; title: string; openerId?: string; session?: string }
+    { url: string; title: string; window: number; openerId?: string; session?: string }
   >();
   open = true;
 
@@ -83,6 +85,7 @@ class FakeDevtools {
       this.pages.set(id, {
         url: tab.url,
         title: tab.title,
+        window: tab.window,
         ...(tab.opener === undefined ? {} : { openerId: tab.opener }),
       });
   }
@@ -115,6 +118,8 @@ class FakeDevtools {
         });
       } else if (method === "Page.captureScreenshot") {
         reply({ data: btoa(String.fromCharCode(...JPEG)) });
+      } else if (method === "Browser.getWindowForTarget") {
+        reply({ windowId: this.pages.get(String(params.targetId))?.window });
       } else reply();
     },
     close: () => {
@@ -146,9 +151,9 @@ class FakeDevtools {
     });
   }
 
-  /** Chrome opens a tab: a person's, a page's popup (`openerId`), or another bot's window. */
-  created(targetId: string, url: string, openerId?: string): void {
-    const page = { url, title: "", ...(openerId === undefined ? {} : { openerId }) };
+  /** Chrome opens a tab in the window `window`: a person's, a page's popup (`openerId`), or another bot's window. */
+  created(targetId: string, url: string, window: number, openerId?: string): void {
+    const page = { url, title: "", window, ...(openerId === undefined ? {} : { openerId }) };
     this.pages.set(targetId, page);
     this.#emit({
       method: "Target.targetCreated",
@@ -226,6 +231,9 @@ class FakeContainer {
   readonly sessions = new Map<string, { tab?: string; pinned: boolean }>();
   /** browser/browser's records of each session's screen, on the container's disk. */
   readonly records = new Map<string, string>();
+  /** And of the windows opened for each session, which stay its own. */
+  readonly owned = new Map<string, string[]>();
+  #nextWindow = 1;
   /** The tab a person watching the X screen sees: the last one brought to the front. */
   front: string | undefined;
   /** While set, agent-browser commands wait until this many arrived, then all run on: which ran at once shows. */
@@ -358,6 +366,7 @@ class FakeContainer {
   /** Cloudflare stops the container (a rollout, the inactivity backstop): SIGTERM, which start.sh traps. */
   async platformStop(): Promise<void> {
     this.records.clear();
+    this.owned.clear();
     this.closeChrome();
     this.#handOver();
     this.running = false;
@@ -373,6 +382,7 @@ class FakeContainer {
     this.tabs.clear();
     this.sessions.clear();
     this.records.clear();
+    this.owned.clear();
   }
 
   /** A person closes Chrome's window from the screen: it exits cleanly, writing its cookies, and its tabs close. */
@@ -389,12 +399,13 @@ class FakeContainer {
     this.#gate = { want: count, arrived: 0, open, opened };
   }
 
-  /** Opens a tab in Chrome: its id. */
-  openTab(url: string, opener?: string): string {
+  /** Opens a tab in Chrome, in a window of its own unless `window` names one: its id. */
+  openTab(url: string, opener?: string, window?: number): string {
     const id = `T${this.#nextTab++}`;
     this.tabs.set(id, {
       url,
       title: "",
+      window: window ?? this.#nextWindow++,
       ...(opener === undefined ? {} : { opener }),
       fields: [],
       typed: [],
@@ -448,6 +459,7 @@ class FakeContainer {
       if (this.failSave) return fail("tar: broken");
       // The bots' screens close first, then Chrome.
       this.records.clear();
+      this.owned.clear();
       this.closeChrome();
       return ok(JSON.stringify(this.disk ?? []));
     }
@@ -472,15 +484,17 @@ class FakeContainer {
       if (taken !== undefined && (owner !== undefined || !this.tabs.has(taken)))
         return fail("✗ tab_locked");
       const id = taken ?? this.openTab("about:blank");
+      if (taken === undefined) this.owned.set(name, [...(this.owned.get(name) ?? []), id]);
       // The session starts over: bound to the tab, then pinned to it.
       this.sessions.set(name, { tab: id, pinned: true });
       this.records.set(name, id);
       return ok(`${id}\n`);
     }
     if (action === "close") {
-      this.tabs.delete(args[1]!);
+      for (const id of [args[1]!, ...(this.owned.get(args[0]!) ?? [])]) this.tabs.delete(id);
       this.sessions.delete(args[0]!);
       this.records.delete(args[0]!);
+      this.owned.delete(args[0]!);
       return ok();
     }
     if (action === "ab") {
@@ -1476,10 +1490,16 @@ describe("each bot's screen on the shared browser", () => {
     expect(container.screenOf(2).url).toBe("https://b.example/");
 
     // A tab the person left a page in, nobody's screen: switched to, it is the bot's screen from then on.
+    const own = container.screenOf(2).id;
     const left = container.openTab("https://login.example/done");
     expect((await browser.run(2, ["tab", left])).exitCode).toBe(0);
     expect(decoder.decode(await browser.screenshot(2))).toBe("https://login.example/done");
     expect(await browser.page(2)).toBe(left);
+    // The window opened for it stays its own: closing the bot closes both.
+    await browser.close(2);
+    expect(container.tabs.has(left)).toBe(false);
+    expect(container.tabs.has(own)).toBe(false);
+    expect(container.tabs.has(container.screenOf(1).id)).toBe(true);
   });
 
   it("opens each bot's screen again on its page after the container stops, and keeps it through a restart of its object", async () => {
@@ -1575,16 +1595,16 @@ describe("each bot's screen on the shared browser", () => {
     await core.run(3, ["open", "https://c.example/"]);
 
     const shown = await route("show", { method: "POST", body: JSON.stringify({ chat: 3 }) });
-    expect(await shown.json()).toEqual({ shown: true });
+    expect(await shown.json()).toEqual({ ok: true });
     expect(container.front).toBe(container.screenOf(3).id);
     expect(await (await route("screens")).json()).toEqual([
       { bot: 1, url: "https://a.example/", title: "a.example" },
       { bot: 3, url: "https://c.example/", title: "c.example" },
     ]);
-    // A bot with no screen shows nothing in place of the one in front.
-    const none = await route("show", { method: "POST", body: JSON.stringify({ chat: 9 }) });
-    expect(await none.json()).toEqual({ shown: false });
-    expect(container.front).toBe(container.screenOf(3).id);
+    // A chat that never browsed gets a blank screen of its own, never another bot's page in its place.
+    await route("show", { method: "POST", body: JSON.stringify({ chat: 9 }) });
+    expect(container.front).toBe(container.screenOf(9).id);
+    expect(container.screenOf(9).url).toBe("about:blank");
     // The page asks for the screen its link names.
     const page = await (await route("")).text();
     expect(page).toContain('params.get("chat")');
@@ -1685,11 +1705,19 @@ describe("teaching a task on a bot's screen", () => {
     chrome.act(other, { kind: "click", target: { tag: "button", label: "Bot's buy" } });
     // The person clicks on the screen they teach on, and in a tab it opened.
     chrome.act(screen, { kind: "click", target: { tag: "button", label: "Person's export" } });
-    chrome.created("T99", "about:blank", screen);
+    chrome.created("T99", "about:blank", 99, screen);
     await settle();
     chrome.act("T99", { kind: "click", target: { tag: "button", label: "Person's download" } });
     // Another bot's new window is not the person's either.
-    chrome.created("T98", "about:blank", other);
+    chrome.created("T98", "about:blank", 98, other);
+    await settle();
+    // A tab the person opens beside the screen, with Chrome's own New Tab: no page opened it, but it is in the
+    // screen's window. One in another bot's window is not the person's.
+    chrome.created("T97", "about:blank", container.screenOf(1).window);
+    chrome.created("T96", "about:blank", container.screenOf(2).window);
+    await settle();
+    chrome.act("T97", { kind: "click", target: { tag: "button", label: "Person's new tab" } });
+    chrome.act("T96", { kind: "click", target: { tag: "button", label: "Bot's new tab" } });
     await settle();
     chrome.act("T98", { kind: "click", target: { tag: "button", label: "Bot's popup" } });
     await settle();
@@ -1697,6 +1725,46 @@ describe("teaching a task on a bot's screen", () => {
     const demonstration = await browser.stopRecording();
     expect(
       demonstration?.steps.map((step) => (step.kind === "click" ? step.target.label : step.kind)),
-    ).toEqual(["Person's export", "Person's download"]);
+    ).toEqual(["Person's export", "Person's download", "Person's new tab"]);
+  });
+
+  it("hands the demonstration to the bot it was recorded for, whichever screen the page shows when it stops", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (chat: number | undefined) => {
+          handed.push(chat ?? 0);
+          return { ok: true as const, conversationId: chat ?? 1, steps: 1 };
+        },
+      },
+    };
+    const route = (rest: string, body: unknown) =>
+      browserRoute(
+        new Request(`https://bots.example/api/computer/${rest}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+        namespace,
+        "test",
+        rest,
+        teacher,
+      );
+    await route("record", { chat: 4 });
+    await settle();
+    container.devtools[0]!.act(container.screenOf(4).id, {
+      kind: "click",
+      target: { tag: "button", label: "Export" },
+    });
+    await settle();
+    // The person brought another bot's screen to the front before stopping.
+    await route("show", { chat: 2 });
+    expect((await route("record/stop", { description: "Export", chat: 2 })).status).toBe(200);
+    expect(handed).toEqual([4]);
   });
 });
