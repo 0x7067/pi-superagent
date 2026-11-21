@@ -50,7 +50,7 @@ test "Deny and Always allow are answers of their own"
   expect tree missing "approval"
 
 test "Needs you lists each parked call first and opens its card"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
@@ -68,7 +68,7 @@ test "Needs you lists each parked call first and opens its card"
   expect text "row-title-1" == "Main"
 
 test "the approval rules sheet adds an Ask first rule at once, and confirms an Allow rule, a removal and Auto Review off"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload

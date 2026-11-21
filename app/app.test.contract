@@ -1,5 +1,5 @@
 test "the app opens on the repository: its name alone, its main chat, and zero Needs you space when clear"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -50,7 +50,7 @@ test "offline waits a 1.5s grace period so brief blips stay quiet, then shows a 
   expect text "text-3-0" == "Hello, I am here."
 
 test "a refused request asks for a device token in a welcome card, keeps it, and lets the user disconnect from the menu"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-alpha"}
   reload
@@ -704,7 +704,7 @@ test "a history reply from the old socket cannot consume the new socket's page"
   expect text "text-2-0" == "Question 2"
 
 test "the Display name sheet in the workspace menu renames the viewer"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -736,7 +736,7 @@ test "another person typing shows above the composer input"
   expect tree missing "typing"
 
 test "choosing a conversation switches the transcript on the same socket"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-multi"}
   reload
@@ -776,7 +776,7 @@ test "invalid or unlisted conversation links land safely on the main chat"
   expect text "text-2-0" == "Hello agent"
 
 test "a person without an Access identity is welcomed for a display name once, and a signed-in person joins directly"
-  at "/"
+  at "/repo"
   request POST "/test/mode" {"identity": "", "scenario": "s-alpha"}
   reload
   clock settle
@@ -806,7 +806,7 @@ test "a control's hold reads as a quiet machine line in a retired work item's ow
 test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar, and background subagents show a quiet pulse"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -840,7 +840,7 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
 test "a routine on chosen days names its timezone when the viewer is in another, even one at the same offset"
   time-zone "Europe/London"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -855,7 +855,7 @@ test "a routine on chosen days names its timezone when the viewer is in another,
 test "a routine on chosen days in the viewer's own timezone shows its time alone, whatever name the Worker gave the zone"
   time-zone "Europe/Lisbon"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -870,7 +870,7 @@ test "a routine on chosen days in the viewer's own timezone shows its time alone
 test "a scheduled row's long press offers the platform's own Cancel, and cancelling takes the row away at once"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -893,7 +893,7 @@ test "a scheduled row's long press offers the platform's own Cancel, and cancell
 test "a scheduled row's menu pauses and resumes it, and its Recent runs say how its last runs went"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -932,7 +932,7 @@ test "a scheduled row's menu pauses and resumes it, and its Recent runs say how 
   expect tree has "scheduled-time-sch1"
 
 test "a busy session's Activity sheet keeps every row's place and height while the session updates"
-  at "/"
+  at "/repo"
   size 390x844
   time-zone "UTC"
   locale "en-US"
@@ -1005,7 +1005,7 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   expect state live.work.3.id == 10
 
 test "Activity holds its rows and its footer line through a momentary gap in the session's tasks"
-  at "/"
+  at "/repo"
   size 390x844
   time-zone "UTC"
   locale "en-US"
@@ -1049,7 +1049,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   expect perf built "background-pulse" == 0
 
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-shot"}
   reload
@@ -1092,7 +1092,7 @@ test "unified sidebar Search filters Workspace items live, searches messages acr
   expect text "search-error" == "Search failed"
 
 test "wide window sidebar folds into focus mode and unfolds from the conversation header, persisting across reloads"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-shot"}
   reload
@@ -1125,7 +1125,7 @@ test "wide window sidebar folds into focus mode and unfolds from the conversatio
   expect tree missing "sidebar-toggle-chat"
 
 test "no repository and failed session list show clear welcome cards"
-  at "/"
+  at "/repo"
   request POST "/test/mode" {"served": false}
   reload
   clock settle
@@ -1177,7 +1177,7 @@ test "a scheduled check that held its silence leaves its run and no message; the
   expect text "tool-name-3-1" == "nothing_to_report"
 
 test "search jumps page across multiple 50-entry history windows until the target entry mounts, and stop cleanly if absent"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-deep-history"}
   reload
@@ -1205,7 +1205,7 @@ test "search jumps page across multiple 50-entry history windows until the targe
   expect state targetEntry == 0
 
 test "grouped tool-turn search matches highlight immediately even when earlier history and an unrelated gap remain"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-grouped-partial"}
   reload
@@ -1393,7 +1393,7 @@ test "a workspace with no weekly pool says so in the config sheet, and a person 
 test "a settings sheet lists the settings and refuses a document it cannot parse"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -1412,7 +1412,7 @@ test "a settings sheet lists the settings and refuses a document it cannot parse
   expect tree missing "config-in-force"
 
 test "a phone's Chats list carries a New chat control in its header, above the search field and away from Needs you"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -1444,7 +1444,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect state live.rows.length == 1
 
 test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-long-repo", "identity": "pedroguimaraes"}
   reload
@@ -1515,7 +1515,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "workspace-menu-button" width == 32
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -1545,7 +1545,7 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   expect tree has "search-input"
 
 test "a wide window lists a new chat's row and its title beside the open chat, with search and Needs you untouched"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-chats"}
   reload

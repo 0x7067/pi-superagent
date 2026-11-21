@@ -97,7 +97,7 @@ export default {
             ...session,
             title: session.title ?? env.GITHUB_REPO,
             repo: env.GITHUB_REPO,
-            url: `/chat/${ROOT_CONVERSATION_ID}`,
+            url: `/repo/chat/${ROOT_CONVERSATION_ID}`,
           })),
           version,
         },

@@ -1174,7 +1174,7 @@ describe("chat application", () => {
 
     const fresh = await list();
     expect(fresh).toHaveLength(1);
-    expect(fresh[0]).toMatchObject({ id: "repo", url: "/chat/1" });
+    expect(fresh[0]).toMatchObject({ id: "repo", url: "/repo/chat/1" });
 
     const response = await fetchSession(
       sessionId,
@@ -2768,7 +2768,7 @@ describe("chat application", () => {
 
     const listed = await worker.fetch(new Request("https://example.com/api/sessions"), served);
     const { sessions } = await listed.json<{ sessions: Array<{ id: string; title?: string }> }>();
-    expect(sessions.find(({ id }) => id === "repo")).toMatchObject({ url: "/chat/1" });
+    expect(sessions.find(({ id }) => id === "repo")).toMatchObject({ url: "/repo/chat/1" });
 
     const response = await worker.fetch(
       new Request(sessionSocketUrl("repo", "Alice", "repo-session-client"), {

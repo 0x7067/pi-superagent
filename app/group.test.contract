@@ -2,7 +2,7 @@
 // its bots, its row wears no picture of its own, and a bot's answer there shows in the bot's own name and picture.
 
 test "a group chat picks two to six bots, and a bot answers there in its own name"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-chats"}
   reload

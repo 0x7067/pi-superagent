@@ -504,14 +504,14 @@ describe("a signed-in person's way in", () => {
     const alice = await member(sign, "alice-repo");
     const bob = await member(sign, "bob-repo");
 
-    const repository = { name: repo, url: "/chat/1" };
+    const repository = { name: repo, url: "/repo/chat/1" };
     expect(await (await call("/api/workspaces", { headers: bob })).json()).toEqual({
       workspaces: [],
       repository,
     });
     for (const headers of [alice, bob, { Authorization: "Bearer admin" }]) {
       expect(await (await call("/api/sessions", { headers })).json()).toMatchObject({
-        sessions: [{ id: "repo", repo, url: "/chat/1" }],
+        sessions: [{ id: "repo", repo, url: "/repo/chat/1" }],
       });
     }
 

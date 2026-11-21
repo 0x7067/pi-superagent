@@ -16,7 +16,7 @@ test "a bot's hand-over of the browser's screen shows a Take over button with wh
   expect tree has "take-over-3"
 
 test "the workspace menu opens the computer's screen"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload

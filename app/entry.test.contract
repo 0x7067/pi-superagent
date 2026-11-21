@@ -1,0 +1,85 @@
+// `/` puts a person's own bots first, as Grok Bot does (https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot):
+// it opens the workspace they had open last, else their newest, else makes their first one and opens its Main, which
+// greets them. The repository's workspace is one more in their list, under `/repo`.
+
+test "the root makes a person's first workspace and opens its Main, which greets them and offers first tasks"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-new"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  expect state atEntry == false
+  expect state spaceList.length == 1
+  expect state live.active == 1
+  expect tree has "welcome"
+  expect tree missing "empty"
+  expect text "starter-0" == "Every weekday at 8:00, send me a short brief of the day's top tech news, with links."
+  // A first task goes into the composer, for the person to change and send.
+  tap "starter-2"
+  expect state message == "Find a 20-minute dinner I can cook from pantry staples, and save the recipe to the Library."
+  // Once Main has a conversation, the greeting gives way to it.
+  tap "send"
+  clock until state live.entries.length == 1 within 15000
+  expect tree missing "welcome"
+
+test "the root opens a workspace even when the deployment serves no repository"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-new", "served": false}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state atEntry == false
+  expect state spaceList.length == 1
+  expect tree has "welcome"
+
+test "the root opens the workspace a person had open last, and lists every workspace when they come back to it"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  request POST "/api/workspaces" {"id": "ws-b"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // With nothing remembered, the newest.
+  expect state scopeId == "ws:ws-b"
+  expect state spaceList.length == 2
+  // The menu reaches the other one and the repository's.
+  tap "workspace-menu-button"
+  expect tree has "workspace-repo"
+  tap "menu-workspace-ws-a"
+  clock settle
+  clock until state scopeId == "ws:ws-a" within 15000
+  clock until state live.status == "live" within 15000
+  expect state lastSpace == "ws-a"
+  // Back past the workspace's own list is `/`, which now lists them all.
+  back
+  clock settle
+  back
+  clock settle
+  expect state atEntry == true
+  expect tree has "no-repo-screen"
+  expect tree has "workspace-ws-a"
+  expect tree has "workspace-ws-b"
+  expect text "workspace-repo-entry" == "acme/web"
+  // Opened afresh, the root goes back to the one they had open last.
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-a"
+
+test "the repository's workspace lives under /repo, and an old link to one of its chats opens there"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state atEntry == false
+  expect state scopeId == ""
+  expect state routed == "1"
+  expect text "repo-name" == "acme/web"
+  expect state spaceList.length == 0

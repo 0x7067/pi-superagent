@@ -35,7 +35,7 @@ test "a sleeping task's wake time in the Activity sheet is told in the viewer's 
   time-zone "America/Los_Angeles"
   locale "en-US"
   epoch "2023-11-14T23:00:00Z"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-activity"}
   reload

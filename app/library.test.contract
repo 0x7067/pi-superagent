@@ -4,7 +4,7 @@
 test "the Library lists what the bots made, newest first, with the bot that made each and the ones shared by link"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-library"}
   reload

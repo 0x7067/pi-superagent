@@ -4,7 +4,7 @@
 // item's conversation, which belong to the session and to the item.
 
 test "a phone's chat row asks for its four actions in the platform's own menu, at a finger's target"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -57,7 +57,7 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   expect text "chat-delete-40" == "Delete"
 
 test "a chat is renamed where its row is, and the person's name wins over the agent's"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -153,7 +153,7 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   expect text "conversation-heading" == "Deploys again"
 
 test "archiving a chat takes its row into the Archived fold, and it still opens and answers at its address"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -230,7 +230,7 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   expect text "row-title-40" == "Tidy the deploy"
 
 test "pinning sorts a chat above the rest, in the order pinned, and unpinning puts it back"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -300,7 +300,7 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   expect tree has "row-actions-40"
 
 test "deleting a chat asks first, names what goes, and takes the row away for good"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -368,7 +368,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   expect tree missing "row-actions-41"
 
 test "a chat a fork still reads cannot be removed, and the platform's own alert says why"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -414,7 +414,7 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   expect tree has "row-actions-40"
 
 test "New bot asks a name in the platform's own prompt, the bot wears a picture of its own, and its menu changes it"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload

@@ -75,7 +75,7 @@ export async function workspaceApi(
           workspaces: (await directory.listWorkspaces(owner)).map(listed),
           ...(env.GITHUB_REPO === ""
             ? {}
-            : { repository: { name: env.GITHUB_REPO, url: `/chat/1` } }),
+            : { repository: { name: env.GITHUB_REPO, url: `/repo/chat/1` } }),
         },
         200,
       );
