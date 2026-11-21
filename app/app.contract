@@ -2291,7 +2291,7 @@ component ChatRow
         button press=name popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-rename-${r.id}`
           text "Rename"
         // The bot's picture, chosen from the set in a submenu of its own: the platform's nested menu.
-        button popovertarget=`chat-pictures-${r.id}` box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-picture-${r.id}`
+        button popovertarget=`chat-pictures-${r.id}` box-sizing="border-box" display="flex" align-items="center" justify-content="space-between" gap=12 min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-picture-${r.id}`
           text "Picture"
           text "›" aria-hidden=true
         column id=`chat-pictures-${r.id}` popover="auto" role="menu" aria-label=`Picture for ${r.title}` position-area="right span-bottom"

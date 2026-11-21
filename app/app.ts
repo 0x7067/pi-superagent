@@ -1458,7 +1458,7 @@ const homeOf = (
     .sort(chatOrder);
   for (const chat of chats) {
     const title = chat.title === undefined || chat.title === "" ? "New bot" : chat.title;
-    const phrase = lastSaid(state.snapshots[chat.id]) || "A chat of its own";
+    const phrase = lastSaid(state.snapshots[chat.id]) || "Give it its job";
     const row: Row = {
       id: chat.id,
       kind: "chat",
