@@ -26,13 +26,14 @@ describe("the Activity tab's pieces of work", () => {
     expect(buildActivity(graph())).toEqual({ loaded: true, units: [] });
   });
 
-  it("groups a work item's run under its own conversation, told by the step that runs now", () => {
+  it("groups a subagent's run under its own conversation, told by the step that runs now", () => {
     const activity = buildActivity(
       graph(
         task(1, TASK_KIND.anchor, ROOT, { conversations: [5] }),
-        task(2, TASK_KIND.workItemRun, ROOT, {
+        task(2, TASK_KIND.subagentRun, ROOT, {
           subject: 5,
-          state: { status: "running", phase: "run" },
+          label: "search the docs",
+          state: { status: "running", phase: "deliver" },
         }),
         task(3, "pi.generation", 5),
         task(4, "pi.tool", 5, { owner: 3 }),
@@ -41,8 +42,8 @@ describe("the Activity tab's pieces of work", () => {
     expect(activity.units).toEqual([
       {
         conversationId: 5,
-        role: "work",
-        label: "",
+        role: "subagent",
+        label: "search the docs",
         section: "working",
         doing: "Running a tool",
         wakeAt: 0,
@@ -50,57 +51,11 @@ describe("the Activity tab's pieces of work", () => {
     ]);
   });
 
-  it("tells a work item asleep between looks at its checks, with when it looks next", () => {
-    const activity = buildActivity(
-      graph(
-        task(2, TASK_KIND.workItemRun, ROOT, {
-          subject: 5,
-          state: { status: "sleeping", phase: "checks", until: 1_700_000_000_000 },
-        }),
-      ),
-    );
-    expect(activity.units).toEqual([
-      {
-        conversationId: 5,
-        role: "work",
-        label: "",
-        section: "waiting",
-        doing: "Waiting for checks",
-        wakeAt: 1_700_000_000_000,
-      },
-    ]);
-  });
-
-  it("names each phase of a work item's run in words", () => {
-    const doing = (phase: string, status = "running") =>
-      buildActivity(
-        graph(
-          task(2, TASK_KIND.workItemRun, ROOT, {
-            subject: 5,
-            state: status === "sleeping" ? { status, phase, until: 1 } : { status, phase },
-          }),
-        ),
-      ).units[0]!.doing;
-    expect(
-      ["ack", "prepare", "publish", "evidence", "checks", "reply", "report"].map((p) => doing(p)),
-    ).toEqual([
-      "Starting",
-      "Preparing the sandbox",
-      "Opening the pull request",
-      "Attaching the evidence",
-      "Waiting for checks",
-      "Replying",
-      "Reporting back",
-    ]);
-    expect(doing("reply", "sleeping")).toBe("Retrying the reply");
-    expect(doing("go", "pending")).toBe("Queued");
-  });
-
   it("puts what cannot go on first, saying why, though other work runs", () => {
     const activity = buildActivity(
       graph(
         task(1, "pi.generation", ROOT),
-        task(2, TASK_KIND.workItemRun, ROOT, { subject: 5, blocked: "task_too_old" }),
+        task(2, TASK_KIND.subagentRun, ROOT, { subject: 5, blocked: "task_too_old" }),
         task(3, TASK_KIND.scheduledDelivery, ROOT, {
           blocked: "missing_task",
           state: { status: "sleeping", phase: "wait", until: 9 },
@@ -131,7 +86,7 @@ describe("the Activity tab's pieces of work", () => {
     expect(activity.units).toEqual([]);
   });
 
-  it("tells a subagent, the triage and the main chat apart, working before waiting", () => {
+  it("tells a subagent and the main chat apart, working before waiting", () => {
     const activity = buildActivity(
       graph(
         task(1, TASK_KIND.subagentRun, ROOT, {
@@ -140,7 +95,6 @@ describe("the Activity tab's pieces of work", () => {
           state: { status: "waiting", phase: "report", on: [4], policy: "allSettled" },
         }),
         task(4, "pi.generation", 6, { state: { status: "pending", phase: "queued" } }),
-        task(2, TASK_KIND.triage, ROOT, { subject: 3, state: { status: "running", phase: "ask" } }),
         task(5, "pi.compaction", ROOT),
       ),
     );
@@ -154,14 +108,6 @@ describe("the Activity tab's pieces of work", () => {
         wakeAt: 0,
       },
       {
-        conversationId: 3,
-        role: "triage",
-        label: "",
-        section: "working",
-        doing: "Reading the request",
-        wakeAt: 0,
-      },
-      {
         conversationId: 6,
         role: "subagent",
         label: "writer",
@@ -172,12 +118,12 @@ describe("the Activity tab's pieces of work", () => {
     ]);
   });
 
-  it("leaves a worker whose model sleeps before trying again waiting, with when it tries, though its run awaits it", () => {
+  it("leaves a subagent whose model sleeps before trying again waiting, with when it tries, though its run awaits it", () => {
     const activity = buildActivity(
       graph(
-        task(2, TASK_KIND.workItemRun, ROOT, {
+        task(2, TASK_KIND.subagentRun, ROOT, {
           subject: 5,
-          state: { status: "running", phase: "run" },
+          state: { status: "running", phase: "deliver" },
         }),
         task(3, "pi.generation", 5, {
           state: { status: "sleeping", phase: "retry", until: 1_700_000_000_000 },
@@ -187,7 +133,7 @@ describe("the Activity tab's pieces of work", () => {
     expect(activity.units).toEqual([
       {
         conversationId: 5,
-        role: "work",
+        role: "subagent",
         label: "",
         section: "waiting",
         doing: "Waiting to try again",

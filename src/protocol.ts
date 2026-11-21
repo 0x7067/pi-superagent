@@ -60,15 +60,11 @@ export const MAX_BOT_NAME_CHARACTERS = 80;
 
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
-  /** Runs one work item; filed under the main conversation. */
-  workItemRun: "app.work-item-run",
-  /** Assesses one request in the triage conversation; filed under the main conversation. */
-  triage: "app.triage",
   /** Runs one subagent; filed under the conversation that spawned it. */
   subagentRun: "app.subagent-run",
   /** Delivers a subagent's held progress; filed under the conversation that spawned it. */
   subagentFlush: "app.subagent-progress-flush",
-  /** Owns a worker's or a subagent's conversation and finishes at once. */
+  /** Owns a subagent's conversation and finishes at once. */
   anchor: "app.subagent-anchor",
   /** Sleeps until a scheduled instruction is due, then delivers it. */
   scheduledDelivery: "app.deliver-scheduled-instruction",
@@ -77,8 +73,8 @@ export const TASK_KIND = {
 } as const;
 
 /**
- * One live task, with the conversation it works for when the server knows it: the work item's for the task that runs
- * one, the subagent's for a subagent's. The engine files those tasks under the conversation that started them.
+ * One live task, with the conversation it works for when the server knows it: the subagent's for a subagent's tasks,
+ * which the engine files under the conversation that started them.
  */
 export type ActivityTask = TaskGraphNode & {
   readonly subject?: number;
