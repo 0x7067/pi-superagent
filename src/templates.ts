@@ -23,7 +23,7 @@ import {
   type ScheduledInstruction,
   type ScheduleRecurrence,
 } from "./schedule.ts";
-import { MAX_SKILL_CHARACTERS, skillFile, SkillLibrary, skillPath } from "./skills.ts";
+import { MAX_SKILL_CHARACTERS, readSkill, saveSkill, SkillLibrary } from "./skills.ts";
 
 /**
  * A bot shared as a template (ADR 0001: "A template is how a bot starts"), as Grok Bot shares one
@@ -44,7 +44,8 @@ export type BotTemplate = {
   readonly skills: readonly {
     readonly name: string;
     readonly description: string;
-    readonly file: string;
+    /** The skill's steps, as its file holds them under its front matter. */
+    readonly instructions: string;
   }[];
   /** Each recurring routine's instruction and cadence; its next run is computed where it is imported. */
   readonly routines: readonly {
@@ -97,9 +98,9 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
     return typeof s?.name === "string" &&
       SKILL_NAME.test(s.name) &&
       typeof s.description === "string" &&
-      typeof s.file === "string" &&
-      s.file.length <= MAX_SKILL_CHARACTERS + 1_000
-      ? [{ name: s.name, description: s.description, file: s.file }]
+      typeof s.instructions === "string" &&
+      s.instructions.length <= MAX_SKILL_CHARACTERS
+      ? [{ name: s.name, description: s.description, instructions: s.instructions }]
       : [];
   });
   const routines = v.routines.flatMap((each) => {
@@ -149,17 +150,6 @@ const text = (value: string) => ({ output: [{ type: "text" as const, text: value
 export type TemplateAccess = {
   readonly harness: () => Harness | undefined;
   readonly store: () => TemplateStore | undefined;
-};
-
-/** The skill's description, from the file a skill is: its front matter's `description`. */
-const descriptionOf = (file: string): string => {
-  const line = /^description:\s*(.+)$/mu.exec(file)?.[1] ?? "";
-  try {
-    const parsed: unknown = JSON.parse(line);
-    return typeof parsed === "string" ? parsed : line;
-  } catch {
-    return line;
-  }
 };
 
 /** The bot each `import_bot` call made, by the call's task id, and the skills the workspace already had. */
@@ -229,13 +219,10 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
       }, context);
       const skills: BotTemplate["skills"][number][] = [];
       for (const name of new Set(args.skills ?? [])) {
-        if (!library.includes(name))
+        const saved = library.includes(name) ? await readSkill(session, name, context) : undefined;
+        if (saved === undefined)
           return text(`Not shared: no skill of the library is named ${name}.`);
-        if (api.env === undefined)
-          return text("Not shared: this conversation has no computer to read the skills from.");
-        const read = await api.env.readTextFile(skillPath(name), context);
-        if (!read.ok) return text(`Not shared: the computer could not read ${skillPath(name)}.`);
-        skills.push({ name, description: descriptionOf(read.value), file: read.value });
+        skills.push({ name, ...saved });
       }
       const template: BotTemplate = {
         version: 1,
@@ -324,26 +311,9 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
       const skipped: string[] = [...made.existing];
       for (const skill of template.skills) {
         if (made.existing.includes(skill.name)) continue;
-        if (api.env === undefined) {
-          skipped.push(skill.name);
-          continue;
-        }
-        const written = await api.env.writeFile(
-          skillPath(skill.name),
-          skill.file.startsWith("---")
-            ? skill.file
-            : skillFile(skill.name, skill.description, skill.file),
-          context,
-        );
-        if (!written.ok) {
-          skipped.push(skill.name);
-          continue;
-        }
-        await api.commit(async (tx) => {
-          const library = await tx.doc(SkillLibrary);
-          if (library.skills.some(({ name }) => name === skill.name)) return;
-          library.skills.push({ name: skill.name, description: skill.description, at: now });
-        }, context);
+        // The import keeps its own record of what it made: a rerun saves the same text again, never a second bot.
+        const outcome = await saveSkill(api, skill, context, false);
+        if (!outcome.startsWith("Saved")) skipped.push(skill.name);
       }
       return {
         ...text(

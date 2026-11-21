@@ -183,7 +183,7 @@ describe("a bot shared as a template", () => {
         {
           name: "chase-invoices",
           description: "Chase overdue invoices",
-          file: expect.stringContaining(SKILL),
+          instructions: SKILL,
         },
       ],
       routines: [

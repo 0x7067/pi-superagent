@@ -5,6 +5,7 @@ import {
   defineDocFamily,
   defineExtension,
   type DocumentReader,
+  type ToolExecutionApi,
   section,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
@@ -115,6 +116,74 @@ async function writeNewest(
   }
 }
 
+/**
+ * Saves one skill: its text in the session, then its file on the computer from the newest save. What the tool does,
+ * and what an imported template does for each skill it brings (src/templates.ts). With `once` (the tool's), a rerun
+ * of the same call saves nothing again; an import keeps its own record of what it made, and saves the same text twice
+ * at most. Answers what a person reads: saved, or why not.
+ */
+export async function saveSkill(
+  api: ToolExecutionApi,
+  args: { readonly name: string; readonly description: string; readonly instructions: string },
+  context: Context,
+  once = true,
+): Promise<string> {
+  if (!NAME.test(args.name)) {
+    return "Not saved: a skill's name is lowercase letters, digits and hyphens, such as weekly-summary.";
+  }
+  if (api.env === undefined)
+    return "Not saved: this conversation has no computer to keep the skill on.";
+  const description = args.description.replace(/\s+/gu, " ").trim();
+  const saved = await api.commit(async (tx) => {
+    const receipt = once ? await tx.doc(SaveReceipt, api.taskId) : undefined;
+    if (receipt?.saved === true) return true;
+    const library = await tx.doc(SkillLibrary);
+    if (!library.skills.some(({ name }) => name === args.name)) {
+      if (library.skills.length >= MAX_SKILLS) return false;
+      // A new skill takes its place in this commit, and is listed once its file is written.
+      library.skills.push({ name: args.name, description, at: api.now(), save: 0 });
+    }
+    library.saves += 1;
+    const skill = await tx.doc(SkillText, args.name, null);
+    skill.description = description;
+    skill.instructions = args.instructions;
+    skill.at = api.now();
+    skill.save = library.saves;
+    if (receipt !== undefined) receipt.saved = true;
+    return true;
+  }, context);
+  if (!saved) return `Not saved: the library holds ${MAX_SKILLS} skills. Remove one first.`;
+  const written = await writeNewest(api.env, api, args.name, context);
+  if (written === undefined) {
+    return `Not saved: the computer could not write ${skillPath(args.name)}. Save it again once the computer answers.`;
+  }
+  // The index lists what the file now holds, unless a newer write listed its own or the skill was removed.
+  await api.commit(async (tx) => {
+    const library = await tx.doc(SkillLibrary);
+    const index = library.skills.findIndex(({ name }) => name === args.name);
+    if (index === -1 || library.skills[index]!.save >= written.save) return;
+    library.skills[index] = {
+      name: args.name,
+      description: written.description,
+      at: written.at,
+      save: written.save,
+    };
+  }, context);
+  return `Saved the skill ${args.name} at ${skillPath(args.name)}.`;
+}
+
+/** A skill's newest saved text, from the session: what a template carries of it. */
+export async function readSkill(
+  read: DocumentReader,
+  name: string,
+  context: Context,
+): Promise<{ readonly description: string; readonly instructions: string } | undefined> {
+  const saved = await read.snapshot(SkillText, name, context);
+  return saved === undefined || saved.save === 0
+    ? undefined
+    : { description: saved.description, instructions: saved.instructions };
+}
+
 export const saveSkillTool: ToolRegistration = {
   name: SAVE_SKILL_TOOL_NAME,
   description:
@@ -139,54 +208,7 @@ export const saveSkillTool: ToolRegistration = {
     args: { readonly name: string; readonly description: string; readonly instructions: string },
     api,
     context,
-  ) => {
-    if (!NAME.test(args.name)) {
-      return text(
-        "Not saved: a skill's name is lowercase letters, digits and hyphens, such as weekly-summary.",
-      );
-    }
-    if (api.env === undefined)
-      return text("Not saved: this conversation has no computer to keep the skill on.");
-    const description = args.description.replace(/\s+/gu, " ").trim();
-    const saved = await api.commit(async (tx) => {
-      const receipt = await tx.doc(SaveReceipt, api.taskId);
-      if (receipt.saved) return true;
-      const library = await tx.doc(SkillLibrary);
-      if (!library.skills.some(({ name }) => name === args.name)) {
-        if (library.skills.length >= MAX_SKILLS) return false;
-        // A new skill takes its place in this commit, and is listed once its file is written.
-        library.skills.push({ name: args.name, description, at: api.now(), save: 0 });
-      }
-      library.saves += 1;
-      const skill = await tx.doc(SkillText, args.name, null);
-      skill.description = description;
-      skill.instructions = args.instructions;
-      skill.at = api.now();
-      skill.save = library.saves;
-      receipt.saved = true;
-      return true;
-    }, context);
-    if (!saved) return text(`Not saved: the library holds ${MAX_SKILLS} skills. Remove one first.`);
-    const written = await writeNewest(api.env, api, args.name, context);
-    if (written === undefined) {
-      return text(
-        `Not saved: the computer could not write ${skillPath(args.name)}. Save it again once the computer answers.`,
-      );
-    }
-    // The index lists what the file now holds, unless a newer write listed its own or the skill was removed.
-    await api.commit(async (tx) => {
-      const library = await tx.doc(SkillLibrary);
-      const index = library.skills.findIndex(({ name }) => name === args.name);
-      if (index === -1 || library.skills[index]!.save >= written.save) return;
-      library.skills[index] = {
-        name: args.name,
-        description: written.description,
-        at: written.at,
-        save: written.save,
-      };
-    }, context);
-    return text(`Saved the skill ${args.name} at ${skillPath(args.name)}.`);
-  },
+  ) => text(await saveSkill(api, args, context)),
 };
 
 export const removeSkillTool: ToolRegistration = {
