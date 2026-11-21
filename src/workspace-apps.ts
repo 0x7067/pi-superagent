@@ -248,6 +248,8 @@ export type AppsHost = {
   readonly origin?: () => string | undefined;
   /** The clock sign-ins and tokens expire by; tests pass their own. */
   readonly now?: () => number;
+  /** Which client ID metadata document sign-ins use: the Worker's `OAUTH_CLIENT_DOCUMENT`. */
+  readonly clientDocument?: string;
   readonly context: Context;
 };
 
@@ -406,6 +408,7 @@ export const oauthHostOf = (host: AppsHost): OAuthHost => ({
   catalog: catalogOf(host),
   fetch: host.fetch ?? ((each) => fetch(each)),
   ...(host.now === undefined ? {} : { now: host.now }),
+  ...(host.clientDocument === undefined ? {} : { clientDocument: host.clientDocument }),
   context: host.context,
 });
 

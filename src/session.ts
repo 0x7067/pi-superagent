@@ -1387,6 +1387,7 @@ export class Session extends DurableObject<SessionEnv> {
       slackUrl: () => this.#triggerUrl(SLACK_EVENTS_HOOK),
       selector: this.#selector(),
       origin: () => this.#origin,
+      clientDocument: this.env.OAUTH_CLIENT_DOCUMENT ?? "",
       context: BACKGROUND_CONTEXT,
     };
   }

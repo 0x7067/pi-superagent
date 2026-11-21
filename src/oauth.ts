@@ -62,8 +62,9 @@ export const CLIENT_NAME = "pi-superagent";
 
 /**
  * The deployments whose callbacks the client ID metadata document lists (the owner's decision of 2026-11-21): production,
- * the verify deployment, and local development. A deployment uses its own document as its client id; a local Worker,
- * which no provider can fetch a document from, uses production's, whose list names its callback.
+ * the verify deployment, and local development. A deployment signs in with its own document by default; one whose
+ * document no provider can read (a local Worker, or a deployment whose `/api/hooks` is behind Access) names another
+ * in `OAUTH_CLIENT_DOCUMENT`, whose list has its callback, or `off` to register by DCR instead.
  */
 export const KNOWN_ORIGINS = [
   "https://pi-superagent.pedroguimaraes.workers.dev",
@@ -90,12 +91,16 @@ export function clientDocument(origin: string): OAuthClientMetadata & { client_i
   } as OAuthClientMetadata & { client_id: string };
 }
 
-/** The client id a deployment at `origin` signs in with by metadata document, or undefined when it has none. */
-export function clientDocumentUrl(origin: string): string | undefined {
-  if (origin.startsWith("https://")) return `${origin}${CLIENT_DOCUMENT_PATH}`;
-  return (KNOWN_ORIGINS as readonly string[]).includes(origin)
-    ? `${KNOWN_ORIGINS[0]}${CLIENT_DOCUMENT_PATH}`
-    : undefined;
+/**
+ * The client id a deployment at `origin` signs in with by metadata document, or undefined when it registers by DCR.
+ * `setting` is the Worker's `OAUTH_CLIENT_DOCUMENT`: empty for its own document (https only), `off` for none, or the
+ * URL of another deployment's document.
+ */
+export function clientDocumentUrl(origin: string, setting = ""): string | undefined {
+  const chosen = setting.trim();
+  if (chosen === "off") return undefined;
+  if (chosen !== "") return chosen.startsWith("https://") ? chosen : undefined;
+  return origin.startsWith("https://") ? `${origin}${CLIENT_DOCUMENT_PATH}` : undefined;
 }
 
 /** A sign-in waiting for the person's browser. */
@@ -233,6 +238,8 @@ export type OAuthHost = {
   /** The Worker's network to the providers; tests pass mock authorization servers. */
   readonly fetch: FetchLike;
   readonly now?: () => number;
+  /** The Worker's `OAUTH_CLIENT_DOCUMENT` ({@link clientDocumentUrl}); its own document when absent. */
+  readonly clientDocument?: string;
   readonly context: Context;
 };
 
@@ -296,7 +303,9 @@ class SignInProvider implements OAuthClientProvider {
 
   get clientMetadataUrl(): string | undefined {
     // The person's own client is the client; otherwise this deployment's document, where it has one.
-    return this.own === undefined ? clientDocumentUrl(new URL(this.redirectUri).origin) : undefined;
+    return this.own === undefined
+      ? clientDocumentUrl(new URL(this.redirectUri).origin, this.host.clientDocument)
+      : undefined;
   }
 
   get clientMetadata(): OAuthClientMetadata {

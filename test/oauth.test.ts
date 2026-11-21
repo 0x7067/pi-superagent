@@ -18,7 +18,13 @@ import {
   signingFetch,
 } from "../src/connectors.ts";
 import { mcpRegistry, mcpToolName, sdkMcpPort } from "../src/mcp.ts";
-import { clientDocument, oauthTokens, openSignIn, SignIns } from "../src/oauth.ts";
+import {
+  clientDocument,
+  clientDocumentUrl,
+  oauthTokens,
+  openSignIn,
+  SignIns,
+} from "../src/oauth.ts";
 import { oauthCall, oauthRoute } from "../src/oauth-routes.ts";
 import { secretBox } from "../src/secrets.ts";
 import {
@@ -603,6 +609,16 @@ describe("the client ID metadata document", () => {
       ]),
       token_endpoint_auth_method: "none",
     });
+    // A deployment uses its own document; one no provider can read names another, or registers by DCR.
+    expect(clientDocumentUrl(ORIGIN)).toBe(`${ORIGIN}/api/hooks/oauth/client.json`);
+    expect(clientDocumentUrl(ORIGIN, "off")).toBeUndefined();
+    expect(clientDocumentUrl("http://localhost:1355")).toBeUndefined();
+    expect(
+      clientDocumentUrl(
+        "http://localhost:1355",
+        "https://pi-superagent.pedroguimaraes.workers.dev/api/hooks/oauth/client.json",
+      ),
+    ).toBe("https://pi-superagent.pedroguimaraes.workers.dev/api/hooks/oauth/client.json");
     expect(oauthRoute.exec("/api/hooks/oauth")).toBeNull();
     expect(oauthRoute.exec("/api/hooks/oauth/start/r.1/x")).toBeNull();
   });
