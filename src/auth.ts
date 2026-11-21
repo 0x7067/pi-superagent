@@ -1,5 +1,11 @@
 import { sameSecret } from "./signatures.ts";
-import { deviceDirectory, deviceLabel, devicePerson, olderDevicesOf } from "./devices.ts";
+import {
+  DEVICE_SIGNED_OUT,
+  deviceDirectory,
+  deviceLabel,
+  devicePerson,
+  olderDevicesOf,
+} from "./devices.ts";
 import type { SessionIndex } from "./session-index.ts";
 
 /** What the Worker needs to decide who may use the chat API. */
@@ -73,6 +79,32 @@ const personKey = (secret: string, usage: "sign" | "verify"): Promise<CryptoKey>
     usage,
   ]);
 
+/** The fingerprints of the secrets this isolate has seen, by secret. */
+const keyIds = new Map<string, Promise<string>>();
+
+/**
+ * A fingerprint of the secret device tokens are signed with, which says nothing of the secret: the HMAC of a fixed
+ * label under it. The device directory keeps it beside each token, so after `PERSON_TOKEN_SECRET` is rotated the tokens
+ * the old secret signed, which no longer sign in, are listed no more.
+ */
+export function personKeyId(secret: string): Promise<string> {
+  let id = keyIds.get(secret);
+  if (id === undefined) {
+    id = (async () => {
+      const mac = await crypto.subtle.sign(
+        "HMAC",
+        await personKey(secret, "sign"),
+        encoder.encode("pi-superagent device key id"),
+      );
+      return [...new Uint8Array(mac).slice(0, 8)]
+        .map((byte) => byte.toString(16).padStart(2, "0"))
+        .join("");
+    })();
+    keyIds.set(secret, id);
+  }
+  return id;
+}
+
 const signPersonToken = async (secret: string, claims: object): Promise<string> => {
   const payload = base64UrlEncode(encoder.encode(JSON.stringify(claims)));
   const mac = await crypto.subtle.sign(
@@ -108,6 +140,7 @@ export async function issuePersonToken(
     deviceLabel(label),
     nowSeconds * 1000,
     expiresAt * 1000,
+    await personKeyId(env.PERSON_TOKEN_SECRET),
   );
   const token = await signPersonToken(env.PERSON_TOKEN_SECRET, { email, exp: expiresAt, jti: id });
   return { token, id, expiresAt };
@@ -157,9 +190,9 @@ export async function verifyPersonToken(
     return null;
   }
   if (claims === undefined) return null;
-  // A token issued before ids carries its email and expiry alone; every token since carries its id too.
-  const keys = Object.keys(claims).sort().join(",");
-  if (keys !== "email,exp" && keys !== "email,exp,jti") return null;
+  // A token issued before ids carries its email and expiry alone; every token since carries its id too. A claim this
+  // version does not know is ignored, as it is signed like the rest: a later version may add one, and a rollback to
+  // this one must still admit its tokens.
   const { email, exp, jti } = claims;
   if (typeof email !== "string" || email === "") return null;
   if (typeof exp !== "number" || !Number.isFinite(exp)) return null;
@@ -193,7 +226,7 @@ async function deviceAdmitted(
   agent: string | null,
   nowMs: number,
 ): Promise<boolean> {
-  if (env.SESSION_INDEX === undefined) return false;
+  if (env.SESSION_INDEX === undefined || env.PERSON_TOKEN_SECRET === undefined) return false;
   const person = devicePerson(claims.email);
   const refusal = claims.id === undefined ? undefined : `${person}\n${claims.id}`;
   if (refusal !== undefined && refusedDevices.has(refusal)) return false;
@@ -205,6 +238,7 @@ async function deviceAdmitted(
       expiresAt,
       issuedAt: expiresAt - PERSON_TOKEN_TTL_SECONDS * 1000,
       ...(agent === null ? {} : { agent }),
+      key: await personKeyId(env.PERSON_TOKEN_SECRET),
     },
     nowMs,
   );
@@ -321,7 +355,7 @@ export async function authorize(
     );
     if (person !== null) {
       if (!(await deviceAdmitted(env, person, request.headers.get("User-Agent"), nowMs)))
-        return { ok: false, reason: "This device was signed out" };
+        return { ok: false, reason: DEVICE_SIGNED_OUT };
       return {
         ok: true,
         via: "person",

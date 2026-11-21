@@ -4,6 +4,8 @@ import worker from "../src/index.ts";
 import { PERSON_TOKEN_TTL_SECONDS } from "../src/auth.ts";
 import { accessIssuer, encode } from "./access.ts";
 import { uniqueName } from "./names.ts";
+import { DEVICE_HEADER } from "../src/auth.ts";
+import { type WorkspaceId, workspaceSessionName } from "../src/workspaces.ts";
 
 // A person's devices (src/device-routes.ts, src/devices.ts): each device token issued is listed for its person, and
 // revoking one refuses that token alone from the next request on. Tokens issued before tokens carried an id stay valid
@@ -37,8 +39,8 @@ type Device = {
   older: boolean;
 };
 
-const call = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(ORIGIN + path, init), served as Parameters<typeof worker.fetch>[1]);
+const call = (path: string, init: RequestInit = {}, env: object = served) =>
+  worker.fetch(new Request(ORIGIN + path, init), env as Parameters<typeof worker.fetch>[1]);
 
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
@@ -325,5 +327,94 @@ describe("a person's devices", () => {
     expect(await lost.closed).toBe(1008);
     expect(stayingClosed).toBe(false);
     staying.socket.close(1000, "test complete");
+  });
+  it("closes a socket the Worker admitted when its device is revoked before the session registers it", async () => {
+    const alice = await signIn(person());
+    const made = await call("/api/workspaces", {
+      method: "POST",
+      headers: alice,
+      body: JSON.stringify({ name: "Race check" }),
+    });
+    const { workspace } = (await made.json()) as { workspace: { id: WorkspaceId } };
+    const device = await mint(alice);
+    expect((await revoke(alice, device.id)).status).toBe(200);
+
+    // The upgrade as the Worker forwards it once it admitted the token, arriving after the revocation finished.
+    const response = await bindings.SESSIONS.getByName(workspaceSessionName(workspace.id)).fetch(
+      new Request(`${ORIGIN}/api/sessions/repo?username=Alice`, {
+        headers: { Upgrade: "websocket", [DEVICE_HEADER]: device.id },
+      }),
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket!;
+    const closed = new Promise<{ code: number; reason: string }>((resolve) =>
+      socket.addEventListener("close", (event) =>
+        resolve({ code: event.code, reason: event.reason }),
+      ),
+    );
+    socket.accept();
+    expect(await closed).toEqual({ code: 1008, reason: "This device was signed out" });
+  });
+
+  it("refuses a revoked device the computer's browser, its screen's socket and its controls alike", async () => {
+    const alice = await signIn(person());
+    const made = await call("/api/workspaces", {
+      method: "POST",
+      headers: alice,
+      body: JSON.stringify({ name: "Browser check" }),
+    });
+    const { workspace } = (await made.json()) as { workspace: { id: string } };
+    const device = await mint(alice);
+    expect((await revoke(alice, device.id)).status).toBe(200);
+    const computer = `/api/workspaces/${workspace.id}/computer`;
+    const query = `?token=${encodeURIComponent(device.token)}`;
+    expect((await call(`${computer}/status${query}`)).status).toBe(401);
+    expect(
+      (await call(`${computer}/screen/websockify${query}`, { headers: { Upgrade: "websocket" } }))
+        .status,
+    ).toBe(401);
+    expect(
+      (await call(`${computer}/restart`, { method: "POST", headers: bearer(device.token) })).status,
+    ).toBe(401);
+  });
+
+  it("marks the older devices as the one asking when an older token asks, and revoking them signs it out", async () => {
+    const email = person();
+    const before = await olderToken(email, NOW_SECONDS + 30 * DAY);
+    expect((await list(bearer(before))).map(({ id, current }) => ({ id, current }))).toEqual([
+      { id: "older", current: true },
+    ]);
+    const response = await revoke(bearer(before), "older");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ devices: [] });
+    expect(await signsIn(before)).toBe(false);
+  });
+
+  it("lists no device whose token an earlier secret signed, once the secret is rotated", async () => {
+    const email = person();
+    const alice = await signIn(email);
+    const before = await mint(alice);
+    const older = await olderToken(email, NOW_SECONDS + 30 * DAY);
+    expect(await signsIn(older)).toBe(true);
+    expect(await list(alice)).toHaveLength(2);
+
+    const rotated = { ...served, PERSON_TOKEN_SECRET: "rotated-secret" };
+    const listed = await call("/api/devices", { headers: alice }, rotated);
+    expect(await listed.json()).toEqual({ devices: [] });
+    expect((await call("/api/identity", { headers: bearer(before.token) }, rotated)).status).toBe(
+      401,
+    );
+    const after = (await (
+      await call("/api/tokens", { method: "POST", headers: alice }, rotated)
+    ).json()) as { id: string };
+    expect(
+      (
+        (await (await call("/api/devices", { headers: alice }, rotated)).json()) as {
+          devices: Device[];
+        }
+      ).devices.map(({ id }) => id),
+    ).toEqual([after.id]);
+    // Under the earlier secret again (a rotation rolled back), its devices list as they did.
+    expect((await list(alice)).map(({ id }) => id)).toEqual([before.id, "older"]);
   });
 });

@@ -951,7 +951,8 @@ and the admin token reaches anyone's with `?person=<email>`:
 curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" "$AGENT_URL/api/devices/older?person=ana@example.com"
 ```
 
-Rotating `PERSON_TOKEN_SECRET` still revokes every device token at once.
+Rotating `PERSON_TOKEN_SECRET` still revokes every device token at once, and the list then shows only the devices
+connected since: each token is recorded with a fingerprint of the secret that signed it.
 
 The app tells the Worker of its own failures, since the Worker cannot see a browser's error: an uncaught error goes
 over the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the

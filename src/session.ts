@@ -22,7 +22,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DEVICE_HEADER, DRAFT_PRINCIPAL_HEADER, IDENTITY_HEADER } from "./auth.ts";
-import { deviceTag } from "./devices.ts";
+import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
@@ -1041,6 +1041,16 @@ export class Session extends DurableObject<SessionEnv> {
       ...(identity === null || identity === "" ? {} : { identity }),
       ...(draftPrincipal === null || draftPrincipal === "" ? {} : { draftPrincipal }),
     });
+    // The Worker admitted the device before it reached here: a revocation that finished in between found no socket of
+    // its to close, so the session asks the directory again now that the socket is registered under the device's tag.
+    if (
+      device !== null &&
+      device !== "" &&
+      !(await deviceDirectory(this.env).deviceSignedIn(device, Date.now()))
+    ) {
+      server.close(1008, DEVICE_SIGNED_OUT);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     try {
       await this.#connect(server, fromEntryId as EntryId | undefined);
     } catch (error) {
@@ -1738,7 +1748,7 @@ export class Session extends DurableObject<SessionEnv> {
     const sockets = this.ctx.getWebSockets(deviceTag(id));
     for (const socket of sockets) {
       try {
-        socket.close(1008, "This device was signed out");
+        socket.close(1008, DEVICE_SIGNED_OUT);
       } catch {
         // A socket that closed on its own needs nothing.
       }

@@ -15,6 +15,9 @@
  * revoked, and an id the directory does not know was never issued), so an admission always asks the directory.
  */
 import type { SessionIndex } from "./session-index.ts";
+import { DEVICE_SIGNED_OUT } from "./protocol.ts";
+
+export { DEVICE_SIGNED_OUT };
 
 /** The id of the one entry that stands for every token issued before tokens carried an id. */
 export const OLDER_DEVICES = "older";
@@ -62,6 +65,18 @@ export type PresentedDevice = {
   readonly issuedAt: number;
   /** The client's `User-Agent`, from which a device without a label is named on its first use. */
   readonly agent?: string;
+  /** The fingerprint of the secret it was signed with (`personKeyId`), which an older token's use records. */
+  readonly key: string;
+};
+
+/**
+ * Who reads the list: the fingerprint of the secret tokens are signed with now, since a token signed with an earlier
+ * one no longer signs in and is listed no more; and the device that asks, `OLDER_DEVICES` for a token issued before
+ * ids, if a device token asks.
+ */
+export type DeviceViewer = {
+  readonly key: string;
+  readonly current?: string;
 };
 
 /**
@@ -101,6 +116,7 @@ type DeviceRow = {
   readonly expires_at: number;
   readonly last_used_at: number | null;
   readonly revoked_at: number | null;
+  readonly key_id: string;
 };
 
 type OlderRow = {
@@ -108,6 +124,7 @@ type OlderRow = {
   readonly cutoff: number | null;
   readonly last_used_at: number | null;
   readonly expires_at: number | null;
+  readonly key_id: string;
 };
 
 /**
@@ -128,7 +145,8 @@ export class DeviceDirectory {
       issued_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
       last_used_at INTEGER,
-      revoked_at INTEGER
+      revoked_at INTEGER,
+      key_id TEXT NOT NULL DEFAULT ''
     )`);
     sql.exec("CREATE INDEX IF NOT EXISTS devices_by_person ON devices (person, issued_at)");
     // The tokens issued before ids, one line per person: the cutoff that ends them, and what their use showed.
@@ -136,20 +154,29 @@ export class DeviceDirectory {
       person TEXT PRIMARY KEY,
       cutoff INTEGER,
       last_used_at INTEGER,
-      expires_at INTEGER
+      expires_at INTEGER,
+      key_id TEXT NOT NULL DEFAULT ''
     )`);
   }
 
   /** Records a token about to be handed out. Rows of tokens that have expired go, as nothing admits them. */
-  record(person: string, id: string, label: string, issuedAt: number, expiresAt: number): void {
+  record(
+    person: string,
+    id: string,
+    label: string,
+    issuedAt: number,
+    expiresAt: number,
+    key: string,
+  ): void {
     this.#sql.exec("DELETE FROM devices WHERE expires_at <= ?", issuedAt);
     this.#sql.exec(
-      "INSERT INTO devices (id, person, label, issued_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO devices (id, person, label, issued_at, expires_at, key_id) VALUES (?, ?, ?, ?, ?, ?)",
       id,
       person,
       label,
       issuedAt,
       expiresAt,
+      key,
     );
   }
 
@@ -191,14 +218,18 @@ export class DeviceDirectory {
     const key = `older:${device.person}`;
     const stale =
       now - (this.#written.get(key) ?? row?.last_used_at ?? 0) >= LAST_USED_GRANULARITY_MS;
-    if (stale || (row?.expires_at ?? 0) < device.expiresAt) {
+    if (stale || (row?.expires_at ?? 0) < device.expiresAt || row?.key_id !== device.key) {
+      // A use under another secret than the last one seen starts the record again: what came before no longer signs in.
       this.#sql.exec(
-        `INSERT INTO older_devices (person, last_used_at, expires_at) VALUES (?, ?, ?)
+        `INSERT INTO older_devices (person, last_used_at, expires_at, key_id) VALUES (?, ?, ?, ?)
          ON CONFLICT (person) DO UPDATE SET last_used_at = excluded.last_used_at,
-           expires_at = max(coalesce(older_devices.expires_at, 0), excluded.expires_at)`,
+           expires_at = CASE WHEN older_devices.key_id = excluded.key_id
+             THEN max(coalesce(older_devices.expires_at, 0), excluded.expires_at) ELSE excluded.expires_at END,
+           key_id = excluded.key_id`,
         device.person,
         now,
         device.expiresAt,
+        device.key,
       );
       this.#written.set(key, now);
     }
@@ -213,15 +244,17 @@ export class DeviceDirectory {
 
   /**
    * The person's devices that still sign in, newest first, then the older devices while one of them was seen and
-   * none of them is cut off. `current` is the id of the token that asks, if a token asks.
+   * none of them is cut off. A token signed with another secret than today's signs in no more, and is not listed.
    */
-  list(person: string, now: number, current?: string): DeviceListing[] {
+  list(person: string, now: number, viewer: DeviceViewer): DeviceListing[] {
+    const { key, current } = viewer;
     const issued = this.#sql
       .exec<DeviceRow>(
-        `SELECT * FROM devices WHERE person = ? AND revoked_at IS NULL AND expires_at > ?
+        `SELECT * FROM devices WHERE person = ? AND revoked_at IS NULL AND expires_at > ? AND key_id = ?
          ORDER BY issued_at DESC, id`,
         person,
         now,
+        key,
       )
       .toArray()
       .map((row): DeviceListing => ({
@@ -237,6 +270,7 @@ export class DeviceDirectory {
     const olderShown =
       older !== undefined &&
       older.cutoff === null &&
+      older.key_id === key &&
       older.expires_at !== null &&
       older.expires_at > now;
     return olderShown
@@ -247,7 +281,7 @@ export class DeviceDirectory {
             label: "",
             expiresAt: older.expires_at ?? now,
             ...(older.last_used_at === null ? {} : { lastUsedAt: older.last_used_at }),
-            current: false,
+            current: current === OLDER_DEVICES,
             older: true,
           },
         ]
@@ -259,11 +293,11 @@ export class DeviceDirectory {
    * ids. With no `person` (the admin token) an issued token is revoked whoever holds it. Revoking a device again
    * answers as the first time did; a device of another person's is not found.
    */
-  revoke(person: string | undefined, id: string, now: number, current?: string): Revocation {
+  revoke(person: string | undefined, id: string, now: number, viewer: DeviceViewer): Revocation {
     if (id === OLDER_DEVICES) {
       if (person === undefined) return { found: false };
       this.#cutOlder(person, now);
-      return { found: true, person, devices: this.list(person, now, current) };
+      return { found: true, person, devices: this.list(person, now, viewer) };
     }
     const row = this.#sql.exec<DeviceRow>("SELECT * FROM devices WHERE id = ?", id).toArray()[0];
     if (row === undefined || (person !== undefined && row.person !== person))
@@ -271,7 +305,7 @@ export class DeviceDirectory {
     if (row.revoked_at === null)
       this.#sql.exec("UPDATE devices SET revoked_at = ? WHERE id = ?", now, id);
     this.#written.delete(id);
-    return { found: true, person: row.person, devices: this.list(row.person, now, current) };
+    return { found: true, person: row.person, devices: this.list(row.person, now, viewer) };
   }
 
   /**
@@ -294,6 +328,21 @@ export class DeviceDirectory {
     }
     this.#cutOlder(person, now);
     return ids;
+  }
+
+  /**
+   * Whether the device a socket was opened with still signs in: an issued token's id, or `olderDevicesOf(person)` for
+   * a token issued before ids. A session asks right after it accepts the socket, so a revocation that finished while the
+   * socket was being opened, before the session could close it, still closes it.
+   */
+  signedIn(device: string, now: number): boolean {
+    const olderPrefix = `${OLDER_DEVICES}:`;
+    if (device.startsWith(olderPrefix))
+      return (this.#older(device.slice(olderPrefix.length))?.cutoff ?? null) === null;
+    const row = this.#sql
+      .exec<DeviceRow>("SELECT * FROM devices WHERE id = ?", device)
+      .toArray()[0];
+    return row !== undefined && row.revoked_at === null && row.expires_at > now;
   }
 
   /** Ends every token of the person's issued before ids: those issued before `now`, which is all of them. */

@@ -19,6 +19,12 @@ import type {
 export const ROOT_CONVERSATION_ID = 1;
 
 /**
+ * Why a session closes a socket with code 1008: the device token that opened it was revoked (src/devices.ts). The app
+ * forgets that token and asks for another rather than reconnecting with it.
+ */
+export const DEVICE_SIGNED_OUT = "This device was signed out";
+
+/**
  * A bot's picture (ADR 0001, "A bot is a chat a person keeps"): one of these characters, which every platform draws
  * without an image to load. Grok Bot lets a person pick a shape and colour for a new Bot's picture
  * (https://docs.x.ai/grok-bot/bots#create-a-bot); a fixed set of emoji is the same choice with nothing to store or

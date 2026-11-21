@@ -1,4 +1,4 @@
-import type { Authorization } from "./auth.ts";
+import { type Authorization, personKeyId } from "./auth.ts";
 import {
   deviceDirectory,
   devicePerson,
@@ -13,7 +13,8 @@ import { repoSessionName, type WorkspaceOwner, workspaceSessionName } from "./wo
  * A person's devices: the device tokens issued to them (src/devices.ts), as the app's Devices sheet lists them.
  *
  * - `GET /api/devices`: the devices that still sign in, newest first, each with its label, issue, expiry and last
- *   use; `current` marks the token the request carries. Tokens issued before tokens carried an id are one entry,
+ *   use; `current` marks the token the request carries (the older entry, for a token issued before ids). A token signed
+ *   with an earlier `PERSON_TOKEN_SECRET` no longer signs in and is not listed. Tokens issued before tokens carried an id are one entry,
  *   `older`, while one of them was used and none is cut off.
  * - `DELETE /api/devices/<id>`: revokes that device: its token is refused from the next request on, and the sockets it
  *   holds open close. `DELETE /api/devices/older` refuses every token of the person's issued before ids. Answers the
@@ -28,7 +29,7 @@ export const devicesRoute = /^\/api\/devices(?:\/([^/]+))?\/?$/u;
 const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
-type DevicesEnv = Pick<Env, "SESSION_INDEX" | "SESSIONS" | "GITHUB_REPO">;
+type DevicesEnv = Pick<Env, "SESSION_INDEX" | "SESSIONS" | "GITHUB_REPO" | "PERSON_TOKEN_SECRET">;
 
 const listed = (devices: DeviceListing[]) => ({ devices });
 
@@ -72,7 +73,14 @@ export async function devicesApi(
   const person = admin ? (named === null ? undefined : devicePerson(named)) : signedIn;
   if (!admin && person === undefined)
     return reply({ error: "Only a signed-in person has devices" }, 403);
-  const current = authorization.device;
+  // The device that asks: its token's id, or the older devices for a token issued before ids, which revoking them
+  // signs out as well.
+  const current =
+    authorization.device ?? (authorization.via === "person" ? OLDER_DEVICES : undefined);
+  const viewer = {
+    key: await personKeyId(env.PERSON_TOKEN_SECRET),
+    ...(current === undefined ? {} : { current }),
+  };
   const directory = deviceDirectory(env);
   const now = Date.now();
 
@@ -80,7 +88,7 @@ export async function devicesApi(
     if (request.method !== "GET")
       return reply({ error: "Method not allowed" }, 405, { Allow: "GET" });
     if (person === undefined) return reply({ error: "Name the person: ?person=<email>" }, 400);
-    return reply(listed(await directory.listDevices(person, now, current)), 200);
+    return reply(listed(await directory.listDevices(person, now, viewer)), 200);
   }
 
   if (id === "revoke-others") {
@@ -88,14 +96,14 @@ export async function devicesApi(
       return reply({ error: "Method not allowed" }, 405, { Allow: "POST" });
     if (person === undefined) return reply({ error: "Name the person: ?person=<email>" }, 400);
     // A token issued before ids cannot be told from the person's other such tokens: asking from one signs it out too.
-    const revoked = await directory.revokeOtherDevices(person, now, current);
+    const revoked = await directory.revokeOtherDevices(person, now, authorization.device);
     await closeSockets(env, person, [...revoked, olderDevicesOf(person)]);
-    return reply(listed(await directory.listDevices(person, now, current)), 200);
+    return reply(listed(await directory.listDevices(person, now, viewer)), 200);
   }
 
   if (request.method !== "DELETE")
     return reply({ error: "Method not allowed" }, 405, { Allow: "DELETE" });
-  const revocation = await directory.revokeDevice(person, id, now, current);
+  const revocation = await directory.revokeDevice(person, id, now, viewer);
   if (!revocation.found) return reply({ error: "No such device" }, 404);
   await closeSockets(env, revocation.person, [
     id === OLDER_DEVICES ? olderDevicesOf(revocation.person) : id,

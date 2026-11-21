@@ -279,6 +279,17 @@ describe("per-person tokens", () => {
     expect(await authorize(request(headers), {}, { now: NOW })).toEqual(refused);
   });
 
+  it("ignores a claim it does not know, so a token a later version signs still signs in after a rollback", async () => {
+    const later = await signedPersonToken(PERSON_SECRET, {
+      email: "alice@example.com",
+      exp: NOW_SECONDS + 60,
+      scope: "chat",
+    });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${later}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: true, via: "person", email: "alice@example.com" });
+  });
+
   it("refuses a well-signed token the device directory never issued, and every token without the directory", async () => {
     const unknown = await signedPersonToken(PERSON_SECRET, {
       email: "alice@example.com",

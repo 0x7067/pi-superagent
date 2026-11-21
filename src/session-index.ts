@@ -14,6 +14,7 @@ import { KeyedSerialQueue } from "./serial.ts";
 import {
   DeviceDirectory,
   type DeviceListing,
+  type DeviceViewer,
   type PresentedDevice,
   type Revocation,
 } from "./devices.ts";
@@ -623,20 +624,36 @@ export class SessionIndex extends DurableObject<Env> {
     return this.#devices;
   }
 
-  recordDevice(person: string, id: string, label: string, issuedAt: number, expiresAt: number) {
-    this.#deviceTables().record(person, id, label, issuedAt, expiresAt);
+  recordDevice(
+    person: string,
+    id: string,
+    label: string,
+    issuedAt: number,
+    expiresAt: number,
+    key: string,
+  ) {
+    this.#deviceTables().record(person, id, label, issuedAt, expiresAt, key);
   }
 
   admitDevice(device: PresentedDevice, now: number): boolean {
     return this.#deviceTables().admit(device, now);
   }
 
-  listDevices(person: string, now: number, current?: string): DeviceListing[] {
-    return this.#deviceTables().list(person, now, current);
+  deviceSignedIn(device: string, now: number): boolean {
+    return this.#deviceTables().signedIn(device, now);
   }
 
-  revokeDevice(person: string | undefined, id: string, now: number, current?: string): Revocation {
-    return this.#deviceTables().revoke(person, id, now, current);
+  listDevices(person: string, now: number, viewer: DeviceViewer): DeviceListing[] {
+    return this.#deviceTables().list(person, now, viewer);
+  }
+
+  revokeDevice(
+    person: string | undefined,
+    id: string,
+    now: number,
+    viewer: DeviceViewer,
+  ): Revocation {
+    return this.#deviceTables().revoke(person, id, now, viewer);
   }
 
   revokeOtherDevices(person: string, now: number, keep?: string): string[] {
