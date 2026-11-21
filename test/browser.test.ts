@@ -190,16 +190,16 @@ class FakeContainer {
       this.alarm = at;
     },
     running: () => this.running,
-    start: async () => {
+    start: async (key) => {
       if (this.running) throw new Error("already running");
       this.running = true;
       this.starts++;
       this.disk = undefined;
+      this.key = key;
     },
+    // SIGTERM: the container's own stop hands its profile over first, then its disk is gone.
     stop: async () => {
-      this.running = false;
-      this.disk = undefined;
-      this.chrome = undefined;
+      if (this.running) await this.platformStop();
     },
     exec: async (command, stdin) => this.#exec(command, stdin),
     screen: async (request) => {
@@ -259,8 +259,55 @@ class FakeContainer {
         this.saved === undefined
           ? undefined
           : { at: this.saved.at, bytes: this.saved.profile.length },
+      key: () => this.taking,
+      setKey: (key) => {
+        this.taking = key;
+      },
     },
   };
+  /** The key whose hand-overs the object takes, as it stores it. */
+  taking: string | undefined;
+
+  /** The key the object gave this container when it started: what its hand-overs carry. */
+  key: string | undefined;
+  /** Whether the object took each profile the container handed it, in order. */
+  readonly handedOver: boolean[] = [];
+  /** The object the container hands its profile to (src/sandbox/browser.ts's intercept, in memory). */
+  object: BrowserCore | undefined;
+
+  /** Hands the profile on the container's disk to the object, as `browser push` does. */
+  #handOver(): void {
+    if (this.object === undefined || this.key === undefined) return;
+    this.handedOver.push(
+      this.object.handOver(this.key, encoder.encode(JSON.stringify(this.disk ?? []))),
+    );
+  }
+
+  /** Chrome writes the cookies it holds to the disk, as it does about every 30 s while it runs. */
+  flush(): void {
+    if (this.chrome !== undefined) this.disk = [...this.chrome];
+  }
+
+  /** The container's five-minute look: the profile goes to the object, Chrome left running. */
+  periodicHandOver(): void {
+    this.#handOver();
+  }
+
+  /** Cloudflare stops the container (a rollout, the inactivity backstop): SIGTERM, which start.sh traps. */
+  async platformStop(): Promise<void> {
+    this.closeChrome();
+    this.#handOver();
+    this.running = false;
+    this.disk = undefined;
+    this.chrome = undefined;
+  }
+
+  /** The container dies with no chance to save: what it held in memory and on its disk is gone. */
+  crash(): void {
+    this.running = false;
+    this.disk = undefined;
+    this.chrome = undefined;
+  }
 
   /** A person closes Chrome's window from the screen: it exits cleanly, writing its cookies. */
   closeChrome(): void {
@@ -450,6 +497,63 @@ describe("the workspace's browser", () => {
     expect(await screen.text()).toBe("viewer /");
   });
 
+  it("keeps a sign-in when the platform stops its container, which hands the profile over first", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    container.object = browser;
+    await browser.run(["set-cookie", "session=tomsmith"]);
+
+    await container.platformStop();
+    expect(container.handedOver).toEqual([true]);
+    expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+    expect(container.starts).toBe(2);
+  });
+
+  it("takes the profile its container hands over while Chrome runs on, so a crash keeps the sign-ins", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    container.object = browser;
+    await browser.run(["set-cookie", "session=tomsmith"]);
+    container.flush();
+    container.periodicHandOver();
+    expect(container.handedOver).toEqual([true]);
+    // Chrome was not interrupted: it still runs, with the same sign-in.
+    expect(container.commands).not.toContain("browser save");
+    expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+
+    container.crash();
+    expect((await browser.run(["cookies"])).output).toBe("session=tomsmith");
+  });
+
+  it("refuses a profile under another key, from a container it reset or stopped, or before its restore", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    container.object = browser;
+    await browser.run(["set-cookie", "session=tomsmith"]);
+    // Its own stop saved first: what the container hands over as it stops is not taken again.
+    await browser.stop();
+    expect(container.handedOver).toEqual([false]);
+    const saved = container.saved;
+
+    // A key it did not give this container.
+    await browser.run(["cookies"]);
+    expect(browser.handOver("someone else's", encoder.encode("[]"))).toBe(false);
+    expect(container.saved).toBe(saved);
+    // A reset forgets the sign-ins: the stop it makes does not bring them back.
+    await browser.reset();
+    expect(container.saved).toBeUndefined();
+    expect(container.handedOver).toEqual([false, false]);
+    await browser.run(["set-cookie", "session=ada"]);
+    await browser.stop();
+
+    // A container that could not take the saved profile hands over nothing in its place.
+    container.failRestore = true;
+    await expect(browser.run(["cookies"])).rejects.toThrow(/Restoring the profile failed/);
+    expect(container.handedOver).toEqual([false, false, false, false]);
+    container.failRestore = false;
+    expect((await browser.run(["cookies"])).output).toBe("session=ada");
+  });
+
   it("stops even when the save fails, and keeps the profile saved before", async () => {
     const container = new FakeContainer();
     const browser = new BrowserCore(container.host);
@@ -562,10 +666,16 @@ describe("teaching a task by demonstration", () => {
       input,
       context,
     );
-    expect(admitted).toEqual({ ok: true, conversationId: root.id, steps: 6 });
+    // A new demonstration carries the person's message, which names a chat it starts; a replay names nothing again.
+    expect(admitted).toEqual({
+      ok: true,
+      conversationId: root.id,
+      steps: 6,
+      text: "Demonstrated a task (6 steps): File this week's expense report",
+    });
     expect(
       await admitDemonstration({ harness, conversation: root, computer }, input, context),
-    ).toEqual(admitted);
+    ).toEqual({ ok: true, conversationId: root.id, steps: 6 });
     const files = [...(sandboxes.files.get("test-computer")?.keys() ?? [])];
     expect(files.filter((path) => path.startsWith("/home/user/demonstrations/"))).toHaveLength(4);
     const entries = (

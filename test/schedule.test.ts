@@ -15,6 +15,8 @@ import {
   type TaskId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { createAgent } from "../src/chat.ts";
+import { MUTE_CHECK_MS } from "../src/model-spend.ts";
 import { formatScheduledInstruction } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
 import {
@@ -2004,5 +2006,139 @@ describe("routines: limits, pause and resume, and the run history", () => {
     // A retired history leaves the row with no runs.
     expect(list.runs("schedule:b", [])).toBe(true);
     expect(list.list()[1]?.runs).toBeUndefined();
+  });
+});
+
+describe("routines while the workspace may not spend", () => {
+  const HOUR_MS = 60 * 60 * 1000;
+  const HOURLY: ScheduleRecurrence = { cadence: { unit: "hour", interval: 1 }, timezone: "UTC" };
+
+  /**
+   * The agent as a session composes it, whose day and week have spent $30 already, on a clock the test moves; one
+   * answer is scripted, so a second run would fail for want of one.
+   */
+  const openPausedWorkspace = async () => {
+    const faux = fauxProvider();
+    faux.setResponses([fauxAssistantMessage([fauxText("The oven is cold.")])]);
+    const models = createModels();
+    models.setProvider(faux.provider);
+    let clock = NOW;
+    const agent = createAgent({
+      mainModel: { provider: "faux", modelId: "faux-1" },
+      spend: {
+        // 2026-01-01 is a Thursday; its week began on Monday 2025-12-29.
+        state: { day: "2026-01-01", usd: 30, week: "2025-12-29", weekUsd: 30 },
+        save: () => undefined,
+        say: () => undefined,
+      },
+      spendClock: () => clock,
+    });
+    const harness = await Harness.open(
+      new MemoryStorage(),
+      { ...agent.options, models, now: () => clock },
+      context,
+    );
+    const root = await harness.root(context);
+    await root.configure({ model: { provider: "faux", modelId: "faux-1" }, tools: [] }, context);
+    await root.commit(
+      (tx) =>
+        tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: "schedule:oven",
+            conversationId: root.id,
+            instruction: "Check the oven",
+            runAt: NOW - 1,
+            recurrence: HOURLY,
+          },
+          { ownership: { kind: "conversation" }, background: true },
+        ),
+      context,
+    );
+    /** Moves the clock and wakes the session, as the host's alarm would, and lets everything due run. */
+    const advance = async (ms: number) => {
+      clock += ms;
+      harness.resume();
+      await drain(harness);
+    };
+    const answers = async () =>
+      (await root.context(context)).messages.filter(({ role }) => role === "assistant").length;
+    const deliveries = async () =>
+      (await harness.inspect(context)).tasks.filter(
+        ({ record }) => record.kind === DeliverScheduledInstruction.definition.name,
+      );
+    return { agent, harness, advance, answers, deliveries, now: () => clock };
+  };
+
+  /**
+   * What a due occurrence does while the pause holds, through hours of missed occurrences, and once `lift` ends it:
+   * the answers the conversation got at each point, and the deliveries that wait.
+   */
+  const throughPause = async (
+    world: Awaited<ReturnType<typeof openPausedWorkspace>>,
+    lift: () => Promise<void>,
+  ) => {
+    await drain(world.harness);
+    const atFirst = {
+      answers: await world.answers(),
+      waiting: (await world.deliveries()).map(({ state }) => state.kind),
+    };
+    // Hours pass while the pause holds: the occurrence keeps waiting, and no tick adds a run of its own.
+    await world.advance(3 * HOUR_MS);
+    const hoursLater = {
+      answers: await world.answers(),
+      waiting: (await world.deliveries()).map(
+        ({ record }) => (record.input as ScheduledInstruction).id,
+      ),
+    };
+    await lift();
+    const next = (await world.deliveries()).map(
+      ({ record }) => record.input as ScheduledInstruction,
+    );
+    return {
+      atFirst,
+      hoursLater,
+      lifted: {
+        answers: await world.answers(),
+        // One next occurrence, due after the run rather than at each hour it missed.
+        next: next.map(({ from, runAt }) => ({ from, dueLater: runAt > world.now() })),
+      },
+    };
+  };
+
+  /** What {@link throughPause} finds when the routine waits and then runs once. */
+  const waitedThenRanOnce = {
+    atFirst: { answers: 0, waiting: ["sleeping"] },
+    hoursLater: { answers: 0, waiting: ["schedule:oven"] },
+    lifted: { answers: 1, next: [{ from: "schedule:oven", dueLater: true }] },
+  };
+
+  it("waits while the weekly pool is used up, and runs once when a person raises it", async () => {
+    const world = await openPausedWorkspace();
+    try {
+      world.agent.spend.pool(20);
+      expect(
+        await throughPause(world, async () => {
+          world.agent.spend.pool(50);
+          // The waiting occurrence looks again within MUTE_CHECK_MS, not at Monday's reset.
+          await world.advance(MUTE_CHECK_MS);
+        }),
+      ).toEqual(waitedThenRanOnce);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("waits while the day's ceiling is reached, and runs once when the day turns", async () => {
+    const world = await openPausedWorkspace();
+    try {
+      world.agent.spend.configure({ maxDailySpend: 10 } as never);
+      // Midnight is 24 hours after NOW; the pause holds until then.
+      expect(await throughPause(world, () => world.advance(21 * HOUR_MS))).toEqual(
+        waitedThenRanOnce,
+      );
+    } finally {
+      await world.harness.close(context);
+    }
   });
 });

@@ -40,7 +40,16 @@ export type DemonstrationInput = {
 };
 
 export type DemonstrationResult =
-  | { readonly ok: true; readonly conversationId: number; readonly steps: number }
+  | {
+      readonly ok: true;
+      readonly conversationId: number;
+      readonly steps: number;
+      /**
+       * The person's message as their chat shows it, for a new demonstration: it names a chat it starts, as a typed
+       * first message does. A replay of one already admitted carries none.
+       */
+      readonly text?: string;
+    }
   | { readonly ok: false; readonly error: string };
 
 const clock = (ms: number): string => {
@@ -208,6 +217,7 @@ export async function admitDemonstration(
     data: base64(frame.jpeg),
   }));
   const text = demonstrationText(input.author, description, demonstration, kept, images.length);
+  const said = `Demonstrated a task (${steps} steps): ${description.trim() || "no description"}`;
   await admitPrompt(
     harness,
     conversation,
@@ -218,7 +228,7 @@ export async function admitDemonstration(
         kind: PERSON_INPUT_KIND,
         data: {
           author: input.author,
-          text: `Demonstrated a task (${steps} steps): ${description.trim() || "no description"}`,
+          text: said,
           images,
           at: demonstration.endedAt,
         },
@@ -227,5 +237,5 @@ export async function admitDemonstration(
     input.identity,
     context,
   );
-  return { ok: true, conversationId: conversation.id, steps };
+  return { ok: true, conversationId: conversation.id, steps, text: said };
 }

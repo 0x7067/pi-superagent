@@ -59,6 +59,15 @@ export const routineOf = (instruction: Pick<ScheduledInstruction, "id" | "routin
 
 type DeliveryState = { phase: "wait" } | { phase: "mark" } | { phase: "deliver" };
 
+/**
+ * What an extension tells a delivery that is due. `due` answers whether the session may start the run's paid turn
+ * now: `undefined` to run, or until when to wait before it asks again, as the session's other own work waits on
+ * `SpendWatch.work()`.
+ */
+export type ScheduledDeliveryHooks = {
+  readonly due?: () => { readonly until: number } | undefined;
+};
+
 /** The longest failure reason a run keeps: a provider's error can be a page long. */
 const RUN_REASON_CHARS = 200;
 
@@ -355,7 +364,12 @@ async function recordRun(tx: Tx, instruction: ScheduledInstruction, run: StoredR
 export const forgetRoutine = (tx: Tx, instruction: ScheduledInstruction): Promise<void> =>
   tx.retireDoc(RoutineRuns, instruction.conversationId, routineOf(instruction));
 
-export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, DeliveryState, null>({
+export const DeliverScheduledInstruction = defineTask<
+  ScheduledInstruction,
+  DeliveryState,
+  null,
+  ScheduledDeliveryHooks
+>({
   name: TASK_KIND.scheduledDelivery,
   version: 1,
   initial: () => ({ phase: "wait" }),
@@ -364,6 +378,15 @@ export const DeliverScheduledInstruction = defineTask<ScheduledInstruction, Deli
     wait: (task, runtime, context) =>
       runtime.sleepUntil(task.input.runAt, { phase: "mark" }, context),
     mark: async (task, runtime, context) => {
+      // The session may not spend: the due occurrence waits here, before it starts and before it arms its successor,
+      // and asks again when the gate says. So the run happens once when the pause lifts, and the successor is armed
+      // then, from that moment, rather than one run for each occurrence the pause passed over.
+      let until: number | undefined;
+      await runtime.hooks.each("due", (due) => {
+        const wait = due();
+        if (wait !== undefined) until = Math.max(until ?? wait.until, wait.until);
+      });
+      if (until !== undefined) return runtime.sleepUntil(until, { phase: "mark" }, context);
       await runtime.commit(async (tx) => {
         // Paused: this delivery does not run and arms no successor; resuming starts the instruction again.
         if ((await tx.doc(PausedSchedules)).paused.some(({ id }) => id === task.input.id)) {
