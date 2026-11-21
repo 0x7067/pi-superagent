@@ -412,6 +412,8 @@ const ADDRESS = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:]+$/u;
 export function createSendEmailTool(port: EmailPort): ToolRegistration {
   return {
     name: SEND_EMAIL_TOOL_NAME,
+    // Only the model calls it, never a script: it parks on a card, which a script cannot wait for.
+    callers: ["model"],
     description:
       "Send an email from this workspace's address. A person reviews every email before it goes: the call waits " +
       "for them, and its result says whether it was sent. Write the whole message; to answer an email, put its " +

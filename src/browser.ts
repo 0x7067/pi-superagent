@@ -183,6 +183,8 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
   } satisfies ToolRegistration;
   const takeOver = {
     name: "browser_take_over",
+    // Only the model calls it, never a script: the app shows the take-over link from this call.
+    callers: ["model"],
     description:
       "Hand the browser's screen to the person: returns the link where they watch it and use it themselves, to sign " +
       "in, approve a passkey or a second factor, or solve a CAPTCHA. Give them the link and what to do, then wait.",

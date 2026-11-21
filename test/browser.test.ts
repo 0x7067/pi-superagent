@@ -1109,3 +1109,38 @@ describe("the vault's logins in the workspace's browser", () => {
     await harness.close(context);
   });
 });
+
+// A script's nested call cannot park, and the app draws cards only from the model's own calls: a tool that hands the
+// person something (a card, a form, a key, a link) is the model's to call, never a script's. Code mode's scripts
+// otherwise reach it, and on production a trigger made from a script showed no key and an Ask first rule asked no one.
+describe("tools that answer through the person", () => {
+  it("are offered to the model alone, never to a script", () => {
+    const agent = createAgent({
+      mainModel: model,
+      workerModel: model,
+      sessionKey: "test",
+      sandboxes: new MemorySandboxes().provider,
+      secrets: secretBox("test-secrets-key", "test"),
+      browser: { browser: new MemoryBrowser(), takeOverUrl: async () => "" },
+    });
+    const installed = agent.options.registry.snapshot().tools();
+    const personal = [
+      "create_trigger",
+      "browser_take_over",
+      "request_secret",
+      "approval_rules",
+      "send_email",
+    ];
+    const found = installed.filter(({ tool }) => personal.includes(tool.name));
+    expect(new Set(found.map(({ tool }) => tool.name))).toEqual(
+      new Set([
+        "create_trigger",
+        "browser_take_over",
+        "request_secret",
+        "approval_rules",
+        "send_email",
+      ]),
+    );
+    for (const { tool } of found) expect([tool.name, tool.callers]).toEqual([tool.name, ["model"]]);
+  });
+});
