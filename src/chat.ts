@@ -96,6 +96,7 @@ import {
   triggerEmailAddress,
 } from "./email.ts";
 import { personOfTurn } from "./prompt-identity.ts";
+import { createSlackExtension } from "./slack.ts";
 
 /**
  * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
@@ -228,6 +229,13 @@ export type Agent = {
   readonly spend: SpendWatch;
   /** Gives the main conversation the agent this session's new conversations start with. */
   configureMain(tx: Tx, conversationId?: ConversationId): Promise<void>;
+  /**
+   * Gives a Slack thread's conversation the main agent as a Slack thread runs it (src/slack.ts): with the hook that
+   * posts its answers into the thread, and without the workspace's email address, which a Slack thread does not use.
+   */
+  configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
+  /** Names of the tools a Slack thread's conversation gets: the main agent's, without email. */
+  readonly slackThreadTools: readonly string[];
   /** Names the session after its first request, once. */
   readonly sessionTitles: SessionTitles;
   /** Names a chat a person started after its first message, once. */
@@ -430,6 +438,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const browser = config.browser === undefined ? undefined : createBrowserExtension(config.browser);
   if (browser !== undefined) registry.install(browser.extension);
   registry.install(email.extension);
+  const slack = createSlackExtension({
+    box: () => secrets,
+    ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
+  });
+  registry.install(slack);
   registry.install(sessionTitles.extension);
   registry.install(personChats.extension);
   registry.install(deployedVersionExtension);
@@ -532,6 +545,16 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     await configure(tx, id, { ...mainAgent, tools: [...mainAgent.tools, ...mcp.tools()] });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
+  /** A Slack thread: the main agent without email, with the hook that posts its answers, before the gate that ends it. */
+  const emailTools = new Set(email.tools.map((tool) => tool.name));
+  const configureSlackThread = async (tx: Tx, id: ConversationId): Promise<void> => {
+    await configure(tx, id, {
+      ...mainAgent,
+      extensions: [slack, ...mainAgent.extensions.filter((each) => each !== email.extension)],
+      tools: [...mainAgent.tools, ...mcp.tools()].filter((tool) => !emailTools.has(tool.name)),
+    });
+    if (hasComputer) await assignComputer(tx, id, sessionKey);
+  };
 
   const options: HarnessOptions = {
     // Every model call of every conversation passes the watch, which is the one place a provider's refusal and the
@@ -570,6 +593,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     upgradeIdleWorker: coding.upgradeIdle,
     spend,
     configureMain,
+    configureSlackThread,
+    slackThreadTools: mainAgent.tools
+      .map((tool) => tool.name)
+      .filter((name) => !emailTools.has(name)),
     mcp,
     mcpPort,
     secrets,

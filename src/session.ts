@@ -143,6 +143,13 @@ import {
   triggerPath,
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
+import {
+  isSlackThread,
+  receiveSlackEvent,
+  SLACK_EVENTS_HOOK,
+  type SlackEventOutcome,
+  type SlackRequest,
+} from "./slack.ts";
 import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
@@ -684,7 +691,16 @@ export class Session extends DurableObject<SessionEnv> {
       return records;
     }, BACKGROUND_CONTEXT);
     const personChats = new Set<ConversationId>();
+    const slackThreads = new Set<ConversationId>();
     for (const record of conversations) {
+      // A Slack thread's conversation is owned by its bot and runs the main agent, as a Slack thread runs it.
+      if (
+        record.owner !== undefined &&
+        (await isSlackThread(harness, record.id, BACKGROUND_CONTEXT))
+      ) {
+        slackThreads.add(record.id);
+        continue;
+      }
       if (
         record.id === ROOT_CONVERSATION_ID ||
         record.owner !== undefined ||
@@ -698,6 +714,18 @@ export class Session extends DurableObject<SessionEnv> {
     await harness.commit(async (tx) => {
       for (const { id } of conversations) {
         if (id === ROOT_CONVERSATION_ID) continue;
+        if (slackThreads.has(id)) {
+          const { model, tools } = await tx.doc(AgentDoc, id);
+          if (
+            model?.provider !== agent.mainModel.provider ||
+            model?.modelId !== agent.mainModel.modelId ||
+            !Array.isArray(tools) ||
+            !agent.slackThreadTools.every((name) => tools.includes(name))
+          ) {
+            await agent.configureSlackThread(tx, id);
+          }
+          continue;
+        }
         if (personChats.has(id)) {
           const { model, tools } = await tx.doc(AgentDoc, id);
           // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
@@ -1118,6 +1146,7 @@ export class Session extends DurableObject<SessionEnv> {
       mcpPort: this.#agent.mcpPort,
       bots: () => this.#bots(),
       computer: () => this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      slackUrl: () => this.#triggerUrl(SLACK_EVENTS_HOOK),
       context: BACKGROUND_CONTEXT,
     };
   }
@@ -1126,8 +1155,28 @@ export class Session extends DurableObject<SessionEnv> {
    * A person's Settings screen: the workspace's connected apps, MCP servers and vault, and the answer to a Secure Form.
    * Answers with what the screen shows after the change, never a credential.
    */
-  async apps(request: AppsRequest): Promise<AppsAnswer> {
+  async apps(request: AppsRequest, origin?: string): Promise<AppsAnswer> {
+    if (origin !== undefined) await this.#noteOrigin(origin);
     return appsOperation(this.#apps(), request);
+  }
+
+  /**
+   * A call of Slack's Events API to this workspace (src/slack.ts): verified with the Slack app's signing secret, then
+   * answered, ignored, or admitted to its thread's conversation. The bot's run is not awaited.
+   */
+  async slackEvent(request: SlackRequest): Promise<SlackEventOutcome> {
+    // Armed before admitting work, as for a prompt.
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    return receiveSlackEvent(
+      this.#harness,
+      this.#agent.secrets,
+      request,
+      (tx, id) => this.#agent.configureSlackThread(tx, id),
+      // The gate a work turn reads: a message that arrives while the workspace may not spend is kept, not run.
+      () => this.#agent.spend.work(),
+      Math.floor(Date.now() / 1000),
+      BACKGROUND_CONTEXT,
+    );
   }
 
   /**

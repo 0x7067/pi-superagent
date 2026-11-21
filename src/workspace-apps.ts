@@ -23,6 +23,7 @@ import {
   removeMcpServer,
 } from "./mcp.ts";
 import { type SecretBox, SecretsUnavailable, SecretUnreadable } from "./secrets.ts";
+import { removeSlack, setSlack, SlackRefusal, type SlackView, slackView } from "./slack.ts";
 import {
   answerForm,
   formSummary,
@@ -49,6 +50,8 @@ export type AppsView = {
   readonly mcp: readonly McpServerSummary[];
   readonly logins: readonly VaultLoginSummary[];
   readonly forms: readonly Omit<SecureForm, "taskId" | "header" | "prefix">[];
+  /** Mentioning or messaging a bot in Slack: the events URL, whether it is set up, and which bot answers. */
+  readonly slack: SlackView;
 };
 
 export type AppsRequest =
@@ -79,6 +82,12 @@ export type AppsRequest =
     }
   | { readonly op: "remove-login"; readonly id: string }
   | {
+      readonly op: "set-slack";
+      readonly input: { readonly signingSecret?: string; readonly bot?: number };
+      readonly by: string;
+    }
+  | { readonly op: "remove-slack" }
+  | {
       readonly op: "answer-form";
       readonly id: string;
       readonly answer: FormAnswer;
@@ -101,6 +110,8 @@ export type AppsHost = {
   readonly computer?: McpComputer["computer"];
   /** How adding a command server waits for it to listen; tests pass one that does not wait. */
   readonly wait?: McpComputer["wait"];
+  /** The URL Slack's Events API calls for this workspace (src/slack.ts). */
+  readonly slackUrl: () => string;
   readonly context: Context;
 };
 
@@ -118,6 +129,7 @@ export async function appsView(host: AppsHost): Promise<AppsView> {
     mcp: await listMcpServers(harness, context),
     logins: vault.logins,
     forms: vault.forms.map(formSummary),
+    slack: await slackView(harness, host.slackUrl(), context),
   };
 }
 
@@ -142,6 +154,7 @@ const refused = (error: unknown): AppsAnswer | undefined => {
     error instanceof ConnectorRefusal ||
     error instanceof McpRefusal ||
     error instanceof VaultRefusal ||
+    error instanceof SlackRefusal ||
     error instanceof SecretUnreadable
   )
     return { ok: false, status: 400, error: error.message };
@@ -193,6 +206,11 @@ export async function appsOperation(host: AppsHost, request: AppsRequest): Promi
         return done();
       case "remove-login":
         return (await removeLogin(harness, request.id, context)) ? done() : missing("login");
+      case "set-slack":
+        await setSlack(harness, host.secrets, { ...request.input, by: request.by }, context);
+        return done();
+      case "remove-slack":
+        return (await removeSlack(harness, context)) ? done() : missing("Slack setup");
       case "answer-form": {
         const answered = await answerForm(
           harness,
@@ -245,6 +263,31 @@ async function parse(
     method === "POST" ? await request.json().catch(() => null) : null;
   if (collection === undefined) {
     return method === "GET" ? { op: "view" } : { status: 405, error: "Method not allowed" };
+  }
+  if (collection === "slack" && id === undefined) {
+    if (method === "DELETE") return { op: "remove-slack" };
+    if (method !== "POST") return { status: 405, error: "Method not allowed" };
+    const input = await body();
+    const fields = strings(input, "signingSecret");
+    const bot: unknown =
+      typeof input === "object" && input !== null ? Reflect.get(input, "bot") : undefined;
+    if (
+      fields === undefined ||
+      (bot !== undefined && (typeof bot !== "number" || !Number.isSafeInteger(bot))) ||
+      (fields.signingSecret === undefined && bot === undefined)
+    )
+      return {
+        status: 400,
+        error: "Set up Slack with the app's signing secret, the bot that answers, or both",
+      };
+    return {
+      op: "set-slack",
+      by,
+      input: {
+        ...optional("signingSecret", fields.signingSecret),
+        ...(bot === undefined ? {} : { bot: bot as number }),
+      },
+    };
   }
   if (method === "DELETE" && id !== undefined && action === undefined) {
     if (collection === "connectors") return { op: "remove-connector", id };
@@ -338,12 +381,14 @@ async function parse(
 }
 
 /** What the route reaches of a workspace's Session. */
-export type AppsSession = { apps(request: AppsRequest): Promise<AppsAnswer> };
+export type AppsSession = { apps(request: AppsRequest, origin: string): Promise<AppsAnswer> };
 
 /**
  * A signed-in person managing the workspace's apps: `GET /apps` shows them; `POST /apps/connectors`,
  * `/apps/mcp`, `/apps/logins` add one; `DELETE /apps/<collection>/<id>` removes one; `POST /apps/mcp/<id>/refresh`
- * lists a server's tools again; `POST /apps/forms/<id>` answers a Secure Form. Every answer is the screen's new state.
+ * lists a server's tools again; `POST /apps/forms/<id>` answers a Secure Form; `POST /apps/slack` sets the Slack app's
+ * signing secret or the bot that answers there, and `DELETE /apps/slack` forgets them. Every answer is the screen's new
+ * state.
  */
 export async function appsApi(
   request: Request,
@@ -353,7 +398,8 @@ export async function appsApi(
 ): Promise<Response> {
   const parsed = await parse(request, path, by);
   if ("status" in parsed) return reply({ error: parsed.error }, parsed.status);
-  const answer = await session.apps(parsed);
+  // The origin the person reached the workspace at: the Slack events URL the screen shows is on it.
+  const answer = await session.apps(parsed, new URL(request.url).origin);
   return answer.ok ? reply(answer.view, 200) : reply({ error: answer.error }, answer.status);
 }
 

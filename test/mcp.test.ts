@@ -165,6 +165,7 @@ async function openWorkspace() {
     bots: async () => [root.id],
     computer: () => computer,
     wait: async () => {},
+    slackUrl: () => "/api/hooks/slack",
     context,
   };
   const results = async (conversationId: ConversationId) => {

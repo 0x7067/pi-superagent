@@ -27,4 +27,6 @@ export const HOST_REQUEST_PREFIX = {
   trigger: "trigger:",
   /** A message to the workspace's email address: `email:<SHA-256 of its Message-ID>`, so it lands once. */
   email: "email:",
+  /** A Slack message to a bot: `slack:<event_id>`, which Slack's retries repeat, so it lands once. */
+  slack: "slack:",
 } as const;
