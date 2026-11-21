@@ -403,21 +403,15 @@ export class SandboxExecutionEnv implements ExecutionEnv {
     if (context.abortSignal?.aborted === true)
       return err(new FileError("aborted", "Aborted", path));
     try {
-      const made = await this.#port.exec(`mkdir -p -m 700 ${shellQuote(path)}`, {
-        cwd: this.#port.root,
-      });
-      if (made.exitCode !== 0)
-        return err(
-          new FileError(
-            "unknown",
-            `Could not make a temporary directory: ${made.stderr.trim() || `exit ${made.exitCode}`}`,
-            path,
-          ),
-        );
+      await this.#port.mkdir(path, 0o700);
       return ok(path);
     } catch (error) {
       return err(
-        new FileError("unknown", error instanceof Error ? error.message : String(error), path),
+        new FileError(
+          "unknown",
+          `Could not make a temporary directory: ${error instanceof Error ? error.message : String(error)}`,
+          path,
+        ),
       );
     }
   }

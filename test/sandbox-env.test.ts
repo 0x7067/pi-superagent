@@ -101,11 +101,12 @@ describe("sandbox execution environment", () => {
     if (!first.ok || !second.ok) return;
     expect(first.value).toMatch(/^\/tmp\/pi-codemode-[0-9a-f-]{36}$/u);
     expect(second.value).not.toBe(first.value);
-    // Made on the sandbox, for its owner alone.
-    expect(sandboxes.calls.map(({ command }) => command)).toEqual([
-      `mkdir -p -m 700 '${first.value}'`,
-      `mkdir -p -m 700 '${second.value}'`,
+    // Made on the sandbox, for its owner alone, through its files rather than a shell command, whose flags differ.
+    expect([...(sandboxes.directories.get("box") ?? [])]).toEqual([
+      [first.value, 0o700],
+      [second.value, 0o700],
     ]);
+    expect(sandboxes.calls).toEqual([]);
     expect(await env.writeFile(`${first.value}/image-1.png`, "png", context)).toEqual({
       ok: true,
       value: undefined,
@@ -121,16 +122,14 @@ describe("sandbox execution environment", () => {
 
   it("says why the sandbox could not make a temporary directory", async () => {
     const sandboxes = new MemorySandboxes();
-    sandboxes.run = () => ({
-      exitCode: 1,
-      stdout: "",
-      stderr: "mkdir: /tmp: Read-only file system\n",
-    });
+    sandboxes.onMkdir = () => {
+      throw new Error("EROFS: read-only file system, mkdir '/tmp'");
+    };
     const env = new SandboxExecutionEnv(sandboxes.provider("box"));
     const made = await env.createTempDir(undefined, context);
     expect(made.ok).toBe(false);
     if (made.ok) return;
-    expect(made.error.message).toContain("Read-only file system");
+    expect(made.error.message).toContain("read-only file system");
   });
 
   it("gives every command its secret variables and masks them in the output", async () => {

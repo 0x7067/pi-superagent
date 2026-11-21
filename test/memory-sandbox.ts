@@ -29,6 +29,10 @@ export class MemorySandboxes {
    * write that failed and left the file as it was.
    */
   onWrite?: (sandboxId: string, path: string, content: string) => void | Promise<void>;
+  /** Directories made (`SandboxPort.mkdir`), with their mode, by sandbox id and path. */
+  readonly directories = new Map<string, Map<string, number>>();
+  /** Called before a directory is made: a rejection is a mkdir that failed. */
+  onMkdir?: (sandboxId: string, path: string) => void | Promise<void>;
   /** Servers listening on each sandbox's ports (`SandboxPort.servers`), by sandbox id and port. */
   readonly listening = new Map<string, Map<number, (request: Request) => Promise<Response>>>();
   /** Commands started as servers, each also among `calls`. */
@@ -114,7 +118,15 @@ export class MemorySandboxes {
         await this.onWrite?.(id, path, new TextDecoder().decode(bytes));
         files().set(path, bytes);
       },
+      mkdir: async (path, mode) => {
+        await this.onMkdir?.(id, path);
+        let made = this.directories.get(id);
+        if (made === undefined) this.directories.set(id, (made = new Map()));
+        made.set(path, mode);
+      },
       stat: async (path) => {
+        if (this.directories.get(id)?.has(path) === true)
+          return { kind: "directory", size: 0, mtimeMs: 1 };
         const bytes = files().get(path);
         if (bytes !== undefined) return { kind: "file", size: bytes.byteLength, mtimeMs: 1 };
         const isDirectory = [...files().keys()].some((file) => file.startsWith(`${path}/`));

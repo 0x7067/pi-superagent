@@ -63,6 +63,7 @@ export function nimbusSandboxes(
         if (parent !== "") await files.mkdir(parent);
         await files.write(path, content);
       },
+      mkdir: async (path, mode) => open().files.mkdir(path, { recursive: true, mode }),
       stat: async (path) => statOf(await open().files.stat(path)),
       list: async (path) => {
         const files = open().files;

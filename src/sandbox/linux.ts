@@ -5,6 +5,7 @@ import { ContainerBackend, withWorkspaceContainer } from "@cloudflare/computer/b
 import { createGitClient } from "@cloudflare/computer/git";
 import { LINUX_ROOT, LinuxSandboxCore, type LinuxWorkspace } from "./linux-core.ts";
 import type { SandboxExecOptions, SandboxExecResult, SandboxPort, SandboxStat } from "./port.ts";
+import { shellQuote } from "./env.ts";
 import { fileRuns } from "./runs.ts";
 import {
   gitHttpTemporary,
@@ -244,6 +245,11 @@ export function linuxSandboxes(
       id: `linux:${id}`,
       ...files,
       exec: async (command, options) => stub.exec(command, options),
+      mkdir: async (path, mode) => {
+        const made = await stub.exec(`mkdir -p -m ${mode.toString(8)} ${shellQuote(path)}`);
+        if (made.exitCode !== 0)
+          throw new Error(made.stderr.trim() || `mkdir exited ${made.exitCode}`);
+      },
       destroy: async (reason) => stub.destroy(reason),
       git: {
         clone: (options) =>
