@@ -254,6 +254,11 @@ shape Config
   by: string
   at: number
 
+// What a write of the weekly pool answered: refused, with why, or taken.
+shape SpendWrite
+  ok: bool
+  error: string
+
 shape Live
   status: string
   retryMs: number
@@ -312,6 +317,12 @@ shape Live
   configKeys: string
   configBy: string
   configSince: number
+  // The week's model spend against the workspace's pool; spendOn is false while the workspace has none.
+  spendOn: bool
+  spendUsed: string
+  spendPool: string
+  spendLeft: string
+  spendResetAt: number
   activityLoaded: bool
   work: Work[]
   scheduled: Sched[]
@@ -407,6 +418,10 @@ component App
   state configBy = ""
   state configError = ""
   state configNotice = ""
+  // The weekly pool a person is typing in the config sheet, in US dollars, and what its last write answered.
+  state spendDraft = ""
+  state spendError = ""
+  state spendNotice = ""
   state foldsOpen = "|"
   state foldLast = 0
   state foldSeq = 0
@@ -472,6 +487,8 @@ component App
   mutation configRead as shape Config then afterConfigRead
   mutation configSaved as shape Config then afterConfigSave
   mutation configCleared as shape Config then afterConfigClear
+  mutation spendSet as shape SpendWrite then afterSpendSet
+  mutation spendCleared as shape SpendWrite then afterSpendClear
   mutation found as shape Found
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
@@ -921,6 +938,8 @@ component App
   action openConfig
     configError = ""
     configNotice = ""
+    spendError = ""
+    spendNotice = ""
     nav = push(nav, instancePath(instanceId, "/config"))
     if not pending(configRead)
       send configRead = readConfig(token, instanceId)
@@ -968,6 +987,36 @@ component App
           send configRead = readConfig(token, instanceId)
       case none
         configError = ""
+  // The weekly pool is the workspace's: a person sets, changes or clears it here, and the line above follows the
+  // session's own session.spend once the write is in.
+  action editSpendDraft(v: string)
+    spendDraft = v
+    spendNotice = ""
+  action saveSpendPool
+    if spendDraft.trim() != ""
+      spendError = ""
+      spendNotice = ""
+      send spendSet = saveSpend(token, instanceId, spendDraft)
+  action afterSpendSet
+    match spendSet
+      case some(r)
+        spendError = r.ok ? "" : r.error
+        spendNotice = r.ok ? "Pool saved." : ""
+        if r.ok
+          spendDraft = ""
+      case none
+        spendError = ""
+  action clearSpendPool
+    spendError = ""
+    spendNotice = ""
+    send spendCleared = clearSpend(token, instanceId)
+  action afterSpendClear
+    match spendCleared
+      case some(r)
+        spendError = r.ok ? "" : r.error
+        spendNotice = r.ok ? "Pool cleared." : ""
+      case none
+        spendError = ""
   action editRenameDraft(v: string)
     renameDraft = v
   action saveRename
@@ -2040,6 +2089,29 @@ component App
                 button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
                   text "Save"
               column gap=10 box-sizing="border-box" padding="16px 20px" max-width="30rem" width="100%" margin="0 auto"
+                // The workspace's weekly pool of model spend: the week's use against it, what is left and when it resets,
+                // and the field that sets, changes or clears it.
+                column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="spend-pool"
+                  text "Weekly spend pool" font-size=12 font-weight=600 color="text.secondary" testId="spend-heading"
+                  if live.spendOn
+                    column gap=4 testId="spend-usage"
+                      text `${live.spendUsed} of ${live.spendPool} used · ${live.spendLeft} left` font-size=14 color="text.primary" testId="spend-used"
+                      row gap=4 align-items="center" font-size=12 color="text.secondary" testId="spend-reset"
+                        text "Resets"
+                        Stamp(at=live.spendResetAt, day=today, offset=time.utcOffset, dateId="spend-reset-date", timeId="spend-reset-time", seconds=false)
+                  else
+                    text "None set: the session's own work has no weekly bound." font-size=13 color="text.secondary" testId="spend-none"
+                  row gap=8 align-items="center" flex-wrap="wrap"
+                    input value=spendDraft input=editSpendDraft submit=saveSpendPool inputmode="decimal" placeholder=(live.spendOn ? "New pool in US dollars" : "Pool in US dollars, such as 50") aria-label="Weekly pool in US dollars" flex=1 min-width=0 min-height=36 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="spend-input"
+                    button press=saveSpendPool buttonStyle="bordered" disabled=(spendDraft.trim() == "" or pending(spendSet)) testId="spend-save"
+                      text (live.spendOn ? "Change" : "Set")
+                    if live.spendOn
+                      button press=clearSpendPool buttonStyle="bordered" disabled=pending(spendCleared) testId="spend-clear"
+                        text "Clear"
+                  if spendError != ""
+                    text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
+                  if spendNotice != ""
+                    text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
                 text "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read." font-size=14 color="text.secondary" testId="config-caption"
                 if configFileKeys != ""
                   text `The file defines: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"

@@ -16,6 +16,7 @@ import {
 import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";
+import { spendRoute } from "./spend-route.ts";
 
 export type InstanceId = string & { readonly __brand: "InstanceId" };
 export type InstanceOwner = string & { readonly __brand: "InstanceOwner" };
@@ -259,6 +260,16 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
       return reply({ error: "Finish setup to open chat" }, 404);
     const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
     return triggerApi(request, env.SESSIONS.getByName(sessionName(id)), by, triggers[1]);
+  }
+
+  // The instance's weekly pool of model spend, as the single-repository Worker serves it.
+  if (operation === "spend") {
+    const github = await store.instanceGitHub();
+    if (github === undefined || (await store.setupResult()) === undefined)
+      return reply({ error: "Finish setup to open chat" }, 404);
+    const session = env.SESSIONS.getByName(sessionName(id));
+    const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || github.login;
+    return spendRoute(request.method, () => request.text(), session, by, reply);
   }
   if (
     request.method === "GET" &&

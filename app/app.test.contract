@@ -1480,6 +1480,90 @@ test "a config override says so in the status strip with who and when, and the c
   clock data
   expect tree missing "config-override-line"
 
+test "the config sheet shows the week's model spend against the workspace's pool: used, left and when it resets"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-config"}
+  reload
+  clock settle
+  clock until state live.spendOn == true within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect text "spend-heading" == "Weekly spend pool"
+  expect text "spend-used" == "$12.40 of $50.00 used · $37.60 left"
+  expect tree has "spend-reset-date"
+  expect tree missing "spend-none"
+
+test "a person changes and clears the weekly pool in the config sheet, and the usage line follows"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-config"}
+  reload
+  clock settle
+  clock until state live.spendOn == true within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect text "spend-save" == "Change"
+  type "spend-input" "$80"
+  tap "spend-save"
+  clock data
+  clock until state live.spendPool == "$80.00" within 15000
+  expect text "spend-used" == "$12.40 of $80.00 used · $67.60 left"
+  expect text "spend-notice" == "Pool saved."
+  expect state spendDraft == ""
+  tap "spend-clear"
+  clock data
+  clock until state live.spendOn == false within 15000
+  // No pool: the line says so, the field stays to set one again, and there is nothing to clear.
+  expect tree missing "spend-usage"
+  expect text "spend-none" == "None set: the session's own work has no weekly bound."
+  expect text "spend-notice" == "Pool cleared."
+  expect tree missing "spend-clear"
+  expect text "spend-save" == "Set"
+
+test "a workspace with no weekly pool says so in the config sheet, and a person sets one there"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect tree missing "spend-usage"
+  expect tree has "spend-none"
+  // Words that are no amount are refused before they leave the app; an amount the Worker refuses says why.
+  type "spend-input" "fifty"
+  tap "spend-save"
+  clock data
+  expect text "spend-error" == "Enter the pool in US dollars, such as 50."
+  expect tree missing "spend-usage"
+  type "spend-input" "-5"
+  tap "spend-save"
+  clock data
+  expect text "spend-error" == "the weekly pool must be a number of US dollars from 0 to 100000"
+  expect tree missing "spend-usage"
+  type "spend-input" "50"
+  tap "spend-save"
+  clock data
+  clock until state live.spendOn == true within 15000
+  expect tree missing "spend-error"
+  expect text "spend-used" == "$12.40 of $50.00 used · $37.60 left"
+
 test "a config sheet lists the keys the file defines and refuses an override it cannot parse"
   time-zone "UTC"
   locale "en-US"

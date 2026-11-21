@@ -5,6 +5,9 @@
 //   GET | PUT | DELETE /api/config  the session's config override: the file's keys and the override in force ("s-config"
 //                                    opens with one), written by PUT {"text": "record: false"} and cleared by DELETE. A text
 //                                    the Worker would refuse answers 400 with its message.
+//   GET | PUT | DELETE /api/spend   the workspace's weekly pool of model spend ("s-config" opens with $50 of it and $12.40
+//                                    used), set by PUT {"usd": 80} and cleared by DELETE as the Worker does: each write
+//                                    sends every socket session.spend, and a pool out of range answers 400 with its message.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
@@ -85,6 +88,14 @@ const TOKEN = "pst_fixture";
 type FixtureOverride = { readonly text: string; readonly by: string; readonly at: number };
 const configFile = { keys: ["repo", "mention", "allow", "record"] as string[], problem: "" };
 let configOverride: FixtureOverride | null = null;
+/** The workspace's weekly pool of model spend in US dollars, or null while it has none. */
+let spendPool: number | null = null;
+/** The week's spend against it, and its reset: next Monday 2023-11-20 at 00:00 UTC. */
+const spendUsage = () => ({
+  usedUsd: 12.4,
+  ...(spendPool === null ? {} : { poolUsd: spendPool }),
+  resetAt: 1_700_438_400_000,
+});
 
 /** The keys a document names, as the Worker's own parse reads them: one per line, before its colon. */
 const overrideKeys = (text: string): string[] =>
@@ -200,6 +211,9 @@ function selectScenario(scenario: string) {
   forkSeq = 0;
   personChats.length = 0;
   deletedChats.clear();
+  // s-config's snapshot also carries the week's model spend against a $50 pool, as the Worker sends it while the
+  // workspace has one.
+  spendPool = mode.scenario === "s-config" ? 50 : null;
   // s-config opens with a repair in force, as a person leaves one while the file is fixed: the line says so.
   configOverride =
     mode.scenario === "s-config"
@@ -1471,6 +1485,8 @@ const sessionOf = (socket: Socket): unknown => {
       ? { activity: activityGraph(), scheduled: scheduledLeft() }
       : {}),
     ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
+    // The week's model spend against the workspace's pool, while it has one.
+    ...(spendPool === null ? {} : { spend: spendUsage() }),
     ...(items.length === 0 ? {} : { workItems: items }),
     // The person's own draft: what they were writing, and no one else's.
     ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
@@ -2095,6 +2111,37 @@ const server = Bun.serve<Data>({
               },
             });
           return json({ ok: true, keys: overrideKeys(text) });
+        });
+      }
+      return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
+    }
+    if (apiPath === "/api/spend") {
+      // The Worker's own answers: the week's use against the pool, and a write that every socket hears of.
+      const written = () => {
+        for (const socket of sockets) send(socket, { type: "session.spend", spend: spendUsage() });
+        return json({ ok: true, spend: spendUsage() });
+      };
+      if (request.method === "GET") return json(spendUsage());
+      if (request.method === "DELETE") {
+        spendPool = null;
+        return written();
+      }
+      if (request.method === "PUT") {
+        return request.json().then((body: { usd?: unknown }) => {
+          if (typeof body.usd !== "number") {
+            return json({ error: "the weekly pool needs `usd`, a number of US dollars" }, 400);
+          }
+          if (!Number.isFinite(body.usd) || body.usd < 0 || body.usd > 100_000) {
+            return json(
+              {
+                ok: false,
+                error: "the weekly pool must be a number of US dollars from 0 to 100000",
+              },
+              400,
+            );
+          }
+          spendPool = body.usd;
+          return written();
         });
       }
       return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });

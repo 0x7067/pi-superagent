@@ -27,6 +27,7 @@ import {
   workItemNote,
   type ConversationSummary,
   type ScheduledSummary,
+  type SpendSummary,
   type ProposalSummary,
   type WorkItemSummary,
   type QueuedInput,
@@ -141,6 +142,8 @@ export interface SessionState {
   readonly workItems: readonly WorkItemSummary[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheduled: readonly ScheduledSummary[];
+  /** The week's spend against the workspace's pool; absent while it has none. */
+  readonly spend?: SpendSummary;
   /**
    * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
@@ -202,14 +205,17 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       const activeConversationId = selectedStillExists
         ? state.activeConversationId
         : (conversations.find(({ id }) => id === ROOT_CONVERSATION_ID)?.id ?? conversations[0]?.id);
+      // A snapshot says the whole session: a pool it does not carry is gone.
+      const { spend: _spend, ...kept } = state;
       return {
-        ...state,
+        ...kept,
         conversations,
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
         workItems: event.session.workItems ?? [],
         proposals: event.session.proposals ?? [],
         scheduled: event.session.scheduled ?? [],
+        ...(event.session.spend === undefined ? {} : { spend: event.session.spend }),
         // One line an override sets, one line clearing it clears: every snapshot says what is in force.
         config: event.session.config,
         // The person's draft arrives with their snapshot and leaves with it: a snapshot without one means they have
@@ -219,6 +225,11 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     }
     case "session.scheduled":
       return { ...state, scheduled: event.scheduled };
+    case "session.spend": {
+      // No pool takes no space: a cleared pool takes the usage away with it.
+      const { spend: _spend, ...rest } = state;
+      return event.spend.poolUsd === undefined ? rest : { ...rest, spend: event.spend };
+    }
     case "session.work-items":
       return { ...state, workItems: event.workItems, proposals: event.proposals };
     case "conversation.created": {
