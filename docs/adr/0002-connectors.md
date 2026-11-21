@@ -69,7 +69,7 @@ Bot's screens and states maps to one of ours:
 | **Disconnected**                                                                                                                                                                                          | **Disconnected**: the provider refused the token (revoked, expired for good, as Stripe's do), so the account must sign in again                  |
 | **Reconnect** on the app, **Reopen** on the card                                                                                                                                                          | **Reconnect** on the app starts the sign-in again for that account; **Reopen** on the card opens the same sign-in page while it is still waiting |
 | **Accounts** → **Add Another Account**, a label (work, personal), **Authorize**                                                                                                                           | The same, on apps the catalog marks as several-account; the first account takes the label the person gives it, or none                           |
-| "Use my work Notion"                                                                                                                                                                                      | A bot picks an account by its label (`account` on the app's tools)                                                                               |
+| "Use my work Notion"                                                                                                                                                                                      | A bot picks an account by its label (`app_account` on the app's tools)                                                                           |
 | In-chat **Connect** card                                                                                                                                                                                  | `connect_app` parks the bot's call on a **Connect** card above the composer; the tools are ready in the same run                                 |
 | "Add the Linear app"                                                                                                                                                                                      | `add_app` searches the catalog, adds the app, and shows its **Connect** card when it needs a sign-in                                             |
 | **Add a custom connector**: **Name**, **Type** (**Remote HTTPS**: **Server URL**, **HTTP headers**, OAuth **Client ID**, then **Client Secret**; **Command**: **Command**, **Arguments**), **Add plugin** | The same form and words, at the bottom of **Connect apps**                                                                                       |
@@ -99,15 +99,18 @@ the two differ, the reference wins.
     `http_request` and git), with one account behind both.
 - **An installed app** is a record in the workspace (`app.apps`, session scope): the catalog id, or a custom
   connector's own definition (name, type, URL, headers, command and arguments, an OAuth client id and sealed secret),
-  its accounts, its MCP tools as last listed, who added it and when. **Add** creates it with no account; its status is
-  then **Needs auth**, and its tools are not offered.
+  its accounts, its MCP tools as last listed, who added it and when. **Add** creates it with no account. An app that
+  needs a sign-in is then **Needs auth**, and its tools are not offered; an app that needs none (a **Command** server, a
+  **Remote HTTPS** server that answers without credentials or with the **HTTP headers** it was given) is **Installed**
+  as soon as its tools are listed, with no account, as today's servers are.
 - **An account** is one sign-in: an id, a label, the provider's name for who signed in (an email, a login, a workspace
   name, from the token's userinfo or the provider's "who am I" call, so a person sees whose account it is), who
   connected it, its status, and its credential sealed for that record (`account:<id>`). The credential is an OAuth token
   set (access token, refresh token, expiry, scope, token endpoint and client), or a pasted token for the apps and custom
   connectors that take one.
-- **The status shown is derived**, never stored twice: an app is **Installed** when one of its accounts works, **Needs
-  auth** when none has signed in, and **Disconnected** when every account it had was refused. Each account has its own
+- **The status shown is derived**, never stored twice: an app is **Installed** when it needs no sign-in or one of its
+  accounts works, **Needs auth** when it needs one and none has signed in, and **Disconnected** when every account it
+  had was refused. Each account has its own
   status on the app's page.
 
 ### The sign-in, end to end
@@ -162,17 +165,22 @@ new public path and no new Access application are needed.
   does not do this for us (it has no single-flight refresh), so the Session refreshes before it hands the SDK a token.
   `blockConcurrencyWhile` is not used for it: it holds every event of the workspace and resets the object after 30
   seconds or on a throw ([Durable Object state](https://developers.cloudflare.com/durable-objects/api/state/)). The
-  map is memory: an eviction loses only a refresh in flight, which the next request starts again. A
-  provider's `invalid_grant` sets the account **Disconnected**, and the bot reads "Linear needs you to sign in again"
+  map is memory. An eviction between the provider's answer and the commit loses a rotated refresh token: the next
+  request tries the spent one once, which works where the provider allows a retry (Linear keeps a lost refresh
+  retryable for 30 minutes; Microsoft does not revoke the old token), and otherwise the account is **Disconnected** and
+  the person signs in again with **Reconnect**. The window is one token request long, and no design that keeps the token
+  in the workspace closes it; the refresh is the first await after the read, and the commit the first after the answer,
+  to keep it that short. A provider's `invalid_grant` sets the account **Disconnected**, and the bot reads "Linear needs you to sign in again"
   with the Connect card to do it; a 401 from the resource with a token that should be valid refreshes once and then
   does the same.
 - **No background refresh.** A token is refreshed when a bot uses it, never by an alarm: an app nobody uses costs
   nothing, and a provider that ends connections after a fixed time (Stripe) shows **Disconnected** the next time it is
   needed, as Grok Bot does ("If you've used Stripe recently, a Bot tells you when it needs reconnecting").
 - **Revoked on remove.** **Remove** (an account or the app) calls the provider's revocation endpoint (RFC 7009) when
-  it has one, deletes the sealed tokens and the account in one commit whether or not the provider answered, and takes
-  the app's tools out of the registry and every bot. Removing the last account leaves the app added and **Needs auth**;
-  removing the app removes its accounts.
+  it has one, and deletes the sealed tokens and the account in one commit whether or not the provider answered.
+  Removing one account of several drops its label from the `app_account` choices and leaves the tools to the others.
+  Removing the last account of an app that needs a sign-in takes the app's tools out of the registry and every bot and
+  leaves it added and **Needs auth**; removing the app removes its accounts and its tools.
 
 ### The in-chat Connect card
 
@@ -206,11 +214,14 @@ new public path and no new Access application are needed.
 - An app the catalog marks `accounts: "many"` takes **Add Another Account** with a label; the others take one, and
   **Authenticate** on a connected one replaces it (Gmail's rule).
 - **MCP tools take the account as an argument.** The app's tools are listed once and installed once; when the app has
-  more than one account, each tool's schema gains an `account` parameter whose values are the labels, and the prompt
-  names the default (the first account). The call is signed with that account's token. Doubling every tool per account
-  would crowd `tool_search` for no gain.
-- **`http_request` takes `account`** the same way. A host is still signed by one app (today's rule), and an app's
-  several accounts choose among themselves by that argument; the computer's egress signs reads with the default account.
+  more than one account, each tool's schema gains an `app_account` parameter whose values are the labels, and the
+  prompt names the default (the first account). The Session takes `app_account` out of the arguments before the call
+  and signs it with that account's token, so the server never sees it. The name is ours, not the provider's: a tool
+  that already has an `app_account` property is installed for its default account only, and the prompt says so.
+  Doubling every tool per account would crowd `tool_search` for no gain.
+- **`http_request` takes `account`**, a parameter of its own, the same way. A host is still signed by one app (today's
+  rule), and an app's several accounts choose among themselves by that argument; the computer's egress signs reads with
+  the default account.
 - A Connect card or `add_app` for a second account carries its label, so "Connect my personal Notion" lands where the
   person means.
 
@@ -276,11 +287,15 @@ new public path and no new Access application are needed.
   `defineDoc`), in one version step, on each workspace's next start:
   - a `github` or `slack` connector becomes the catalog's GitHub or Slack app with one account whose credential is the
     pasted token (`auth: "token"`), status **Installed**;
-  - an `http` connector becomes a custom connector of type **API** (host, header, prefix, key), the one type Grok Bot
-    lacks: it is what `request_secret` makes for "an API needs a key no app holds", which the secure secret card does in
-    Grok Bot;
-  - an MCP server by URL becomes a custom connector of type **Remote HTTPS**, its token an account; by command, of type
-    **Command**, its command split into **Command** and **Arguments**.
+  - an MCP server by URL becomes a custom connector of type **Remote HTTPS**; the `http` connector its `connectorId`
+    names (the token given with it, `src/mcp.ts`) becomes that app's account, and no app of its own;
+  - every other `http` connector becomes a custom connector of type **API** (host, header, prefix, key), the one type
+    Grok Bot lacks: it is what `request_secret` makes for "an API needs a key no app holds", which the secure secret
+    card does in Grok Bot;
+  - an MCP server by command becomes a custom connector of type **Command**, its whole command line in **Command** and
+    **Arguments** empty, since the bridge runs it as one shell line (`src/mcp-bridge.mjs`) and splitting it would lose
+    pipelines and inline environment variables. A new one joins **Command** and its **Arguments**, each argument quoted
+    for the shell, into that one line.
 - **Each account keeps its record's id** (`con_…`), so the ciphertext, sealed for `connector:<id>`, still opens: the
   account's credential is read with the old additional data until it is next written, then sealed again for
   `account:<id>`.
@@ -324,7 +339,7 @@ server takes one, only once the owner approves publishing it (owner ask 3).
 3. **Connect apps** in the app: the catalog, an app's page with **Add**, **Authenticate**/**Authorize**, **Reconnect**,
    **Accounts** with **Add Another Account** and labels, **Remove**, and **Add a custom connector** with Grok Bot's
    fields; the vault moves to **Settings → Vault**.
-4. The Connect card (`connect_app`), `add_app`, `add_mcp_server`, and the `account` argument.
+4. The Connect card (`connect_app`), `add_app`, `add_mcp_server`, and the `app_account` and `account` arguments.
 5. The first catalog: the hosted MCP servers that need no registration by us (table below), each proven by a sign-in
    on the verify deployment before it is listed.
 
