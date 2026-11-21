@@ -79,7 +79,7 @@ export function saidLine(markdown: string): string {
  * strikes through only between double tildes, so the line does too.
  */
 export function plainText(markdown: string): string {
-  return words(reader.lexer(markdown)).replace(/\s+/gu, " ").trim();
+  return words(readMarkdown(markdown)).replace(/\s+/gu, " ").trim();
 }
 
 /** GFM, whose tables the chat draws, with strikethrough between double tildes alone, as the chat draws it. */
@@ -90,6 +90,8 @@ const reader = new Marked({
     del: (source: string) => (source.startsWith("~~") ? false : undefined),
   },
 });
+
+export const readMarkdown = (source: string) => reader.lexer(source);
 
 /** The words of a run of Markdown tokens: inline ones run on, and a block stands apart from its neighbours. */
 const words = (tokens: readonly Token[]): string => tokens.map(word).join("");

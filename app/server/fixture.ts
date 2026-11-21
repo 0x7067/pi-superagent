@@ -1173,6 +1173,23 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(3, 4, "I retried the charge in the webhook handler."),
     ];
   }
+  if (socket.data.id === "s-rich-reply" && conversationId === 1)
+    entries = [
+      user(2, 1, "Compare three note-taking apps, then show me the files."),
+      assistant(
+        3,
+        1,
+        [
+          "## Three ways to take notes\n\nThe **offline** choice depends on your workflow.",
+          "| App | Price | Offline use | Export |\n| --- | --- | --- | --- |\n| **Obsidian** | Free | Local files | Markdown |\n| [Notion](https://notion.so) | Free tier | Selected pages | Markdown and CSV |\n| Evernote | Free tier | Varies by plan | ENEX and HTML |",
+          "```python\nprint('first line')\n\nprint('last line')\n```",
+          "![Comparison chart](/qa/chart.png)",
+          "[Quick demo](/qa/demo.mp4)",
+          "[Listen to the notes](/qa/notes.mp3)",
+          "[Download the report](/qa/report.pdf)",
+        ].join("\n\n"),
+      ),
+    ];
   if (socket.data.id === "s-said" && conversationId === 1)
     entries = [
       user(2, 1, "[kim]\nWhere is the deploy?"),

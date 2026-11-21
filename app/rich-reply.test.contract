@@ -1,0 +1,21 @@
+test "rich replies show a table, preserve code spacing and open media on a narrow phone"
+  size 320x800
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-rich-reply"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect text "text-3-0" == "## Three ways to take notes"
+  expect text "text-3-1" == "The **offline** choice depends on your workflow."
+  expect tree has "text-3-2"
+  expect layout "text-3-2" width <= 320
+  expect text "text-3-3" == "print('first line')\n\nprint('last line')"
+  expect tree has "text-3-5-video"
+  expect tree has "text-3-6-audio"
+  expect text "text-3-7-link" == "Download the report"
+  tap "text-3-4"
+  expect state lightboxSrc == "/qa/chart.png"
+  tap "lightbox-close"
+  expect state lightboxSrc == ""

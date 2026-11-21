@@ -149,6 +149,21 @@ shape VoiceSent
   ok: bool
   error: string
 
+shape ReplyCell
+  column: number
+  text: string
+
+shape ReplyRow
+  idx: number
+  cells: ReplyCell[]
+
+shape ReplyBlock
+  idx: number
+  kind: string
+  text: string
+  url: string
+  rows: ReplyRow[]
+
 shape Message
   id: number
   entryIds: number[]
@@ -161,6 +176,7 @@ shape Message
   quoteAuthor: string
   quoteText: string
   lines: Line[]
+  blocks: ReplyBlock[]
   photos: Photo[]
   author: string
   initial: string
@@ -540,6 +556,7 @@ shape Live
   runningTurn: number
   runningVerb: string
   liveText: string
+  liveBlocks: ReplyBlock[]
   liveSteps: number
   retrying: string
   compacting: string
@@ -598,7 +615,7 @@ shape StarterTask
   prompt: string
 
 fn starterTasks(): StarterTask[] = [
-  StarterTask(title="Get help with a task", outcome="Research a choice and explain the trade-offs.", prompt="Compare three note-taking apps on price, offline use and export. Show the trade-offs in a short table. Don't create any accounts."),
+  StarterTask(title="Get help with a task", outcome="Research a choice and explain the trade-offs.", prompt="Compare three note-taking apps on price, offline use and export. Check the vendors' current documentation, link each source, and show the trade-offs in a short table. Don't create any accounts."),
   StarterTask(title="Give a bot a recurring job", outcome="Try a briefing before putting it on a schedule.", prompt="Make a sample morning briefing on the top tech news, with links. Show me what it would cover before setting up a schedule."),
   StarterTask(title="Plan a team of bots", outcome="Split a larger project into clear roles.", prompt="Propose a team of bots for planning a product launch. Give each bot a job, describe handoffs, and show where I should review the work. Wait for me before creating the bots.")
 ]
@@ -3100,8 +3117,8 @@ component App
                             if m.photos.length > 0
                               row gap=8 flex-wrap="wrap"
                                 for ph in m.photos key=ph.key
-                                  button press=openLightbox(ph.src) appearance="none" padding=0 border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
-                                    image ph.src max-width=320 max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
+                                  button press=openLightbox(ph.src) appearance="none" padding=0 max-width="100%" border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
+                                    image ph.src max-width="min(100%, 20rem)" max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
                             for p in m.lines key=p.key
                               text p.text user-select="text" line-height="23px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             if m.lines.length > 0
@@ -3147,10 +3164,11 @@ component App
                                 if m.at != 0
                                   row font-size=12 color="text.tertiary"
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
-                            for p in m.lines key=p.key
-                              if m.role == "assistant"
-                                text p.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
-                              else
+                            if m.role == "assistant"
+                              for block in m.blocks key=block.idx
+                                ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id, block.idx), viewImage=openLightbox)
+                            else
+                              for p in m.lines key=p.key
                                 text p.text user-select="text" line-height="23px" color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             for d in m.diagnostics key=d.key
                               text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" testId=`diag-${m.id}-${d.key}`
@@ -3286,7 +3304,8 @@ component App
                     if live.responding
                       column gap=6 padding="0 14px" testId="live-message"
                         if live.liveText != ""
-                          text live.liveText markup="markdown" line-height="25px" color="text.primary" overflow-wrap="break-word" testId="live-text"
+                          for block in live.liveBlocks key=block.idx
+                            ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=clearSelection, viewImage=openLightbox)
                         // What the turn is doing and for how long: one quiet line that updates in place. Nothing
                         // announces the wait, and the words are the capsule's own.
                         text runningLine font-size=13 color="text.secondary" testId="live-status"
@@ -4381,6 +4400,44 @@ component App
               image "symbol:close"
           if lightboxSrc != ""
             image lightboxSrc max-width="84vw" max-height="76vh" width="auto" height="auto" border-radius="radius.sheet" object-fit="contain" aria-label="Full size attachment" testId="lightbox-image"
+
+component ReplyContent
+  props
+    block: ReplyBlock
+    node: string
+    selected: action
+    viewImage: action
+  view
+    if block.kind == "prose"
+      text block.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="anywhere" selectionchange=selected testId=node
+    if block.kind == "table"
+      view role="region" aria-label="Table in reply" tabindex=0 overflow-x="auto" min-width=0 max-width="100%" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
+        table width="100%" border-spacing=0 font-size=14 line-height="21px"
+          for r in block.rows key=r.idx
+            tr background-color=(r.idx == 0 ? "surface.chip" : (r.idx % 2 == 0 ? "surface.well" : "surface.card"))
+              for cell in r.cells key=cell.column
+                if r.idx == 0
+                  th scope="col" padding="9px 8px" text-align="start" min-width=56
+                    text cell.text markup="markdown" font-weight=650 overflow-wrap="break-word"
+                else
+                  td padding="9px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair"
+                    text cell.text markup="markdown" overflow-wrap="break-word" user-select="text"
+    if block.kind == "code"
+      text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" background-color="surface.well" padding="12px 14px" border-radius="radius.card" selectionchange=selected testId=node
+    if block.kind == "image"
+      column align-items="flex-start" gap=5 min-width=0
+        button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
+          image block.url max-width="100%" max-height="24rem" width="auto" height="auto" object-fit="contain" display="block" aria-label=block.text
+        if block.text != ""
+          text block.text font-size=13 color="text.secondary" overflow-wrap="anywhere"
+    if block.kind == "video" or block.kind == "audio" or block.kind == "file"
+      column gap=7 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
+        if block.kind == "video"
+          video block.url controls=true playsinline=true preload="none" width="100%" max-height="24rem" aria-label=block.text testId=`${node}-video`
+        if block.kind == "audio"
+          audio src=block.url controls=true preload="none" width="100%" aria-label=block.text testId=`${node}-audio`
+        link href=block.url target="_blank" rel="noopener noreferrer" min-height=44 display="flex" align-items="center" font-size=14 color="fill.accent" text-decoration="underline" testId=`${node}-link`
+          text (block.text != "" ? block.text : "Open media") overflow-wrap="anywhere"
 
 component Gate
   props

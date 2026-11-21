@@ -1,5 +1,6 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
+import type { Tokens } from "marked";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
@@ -27,6 +28,7 @@ import {
   summarizeWorkCapsule,
   toolTarget,
 } from "./shared/client/work-capsules.ts";
+import { readMarkdown } from "./shared/said.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
   completeImageBytes,
@@ -1506,6 +1508,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   runningTurn: 0,
   runningVerb: "",
   liveText: "",
+  liveBlocks: [],
   liveSteps: 0,
   retrying: "",
   compacting: "",
@@ -1560,6 +1563,92 @@ const initialChar = (name: string): string => {
 
 const linesOf = (prefix: string, paragraphs: readonly string[]) =>
   paragraphs.map((text, idx) => ({ key: `${prefix}-${idx}`, idx, text }));
+
+/** The browser can show these sources directly, with ordinary links as the fallback for other destinations. */
+function mediaSource(href: string): URL | undefined {
+  try {
+    const url = new URL(href, "https://local.invalid");
+    if (url.protocol !== "https:" || url.username || url.password) return undefined;
+    if (
+      url.origin === "https://local.invalid" &&
+      (!href.startsWith("/") || url.pathname.startsWith("//"))
+    )
+      return undefined;
+    return url;
+  } catch {
+    return undefined;
+  }
+}
+
+function replyBlocks(
+  source: string,
+  paragraphs: readonly string[],
+): Result<"follow">["liveBlocks"] {
+  const blocks: Result<"follow">["liveBlocks"] = [];
+  const add = (kind: string, text: string, url = "", rows: string[][] = []) => {
+    blocks.push({
+      idx: blocks.length,
+      kind,
+      text,
+      url,
+      rows: rows.map((cells, idx) => ({
+        idx,
+        cells: cells.map((text, column) => ({ column, text })),
+      })),
+    });
+  };
+  // Read the full turn so a blank line inside a fenced block stays part of its code.
+  let rich = false;
+  for (const token of readMarkdown(source)) {
+    if (token.type === "space") continue;
+    if (token.type === "table") {
+      const { header, rows } = token as Tokens.Table;
+      add("table", "", "", [
+        header.map((cell) => cell.text),
+        ...rows.map((row) => row.map((cell) => cell.text)),
+      ]);
+      rich = true;
+    } else if (token.type === "code") {
+      add("code", token.text);
+      rich = true;
+    } else {
+      const part =
+        token.type === "paragraph" && token.tokens?.length === 1 ? token.tokens[0] : undefined;
+      const media =
+        part?.type === "image" || part?.type === "link"
+          ? (part as Tokens.Image | Tokens.Link)
+          : undefined;
+      const src = media === undefined ? undefined : mediaSource(media.href);
+      if (src && media) {
+        const path = src.pathname.toLowerCase();
+        const kind = /\.(mp4|webm|mov|m4v)$/.test(path)
+          ? "video"
+          : /\.(mp3|m4a|aac|wav|ogg|opus)$/.test(path)
+            ? "audio"
+            : media.type === "image"
+              ? "image"
+              : /\.(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt)$/.test(path)
+                ? "file"
+                : "";
+        if (kind !== "") {
+          const href =
+            src.origin === "https://local.invalid"
+              ? `${src.pathname}${src.search}${src.hash}`
+              : src.href;
+          add(kind, media.text, href);
+          rich = true;
+          continue;
+        }
+      }
+      add("prose", token.raw.trimEnd());
+    }
+  }
+  if (rich) return blocks;
+  // Ordinary replies keep their paragraph boundaries, selection indices and normal Markdown formatting.
+  blocks.length = 0;
+  for (const paragraph of paragraphs) add("prose", paragraph);
+  return blocks;
+}
 
 const clipped = (words: string, limit = 120): string => {
   const line = words.replace(/\s+/g, " ").trim();
@@ -1985,6 +2074,7 @@ const messagesOf = (
       quoteAuthor,
       quoteText,
       lines: linesOf(`m-${row.id}`, paragraphs),
+      blocks: role === "assistant" ? replyBlocks(row.text, paragraphs) : [],
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
       author,
@@ -2395,6 +2485,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     runningTurn,
     runningVerb,
     liveText: active?.live?.text ?? "",
+    liveBlocks: active?.live?.text ? replyBlocks(active.live.text, [active.live.text]) : [],
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
