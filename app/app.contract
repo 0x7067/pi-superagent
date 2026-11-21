@@ -1365,7 +1365,11 @@ component App
     let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "rules"
     let base = inModal ? back(nav) : nav
     let onDetail = routeView(top(base).name) == "chat"
-    nav = onDetail and url.startsWith(instancePath(instanceId, "/chat/")) ? replace(base, url) : go(base, url)
+    // A link into another scope opens that scope's own stack, as loading its URL does: pushed onto this scope's stack,
+    // it would leave this scope's home beneath it, and the app would go on reading this scope.
+    let landing = top(go(base, url))
+    let scope = landing.params.instance != "" ? landing.params.instance : (landing.params.workspace != "" ? `ws:${landing.params.workspace}` : "")
+    nav = scope != instanceId ? open(nav, url) : (onDetail and url.startsWith(instancePath(instanceId, "/chat/")) ? replace(base, url) : go(base, url))
   action openNeed(n: Need)
     nearEnd = true
     targetEntry = 0
@@ -1786,7 +1790,7 @@ component App
   action afterWorkspaceMade
     let madeSpace = match workspaceMade { case some(r) => (r.ok ? r.id : ""), case none => "" }
     if madeSpace != ""
-      nav = go(nav, path("workspaceChat", madeSpace, "1"))
+      follow(path("workspaceChat", madeSpace, "1"))
       send spacesAgain = retryList()
   action afterMint
     shownToken = match minted { case some(r) => r.token, case none => "" }
