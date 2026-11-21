@@ -524,6 +524,11 @@ export class Session extends DurableObject<SessionEnv> {
   #workspace: WorkspaceId | undefined;
   /** A retired shared instance's id: such a session opens only to be erased (`SessionIndex.retireInstances`). */
   #retiredInstance: string | undefined;
+  /**
+   * The Linux sandboxes the stored work-item document names, read as the session opened: an erasure records them with
+   * the rest it releases, since the document that names them goes with the storage.
+   */
+  #workItemLinux: readonly string[] = [];
   /** The origin a person reached this session at last; absent until one does. */
   #origin: string | undefined;
 
@@ -610,6 +615,7 @@ export class Session extends DurableObject<SessionEnv> {
     // the Harness opens.
     // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
     const retired = await retiredWork(storage, BACKGROUND_CONTEXT);
+    this.#workItemLinux = retired.linuxSandboxes;
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -1762,9 +1768,9 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
-   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in (the
-   * shared computer is found by its name), and the templates its bots shared, which the store may not know came from
-   * here when they were shared before it recorded a template's source.
+   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in and the
+   * Linux sandboxes the stored work items name (the shared computer is found by its name), and the templates its bots
+   * shared, which the store may not know came from here when they were shared before it recorded a template's source.
    */
   async #heldOutside(): Promise<Erasure> {
     const conversations = await this.#harness.commit(async (tx) => {
@@ -1786,6 +1792,9 @@ export class Session extends DurableObject<SessionEnv> {
       const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
       if (shared !== undefined) templates.add(shared);
     }
+    // A work item's sandbox whose conversation is gone is named by the work-item document alone. Destroying one the
+    // open's pass already destroyed does nothing.
+    for (const id of this.#workItemLinux) if (!sandboxes.has(id)) sandboxes.set(id, "linux");
     return {
       sandboxes: [...sandboxes].map(([id, kind]) => ({ id, kind })),
       templates: [...templates],

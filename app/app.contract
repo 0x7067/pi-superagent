@@ -567,6 +567,8 @@ component App
   state entered = false
   // The workspace a person had open last, which `/` opens again.
   state lastSpace = "" persist
+  // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
+  state deviceAfterMade = false
   state typingOn = false
   state typingIn = 0
   state needsOpen = false
@@ -1014,6 +1016,7 @@ component App
     if target != ""
       nav = device ? push(open(nav, path("workspaceChat", target, "1")), "/device") : open(nav, path("workspaceChat", target, "1"))
     else if not pending(workspaceMade)
+      deviceAfterMade = device
       send workspaceMade = createWorkspace(token)
   action arrive
     entered = true
@@ -2049,7 +2052,11 @@ component App
   action afterWorkspaceMade
     let madeSpace = match workspaceMade { case some(r) => (r.ok ? r.id : ""), case none => "" }
     if madeSpace != ""
-      follow(path("workspaceChat", madeSpace, "1"))
+      if deviceAfterMade
+        nav = push(open(nav, path("workspaceChat", madeSpace, "1")), "/device")
+      else
+        follow(path("workspaceChat", madeSpace, "1"))
+      deviceAfterMade = false
       send spacesAgain = retryList()
   // Deleting the workspace a person created (https://docs.x.ai/grok-bot/bots#delete-a-bot): the platform's own
   // confirmation names everything that goes, and the workspace's name typed there confirms it. Done, the app leaves the

@@ -94,6 +94,18 @@ test "a reload of Connect another device opens it again over the person's worksp
   expect state scopeId == "ws:ws-a"
   expect tree has "device-screen"
 
+test "a reload of Connect another device before any workspace opens it again over the first one"
+  at "/device"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-new"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect state spaceList.length == 1
+  expect state atEntry == false
+  expect tree has "device-screen"
+
 test "the repository's workspace lives under /repo, and an old link to one of its chats opens there"
   at "/chat/1"
   size 1280x840
