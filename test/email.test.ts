@@ -22,6 +22,7 @@ import { computerId } from "../src/computer.ts";
 import {
   createSendEmailTool,
   deliverEmail,
+  EMAIL_HELD_KIND,
   EMAIL_PREFIX,
   type EmailSender,
   HELD_EMAIL_RESULT,
@@ -32,8 +33,10 @@ import {
   MAX_EMAIL_TEXT,
   WorkspaceEmail,
 } from "../src/email.ts";
-import { dmarcPassed, parseEmail } from "../src/email-route.ts";
+import { dmarcPassed, htmlText, parseEmail } from "../src/email-route.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
+import { SandboxAssignment } from "../src/subagents.ts";
+import { createTrigger } from "../src/triggers.ts";
 import { sessionIndex } from "../src/session-index.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
@@ -43,6 +46,8 @@ const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" } as const;
 const ADDRESS = "widgets-k3m9q2xz@mail.test";
 const COMPUTER = computerId("test");
+/** The workspace may spend: the gate every event reads, open. */
+const open = () => undefined;
 
 const textOf = (message: Message): string =>
   typeof message.content === "string"
@@ -114,13 +119,17 @@ describe("mail to the workspace's address", () => {
     const message = email({
       attachments: [{ filename: "invoice.pdf", mimeType: "application/pdf", content: pdf }],
     });
-    const first = await deliverEmail(world.harness, world.computer, message, context);
+    const first = await deliverEmail(world.harness, world.computer, message, open, context);
     // Cloudflare delivers again after a failure it cannot see the end of: the second lands nowhere.
-    const again = await deliverEmail(world.harness, world.computer, message, context);
+    const again = await deliverEmail(world.harness, world.computer, message, open, context);
     await drain(world.harness);
 
-    expect(first).toEqual(again);
-    expect(first).toMatchObject({ kind: "delivered", conversationId: world.root.id });
+    expect(first).toMatchObject({
+      kind: "delivered",
+      conversationId: world.root.id,
+      duplicate: false,
+    });
+    expect(again).toEqual({ ...first, duplicate: true });
     const received = await inputs(world.harness, world.root);
     expect(received).toHaveLength(1);
     const lines = received[0]!.split("\n");
@@ -142,18 +151,21 @@ describe("mail to the workspace's address", () => {
       world.harness,
       world.computer,
       email({ messageId: "<a@x>", to: to("research") }),
+      open,
       context,
     );
     const byId = await deliverEmail(
       world.harness,
       world.computer,
       email({ messageId: "<b@x>", to: to(String(world.chat.id)) }),
+      open,
       context,
     );
     const unknown = await deliverEmail(
       world.harness,
       world.computer,
       email({ messageId: "<c@x>", to: to("receipts") }),
+      open,
       context,
     );
     await drain(world.harness);
@@ -187,15 +199,15 @@ describe("mail to the workspace's address", () => {
         })),
       ],
     });
-    await deliverEmail(world.harness, world.computer, message, context);
+    await deliverEmail(world.harness, world.computer, message, open, context);
     await drain(world.harness);
 
     const [received] = await inputs(world.harness, world.root);
     const lines = received!.split("\n");
     expect(lines[0]).toContain("sender NOT verified");
     // The frame closes with a boundary the sender could not know, after the body's own imitation of one.
-    const open = lines.find((line) => line.startsWith("<<<email-body-"))!;
-    const boundary = open.slice("<<<email-body-".length);
+    const opening = lines.find((line) => line.startsWith("<<<email-body-"))!;
+    const boundary = opening.slice("<<<email-body-".length);
     expect(boundary).not.toBe("00000000");
     expect(lines.at(-1)).toBe(`email-body-${boundary}>>>`);
     expect(received).toContain("[The rest of the email,");
@@ -219,18 +231,158 @@ describe("mail to the workspace's address", () => {
       world.harness,
       world.computer,
       email({ from: { address: ADDRESS.replace("@", "+research@") } }),
+      open,
       context,
     );
     expect(own).toEqual({ kind: "ignored", reason: "sent from this workspace's own address" });
     await world.harness.commit(async (tx) => {
       delete (await tx.doc(WorkspaceEmail)).address;
     }, context);
-    expect(await deliverEmail(world.harness, world.computer, email(), context)).toEqual({
+    expect(await deliverEmail(world.harness, world.computer, email(), open, context)).toEqual({
       kind: "ignored",
       reason: "this workspace has no address",
     });
     await drain(world.harness);
     expect(await inputs(world.harness, world.root)).toEqual([]);
+    await world.harness.close(context);
+  });
+});
+
+describe("mail that comes again, names a trigger, or arrives while the workspace may not spend", () => {
+  it("lands once across the workspace: a redelivery after a rename writes no file and wakes no bot", async () => {
+    const world = await openWorkspace();
+    const message = email({
+      to: ADDRESS.replace("@", "+research@"),
+      attachments: [{ filename: "budget.csv", mimeType: "text/csv", content: new Uint8Array([1]) }],
+    });
+    const first = await deliverEmail(world.harness, world.computer, message, open, context);
+    await drain(world.harness);
+    const [path] = [...(world.sandboxes.files.get(COMPUTER)?.keys() ?? [])];
+    // A bot edits the file, and the person renames the bot the tag named.
+    await world.computer.write(path!, new Uint8Array([9, 9]));
+    await world.harness.commit(async (tx) => {
+      (await tx.doc(PersonChat, world.chat.id)).rename = "Finance";
+    }, context);
+    const again = await deliverEmail(world.harness, world.computer, message, open, context);
+    await drain(world.harness);
+
+    expect(again).toEqual({ ...first, duplicate: true });
+    expect(world.sandboxes.files.get(COMPUTER)?.get(path!)).toEqual(new Uint8Array([9, 9]));
+    expect(await inputs(world.harness, world.chat)).toHaveLength(1);
+    expect(await inputs(world.harness, world.root)).toEqual([]);
+    await world.harness.close(context);
+  });
+
+  it("reaches the main bot, saying so, when a tag names two bots", async () => {
+    const world = await openWorkspace();
+    await world.harness.commit(async (tx) => {
+      (await tx.doc(PersonChat, (await createChat(tx)).id)).rename = "research";
+    }, context);
+    const delivery = await deliverEmail(
+      world.harness,
+      world.computer,
+      email({ to: ADDRESS.replace("@", "+research@") }),
+      open,
+      context,
+    );
+    await drain(world.harness);
+    expect(delivery).toMatchObject({ conversationId: world.root.id });
+    const [main] = await inputs(world.harness, world.root);
+    expect(main).toContain('"research" names 2 bots');
+    await world.harness.close(context);
+  });
+
+  it("fires the event trigger its +tag names, with the email as the trigger's payload", async () => {
+    const world = await openWorkspace();
+    const { trigger } = await createTrigger(
+      world.harness,
+      {
+        conversationId: world.chat.id,
+        instruction: "File each receipt in the expenses sheet.",
+        by: "kim",
+      },
+      async () => true,
+      context,
+    );
+    const delivery = await deliverEmail(
+      world.harness,
+      world.computer,
+      email({ to: ADDRESS.replace("@", `+${trigger.id}@`) }),
+      open,
+      context,
+    );
+    await drain(world.harness);
+    expect(delivery).toMatchObject({ kind: "delivered", conversationId: world.chat.id });
+    const [fired] = await inputs(world.harness, world.chat);
+    expect(fired).toContain(`Event trigger ${trigger.id} fired by a email call`);
+    expect(fired).toContain("File each receipt in the expenses sheet.");
+    expect(fired).toContain("Subject: Your invoice");
+    expect(await inputs(world.harness, world.root)).toEqual([]);
+    await world.harness.close(context);
+  });
+
+  it("is kept unread while the workspace may not spend, and read on the bot's next turn", async () => {
+    let requests = 0;
+    const world = await openWorkspace(() => {
+      requests += 1;
+      return fauxAssistantMessage([fauxText("Noted.")]);
+    });
+    const held = await deliverEmail(
+      world.harness,
+      world.computer,
+      email(),
+      () => ({ until: Number.MAX_SAFE_INTEGER }),
+      context,
+    );
+    await drain(world.harness);
+    expect(held).toMatchObject({ kind: "delivered", conversationId: world.root.id, held: true });
+    expect(requests).toBe(0);
+    const page = await world.harness.commit(
+      (tx) => tx.scanEntries({ conversationId: world.root.id }, 20),
+      context,
+    );
+    expect(page.items.map((entry) => entry.kind)).toContain(EMAIL_HELD_KIND);
+    // A redelivery once the workspace spends again changes nothing: the mail is there already.
+    expect(await deliverEmail(world.harness, world.computer, email(), open, context)).toMatchObject(
+      {
+        duplicate: true,
+      },
+    );
+    const settled = await (
+      await world.root.submit({ type: "input", content: "Anything new?" }, context)
+    ).wait(context);
+    expect(settled.status).toBe("done");
+    expect(requests).toBe(1);
+    const read = await inputs(world.harness, world.root);
+    expect(read[0]).toContain("Subject: Your invoice");
+    expect(read.at(-1)).toBe("Anything new?");
+    await world.harness.close(context);
+  });
+
+  it("tells a bot without the workspace's computer that it cannot open the attachments", async () => {
+    const world = await openWorkspace();
+    // A repository's main conversation keeps no computer (ADR 0001).
+    await world.harness.commit(async (tx) => {
+      const assignment = await tx.doc(SandboxAssignment, world.root.id);
+      delete assignment.id;
+      delete assignment.kind;
+      delete assignment.shared;
+    }, context);
+    await deliverEmail(
+      world.harness,
+      world.computer,
+      email({
+        attachments: [
+          { filename: "a.pdf", mimeType: "application/pdf", content: new Uint8Array([1]) },
+        ],
+      }),
+      open,
+      context,
+    );
+    await drain(world.harness);
+    const [main] = await inputs(world.harness, world.root);
+    expect(main).toContain("which you cannot open");
+    expect(main).toContain("message_bot");
     await world.harness.close(context);
   });
 });
@@ -368,7 +520,32 @@ describe("the route", () => {
       },
     ]);
     expect(dmarcPassed("mx.cloudflare.net; dmarc=fail")).toBe(false);
-    expect(dmarcPassed(null)).toBe(false);
+    // Only Cloudflare's own verdict counts: a result another server, or the sender, wrote says nothing.
+    expect(dmarcPassed("evil.example; dmarc=pass")).toBe(false);
+    expect(dmarcPassed(undefined)).toBe(false);
+    const forged = await parseEmail({
+      from: "ana@example.com",
+      to: "widgets-k3m9q2xz@mail.test",
+      headers: new Headers(),
+      raw: new TextEncoder().encode(`Authentication-Results: evil.example; dmarc=pass\r\n${RAW}`)
+        .buffer as ArrayBuffer,
+    });
+    expect(forged.authenticated).toBe(false);
+    const routed = await parseEmail({
+      from: "ana@example.com",
+      to: "widgets-k3m9q2xz@mail.test",
+      headers: new Headers(),
+      raw: new TextEncoder().encode(
+        `Authentication-Results: mx.cloudflare.net; dkim=pass; dmarc=pass\r\nAuthentication-Results: evil.example; dmarc=fail\r\n${RAW}`,
+      ).buffer as ArrayBuffer,
+    });
+    expect(routed.authenticated).toBe(true);
+    // A link keeps where it goes: a verification button in an HTML-only message is its URL.
+    expect(
+      htmlText(
+        '<p>Hi</p><a class="btn" href="https://shop.example/verify?t=1">Verify your email</a>',
+      ),
+    ).toBe("Hi\nVerify your email (https://shop.example/verify?t=1)");
   });
 
   it("gives each workspace one address for good, and finds the workspace from it", async () => {

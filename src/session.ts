@@ -1093,9 +1093,17 @@ export class Session extends DurableObject<SessionEnv> {
   async #claimEmailAddress(harness: Harness): Promise<void> {
     const domain = (this.env.EMAIL_DOMAIN ?? "").toLowerCase();
     const name = this.ctx.id.name;
-    if (domain === "" || name === undefined) return;
-    // Given once: an open that finds it on this domain asks the directory nothing.
     const kept = (await harness.snapshot(WorkspaceEmail, BACKGROUND_CONTEXT))?.address;
+    // Email turned off: the bots stop giving out an address that takes no mail. The directory keeps it, so turning
+    // email on again gives the workspace the same one.
+    if (domain === "" || name === undefined) {
+      if (kept !== undefined)
+        await harness.commit(async (tx) => {
+          delete (await tx.doc(WorkspaceEmail)).address;
+        }, BACKGROUND_CONTEXT);
+      return;
+    }
+    // Given once: an open that finds it on this domain asks the directory nothing.
     if (kept?.endsWith(`@${domain}`) === true) return;
     const local = await sessionIndex(this.env).emailAddress(
       name,
@@ -1141,13 +1149,15 @@ export class Session extends DurableObject<SessionEnv> {
       this.#harness,
       this.#sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
       email,
+      // The gate an event trigger reads: mail that arrives while the workspace may not spend is kept, not run.
+      () => this.#agent.spend.work(),
       BACKGROUND_CONTEXT,
     );
     return {
       result:
-        delivery.kind === "delivered"
-          ? `delivered to conversation ${delivery.conversationId}`
-          : `ignored: ${delivery.reason}`,
+        delivery.kind === "ignored"
+          ? `ignored: ${delivery.reason}`
+          : `${delivery.duplicate ? "already delivered" : delivery.held ? "kept while the workspace may not spend" : "delivered"} to conversation ${delivery.conversationId}`,
     };
   }
 

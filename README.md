@@ -1092,6 +1092,7 @@ Linear, Sentry and PagerDuty are each pointed at a trigger's URL; nothing is ins
 Email triggers are not built yet. `submitEvent` in [`src/triggers.ts`](src/triggers.ts) is their seam: an email
 handler that has checked the address it was sent to submits `{source: "email", deliveryId: <Message-ID>, body}` to a
 trigger, and the bot receives it framed the same way.
+
 ## Email
 
 Each workspace has one email address, which every bot of it shares and which never changes, as Grok Bot's

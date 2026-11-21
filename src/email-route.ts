@@ -3,28 +3,49 @@ import { type InboundEmail, MAX_EMAIL_BYTES, splitAddress } from "./email.ts";
 import { sessionIndex } from "./session-index.ts";
 
 /**
- * What a message's `Authentication-Results` says of DMARC: Cloudflare adds the header to every message it routes
- * (https://developers.cloudflare.com/email-service/api/route-emails/email-handler/), and a sender whose domain passes
- * DMARC is who the From line says.
+ * Whether the sender's domain passed DMARC, by Cloudflare's own verdict: Cloudflare prepends an
+ * `Authentication-Results: mx.cloudflare.net; spf=…; dkim=…; dmarc=…` header to every message it routes
+ * (https://developers.cloudflare.com/email-service/api/route-emails/email-handler/). Only the first such header in the
+ * message is Cloudflare's; one further down, or one another server wrote, is the sender's to forge.
  */
-export const dmarcPassed = (results: string | null): boolean =>
-  results !== null && /\bdmarc=pass\b/iu.test(results);
+export function dmarcPassed(first: string | undefined): boolean {
+  return /^\s*mx\.cloudflare\.net\s*;/iu.test(first ?? "") && /\bdmarc=pass\b/iu.test(first ?? "");
+}
+
+/**
+ * The first `Authentication-Results` of a message: from its raw headers in their order, or, when the raw message has
+ * none, the first value of the routed message's own (a `Headers` joins repeats with ", " in their order).
+ */
+const firstResults = (
+  raw: readonly { readonly key: string; readonly value: string }[],
+  routed: Headers,
+): string | undefined =>
+  raw.find(({ key }) => key === "authentication-results")?.value ??
+  routed.get("Authentication-Results")?.split(", ")[0];
 
 /** The words of an HTML-only message: tags dropped, the common entities read, blank runs folded. */
 export function htmlText(html: string): string {
-  return html
-    .replace(/<(script|style|head)\b[\s\S]*?<\/\1>/giu, "")
-    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/giu, "\n")
-    .replace(/<[^>]+>/gu, "")
-    .replace(/&nbsp;/gu, " ")
-    .replace(/&lt;/gu, "<")
-    .replace(/&gt;/gu, ">")
-    .replace(/&quot;/gu, '"')
-    .replace(/&#39;/gu, "'")
-    .replace(/&amp;/gu, "&")
-    .replace(/[ \t]+\n/gu, "\n")
-    .replace(/\n{3,}/gu, "\n\n")
-    .trim();
+  return (
+    html
+      .replace(/<(script|style|head)\b[\s\S]*?<\/\1>/giu, "")
+      // A link keeps where it goes, as inert text after its words: a verification button is its URL.
+      .replace(
+        /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a>/giu,
+        (_match, double: string | undefined, single: string | undefined, label: string) =>
+          `${label} (${double ?? single ?? ""})`,
+      )
+      .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/giu, "\n")
+      .replace(/<[^>]+>/gu, "")
+      .replace(/&nbsp;/gu, " ")
+      .replace(/&lt;/gu, "<")
+      .replace(/&gt;/gu, ">")
+      .replace(/&quot;/gu, '"')
+      .replace(/&#39;/gu, "'")
+      .replace(/&amp;/gu, "&")
+      .replace(/[ \t]+\n/gu, "\n")
+      .replace(/\n{3,}/gu, "\n\n")
+      .trim()
+  );
 }
 
 /** A message as the route reads it: the envelope Cloudflare gives, and the raw bytes it parses. */
@@ -56,7 +77,7 @@ export async function parseEmail(message: RoutedMessage): Promise<InboundEmail> 
     ...(parsed.date === undefined ? {} : { date: parsed.date }),
     ...(parsed.inReplyTo === undefined ? {} : { inReplyTo: parsed.inReplyTo }),
     text: parsed.text?.trim() || htmlText(parsed.html ?? ""),
-    authenticated: dmarcPassed(message.headers.get("Authentication-Results")),
+    authenticated: dmarcPassed(firstResults(parsed.headers, message.headers)),
     attachments: parsed.attachments.map((attachment) => ({
       filename: attachment.filename ?? "",
       mimeType: attachment.mimeType,
