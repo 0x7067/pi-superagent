@@ -345,14 +345,30 @@ export function nextRecurrenceRunAt(
 }
 
 /**
- * A recurring instruction's first deadline: `runAt` itself, unless its days leave that date out, when it is the next
- * listed day at the same local time. A routine for weekdays asked for on a Saturday first runs on Monday.
+ * A recurring instruction's first deadline. For a routine on chosen days it is the routine's own time on `runAt`'s local
+ * date when that date is listed, else on the next listed date: a routine for weekdays asked for on a Saturday first runs
+ * on Monday, and one whose timezone changed runs at its time in the new zone. With `now`, a deadline that placing moved
+ * to now or before is the next occurrence after now. Any other recurrence's deadline is `runAt` itself.
  */
-export function firstRunAt(runAt: number, recurrence: ScheduleRecurrence | undefined): number {
-  const days = recurrence?.days;
-  if (days === undefined) return runAt;
-  if (days.includes(weekdayOf(localDateTime(runAt, recurrence!.timezone)))) return runAt;
-  return nextRecurrenceRunAt(runAt, recurrence!, runAt);
+export function firstRunAt(
+  runAt: number,
+  recurrence: ScheduleRecurrence | undefined,
+  now?: number,
+): number {
+  if (recurrence?.days === undefined) return runAt;
+  const local = localDateTime(runAt, recurrence.timezone);
+  const time = recurrence.time ?? wallTimeOf(local);
+  let placed = runAt;
+  if (!recurrence.days.includes(weekdayOf(local))) {
+    placed = nextRecurrenceRunAt(runAt, recurrence, runAt);
+  } else if (wallTimeOf(local) !== time) {
+    const [hour, minute] = time.split(":").map(Number);
+    placed = localDateTimeToEpoch(
+      { ...local, hour: hour!, minute: minute!, second: 0, millisecond: 0 },
+      recurrence.timezone,
+    );
+  }
+  return now !== undefined && placed <= now ? nextRecurrenceRunAt(placed, recurrence, now) : placed;
 }
 
 /**
@@ -664,8 +680,6 @@ const titleOf = (instruction: ScheduledInstruction): string => {
 const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummary => {
   const { cadence, days, timezone } = input.recurrence ?? {};
   const at = days === undefined ? undefined : localDateTime(input.runAt, timezone!);
-  // Minutes east of UTC in the routine's timezone at its next run, so a client can tell whether that is its own.
-  const utcOffset = at === undefined ? 0 : Math.round((localEpoch(at) - input.runAt) / MINUTE_MS);
   return {
     id: input.id,
     title: titleOf(input),
@@ -681,7 +695,6 @@ const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummar
           days: [...days],
           time: input.recurrence!.time ?? wallTimeOf(at),
           timezone: timezone!,
-          utcOffset,
         }),
     ...(paused ? { paused: true as const } : {}),
     routine: routineOf(input),

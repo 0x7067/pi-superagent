@@ -697,8 +697,8 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
         deadline,
       );
     }
-    // A routine moved onto chosen days next runs on one of them.
-    const runAt = firstRunAt(deadline, recurrence);
+    // A routine on chosen days next runs on one of them at its own time, in its timezone as changed.
+    const runAt = firstRunAt(deadline, recurrence, now);
     if (runAt <= now) throw new Error("the new deadline must be in the future");
     // A change moves the routine to a new id; its history stays under the routine's own.
     const scheduled: ScheduledInstruction = {

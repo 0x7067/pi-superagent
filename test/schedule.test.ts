@@ -2345,6 +2345,50 @@ describe("routines on chosen days of the week", () => {
     }
   });
 
+  it("runs a routine moved to another timezone at its own time there, from its next run on", async () => {
+    const { faux, session, deliver, ask, results, live, setClock } = await openScheduleTools();
+    const moveTo = (id: string, timezone: string) =>
+      fauxAssistantMessage(
+        [fauxToolCall("change_schedule", { id, recurrence: { ...weekdays(timezone) } })],
+        { stopReason: "toolUse" },
+      );
+    faux.setResponses([
+      moveTo("schedule:stand-up", "America/New_York"),
+      fauxAssistantMessage([fauxText("New York time now.")]),
+    ]);
+    try {
+      // A weekday routine at 08:00 UTC, next due Tuesday 6 January 2026, moved to New York (UTC-5 in January).
+      await deliver({
+        id: "schedule:stand-up",
+        instruction: "Post the stand-up notes",
+        runAt: at("2026-01-06T08:00:00Z"),
+        recurrence: { ...weekdays("UTC"), time: "08:00" },
+      });
+      await ask("Use New York time for the stand-up notes.");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      const [moved] = await live();
+      expect(moved?.input).toMatchObject({
+        runAt: at("2026-01-06T13:00:00Z"),
+        recurrence: { timezone: "America/New_York", time: "08:00" },
+      });
+
+      // Moved to Tokyo at 07:00 UTC on Tuesday, when Tuesday 08:00 in Tokyo has passed: Wednesday's 08:00 is next.
+      setClock(at("2026-01-06T07:00:00Z"));
+      faux.setResponses([
+        moveTo((moved?.input as ScheduledInstruction).id, "Asia/Tokyo"),
+        fauxAssistantMessage([fauxText("Tokyo time now.")]),
+      ]);
+      await ask("Use Tokyo time instead.");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      expect((await live())[0]?.input).toMatchObject({
+        runAt: at("2026-01-06T23:00:00Z"),
+        recurrence: { timezone: "Asia/Tokyo", time: "08:00" },
+      });
+    } finally {
+      await session.close(context);
+    }
+  });
+
   it("runs on Monday, Wednesday and Friday only, and catches up to the next listed day after a gap", () => {
     const monWedFri: ScheduleRecurrence = {
       cadence: { unit: "day", interval: 1 },
@@ -2430,7 +2474,6 @@ describe("routines on chosen days of the week", () => {
         days: WEEKDAYS_ONLY,
         time: "08:00",
         timezone: "Europe/Lisbon",
-        utcOffset: 0,
         routine: "schedule:new",
       },
     ]);
