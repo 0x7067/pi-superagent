@@ -1596,7 +1596,7 @@ function linkMarkdown(
     if (part[0] === "[") nesting++;
     if (part[0] === "]" && --nesting === 0) {
       const label = raw.slice(0, opening + part.index + 2);
-      return `${label}(<${href.replace(/[<>\s]/gu, encodeURIComponent)}>)`;
+      return `${label}(<${href.replace(/[<>\s\\]/gu, encodeURIComponent)}>)`;
     }
   }
   return raw;
@@ -1658,7 +1658,10 @@ function replyBlocks(
   const footnotes = new Map<string, string>();
   for (const { type, raw } of markdown) {
     const prefix = type === "def" ? /^ {0,3}(\[\^[^\]\s]+\]):[ \t]*/u.exec(raw) : null;
-    if (prefix) footnotes.set(prefix[1]!, raw.slice(prefix[0].length).trim());
+    const marker = prefix?.[1];
+    if (prefix && marker !== undefined && !footnotes.has(marker)) {
+      footnotes.set(marker, raw.slice(prefix[0].length).trim());
+    }
   }
   const cited = new Map<string, number>();
   const citation = (raw: string): string | undefined => {

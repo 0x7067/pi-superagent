@@ -21,6 +21,8 @@ test "rich replies show a table, preserve code spacing and open media on a narro
   expect state lightboxSrc == ""
 
   expect text "text-3-8" == "Open image: Vendor diagram"
+
+  expect text "text-3-9" == "Write `[^source]` to cite a note. See [`[` operator](<https://example.com/notes-guide>) and [`]` operator](<https://example.com/notes-guide>) plus [title](<https://example.com/title>). Another source[2]. Search [backslash](<https://example.com/search?q=foo%5C.bar>)."
   expect text "text-3-10" == "1. https://example.com/compatibility\n2. https://example.com/second-source"
   request GET "/qa/chart.png"
   request GET "/qa/demo.mp4"
