@@ -99,12 +99,15 @@ wins.
     names, as today's GitHub and Slack connectors do, and git's transport for GitHub.
   - **Both**: an entry may name a server and API hosts (GitHub: its remote MCP server for tools, its API hosts for
     `http_request` and git), with one account behind both.
-- **An installed app** is a record in the workspace (`app.apps`, session scope): the catalog id, or a custom
-  connector's own definition (name, type, URL, headers, command and arguments, an OAuth client id and sealed secret),
-  its accounts, its MCP tools as last listed, who added it and when. **Add** creates it with no account. An app that
-  needs a sign-in is then **Needs auth**, and its tools are not offered; an app that needs none (a **Command** server, a
-  **Remote HTTPS** server that answers without credentials or with the **HTTP headers** it was given) is **Connected**
-  as soon as its tools are listed, with no account, as today's servers are.
+- **An installed app** is a record in the workspace (`app.apps`, session scope): the catalog id, or a custom connector's
+  own definition (name, type, URL, headers, command and arguments, an OAuth client id and sealed secret), its accounts,
+  its MCP tools as last listed, the tools the person turned off on its page, who added it and when. **Add** creates it
+  with no account. An app that needs a sign-in is then **Needs auth**, and its tools are not offered; an app that needs
+  none (a **Command** server, a **Remote HTTPS** server that answers without credentials or with the **HTTP headers** it
+  was given) is **Connected** as soon as its tools are listed, with no account, as today's servers are.
+- **A tool turned off** on the app's page stays off: every install of the app's tools (the callback, **Refresh**, a
+  relisting after a sign-in, the start of the workspace) leaves the turned-off names out of the registry and every bot,
+  and a tool the server lists for the first time is on. Removing the app forgets the choices.
 - **An account** is one sign-in: an id, a label, the provider's name for who signed in (an email, a login, a workspace
   name, from the token's userinfo or the provider's "who am I" call, so a person sees whose account it is), who
   connected it, its status, and its credential sealed for that record (`account:<id>`). The credential is an OAuth token
@@ -131,14 +134,16 @@ The Session holds every step; nothing passes through the computer or the model.
    `state`, the `code_challenge`, and, for an MCP server, `resource` (RFC 8707).
 3. **Callback.** The provider redirects to the one redirect URI of the deployment,
    `https://<host>/api/hooks/oauth/callback`. The Worker reads which workspace from the `state` (the Session's id and a
-   random part), and the Session checks the state's hash, the expiry, the browser's cookie, and the `iss` parameter
-   when the provider sends one (RFC 9207, against mix-up), then spends the sign-in record so it works once. It exchanges
-   the code with the verifier at the token endpoint, asks who signed in, seals the token set into the account and sets
-   it **Connected**, lists an MCP server's tools, enables them in every bot (`syncMcp`), and wakes a Connect card's
-   parked call. The page it answers says "Connected to Linear as ana@example.com; you can close this tab" and, in the
-   native apps, ends the browser session through the app's URL scheme.
-4. **Failure.** A provider's `error` (denied, admin approval needed) ends the sign-in with the provider's words on the
-   page and on the card; the account stays **Needs auth**, and **Reconnect** or **Reopen** starts again.
+   random part), and the Session checks the state's hash, the expiry, the browser's cookie, and the `iss` parameter when
+   the provider sends one (RFC 9207, against mix-up), then spends the sign-in record so it works once. It exchanges the
+   code with the verifier at the token endpoint, asks who signed in, seals the token set into the account and sets it
+   **Connected**, lists an MCP server's tools, enables them in every bot (`syncMcp`) except those turned off, and wakes
+   a Connect card's parked call. The page it answers says "Connected to Linear as ana@example.com; you can close this
+   tab" and, in the native apps, ends the browser session through the app's URL scheme.
+4. **Failure.** A provider's `error` (denied, admin approval needed) ends that sign-in record with the provider's words
+   on the page and on the card; the account stays **Needs auth**, and **Reconnect**, **Retry** or **Try again** starts a
+   new sign-in record for the same account and the same card. A failure does not wake a parked `connect_app` call: the
+   call waits on, so a retry that succeeds wakes the run that asked.
 
 **Why `/api/hooks`.** The redirect URI must be one fixed URL per deployment: providers match it exactly, and an app
 registered with Google or Microsoft lists each one. `/api/hooks` is already a Cloudflare Access bypass (README,
@@ -156,25 +161,25 @@ new public path and no new Access application are needed.
   every credential is today. An OAuth client's registration (its client id, and a secret when the server issues one) is
   kept per workspace and authorization server (`app.oauth-clients`), sealed the same way. Nothing reaches the computer,
   a model's context, a tool's result or a log.
-- **Refreshed on use, in the Session.** Before a request is signed (`signatureFor`, which `http_request`, the MCP
-  client and the computer's egress all reach), an access token within a minute of its expiry is refreshed with its
-  refresh token. One refresh per account at a time: a Durable Object's input gate opens while it awaits a `fetch`
-  ("awaiting async operations like `fetch()` … opens the input gate, allowing other requests to interleave",
-  [rules of Durable Objects](https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/)),
-  so two calls could spend one rotating refresh token and the second would be refused. The Session keeps the in-flight
-  refresh as a promise per account, which concurrent requests await; it reads the stored token set again inside it,
-  commits the new set before it resolves, and a rotated refresh token replaces the old one in that commit. The MCP SDK
-  does not do this for us (it has no single-flight refresh), so the Session refreshes before it hands the SDK a token.
+- **Refreshed on use, in the Session.** Before a request is signed (`signatureFor`, which `http_request`, the MCP client
+  and the computer's egress all reach), an access token within a minute of its expiry is refreshed with its refresh
+  token. One refresh per account at a time: a Durable Object's input gate opens while it awaits a `fetch` ("awaiting
+  async operations like `fetch()` … opens the input gate, allowing other requests to interleave", [rules of Durable
+  Objects](https://developers.cloudflare.com/durable-objects/best-practices/rules-of-durable-objects/)), so two calls
+  could spend one rotating refresh token and the second would be refused. The Session keeps the in-flight refresh as a
+  promise per account, which concurrent requests await; it reads the stored token set again inside it, commits the new
+  set before it resolves, and a rotated refresh token replaces the old one in that commit. The MCP SDK does not do this
+  for us (it has no single-flight refresh), so the Session refreshes before it hands the SDK a token.
   `blockConcurrencyWhile` is not used for it: it holds every event of the workspace and resets the object after 30
-  seconds or on a throw ([Durable Object state](https://developers.cloudflare.com/durable-objects/api/state/)). The
-  map is memory. An eviction between the provider's answer and the commit loses a rotated refresh token: the next
-  request tries the spent one once, which works where the provider allows a retry (Linear keeps a lost refresh
-  retryable for 30 minutes; Microsoft does not revoke the old token), and otherwise the account is **Disconnected** and
-  the person signs in again with **Reconnect**. The window is one token request long, and no design that keeps the token
-  in the workspace closes it; the refresh is the first await after the read, and the commit the first after the answer,
-  to keep it that short. A provider's `invalid_grant` sets the account **Disconnected**, and the bot reads "Linear needs you to sign in again"
-  with the Connect card to do it; a 401 from the resource with a token that should be valid refreshes once and then
-  does the same.
+  seconds or on a throw ([Durable Object state](https://developers.cloudflare.com/durable-objects/api/state/)). The map
+  is memory. An eviction between the provider's answer and the commit loses a rotated refresh token: the next request
+  tries the spent one once, which works where the provider allows a retry (Linear keeps a lost refresh retryable for 30
+  minutes; Microsoft does not revoke the old token), and otherwise the account is **Disconnected** and the person signs
+  in again with **Reconnect**. The window is one token request long, and no design that keeps the token in the workspace
+  closes it; the refresh is the first await after the read, and the commit the first after the answer, to keep it that
+  short. A provider's `invalid_grant` sets the account **Disconnected**, and the bot reads "Linear needs you to sign in
+  again" with the Connect card to do it; a 401 from the resource with a token that should be valid refreshes once and
+  then does the same.
 - **No background refresh.** A token is refreshed when a bot uses it, never by an alarm: an app nobody uses costs
   nothing, and a provider that ends connections after a fixed time (Stripe) shows **Disconnected** the next time it is
   needed, as Grok Bot does ("If you've used Stripe recently, a Bot tells you when it needs reconnecting").
@@ -186,11 +191,12 @@ new public path and no new Access application are needed.
 
 ### The in-chat Connect card
 
-- **`connect_app(app, account?, reason)`** is a tool with `callers: ["model"]`, as `request_secret` and
-  `approval_rules` are: it parks on a signal the way a Secure Form does (`src/vault.ts`), holding no invocation, and
-  wakes when the sign-in finishes, fails, or the person writes instead (`dismissForms`'s rule: a new message closes the
-  card and the run reads it). It waits a day for a person's own request and 30 minutes for background work, as approval
-  cards do.
+- **`connect_app(app, account?, reason)`** is a tool with `callers: ["model"]`, as `request_secret` and `approval_rules`
+  are: it parks on a signal the way a Secure Form does (`src/vault.ts`), holding no invocation, and wakes when a sign-in
+  for its app and account finishes, or the person writes instead (`dismissForms`'s rule: a new message closes the card
+  and the run reads it). A failed sign-in leaves it waiting with **Retry** on the card, so the run that asked gets the
+  tools from whichever attempt succeeds. It waits a day for a person's own request and 30 minutes for background work,
+  as approval cards do.
 - **The card** sits above the composer of the bot's chat and in **Waiting for you**, with Grok Bot's parts and words:
   the app's icon, name, one line and tool count ("30 tools"), the bot's reason, and **Connect**, which starts the sign-in
   above. While the sign-in is open it reads "Still signing in to Linear" with **Reopen**; after a failure, **Retry** (or
