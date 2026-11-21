@@ -16,7 +16,7 @@ read the conversation and send messages to it.
 
 The app is the console of pi-superagent: a person's workspaces (what waits for a person, the main chat and the
 chats a person keeps, an editorial conversation thread with work capsules, full-session search, background activity
-and schedules), and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
+and schedules), opened on the person's own bots, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
 
 ## Positioning
 
