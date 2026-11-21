@@ -453,9 +453,12 @@ describe("a bot in Slack", () => {
     const memory = await world.harness.snapshot(BotMemory, thread, context);
     expect(memory?.notes.map((note) => note.text)).toEqual(["Answer in French."]);
     // The workspace's email address is not used from a Slack thread.
-    const agent = await world.harness.commit((tx) => tx.doc(AgentDoc, thread), context);
-    expect(agent.tools).not.toContain(SEND_EMAIL_TOOL_NAME);
-    expect(agent.tools).toContain("http_request");
+    const tools = await world.harness.commit(async (tx) => {
+      const stored = (await tx.doc(AgentDoc, thread)).tools;
+      return Array.isArray(stored) ? [...stored] : [];
+    }, context);
+    expect(tools).not.toContain(SEND_EMAIL_TOOL_NAME);
+    expect(tools).toContain("http_request");
     expect(world.posted.map(({ body }) => body)).toEqual([
       { channel: "D0ANA", thread_ts: "1800000100.000500", markdown_text: "Answer to: any news?" },
     ]);
