@@ -1214,8 +1214,10 @@ prompt reads it.
   Grok Bot's routine watches an alias. While the workspace may not spend (the trigger gate: a ceiling, a provider's
   refusal, a mute), mail is kept in the bot's conversation as context (`app.email-held`) and read on its next turn.
 - **Out.** A bot sends with `send_email`, from its own `+tag` so an answer comes back to it, threaded under the email
-  it answers. A person reviews every email first: the call's arguments are the draft. Until the approvals gate (ADR
-  1.  parks the call for a person, `holdOutwardEmail` refuses it, and the bot hands the person the draft to send.
+  it answers. A person reviews every email first: the approvals gate parks the call on a card that shows the
+  recipients and subject, with the message as the body the person may edit, and sends it on Allow (`emailOutward`).
+  A call from a routine's run, an email or a fired trigger is background work: it waits even under an Allow rule, and
+  expires unanswered after 30 minutes.
 
 Turning it on is configuration: a domain on Cloudflare DNS with Email Routing onboarded and a catch-all rule that
 sends to this Worker, `EMAIL_DOMAIN` set to that domain in `wrangler.jsonc`, and, to send, an onboarded sending

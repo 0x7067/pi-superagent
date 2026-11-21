@@ -9,6 +9,7 @@ import {
   hook,
   type HookApi,
   type JsonObject,
+  LiveDoc,
   type TaskGraphNode,
   type TaskId,
   type ToolHookCall,
@@ -18,6 +19,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { shellCommands, simpleCommands } from "./guard.ts";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
   type ApprovalCard,
   type ApprovalKind,
@@ -697,6 +699,32 @@ export function createApprovals(options: ApprovalsOptions) {
 }
 
 export const APPROVALS_EXTENSION = "approvals";
+
+/**
+ * The host's turns no person is in, whatever identity a run of them carries: a routine's run, an email to the
+ * workspace, a fired event trigger. An outward call from one is background work, so a message from it always waits.
+ */
+const BACKGROUND_REQUESTS = [
+  HOST_REQUEST_PREFIX.schedule,
+  HOST_REQUEST_PREFIX.email,
+  HOST_REQUEST_PREFIX.trigger,
+] as const;
+
+/** Whether the conversation's current run answers one of the host's background turns (`BACKGROUND_REQUESTS`). */
+export async function answersBackgroundTurn(
+  tx: Pick<Tx, "doc" | "submission">,
+  conversationId: ConversationId,
+): Promise<boolean> {
+  for (const id of (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? []) {
+    const requestId = (await tx.submission(id))?.requestId;
+    if (
+      requestId !== undefined &&
+      BACKGROUND_REQUESTS.some((prefix) => requestId.startsWith(prefix))
+    )
+      return true;
+  }
+  return false;
+}
 
 /**
  * Selects the gate, last, in a conversation stored before it existed. A conversation that keeps the default selection

@@ -5,12 +5,11 @@ import {
   defineDoc,
   defineExtension,
   type Harness,
-  hook,
   ROOT_CONVERSATION_ID,
   section,
-  ToolTask,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import type { Outward } from "./approvals.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { type Bot, listBots, MESSAGE_BOT_TOOL_NAME } from "./handoff.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -29,7 +28,7 @@ import {
  * Bot's", "One address, for good" (https://docs.x.ai/grok-bot/computer-and-apps#give-your-bots-an-email-address). Mail
  * reaches the Worker through Cloudflare Email Routing (src/email-route.ts), and a message to the address becomes an
  * input of the main bot, or of the bot its `+tag` names, framed as content from outside. A bot sends with
- * `send_email`, which never sends on its own: a person reviews every email first (`holdOutwardEmail`).
+ * `send_email`, which never sends on its own: the approvals gate parks every call for a person (`emailOutward`).
  */
 export const SEND_EMAIL_TOOL_NAME = "send_email";
 
@@ -466,25 +465,42 @@ export function createSendEmailTool(port: EmailPort): ToolRegistration {
   };
 }
 
-/**
- * Holds every `send_email` call: "Bots draft outgoing messages for your review by default", and "Email from the Bot's
- * own address that you didn't request in chat, such as email from a routine, always waits as a draft"
- * (https://docs.x.ai/grok-bot/chat-and-collaboration#review-a-draft-before-it-is-sent). The call's arguments are the
- * draft, and the transcript shows them.
- *
- * Interim, until approvals (ADR 0001, "Approvals park the call") land: this hook refuses the call, so nothing is sent
- * and the person sends the draft themselves. The approvals gate replaces it with one that parks the call on a signal
- * and runs it on Approve; a call from a routine's run (its input's request id starts with
- * `HOST_REQUEST_PREFIX.schedule`) always parks, whatever a person allowed before.
- */
-export const HELD_EMAIL_RESULT =
-  "Not sent: an email waits for a person's review, and this workspace cannot ask for one yet. Show the person " +
-  "the draft (recipients, subject and body) so they can send it themselves.";
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((each): each is string => typeof each === "string") : [];
 
-export const holdOutwardEmail = hook(ToolTask, {
-  beforeTool: (call) =>
-    call.name === SEND_EMAIL_TOOL_NAME ? { block: HELD_EMAIL_RESULT } : undefined,
-});
+/**
+ * `send_email` is outward: "Bots draft outgoing messages for your review by default", and "Email from the Bot's own
+ * address that you didn't request in chat, such as email from a routine, always waits as a draft"
+ * (https://docs.x.ai/grok-bot/chat-and-collaboration#review-a-draft-before-it-is-sent). The approvals gate parks each
+ * call on this card, a message to its recipients whose body the person may edit, and sends it on Allow. A message from
+ * work no person is in, such as a routine's run, waits even under an Allow rule (src/approvals.ts).
+ */
+export const emailOutward: Outward = {
+  [SEND_EMAIL_TOOL_NAME]: (args) => {
+    const to = strings(args.to).join(", ");
+    const cc = strings(args.cc).join(", ");
+    const subject = typeof args.subject === "string" ? args.subject : "";
+    return {
+      kind: "message",
+      action: SEND_EMAIL_TOOL_NAME,
+      target: to,
+      title: `Email ${to}${subject === "" ? "" : `: ${subject}`}`,
+      inputs: [
+        { label: "To", value: to },
+        ...(cc === "" ? [] : [{ label: "Cc", value: cc }]),
+        { label: "Subject", value: subject },
+        ...(typeof args.in_reply_to === "string"
+          ? [{ label: "In reply to", value: args.in_reply_to }]
+          : []),
+      ],
+      body: {
+        field: "body",
+        label: "Message",
+        text: typeof args.body === "string" ? args.body : "",
+      },
+    };
+  },
+};
 
 export const EMAIL_GUIDE = (address: string): string => {
   const { local, domain } = splitAddress(address);
@@ -510,7 +526,6 @@ export function createEmailExtension(port: EmailPort) {
     extension: defineExtension({
       name: "email",
       tools,
-      hooks: [holdOutwardEmail],
       sections: [
         section(
           "email",

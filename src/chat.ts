@@ -21,7 +21,7 @@ import {
   type Tx,
   type ConversationId,
 } from "@earendil-works/pi-durable";
-import { createApprovals } from "./approvals.ts";
+import { answersBackgroundTurn, createApprovals } from "./approvals.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
 import { createTemplateExtension, type TemplateStore } from "./templates.ts";
@@ -69,7 +69,7 @@ import {
   scheduleTool,
 } from "./tools.ts";
 import { memoryExtension, memoryTools } from "./memory.ts";
-import { createEmailExtension, type EmailSender } from "./email.ts";
+import { createEmailExtension, type EmailSender, emailOutward } from "./email.ts";
 import {
   createRepositoryExtension,
   createWorkItemExtension,
@@ -226,13 +226,21 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       : { ...config.workItems, sandboxes, workerModel, sessionKey, spend };
   // The gate every conversation passes last. Who is in a run is read through the session's Harness: a hook reads only
   // documents, and the submissions of a run are not one. Without a Harness nobody is, and an approval expires.
+  // A routine's run, an email or a fired trigger is background work, whoever's identity it carries.
   const approvals = createApprovals({
     person: async (conversationId, context) => {
       const harness = config.harness?.();
       return harness === undefined
         ? undefined
-        : harness.commit((tx) => personOfTurn(tx, conversationId), context);
+        : harness.commit(
+            async (tx) =>
+              (await answersBackgroundTurn(tx, conversationId))
+                ? undefined
+                : personOfTurn(tx, conversationId),
+            context,
+          );
     },
+    outward: emailOutward,
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
   const workItems = createWorkItemExtension(workItemDeps, coding);

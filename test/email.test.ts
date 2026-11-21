@@ -25,7 +25,6 @@ import {
   EMAIL_HELD_KIND,
   EMAIL_PREFIX,
   type EmailSender,
-  HELD_EMAIL_RESULT,
   type InboundEmail,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
@@ -34,6 +33,14 @@ import {
   WorkspaceEmail,
 } from "../src/email.ts";
 import { dmarcPassed, htmlText, parseEmail } from "../src/email-route.ts";
+import {
+  ApprovalRules,
+  decideApproval,
+  NOT_APPROVED,
+  type ParkedApproval,
+  parkedApprovals,
+} from "../src/approvals.ts";
+import { recordPromptIdentity } from "../src/workitems.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { SandboxAssignment } from "../src/subagents.ts";
 import { createTrigger } from "../src/triggers.ts";
@@ -388,13 +395,14 @@ describe("mail that comes again, names a trigger, or arrives while the workspace
 });
 
 describe("a bot's email", () => {
-  it("waits for a person: the call is held and nothing is sent", async () => {
-    const results: string[] = [];
-    const world = await openWorkspace((request) => {
+  /** A model that drafts one email to Ana and, once the call has its result, reports that result. */
+  const draftsLunch =
+    (results: string[]): FauxResponseStep =>
+    (request) => {
       const last = request.messages.at(-1)!;
       if (last.role === "toolResult") {
         results.push(textOf(last));
-        return fauxAssistantMessage([fauxText("Here is the draft for you to send.")]);
+        return fauxAssistantMessage([fauxText("Done.")]);
       }
       return fauxAssistantMessage(
         [
@@ -406,15 +414,124 @@ describe("a bot's email", () => {
         ],
         { stopReason: "toolUse" },
       );
+    };
+
+  /** The conversation's parked calls, once there is one, looking again at each commit. */
+  const parkedIn = async (harness: Harness, conversation: Conversation) => {
+    for (;;) {
+      const next = new Promise<void>((resolve) => {
+        const observation = harness.observeCommits({
+          advance: () => {
+            observation.detach();
+            resolve();
+          },
+          end: () => resolve(),
+        });
+      });
+      const parked: ParkedApproval[] = await harness.commit(
+        (tx) => parkedApprovals(tx, conversation.id),
+        context,
+      );
+      if (parked.length > 0) return parked;
+      await next;
+    }
+  };
+
+  const answer = (harness: Harness, parked: ParkedApproval, decision: "allow" | "deny") =>
+    harness.commit(
+      (tx) =>
+        decideApproval(tx, { taskId: parked.taskId, decision, by: "Kim", now: 1_700_000_000_000 }),
+      context,
+    );
+
+  it("parks at the approvals gate, and goes once when a person allows it", async () => {
+    const results: string[] = [];
+    const world = await openWorkspace(draftsLunch(results));
+    const run = await world.root.submit(
+      { type: "input", content: "Email Ana about lunch." },
+      context,
+    );
+    const [parked] = await parkedIn(world.harness, world.root);
+    // The card is the draft: a message to Ana whose body the person may edit.
+    expect(parked!.card).toMatchObject({
+      kind: "message",
+      tool: "send_email",
+      target: "ana@example.com",
+      body: { field: "body", text: "Are you free on Friday?" },
     });
+    expect(world.sent).toEqual([]);
+    expect(await answer(world.harness, parked!, "allow")).toBe("delivered");
+    expect((await run.wait(context)).status).toBe("done");
+    expect(world.sent).toHaveLength(1);
+    expect(world.sent[0]).toMatchObject({ to: ["ana@example.com"], subject: "Lunch" });
+    expect(results).toEqual([expect.stringContaining("Sent from")]);
+    await world.harness.close(context);
+  });
+
+  it("parks at the approvals gate, and never goes when a person denies it", async () => {
+    const results: string[] = [];
+    const world = await openWorkspace(draftsLunch(results));
+    const run = await world.root.submit(
+      { type: "input", content: "Email Ana about lunch." },
+      context,
+    );
+    const [parked] = await parkedIn(world.harness, world.root);
+    expect(await answer(world.harness, parked!, "deny")).toBe("delivered");
+    expect((await run.wait(context)).status).toBe("done");
+    expect(world.sent).toEqual([]);
+    expect(results).toEqual([NOT_APPROVED.deny]);
+    await world.harness.close(context);
+  });
+
+  it("waits from a routine's run, an email or a trigger even under an Allow rule a person's turn passes", async () => {
+    const identity = "kim@example.com";
+    const allowEmail = async (world: Awaited<ReturnType<typeof openWorkspace>>) =>
+      world.harness.commit(async (tx) => {
+        (await tx.doc(ApprovalRules)).rules.push({
+          id: "r1",
+          effect: "allow",
+          when: "Email Ana",
+          tool: "send_email",
+          target: "ana@example.com",
+          at: 0,
+        });
+      }, context);
+
+    // A person's own turn: the Allow rule lets the email go without a card.
+    const mine = await openWorkspace(draftsLunch([]));
+    await allowEmail(mine);
+    await mine.harness.commit(
+      (tx) => recordPromptIdentity(tx, mine.root.id, "kim-1", identity),
+      context,
+    );
     const settled = await (
-      await world.root.submit({ type: "input", content: "Email Ana about lunch." }, context)
+      await mine.root.submit(
+        { type: "input", content: "Email Ana about lunch.", requestId: "kim-1" },
+        context,
+      )
     ).wait(context);
     expect(settled.status).toBe("done");
-    expect(results).toHaveLength(1);
-    expect(results[0]).toContain(HELD_EMAIL_RESULT);
-    expect(world.sent).toEqual([]);
-    await world.harness.close(context);
+    expect(mine.sent).toHaveLength(1);
+    await mine.harness.close(context);
+
+    // The host's background turns, even with the same person's identity bound: the call parks, and nothing goes.
+    for (const requestId of ["schedule:lunch-1", "email:abc", "trigger:lunch:1"]) {
+      const world = await openWorkspace(draftsLunch([]));
+      await allowEmail(world);
+      await world.harness.commit(
+        (tx) => recordPromptIdentity(tx, world.root.id, requestId, identity),
+        context,
+      );
+      await world.root.submit(
+        { type: "input", content: "Email Ana about lunch.", requestId },
+        context,
+      );
+      const [parked] = await parkedIn(world.harness, world.root);
+      // Background work's card expires unanswered.
+      expect(parked!.card.expiresAt).toBeTypeOf("number");
+      expect(world.sent).toEqual([]);
+      await world.harness.close(context);
+    }
   });
 
   it("goes from the bot's own +tag once a person lets it through, threaded under the email it answers", async () => {
