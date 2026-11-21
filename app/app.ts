@@ -1855,6 +1855,19 @@ const zoneOf = (timezone: string | undefined): string =>
     ? ""
     : `${(timezone.split("/").at(-1) ?? timezone).replaceAll("_", " ")} time`;
 
+/**
+ * A routine's timezone as this host's own Intl spells it (`Asia/Calcutta` or `Asia/Kolkata`), so it compares with the
+ * viewer's `time.timeZone` here rather than as the Worker spelled it; empty for an instruction with none.
+ */
+const canonicalZone = (timezone: string | undefined): string => {
+  if (timezone === undefined) return "";
+  try {
+    return new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone;
+  } catch {
+    return timezone;
+  }
+};
+
 /** How a run went, in the words its row shows: a failed run says why. */
 const runLabelOf = (run: ScheduledRun): string =>
   run.outcome === "running"
@@ -1954,7 +1967,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       title: each.title,
       nextAt: each.nextAt,
       cadence: cadenceOf(each),
-      timezone: each.timezone ?? "",
+      timezone: canonicalZone(each.timezone),
       zone: zoneOf(each.timezone),
       paused: each.paused === true,
       routine: each.routine,

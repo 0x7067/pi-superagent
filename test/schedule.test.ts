@@ -2389,7 +2389,7 @@ describe("routines on chosen days of the week", () => {
     }
   });
 
-  it("stores a timezone alias under its canonical name", async () => {
+  it("stores a chosen-days routine's timezone alias under its canonical name, and any other as given", async () => {
     const { faux, session, ask, results, live } = await openScheduleTools();
     faux.setResponses([
       fauxAssistantMessage(
@@ -2403,14 +2403,32 @@ describe("routines on chosen days of the week", () => {
         { stopReason: "toolUse" },
       ),
       fauxAssistantMessage([fauxText("Every weekday at 8:00.")]),
+      fauxAssistantMessage(
+        [
+          fauxToolCall("schedule", {
+            instruction: "Drink water",
+            at: "2026-01-05T14:00:00+00:00",
+            recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "US/Eastern" },
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Every day at 9:00.")]),
     ]);
     try {
       await ask("Every weekday at 8:00 AM Eastern, remind me to stretch.");
       expect((await results()).at(-1)?.isError).toBe(false);
-      expect((await live())[0]?.input).toMatchObject({
+      await ask("Every day at 9:00 AM Eastern, remind me to drink water.");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      const inputs = (await live()).map(({ input }) => input as ScheduledInstruction);
+      expect(inputs.find(({ instruction }) => instruction === "Stretch")).toMatchObject({
         runAt: at("2026-01-05T13:00:00Z"),
         recurrence: { timezone: "America/New_York", time: "08:00" },
       });
+      // A recurrence without days keeps the name it was given, so the supervisor compares it as it always has.
+      expect(
+        inputs.find(({ instruction }) => instruction === "Drink water")?.recurrence,
+      ).toStrictEqual({ cadence: { unit: "day", interval: 1 }, timezone: "US/Eastern" });
     } finally {
       await session.close(context);
     }

@@ -208,6 +208,37 @@ describe("the session's supervisor", () => {
     }
   });
 
+  it("keeps two daily routines given equivalent zone names at different hours, as before chosen days", async () => {
+    const session = await open();
+    try {
+      // Two daily "Stretch" reminders, one asked for in America/New_York and one in US/Eastern, an hour apart.
+      await session.session.commit(async (tx) => {
+        for (const [id, runAt, timezone] of [
+          ["schedule:morning", NOW + MINUTE, "America/New_York"],
+          ["schedule:evening", NOW + 60 * MINUTE, "US/Eastern"],
+        ] as const)
+          await tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id,
+              conversationId: ROOT_CONVERSATION_ID,
+              instruction: "Stretch",
+              runAt,
+              recurrence: { cadence: { unit: "day", interval: 1 }, timezone },
+            },
+            {
+              ownership: { kind: "conversation" },
+              background: true,
+              conversationId: ROOT_CONVERSATION_ID,
+            },
+          );
+      }, context);
+      expect((await session.supervise()).acted).toEqual([]);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("keeps the next occurrence a recurring instruction armed for itself", async () => {
     const session = await open();
     try {
