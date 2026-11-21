@@ -30,7 +30,8 @@ describe("the last thing a bot said, as its row reads it", () => {
     ["Run `fix_login.ts` with `--dry_run`", "Run fix_login.ts with --dry_run"],
     ["```ts\nconst a = 1;\n```\nThen ship.", "const a = 1; Then ship."],
     ["| Name | State |\n|---|---|\n| api | up |", "Name State api up"],
-    ["Keep snake_case_names and 2*3*4 as they are", "Keep snake_case_names and 2*3*4 as they are"],
+    // CommonMark reads stars between words as emphasis, and the chat draws them so: the row reads what it shows.
+    ["Keep snake_case_names and 2*3*4 as they are", "Keep snake_case_names and 234 as they are"],
     ["~~old~~ new, \\*literal\\*", "old new, *literal*"],
     ["Above\n\n---\n\nBelow", "Above Below"],
     ["See [`deploy.ts`](https://example.com/deploy.ts).", "See deploy.ts."],
@@ -40,6 +41,11 @@ describe("the last thing a bot said, as its row reads it", () => {
     ["```sh\nnpm run build > build.log\n```", "npm run build > build.log"],
     ["a | b\n---|---\n1 | 2", "a b 1 2"],
     ["Code keeps `**stars**` and `[a](b)`", "Code keeps **stars** and [a](b)"],
+    ["| Step | State |\n|---|---|\n| 1. Restart | Ready |", "Step State 1. Restart Ready"],
+    ["See [the build log](<logs/build log.txt>).", "See the build log."],
+    ["See [the guide]( https://example.com/guide ).", "See the guide."],
+    ["1. Verify:\n\n    ```sh\n    pnpm test\n    ```", "Verify: pnpm test"],
+    ["Ship it &amp; tell <b>kim</b>", "Ship it & tell kim"],
     [
       "Mail <mailto:kim@acme.example> or <https://acme.example>",
       "Mail mailto:kim@acme.example or https://acme.example",
