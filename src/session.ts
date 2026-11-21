@@ -420,6 +420,7 @@ type RowAttributes = {
   readonly archived?: true;
   readonly pinnedAt?: number;
   readonly picture?: BotPicture;
+  readonly label?: string;
   readonly members?: readonly number[];
 };
 
@@ -430,6 +431,7 @@ type RowAttributes = {
 const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
   title: chatName(chat),
   ...(chat.members === undefined ? { picture: pictureOf(chat, id) } : { members: chat.members }),
+  ...(chat.label === undefined ? {} : { label: chat.label }),
   ...(chat.archived === true ? { archived: true as const } : {}),
   ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
 });
@@ -447,6 +449,7 @@ const conversationSummary = (
   ...(row.archived === true ? { archived: true as const } : {}),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
   ...(row.picture === undefined ? {} : { picture: row.picture }),
+  ...(row.label === undefined ? {} : { label: row.label }),
   ...(row.members === undefined ? {} : { members: row.members }),
 });
 

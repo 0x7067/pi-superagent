@@ -64,6 +64,9 @@ export const MAX_GROUP_BOTS = 6;
 /** How long a bot's name may be: a name, not a paragraph. The list draws one line of it. */
 export const MAX_BOT_NAME_CHARACTERS = 80;
 
+/** How long a bot's label may be: a role in a few words, such as `Bookkeeper`, drawn on one line under its name. */
+export const MAX_BOT_LABEL_CHARACTERS = 40;
+
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
   /** Runs one subagent; filed under the conversation that spawned it. */
@@ -585,6 +588,8 @@ export interface ConversationSummary {
   readonly pinnedAt?: number;
   /** A bot's picture: present on every chat a person keeps that is a bot. */
   readonly picture?: BotPicture;
+  /** A bot's label: its role in a few words, which the person gave it; absent while it has none. */
+  readonly label?: string;
   /** A group chat's bots, by conversation id: present only on a group. */
   readonly members?: readonly number[];
 }
@@ -593,6 +598,7 @@ export interface ConversationSummary {
 export type ChatManageAction =
   | { readonly kind: "rename"; readonly title: string }
   | { readonly kind: "picture"; readonly picture: BotPicture }
+  | { readonly kind: "label"; readonly label: string }
   | { readonly kind: "archive"; readonly archived: boolean }
   | { readonly kind: "pin"; readonly pinned: boolean }
   | { readonly kind: "delete" };
@@ -615,6 +621,10 @@ export interface ScheduledSummary {
   readonly id: string;
   /** The instruction, shortened to a line. */
   readonly title: string;
+  /** The bot it runs in: the conversation it is delivered to. Absent from an older Worker. */
+  readonly conversationId?: number;
+  /** The whole instruction, as its bot reads it at each run. Absent from an older Worker. */
+  readonly instruction?: string;
   /** When it is delivered next, in Unix milliseconds. */
   readonly nextAt: number;
   /** For a recurring instruction: its cadence, such as `day` or `2 weeks`, or for one on chosen days `weekday`. */
@@ -1400,6 +1410,10 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
     if (!isBotPicture(value.picture)) throw new Error("Conversation picture is invalid");
     summary.picture = value.picture;
   }
+  if (value.label !== undefined) {
+    if (typeof value.label !== "string") throw new Error("Conversation label is invalid");
+    if (value.label !== "") summary.label = value.label;
+  }
   if (value.members !== undefined) {
     if (!Array.isArray(value.members)) throw new Error("Conversation members are invalid");
     summary.members = value.members.map((id) => requireId(id, "conversation.members"));
@@ -1511,7 +1525,12 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       (item.time !== undefined && typeof item.time !== "string") ||
       (item.timezone !== undefined && typeof item.timezone !== "string") ||
       (item.paused !== undefined && item.paused !== true) ||
-      (item.routine !== undefined && typeof item.routine !== "string")
+      (item.routine !== undefined && typeof item.routine !== "string") ||
+      (item.conversationId !== undefined &&
+        (typeof item.conversationId !== "number" ||
+          !Number.isSafeInteger(item.conversationId) ||
+          item.conversationId < 1)) ||
+      (item.instruction !== undefined && typeof item.instruction !== "string")
     ) {
       throw new Error("Scheduled item is invalid");
     }
@@ -1519,6 +1538,8 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
     return {
       id: item.id,
       title: item.title,
+      ...(item.conversationId === undefined ? {} : { conversationId: item.conversationId }),
+      ...(item.instruction === undefined ? {} : { instruction: item.instruction }),
       nextAt: item.nextAt,
       ...(item.every === undefined ? {} : { every: item.every }),
       ...(item.days === undefined ? {} : { days: item.days }),
@@ -1640,6 +1661,7 @@ export function parseClientCommand(message: string): ClientCommand {
             archived?: unknown;
             pinned?: unknown;
             picture?: unknown;
+            label?: unknown;
           }
         | undefined;
       if (!isRecord(action)) throw new InvalidClientCommand("action must be an object");
@@ -1662,6 +1684,16 @@ export function parseClientCommand(message: string): ClientCommand {
           requestId,
           conversationId,
           action: { kind: "picture", picture: action.picture },
+        };
+      }
+      if (action.kind === "label") {
+        if (typeof action.label !== "string")
+          throw new InvalidClientCommand("label must be a string");
+        return {
+          type: value.type,
+          requestId,
+          conversationId,
+          action: { kind: "label", label: action.label },
         };
       }
       if (action.kind === "archive" || action.kind === "pin") {

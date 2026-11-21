@@ -648,6 +648,9 @@ describe("chat application", () => {
     const plants = {
       id: "schedule:plants-2",
       title: "Water the plants",
+      // The bot it runs in, and its whole instruction, which the bot's details show.
+      conversationId: 1,
+      instruction: "Water the plants",
       nextAt: farAway,
       every: "day",
       routine: "schedule:plants",
@@ -2069,7 +2072,7 @@ describe("chat application", () => {
     socket.close(1000, "test complete");
   });
 
-  it("makes a bot with the name and picture a person gave it, and changes its picture", async () => {
+  it("makes a bot with the name and picture a person gave it, and changes its picture and its label", async () => {
     const sessionId = uniqueName("make-bot");
     const response = await fetchSession(
       sessionId,
@@ -2120,6 +2123,27 @@ describe("chat application", () => {
     );
     expect(row.conversation).toMatchObject({ id: made.conversationId, picture: "📚" });
     expect(await result("picture")).toMatchObject({ ok: true });
+
+    // A label is the bot's role, on its row under its name; empty words take it away.
+    for (const [requestId, label] of [
+      ["label", "  Bookkeeper "],
+      ["unlabel", ""],
+    ] as const) {
+      socket.send(
+        JSON.stringify({
+          type: "conversation.manage",
+          requestId,
+          conversationId: made.conversationId,
+          action: { kind: "label", label },
+        }),
+      );
+      const labelled = await messages.nextMatching<{
+        type: string;
+        conversation: Summary & { label?: string };
+      }>(({ type }) => type === "conversation.created");
+      expect(labelled.conversation.label).toBe(label === "" ? undefined : "Bookkeeper");
+      expect(await result(requestId)).toMatchObject({ ok: true });
+    }
 
     // A picture outside the set is refused before it reaches the session, as any invalid command is.
     socket.send(
@@ -2909,6 +2933,8 @@ describe("chat application", () => {
       {
         id: "schedule:daily",
         title: "Check the oven",
+        conversationId: 1,
+        instruction: "Check the oven",
         nextAt: farAway,
         every: "day",
         routine: "schedule:daily",

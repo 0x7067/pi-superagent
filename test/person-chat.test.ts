@@ -4,6 +4,7 @@ import { AgentDoc, Harness, MemoryStorage, ROOT_CONVERSATION_ID } from "@earendi
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { applyChatChange, chatName, createChat, isChat, PersonChat } from "../src/person-chat.ts";
+import { MAX_BOT_LABEL_CHARACTERS } from "../src/protocol.ts";
 import { Anchor, BACKGROUND, stopRunningSubagents, Subagents } from "../src/subagents.ts";
 import { drain } from "./drain.ts";
 
@@ -150,6 +151,23 @@ describe("a chat a person starts in the repository's session", () => {
       // The name the agent gave stands, in the field the agent writes.
       expect(plain?.rename).toBeUndefined();
       expect(chatName(plain!)).toBe("Retry the deploy");
+
+      // A label is the bot's role in a few words: trimmed and cut to its length, and taken away by empty words.
+      await harness.commit(async (tx) => {
+        applyChatChange(
+          await tx.doc(PersonChat, chat.id),
+          { kind: "label", label: `  Bookkeeper${" and more".repeat(10)}  ` },
+          7,
+        );
+      }, context);
+      const labelled = (await harness.snapshot(PersonChat, chat.id, context))!.label;
+      expect(labelled).toBe(
+        `Bookkeeper${" and more".repeat(10)}`.slice(0, MAX_BOT_LABEL_CHARACTERS),
+      );
+      await harness.commit(async (tx) => {
+        applyChatChange(await tx.doc(PersonChat, chat.id), { kind: "label", label: "  " }, 8);
+      }, context);
+      expect((await harness.snapshot(PersonChat, chat.id, context))!.label).toBeUndefined();
     } finally {
       await harness.close(context);
     }

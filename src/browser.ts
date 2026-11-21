@@ -286,7 +286,8 @@ async function chatOf(request: Request): Promise<{ readonly body: unknown; reado
  * and `restart` and `reset` (POST) recover the browser. `screens` lists the bots' screens and `show` (POST
  * `{"chat"}`) puts one in front. `record` (POST `{"chat"?}`) starts recording a demonstration on that bot's screen, the
  * main one's by default, and `record/stop` (POST `{"description"}`) stops it and gives it to the bot it was recorded
- * for (src/teach.ts); its `chat` names the bot only for a recording kept from before screens per bot.
+ * for (src/teach.ts); its `chat` names the bot only for a recording kept from before screens per bot. `record/cancel`
+ * (POST) stops it and gives it to no one. `still?chat=` is a picture of that bot's screen, 204 while it has none.
  */
 export async function browserRoute(
   request: Request,
@@ -302,6 +303,25 @@ export async function browserRoute(
   if (rest === "record" && request.method === "POST")
     return json(await stub.record((await chatOf(request)).bot));
   if (rest === "screens" && request.method === "GET") return json(await stub.screens());
+  // The preview a chat's details panel shows: a still of the bot's screen, or 204 while it has none to show. Looking
+  // never starts the browser or opens a screen.
+  if (rest === "still" && request.method === "GET") {
+    const chat = Number(new URL(request.url).searchParams.get("chat"));
+    const still = await stub.still(
+      Number.isSafeInteger(chat) && chat >= 1 ? chat : ROOT_CONVERSATION_ID,
+    );
+    return still === undefined
+      ? new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } })
+      : new Response(still, {
+          headers: { "Content-Type": "image/jpeg", "Cache-Control": "no-store" },
+        });
+  }
+  // Teach a task, abandoned: the recording stops and is forgotten, and no bot is given it.
+  if (rest === "record/cancel" && request.method === "POST") {
+    const stopped = await stub.stopRecording();
+    if (stopped !== undefined) await stub.forgetRecording(stopped.startedAt);
+    return json({ ok: true, cancelled: stopped !== undefined });
+  }
   if (rest === "show" && request.method === "POST") {
     await stub.show((await chatOf(request)).bot);
     return json({ ok: true });

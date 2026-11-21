@@ -1516,6 +1516,25 @@ describe("each bot's screen on the shared browser", () => {
     expect((await browser.run(2, ["cookies"])).output).toBe("session=ada");
   });
 
+  it("gives a still of a bot's screen without starting the browser, opening a screen or counting as use", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    // Nothing runs: a glance has nothing to show, and starts nothing.
+    expect(await browser.still(1)).toBeUndefined();
+    expect(container.starts).toBe(0);
+
+    await browser.run(2, ["open", "https://b.example/"]);
+    const alarm = container.alarm;
+    const tabs = container.tabs.size;
+    // The bot's own page, as a person sees it.
+    expect(decoder.decode(await browser.still(2))).toBe("https://b.example/");
+    // A bot that never browsed has no screen, and a glance does not open one.
+    expect(await browser.still(3)).toBeUndefined();
+    expect(container.tabs.size).toBe(tabs);
+    // Looking is not use: the idle stop keeps its time.
+    expect(container.alarm).toBe(alarm);
+  });
+
   it("runs one bot's calls one at a time, beside another bot's", async () => {
     const container = new FakeContainer();
     const browser = new BrowserCore(container.host);
@@ -1836,6 +1855,46 @@ describe("teaching a task on a bot's screen", () => {
       url: "https://invoice.example/",
     });
     expect(demonstration?.steps[0]).toMatchObject({ kind: "page", url: "https://teach.example/" });
+  });
+
+  it("drops a demonstration the person cancels, handing it to no bot, and shows a still of a bot's screen", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (chat: number | undefined) => {
+          handed.push(chat ?? 0);
+          return { ok: true as const, conversationId: chat ?? 1, steps: 1 };
+        },
+      },
+    };
+    const route = (rest: string, init?: RequestInit) =>
+      browserRoute(
+        new Request(`https://bots.example/api/computer/${rest}`, init),
+        namespace,
+        "test",
+        rest.split("?")[0]!,
+        teacher,
+      );
+    await route("record", { method: "POST", body: JSON.stringify({ chat: 3 }) });
+    await settle();
+    const cancelled = await route("record/cancel", { method: "POST" });
+    expect(await cancelled.json()).toEqual({ ok: true, cancelled: true });
+    expect(core.status().recording).toBeUndefined();
+    // Gone for good: a stop after it has nothing to hand over, and no bot was given it.
+    expect((await route("record/stop", { method: "POST", body: "{}" })).status).toBe(404);
+    expect(handed).toEqual([]);
+
+    // Bot 3's screen, which the recording opened: a picture of it. A bot with none answers no content.
+    const still = await route("still?chat=3");
+    expect(still.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(new TextDecoder().decode(await still.arrayBuffer())).toBe(container.screenOf(3).url);
+    expect((await route("still?chat=9")).status).toBe(204);
   });
 
   it("hands the demonstration to the bot it was recorded for, whichever screen the page shows when it stops", async () => {
