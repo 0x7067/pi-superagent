@@ -194,7 +194,8 @@ const errorText = (error: unknown): string =>
  * - **Recover** ends every command, shell and server running on the computer and keeps every file: a computer stuck
  *   on work that does not end starts fresh, and the work it interrupted fails where it ran, as a killed command does.
  * - **Reset** erases the computer (Nimbus `destroy`): every file, installed tool and server goes, and it starts empty
- *   on its next use.
+ *   on its next use but for what the session keeps of it, which goes back on (the saved skills, the command MCP
+ *   servers).
  *
  * Neither touches the conversations, the browser and its sign-ins, connected apps or the vault, which live outside the
  * computer. One runs at a time, as Grok Bot asks: a second one while one runs is refused.
@@ -202,9 +203,12 @@ const errorText = (error: unknown): string =>
 export class ComputerControls {
   #running: ComputerAction | undefined;
   readonly #computer: () => SandboxPort;
+  readonly #restore: ((computer: SandboxPort) => Promise<void>) | undefined;
 
-  constructor(computer: () => SandboxPort) {
+  /** `restore` puts back on an erased computer what the session keeps of it (src/computer-restore.ts). */
+  constructor(computer: () => SandboxPort, restore?: (computer: SandboxPort) => Promise<void>) {
     this.#computer = computer;
+    this.#restore = restore;
   }
 
   get running(): ComputerAction | undefined {
@@ -229,14 +233,11 @@ export class ComputerControls {
     });
   }
 
-  /** Erases the computer; `after` sets up again on the empty computer what the session keeps on it. */
-  reset(
-    reason: string,
-    after?: (computer: SandboxPort) => Promise<void>,
-  ): Promise<ComputerOutcome> {
+  /** Erases the computer, and puts back on it what the session keeps of it. */
+  reset(reason: string): Promise<ComputerOutcome> {
     return this.#once("reset", async (computer) => {
       await computer.destroy(reason);
-      await after?.(computer);
+      await this.#restore?.(computer);
       return {};
     });
   }

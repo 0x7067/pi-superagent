@@ -2,7 +2,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import { type FauxResponseStep, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { Harness, MemoryStorage, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import {
+  type Conversation,
+  Harness,
+  MemoryStorage,
+  ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import {
@@ -15,7 +20,8 @@ import {
 import { MCP_BRIDGE_PATH, type McpServer, relaunchCommandServers } from "../src/mcp.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
-import { restoreSkillFiles, skillPath } from "../src/skills.ts";
+import { restoreComputer } from "../src/computer-restore.ts";
+import { SkillLibrary, skillPath } from "../src/skills.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };
@@ -212,39 +218,105 @@ describe("Recover and Reset of the computer", () => {
     }
   });
 
+  /** A bot's save of `weekly-summary` with these instructions, as the model calls the tool, and its answer. */
+  const saving = (instructions: string): FauxResponseStep[] => [
+    fauxAssistantMessage(
+      [
+        fauxToolCall("save_skill", {
+          name: "weekly-summary",
+          description: `Summarize the week: ${instructions}`,
+          instructions,
+        }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage([fauxText("Saved.")]),
+  ];
+  const skillFileOn = (workspace: Awaited<ReturnType<typeof openWorkspace>>) =>
+    workspace.sandboxes.text(computerId("computer-test"), `${HOME}/${skillPath("weekly-summary")}`);
+  const listed = async (workspace: Awaited<ReturnType<typeof openWorkspace>>) =>
+    (await workspace.session.snapshot(SkillLibrary, context))?.skills.map(
+      ({ name, description }) => `${name}: ${description}`,
+    );
+  /** The Session's own controls: a reset puts back what the session keeps of the computer. */
+  const controlsOf = (workspace: Awaited<ReturnType<typeof openWorkspace>>) =>
+    new ComputerControls(workspace.computer, (erased) =>
+      restoreComputer(workspace.session, erased, context, (what, error) => {
+        throw new Error(`${what}: ${String(error)}`);
+      }),
+    );
+  const ask = async (conversation: Conversation, content: string) =>
+    (await conversation.submit({ type: "input", content }, context)).wait(context);
+
   it("Reset writes the skills back from what the session saved, so the library and its files agree", async () => {
-    const workspace = await openWorkspace([
-      fauxAssistantMessage(
-        [
-          fauxToolCall("save_skill", {
-            name: "weekly-summary",
-            description: "Summarize the week's work",
-            instructions: "List what shipped.",
-          }),
-        ],
-        { stopReason: "toolUse" },
-      ),
-      fauxAssistantMessage([fauxText("Saved.")]),
-    ]);
+    const workspace = await openWorkspace(saving("List what shipped."));
     try {
-      await (
-        await workspace.main.submit({ type: "input", content: "Save that as a skill." }, context)
-      ).wait(context);
-      const file = `${HOME}/${skillPath("weekly-summary")}`;
-      const saved = workspace.sandboxes.text(computerId("computer-test"), file);
+      await ask(workspace.main, "Save that as a skill.");
+      const saved = skillFileOn(workspace);
       expect(saved).toContain("List what shipped.");
 
-      const computer = workspace.computer();
-      const outcome = await new ComputerControls(() => computer).reset(
-        "reset in a test",
-        async (erased) => {
-          expect(workspace.sandboxes.text(computerId("computer-test"), file)).toBe(undefined);
-          expect(await restoreSkillFiles(workspace.session, erased, context)).toBe(1);
-        },
-      );
+      expect(await controlsOf(workspace).reset("reset in a test")).toEqual({ ok: true });
 
-      expect(outcome).toEqual({ ok: true });
-      expect(workspace.sandboxes.text(computerId("computer-test"), file)).toBe(saved);
+      expect(workspace.sandboxes.destroyed).toEqual([computerId("computer-test")]);
+      expect(skillFileOn(workspace)).toBe(saved);
+      expect(await listed(workspace)).toEqual([
+        "weekly-summary: Summarize the week: List what shipped.",
+      ]);
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("Reset leaves a skill on the save a bot made while it wrote the skills back", async () => {
+    const workspace = await openWorkspace([...saving("Version A."), ...saving("Version B.")]);
+    try {
+      await ask(workspace.main, "Save that as a skill.");
+      // The reset's write of version A is held until a bot saved version B in another chat.
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      workspace.sandboxes.onWrite = async (_id, path, content) => {
+        if (path.endsWith(skillPath("weekly-summary")) && content.includes("Version A.")) {
+          workspace.sandboxes.onWrite = undefined;
+          await held;
+        }
+      };
+      const reset = controlsOf(workspace).reset("reset in a test");
+      const chat = await workspace.session.createConversation(
+        { ownership: { kind: "ownerless" } },
+        context,
+      );
+      await ask(chat, "Save the new version.");
+      release();
+      expect(await reset).toEqual({ ok: true });
+
+      expect(skillFileOn(workspace)).toContain("Version B.");
+      expect(await listed(workspace)).toEqual(["weekly-summary: Summarize the week: Version B."]);
+    } finally {
+      await workspace.close();
+    }
+  });
+
+  it("Reset writes a save whose write had failed, and lists it with the file it wrote", async () => {
+    const workspace = await openWorkspace([...saving("Version A."), ...saving("Version B.")]);
+    try {
+      await ask(workspace.main, "Save that as a skill.");
+      // The disk refuses version B: the save says so, and the library still describes version A.
+      workspace.sandboxes.onWrite = (_id, path, content) => {
+        if (path.endsWith(skillPath("weekly-summary")) && content.includes("Version B."))
+          throw new Error("ENOSPC: the disk is full");
+      };
+      await ask(workspace.main, "Save the new version.");
+      expect(skillFileOn(workspace)).toContain("Version A.");
+      expect(await listed(workspace)).toEqual(["weekly-summary: Summarize the week: Version A."]);
+      workspace.sandboxes.onWrite = undefined;
+
+      expect(await controlsOf(workspace).reset("reset in a test")).toEqual({ ok: true });
+
+      // The file and the entry are the same save again.
+      expect(skillFileOn(workspace)).toContain("Version B.");
+      expect(await listed(workspace)).toEqual(["weekly-summary: Summarize the week: Version B."]);
     } finally {
       await workspace.close();
     }

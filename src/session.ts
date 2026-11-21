@@ -159,8 +159,8 @@ import {
 import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
-import { McpServers, relaunchCommandServers } from "./mcp.ts";
-import { restoreSkillFiles } from "./skills.ts";
+import { McpServers } from "./mcp.ts";
+import { restoreComputer } from "./computer-restore.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
   type AppsAnswer,
@@ -259,7 +259,7 @@ const COMPUTER_USED = "computer-used";
 const computerLine = (action: ComputerAction, by: string, ended: number | undefined): string =>
   action === "recover"
     ? `The computer was recovered by ${by}: ${ended === 1 ? "1 command, shell or server" : `${ended ?? 0} commands, shells and servers`} running on it ended, and its files stayed.`
-    : `The computer was reset by ${by}: it was erased, files and installed tools included, and starts empty.`;
+    : `The computer was reset by ${by}: it was erased, files and installed tools included, and its saved skills were written back.`;
 
 /** The weekly pool a person set, kept in the workspace rather than in a repository. */
 type SpendPool = { readonly usd: number; readonly by: string; readonly at: number };
@@ -565,8 +565,12 @@ export class Session extends DurableObject<SessionEnv> {
           }),
     );
     const sandboxes: SandboxProvider = (id, kind) => (kind === "linux" ? linux(id) : nimbus(id));
-    this.#computer = new ComputerControls(() =>
-      sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+    this.#computer = new ComputerControls(
+      () => sandboxes(computerId(this.ctx.id.toString()), "nimbus"),
+      async (computer) => {
+        if (this.#harness !== undefined)
+          await restoreComputer(this.#harness, computer, BACKGROUND_CONTEXT, reportError);
+      },
     );
     // Published pages and results, in this object's own SQLite: they outlive the workspace's computer.
     this.#pages = sqlitePageStore(this.ctx.storage);
@@ -1047,25 +1051,7 @@ export class Session extends DurableObject<SessionEnv> {
     const outcome =
       input.action === "recover"
         ? await this.#computer.recover()
-        : await this.#computer.reset(`reset by ${input.by} in Settings`, async (computer) => {
-            // What the session keeps of the computer goes back on it: the skills' files, from their saved text, and
-            // the command servers' bridges, which start again. One that fails is reported and leaves the reset done:
-            // a skill is saved again, and a server answers its own failure when a bot calls it.
-            const harness = this.#harness;
-            if (harness === undefined) return;
-            try {
-              await restoreSkillFiles(harness, computer, BACKGROUND_CONTEXT);
-            } catch (error) {
-              reportError("Writing the skills again after a reset failed", error);
-            }
-            try {
-              const servers =
-                (await harness.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? [];
-              await relaunchCommandServers(computer, servers);
-            } catch (error) {
-              reportError("Starting the command servers again after a reset failed", error);
-            }
-          });
+        : await this.#computer.reset(`reset by ${input.by} in Settings`);
     if (outcome.ok) await this.#machineLine(computerLine(input.action, input.by, outcome.ended));
     return outcome;
   }

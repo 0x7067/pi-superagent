@@ -37,13 +37,13 @@ test "Settings → Computer shows the disk, and Recover and Reset each ask first
   // Reset names what it erases and what stays, and the disk after it is nearly empty.
   tap "machine-reset-button"
   clock settle
-  expect text "machine-confirm-message" == "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Conversations, the browser's sign-ins and connected apps stay."
+  expect text "machine-confirm-message" == "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills are written back. Conversations, the browser's sign-ins and connected apps stay."
   expect text "machine-confirm-ok" == "Reset"
   tap "machine-confirm-ok"
   clock data
   clock settle
   request GET "/test/received/machine.reset/1"
-  expect text "machine-notice" == "Reset: the computer was erased and starts empty on its next use."
+  expect text "machine-notice" == "Reset: the computer was erased, its saved skills written back."
   expect text "machine-disk-used" == "200.0 MB of 10.0 GB used · 2%"
 
 test "a computer that is almost full says so beside its disk"

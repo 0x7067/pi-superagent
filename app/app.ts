@@ -501,7 +501,7 @@ const controlMachine = async (
     const ended = typeof record.ended === "number" ? record.ended : 0;
     const notice =
       action === "reset"
-        ? "Reset: the computer was erased and starts empty on its next use."
+        ? "Reset: the computer was erased, its saved skills written back."
         : `Recovered: ${ended === 1 ? "1 command, shell or server" : `${ended} commands, shells and servers`} ended, and the files stayed.`;
     const after = await readMachine(token, instance);
     return { ...after, notice };

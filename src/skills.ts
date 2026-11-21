@@ -5,9 +5,11 @@ import {
   defineDocFamily,
   defineExtension,
   type DocumentReader,
+  type Harness,
   type ToolExecutionApi,
   section,
   type ToolRegistration,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 
@@ -127,6 +129,37 @@ async function writeNewest(
   }
 }
 
+/** A commit in the session, as a tool's api and the Harness both make one. */
+type SkillCommit = (work: (tx: Tx) => Promise<void>) => Promise<unknown>;
+
+/**
+ * Writes a skill's file from its newest save, then lists the save it wrote: the entry describes what the file now
+ * holds, unless a later write moved it further or the skill was removed. A save and a reset both write through here,
+ * so whichever writes last ends the file, and the entry, on the newest save.
+ */
+async function writeSkillFile(
+  env: ExecutionEnv,
+  read: DocumentReader,
+  commit: SkillCommit,
+  name: string,
+  context: Context,
+): Promise<Readonly<SkillText> | undefined> {
+  const written = await writeNewest(env, read, name, context);
+  if (written === undefined) return undefined;
+  await commit(async (tx) => {
+    const library = await tx.doc(SkillLibrary);
+    const index = library.skills.findIndex((entry) => entry.name === name);
+    if (index === -1 || (library.skills[index]!.save ?? 0) >= written.save) return;
+    library.skills[index] = {
+      name,
+      description: written.description,
+      at: written.at,
+      save: written.save,
+    };
+  });
+  return written;
+}
+
 /** What a save did: whether this save (or a newer one over it) is on the computer, and what a person reads. */
 export type SkillSaveOutcome = { readonly saved: boolean; readonly message: string };
 
@@ -171,21 +204,13 @@ export async function saveSkill(
   }, context);
   if (own === undefined)
     return refuse(`Not saved: the library holds ${MAX_SKILLS} skills. Remove one first.`);
-  const written = await writeNewest(api.env, api, args.name, context);
-  if (written !== undefined) {
-    // The entry describes what the file now holds, unless a later write moved it further or the skill was removed.
-    await api.commit(async (tx) => {
-      const library = await tx.doc(SkillLibrary);
-      const index = library.skills.findIndex(({ name }) => name === args.name);
-      if (index === -1 || (library.skills[index]!.save ?? 0) >= written.save) return;
-      library.skills[index] = {
-        name: args.name,
-        description: written.description,
-        at: written.at,
-        save: written.save,
-      };
-    }, context);
-  }
+  const written = await writeSkillFile(
+    api.env,
+    api,
+    (work) => api.commit(work, context),
+    args.name,
+    context,
+  );
   // This save is on the computer, or a newer save over it, only when a write of one of them succeeded.
   if (written === undefined || written.save < own) {
     return refuse(
@@ -198,24 +223,20 @@ export async function saveSkill(
 /**
  * Writes every listed skill's file again from its newest save in the session, onto a computer a person reset
  * (src/computer.ts): the reset erased the files, and the session still holds what was saved, as Grok Bot's Reset
- * rebuilds from the last saved data. An edit made to a file on the computer and never saved goes with the reset.
- * Answers how many it wrote.
+ * rebuilds from the last saved data. It writes through the path a save does, so a bot's save meanwhile still ends the
+ * file on the newest save, and a save whose write failed before the reset is listed once its file is written. An edit
+ * made to a file on the computer and never saved goes with the reset. Answers how many skills it wrote.
  */
 export async function restoreSkillFiles(
-  read: DocumentReader,
-  computer: { readonly root: string; write(path: string, content: string): Promise<void> },
+  harness: DocumentReader & Pick<Harness, "commit">,
+  env: ExecutionEnv,
   context: Context,
 ): Promise<number> {
-  const library = await read.snapshot(SkillLibrary, context);
+  const library = await harness.snapshot(SkillLibrary, context);
   let written = 0;
   for (const { name } of library?.skills ?? []) {
-    const saved = await read.snapshot(SkillText, name, context);
-    if (saved === undefined || saved.save === 0) continue;
-    await computer.write(
-      `${computer.root}/${skillPath(name)}`,
-      skillFile(name, saved.description, saved.instructions),
-    );
-    written++;
+    const commit: SkillCommit = (work) => harness.commit(work, context);
+    if ((await writeSkillFile(env, harness, commit, name, context)) !== undefined) written++;
   }
   return written;
 }
