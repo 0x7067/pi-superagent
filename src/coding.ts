@@ -51,6 +51,16 @@ export type WorkerAgent = {
 };
 
 /**
+ * Who calls the shell and file tools under code mode. A worker's model writes scripts that call them. A conversation a
+ * person talks to also calls them itself: a call the approvals gate asks the person about parks only when the model
+ * makes it, since a script's nested call cannot wait for an answer.
+ */
+export type CodingCallers = "scripts" | "model-and-scripts";
+
+/** The extension that gives the shell and file tools back to the model of a conversation a person talks to. */
+export const CODING_DIRECT_EXTENSION = "coding-direct";
+
+/**
  * The coding tools of workers and subagents. `approvals`, when given, is selected after a role's own extensions, so its
  * gate runs last.
  */
@@ -73,17 +83,35 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
         });
 
   const tools = [...(codemode?.tools ?? []), ...codingTools];
-  const extensions = codemode === undefined ? [codingExtension] : [codingExtension, codemode];
+  // Selected after code mode by a conversation whose model calls the shell and file tools itself: it gives them back
+  // to the model. Like code mode's own wraps, it lives in the installed extension, so a deployment without it offers
+  // what it always did.
+  const direct =
+    codemode === undefined
+      ? undefined
+      : defineExtension({
+          name: CODING_DIRECT_EXTENSION,
+          wraps: otherCodingTools.map((tool) =>
+            wrapTool(tool, (scripted) => ({ ...scripted, callers: ["model", "tools"] })),
+          ),
+        });
+  const extensions =
+    codemode === undefined || direct === undefined
+      ? [codingExtension]
+      : [codingExtension, codemode, direct];
 
   return {
     extensions,
     agent(
       roleExtensions: readonly Extension[],
       controls: readonly ToolRegistration[],
+      callers: CodingCallers = "scripts",
     ): WorkerAgent {
       return {
         extensions: [
-          ...extensions,
+          ...extensions.filter(
+            (extension) => extension !== direct || callers === "model-and-scripts",
+          ),
           ...roleExtensions,
           ...(approvals === undefined ? [] : [approvals]),
         ],

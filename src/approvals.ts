@@ -4,6 +4,7 @@ import {
   type ConversationId,
   defineDoc,
   defineExtension,
+  section,
   defineSignal,
   type Harness,
   hook,
@@ -18,6 +19,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { CODING_DIRECT_EXTENSION } from "./coding.ts";
 import { shellCommands, simpleCommands } from "./guard.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { dismissForms } from "./vault.ts";
@@ -530,6 +532,16 @@ export function addRule(
   return { added };
 }
 
+/**
+ * What the model knows before it calls: a call that may ask the person waits for their answer only when it is made on
+ * its own. A script's nested call cannot park (its caller holds its invocation), so such a call made in a script is
+ * refused with no card, and the person is never asked.
+ */
+export const APPROVALS_GUIDE =
+  "Some calls ask the person first: an outward action (a message, a write to a connected app or GitHub) and any call " +
+  "an Ask first rule names. Make such a call on its own, never inside a script: the person gets an approval card and " +
+  "the call waits for their answer, while a script cannot wait, so the call is refused there and nobody is asked.";
+
 /** What the model reads when the call does not run. */
 export const NOT_APPROVED = {
   deny: "The person denied this, so it was not done. Do not try it again or ask about it until they send another message.",
@@ -538,7 +550,10 @@ export const NOT_APPROVED = {
   expired:
     "Not approved in time: nobody answered within 30 minutes, so this was not done. Say so once when you report, and do not try it again unless asked.",
   nested:
-    "This needs the person's approval, which a script cannot wait for, so it was not done. Leave what you would send, and to whom, in your answer for the person to decide.",
+    "This needs the person's approval, which a script cannot wait for, so it was not done. Make this same call again on its own, outside a script: the person then gets an approval card for it.",
+  /** For a worker, whose model has only its scripts: it cannot make the call itself, so the person decides from its report. */
+  nestedScriptsOnly:
+    "This needs the person's approval, which a script cannot wait for, so it was not done. Leave what you would do, and to what, in your report for the person to decide.",
 } as const;
 
 export type ApprovalsOptions = {
@@ -600,7 +615,13 @@ export function approvalGate(options: ApprovalsOptions) {
         );
       if (allowed) return undefined;
       // A nested call's caller holds its own invocation while it waits, so a script never parks on a person.
-      if (call.parent !== undefined) return { block: NOT_APPROVED.nested };
+      // A conversation a person talks to can make the call itself, where it parks; a worker has only its scripts.
+      if (call.parent !== undefined) {
+        const agent = await api.snapshot(AgentDoc, api.conversationId, context);
+        const direct =
+          Array.isArray(agent?.extensions) && agent.extensions.includes(CODING_DIRECT_EXTENSION);
+        return { block: direct ? NOT_APPROVED.nested : NOT_APPROVED.nestedScriptsOnly };
+      }
       const until = background
         ? await memoOnce(
             api,
@@ -773,6 +794,7 @@ export function createApprovals(options: ApprovalsOptions) {
     name: APPROVALS_EXTENSION,
     tools: [approvalRulesTool],
     hooks: [approvalGate(options)],
+    sections: [section("approvals", () => APPROVALS_GUIDE, { tag: false })],
   });
   return { extension, tool: approvalRulesTool };
 }

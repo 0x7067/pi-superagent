@@ -8,10 +8,11 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { AgentDoc, type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId, inheritComputer } from "../src/computer.ts";
+import { forkFromApp } from "../src/fork.ts";
 import { SandboxAssignment } from "../src/subagents.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
@@ -181,6 +182,34 @@ describe("the workspace's computer", () => {
     expect(
       (await world.harness.snapshot(SandboxAssignment, fromOwn!, context))?.id,
     ).toBeUndefined();
+    await world.harness.close(context);
+  });
+
+  // A fork's history ends at the message it forks from, but it runs what its parent runs now: a tool or extension the
+  // parent gained since that message (a deploy's, say) is the fork's too.
+  it("runs a fork of an old message with its parent's agent as it is now", async () => {
+    const world = await openWorkspace(
+      Array.from({ length: 4 }, () => fauxAssistantMessage([fauxText("Hello.")])),
+    );
+    const chat = await world.chat();
+    await say(chat, "Hi.");
+    const [first] = (
+      await world.harness.commit((tx) => tx.scanEntries({ conversationId: chat.id }, 1), context)
+    ).items;
+    // After that message, the parent's agent changes.
+    await world.harness.commit(async (tx) => {
+      (await tx.doc(AgentDoc, chat.id)).thinkingLevel = "low";
+    }, context);
+    const { conversationId } = await forkFromApp(
+      world.harness,
+      { conversationId: chat.id, entryId: first!.id, direction: "Try it shorter.", by: "ada" },
+      context,
+    );
+    const parent = await world.harness.snapshot(AgentDoc, chat.id, context);
+    const fork = await world.harness.snapshot(AgentDoc, conversationId, context);
+    expect(fork?.thinkingLevel).toBe("low");
+    expect(fork?.extensions).toEqual(parent?.extensions);
+    expect(fork?.tools).toEqual(parent?.tools);
     await world.harness.close(context);
   });
 });

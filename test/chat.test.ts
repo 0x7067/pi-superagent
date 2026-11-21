@@ -1617,6 +1617,47 @@ describe("chat application", () => {
     expect(after.sandbox).toMatchObject({ id: after.mainSandbox!.id, shared: true });
   });
 
+  it("gives a chat an extension the main agent gained even when its tools are the same", async () => {
+    const sessionId = uniqueName("chat-extension-change");
+    const { chat, before, main } = await seedSession(
+      sessionId,
+      createChatHarnessOptions(),
+      async (harness) => {
+        await harness.root(BACKGROUND_CONTEXT);
+        const chat = await harness.commit(async (tx) => {
+          const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
+          (await tx.doc(PersonChat, chat.id)).chat = true;
+          // The Session configured its main conversation when it opened: the chat copies that agent, as a deployment
+          // whose main agent lacked coding-direct stored it, so the extension is the one thing that differs.
+          const main = JSON.parse(
+            JSON.stringify(await tx.doc(AgentDoc, ROOT_CONVERSATION_ID)),
+          ) as AgentState;
+          const agent = await tx.doc(AgentDoc, chat.id);
+          agent.model = main.model;
+          agent.thinkingLevel = main.thinkingLevel;
+          agent.tools = main.tools;
+          agent.extensions = (main.extensions as string[]).filter(
+            (name) => name !== "coding-direct",
+          );
+          return chat.id;
+        }, BACKGROUND_CONTEXT);
+        return {
+          chat,
+          before: await harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+          main: await harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
+        };
+      },
+    );
+    expect(main?.extensions).toContain("coding-direct");
+    expect(before?.tools).toEqual(main?.tools);
+    expect(before?.extensions).not.toContain("coding-direct");
+
+    const after = await seedSession(sessionId, createChatHarnessOptions(), async (harness) =>
+      harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+    );
+    expect(after?.extensions).toContain("coding-direct");
+  });
+
   it("moves other conversations on another provider to the worker model when the session opens", async () => {
     const sessionId = uniqueName("provider-change");
     const options = createChatHarnessOptions();

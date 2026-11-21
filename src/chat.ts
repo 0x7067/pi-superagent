@@ -220,6 +220,8 @@ export type Agent = {
    * workspace's computer where there is one.
    */
   readonly mainTools: readonly string[];
+  /** The main agent's extensions by name: a stored conversation missing one is configured again when the session opens. */
+  readonly mainExtensions: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
   readonly mainThinking: string;
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
@@ -471,6 +473,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const computer = coding.agent(
     [guardExtension, computerExtension, skillsExtension, pages.extension],
     [...skillTools, ...pages.tools],
+    "model-and-scripts",
   );
   // The main agent's own extensions; the approvals gate is selected after them, and after the computer's, so it runs last.
   const mainExtensions = [
@@ -597,6 +600,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     mainModel: defaultAgent.model,
     workerModel,
     mainTools: mainAgent.tools.map((tool) => tool.name),
+    mainExtensions: mainAgent.extensions.map((extension) => extension.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
     spend,
