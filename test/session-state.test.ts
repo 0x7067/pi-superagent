@@ -12,7 +12,11 @@ import {
   sessionReducer,
   type SessionState,
 } from "../src/client/session-state.ts";
-import { parseServerEventEnvelope, formatScheduledInstruction } from "../src/protocol.ts";
+import {
+  parseClientCommand,
+  parseServerEventEnvelope,
+  formatScheduledInstruction,
+} from "../src/protocol.ts";
 import { PNG_IMAGE } from "./images.ts";
 
 const usage = {
@@ -545,6 +549,67 @@ describe("session state", () => {
       }),
     });
     expect(state.activeConversationId).toBe(2);
+  });
+
+  it("reads the card of a call parked at the approvals gate, and refuses a card it cannot show", () => {
+    const parked = (approval: unknown) =>
+      event({
+        type: "session.activity",
+        activity: {
+          tasks: {
+            "7": {
+              id: 7,
+              kind: "pi.tool",
+              conversationId: 1,
+              background: false,
+              abortRequested: false,
+              conversations: [],
+              state: {
+                status: "sleeping",
+                phase: "call",
+                signals: [{ signal: "app.approval", key: "decision" }],
+              },
+              approval,
+            },
+          },
+        },
+      });
+    const card = {
+      kind: "message",
+      action: "post_message",
+      target: "#team",
+      title: "Post in #team",
+      inputs: [{ label: "Channel", value: "#team" }],
+      body: { field: "text", label: "Message", text: "Shipping today" },
+      tool: "post_message",
+      expiresAt: 1_700_000_000_000,
+      offerAlways: true,
+    };
+    expect(parked(card)).toEqual({
+      type: "session.activity",
+      activity: { tasks: { "7": expect.objectContaining({ approval: card }) } },
+    });
+    expect(() => parked({ ...card, kind: "spend" })).toThrow(/approval is invalid/u);
+    expect(() => parked({ ...card, body: { field: "text", text: "no label" } })).toThrow(
+      /approval is invalid/u,
+    );
+  });
+
+  it("parses a person's answer to a parked call", () => {
+    const decide = (fields: object) =>
+      parseClientCommand(
+        JSON.stringify({ type: "approval.decide", requestId: "r1", taskId: 7, ...fields }),
+      );
+    expect(decide({ decision: "allow", body: "Edited" })).toEqual({
+      type: "approval.decide",
+      requestId: "r1",
+      taskId: 7,
+      decision: "allow",
+      body: "Edited",
+    });
+    expect(decide({ decision: "always" })).toMatchObject({ decision: "always" });
+    expect(() => decide({ decision: "dismissed" })).toThrow(/decision must be/u);
+    expect(() => decide({ decision: "allow", body: "x".repeat(20_001) })).toThrow(/cannot exceed/u);
   });
 
   it("reads pi-durable 1.6.0's parked states: a signal-only sleep and a join on any", () => {
