@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -32,9 +33,11 @@ import {
   slackView,
   verifySlackSignature,
 } from "../src/slack.ts";
+import worker from "../src/index.ts";
 import { slackCall } from "../src/trigger-routes.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
+import { uniqueName } from "./names.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" } as const;
@@ -546,5 +549,28 @@ describe("the Slack route", () => {
       expect((await route(outcome).call({ method: "POST", body: "{}" })).status).toBe(status);
     }
     expect((await call({ method: "GET" })).status).toBe(405);
+  });
+});
+
+describe("the Worker's Slack path", () => {
+  it("reaches the workspace's Session, which takes nothing before Slack is set up there", async () => {
+    const served = { ...env, GITHUB_REPO: `acme/${uniqueName("slack")}` };
+    const call = (init: RequestInit) =>
+      worker.fetch(new Request("https://agent.example/api/hooks/slack", init), served);
+    const body = mention("Ev70", "1800000400.000800", "hi");
+    const headers = { "X-Slack-Request-Timestamp": String(NOW), "X-Slack-Signature": "v0=00" };
+    const refused = await call({ method: "POST", body, headers });
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toEqual({ error: "Slack is not set up for this workspace" });
+    expect((await call({ method: "GET" })).status).toBe(405);
+    // A workspace nobody created answers nothing.
+    const unknown = await worker.fetch(
+      new Request(
+        "https://agent.example/api/hooks/slack?workspace=00000000-0000-4000-8000-000000000000",
+        { method: "POST", body, headers },
+      ),
+      served,
+    );
+    expect(unknown.status).toBe(404);
   });
 });

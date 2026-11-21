@@ -429,6 +429,11 @@ const emptyApps = (error = ""): AppsView => ({
   connectors: [],
   servers: [],
   logins: [],
+  slackUrl: "",
+  slackConfigured: false,
+  slackReplies: false,
+  slackBot: "",
+  slackBots: [],
 });
 
 const recordsOf = (value: unknown): Record<string, unknown>[] =>
@@ -440,6 +445,10 @@ const recordsOf = (value: unknown): Record<string, unknown>[] =>
 
 const appsOf = (body: unknown): AppsView => {
   const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const slack =
+    typeof record.slack === "object" && record.slack !== null
+      ? (record.slack as Record<string, unknown>)
+      : {};
   return {
     ok: true,
     error: "",
@@ -462,6 +471,16 @@ const appsOf = (body: unknown): AppsView => {
       title: textOf(each.site),
       detail: `${textOf(each.username)}${each.totp === true ? " · one-time code" : ""}`,
     })),
+    // Slack (src/slack.ts): the events URL, whether it is set up, and the bot that answers, by id as text.
+    slackUrl: textOf(slack.url),
+    slackConfigured: slack.configured === true,
+    slackReplies: slack.replies === true,
+    slackBot: typeof slack.bot === "number" ? String(slack.bot) : "",
+    slackBots: recordsOf(slack.bots).map((each) => ({
+      id: typeof each.id === "number" ? String(each.id) : "",
+      title: textOf(each.name),
+      detail: "",
+    })),
   };
 };
 
@@ -470,7 +489,10 @@ const appsCall = async (
   token: string,
   instance: string,
   path: string,
-  init: { method: "GET" | "POST" | "DELETE"; body?: Record<string, string | boolean | undefined> },
+  init: {
+    method: "GET" | "POST" | "DELETE";
+    body?: Record<string, string | number | boolean | undefined>;
+  },
 ): Promise<AppsView> => {
   try {
     const response = await fetch(`${origin}${instanceApi(instance)}/apps${path}`, {
@@ -500,7 +522,7 @@ const blankless = (value: string): string | undefined => (value.trim() === "" ? 
 
 /**
  * A change the sheet asks for: `what` is the kind being added (github, slack, http, mcp, login), or a removal or a
- * refresh with the item's id in `first`.
+ * refresh with the item's id in `first`; for Slack, its signing secret in `secret` or the answering bot's id in `first`.
  */
 const changeApps = (
   token: string,
@@ -539,6 +561,15 @@ const changeApps = (
         method: "POST",
         body: { site: first, username: second, password: secret, totp: blankless(extra) },
       });
+    case "slack-secret":
+      return appsCall(token, instance, "/slack", {
+        method: "POST",
+        body: { signingSecret: secret },
+      });
+    case "slack-bot":
+      return appsCall(token, instance, "/slack", { method: "POST", body: { bot: Number(first) } });
+    case "remove-slack":
+      return appsCall(token, instance, "/slack", { method: "DELETE" });
     case "remove-connector":
       return appsCall(token, instance, `/connectors/${encodeURIComponent(first)}`, {
         method: "DELETE",

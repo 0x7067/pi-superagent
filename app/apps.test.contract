@@ -80,3 +80,48 @@ test "the Settings sheet adds and removes a connected app, an MCP server and a l
   tap "apps-remove-login-login_3"
   clock data
   expect tree missing "apps-login-login_3"
+
+// Slack: the events URL to paste into the person's Slack app, its signing secret kept masked, and the bot that answers.
+test "the Slack section shows the events URL, keeps the signing secret masked, and picks the bot that answers"
+  time-zone "UTC"
+  locale "en-US"
+  at "/chat/1"
+  size 1280x840
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-apps"
+  clock settle
+  clock data
+  expect text "apps-slack-url" == "https://agent.example/api/hooks/slack"
+  tap "apps-slack-copy"
+  expect text "apps-slack-copy-label" == "Copied"
+  clock +2100
+  expect text "apps-slack-copy-label" == "Copy"
+  // Nothing posts the bot's answers until a connector signs slack.com, and the sheet says so.
+  expect tree has "apps-slack-token-note"
+  expect tree missing "apps-slack-secret-saved"
+  // The main bot answers until the person picks another.
+  expect state appsSlackBot == "1"
+  expect text "apps-slack-bot-2" == "Research"
+  // The signing secret is typed into a masked field and is never shown again once saved.
+  type "apps-slack-secret" "8f742231b10e8888abcd99a1b2c3d485"
+  tap "apps-slack-save"
+  clock data
+  expect tree has "apps-slack-secret-saved"
+  expect tree missing "apps-slack-secret"
+  tap "apps-slack-bot-2"
+  clock data
+  expect state appsSlackBot == "2"
+  // Slack's bot token goes in as a connector, and the note goes.
+  tap "apps-add-slack"
+  type "apps-add-secret" "xoxb-0123456789"
+  tap "apps-add-submit"
+  clock data
+  expect tree missing "apps-slack-token-note"
+  // Removing the setup forgets the secret: the field is back, empty.
+  tap "apps-slack-remove"
+  clock data
+  expect tree has "apps-slack-secret"
+  expect tree missing "apps-slack-secret-saved"

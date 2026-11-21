@@ -334,6 +334,13 @@ shape Apps
   connectors: AppItem[]
   servers: AppItem[]
   logins: AppItem[]
+  // Slack: the Request URL a person pastes into their Slack app, whether its signing secret is kept, whether a
+  // connector posts the answers, and the bot that answers, chosen among the workspace's bots (each an AppItem by id).
+  slackUrl: string
+  slackConfigured: bool
+  slackReplies: bool
+  slackBot: string
+  slackBots: AppItem[]
 
 // A Secure Form a bot is waiting on: what it asks for and why, and the site or host the answer is for.
 shape Form
@@ -555,6 +562,15 @@ component App
   state addHost = ""
   state addSecret = ""
   state addExtra = ""
+  // The Slack section of the apps sheet: what the Worker says of it, the signing secret a person is typing, and whether
+  // the events URL was just copied.
+  state appsSlackUrl = ""
+  state appsSlackConfigured = false
+  state appsSlackReplies = false
+  state appsSlackBot = ""
+  state appsSlackBots: AppItem[] = []
+  state slackSecretDraft = ""
+  state slackUrlCopied = false
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""
@@ -830,6 +846,8 @@ component App
     after(2000, clearCopiedTrigger)
   task untokenCopying when tokenCopied key="tok-copy"
     after(2000, clearTokenCopied)
+  task unslackCopying when slackUrlCopied key="slack-url-copy"
+    after(2000, clearSlackUrlCopied)
   task recalling when wanted != "" key=`${top(nav).id}`
     after(1, recall)
   // Smart auto-scroll: follow new messages and streaming text only while nearEnd is true and no search hit is targeted.
@@ -1166,6 +1184,11 @@ component App
           appsConnectors = r.connectors
           appsServers = r.servers
           appsLogins = r.logins
+          appsSlackUrl = r.slackUrl
+          appsSlackConfigured = r.slackConfigured
+          appsSlackReplies = r.slackReplies
+          appsSlackBot = r.slackBot
+          appsSlackBots = r.slackBots
       case none
         appsError = ""
   action chooseAdd(v: string)
@@ -1186,6 +1209,21 @@ component App
   action submitAdd
     appsError = ""
     send appsChanged = changeApps(token, instanceId, addWhat, addName, addHost, addSecret, addExtra)
+  action editSlackSecret(v: string)
+    slackSecretDraft = v
+  action saveSlackSecret
+    appsError = ""
+    send appsChanged = changeApps(token, instanceId, "slack-secret", "", "", slackSecretDraft, "")
+  action chooseSlackBot(id: string)
+    appsError = ""
+    send appsChanged = changeApps(token, instanceId, "slack-bot", id, "", "", "")
+  action copySlackUrl
+    if appsSlackUrl != ""
+      copyText(appsSlackUrl)
+      slackUrlCopied = true
+      haptic("success")
+  action clearSlackUrlCopied
+    slackUrlCopied = false
   action removeApp(what: string, id: string)
     appsError = ""
     send appsChanged = changeApps(token, instanceId, what, id, "", "", "")
@@ -1198,6 +1236,12 @@ component App
           appsConnectors = r.connectors
           appsServers = r.servers
           appsLogins = r.logins
+          appsSlackUrl = r.slackUrl
+          appsSlackConfigured = r.slackConfigured
+          appsSlackReplies = r.slackReplies
+          appsSlackBot = r.slackBot
+          appsSlackBots = r.slackBots
+          slackSecretDraft = ""
           addName = ""
           addHost = ""
           addSecret = ""
@@ -2755,6 +2799,32 @@ component App
                           text c.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
                         button press=removeApp("remove-connector", c.id) buttonStyle="bordered" destructive=true testId=`apps-remove-connector-${c.id}`
                           text "Remove"
+                  // Slack: a person mentions a bot in a channel, or DMs it, and it answers in the thread. The workspace's own
+                  // Slack app calls the events URL; its signing secret proves each call came from Slack.
+                  column gap=8 testId="apps-slack"
+                    text "Slack" font-size=12 font-weight=600 color="text.secondary"
+                    text "Mention a bot in a channel or DM it in your Slack app, and it answers in the thread. Paste this Request URL into the app's Event Subscriptions, after saving its signing secret here." font-size=13 color="text.secondary" testId="apps-slack-caption"
+                    row gap=8 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair"
+                      text appsSlackUrl flex=1 min-width=0 user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="apps-slack-url"
+                      button press=copySlackUrl buttonStyle="bordered" testId="apps-slack-copy"
+                        text (slackUrlCopied ? "Copied" : "Copy") testId="apps-slack-copy-label"
+                    if appsSlackConfigured
+                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="apps-slack-secret-saved"
+                        text "Signing secret saved" flex=1 min-width=0 font-weight=500
+                        button press=removeApp("remove-slack", "") buttonStyle="bordered" destructive=true testId="apps-slack-remove"
+                          text "Remove"
+                    else
+                      row gap=8 align-items="center"
+                        input value=slackSecretDraft input=editSlackSecret type="password" placeholder="Signing secret, from the app's Basic Information" aria-label="Slack signing secret" flex=1 min-width=0 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="apps-slack-secret"
+                        button press=saveSlackSecret buttonStyle="bordered-prominent" disabled=(slackSecretDraft.trim() == "") testId="apps-slack-save"
+                          text "Save"
+                    if not appsSlackReplies
+                      text "Connect Slack below with the app's bot token (xoxb-…), so the bot can post its answers." font-size=12 color="signal.wait" testId="apps-slack-token-note"
+                    text "Answers as" font-size=12 color="text.secondary"
+                    row gap=6 flex-wrap="wrap" role="group" aria-label="The bot that answers in Slack"
+                      for b in appsSlackBots key=b.id
+                        button press=chooseSlackBot(b.id) buttonStyle=(appsSlackBot == b.id ? "bordered-prominent" : "bordered") aria-pressed=(appsSlackBot == b.id) testId=`apps-slack-bot-${b.id}`
+                          text b.title
                   column gap=6 testId="apps-servers"
                     text "MCP servers" font-size=12 font-weight=600 color="text.secondary"
                     if appsServers.length == 0
