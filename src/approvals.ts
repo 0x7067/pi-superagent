@@ -23,6 +23,7 @@ import { CODING_DIRECT_EXTENSION } from "./coding.ts";
 import { shellCommands, simpleCommands } from "./guard.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { dismissForms } from "./vault.ts";
+import { dismissCards } from "./connect-cards.ts";
 import {
   type ApprovalCard,
   type ApprovalKind,
@@ -952,5 +953,9 @@ export async function dismissApprovals(
     );
     if (result === "delivered") closed += 1;
   }
-  return closed + (await dismissForms(harness, conversationId, context));
+  return (
+    closed +
+    (await dismissForms(harness, conversationId, context)) +
+    (await dismissCards(harness, conversationId, context))
+  );
 }

@@ -99,6 +99,8 @@ export type InstalledApp = {
   readonly at: number;
 };
 
+export const APPS_KIND = "app.apps";
+
 /** The workspace's apps. Session scope: every bot shares them. */
 export const Apps = defineDoc<{ apps: InstalledApp[] }>({
   kind: "app.apps",
