@@ -74,9 +74,9 @@ function word(token: Token): string {
   switch (token.type) {
     case "codespan":
     case "escape":
-      return token.text;
     case "image":
-      return token.tokens === undefined ? token.text : words(token.tokens);
+      // The chat draws an image's caption as written, its stars and underscores among it.
+      return token.text;
     case "text":
       // Prose: its character references read as the characters they stand for. Code and escapes keep theirs.
       return token.tokens === undefined ? decodeEntities(token.text) : words(token.tokens);

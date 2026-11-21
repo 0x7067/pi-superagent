@@ -60,7 +60,9 @@ describe("the last thing a bot said, as its row reads it", () => {
       "Compare ~/logs/app.log~ with the current log.",
       "Compare ~/logs/app.log~ with the current log.",
     ],
-    ["![**Build** passed](https://x.example/b.png)", "Build passed"],
+    // The chat draws an image's caption as written, so the line does too.
+    ["![**Build** passed](https://x.example/b.png)", "**Build** passed"],
+    ["![Matches src/*/test/*.ts](https://x.example/b.png)", "Matches src/*/test/*.ts"],
     [
       "Mail <mailto:kim@acme.example> or <https://acme.example>",
       "Mail mailto:kim@acme.example or https://acme.example",
