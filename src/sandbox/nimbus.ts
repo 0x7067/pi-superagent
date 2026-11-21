@@ -88,8 +88,12 @@ export function nimbusSandboxes(
         await open().startProcess(command, { ...execOptions(options), restart: "on-failure" });
       },
       listening: async () => (await open().ports.list()).map(({ port: listened }) => listened),
-      // Ends the server for good: it is killed, and its record goes, so no reset starts it again.
-      stop: async (listened) => (await open().apps.remove({ port: listened })).removed,
+      // Ends the server for good: it is killed, and its record goes, so no reset starts it again. Nimbus refuses to
+      // remove a port nothing listens on, which has nothing to stop.
+      stop: async (listened) => {
+        if (!(await open().ports.list()).some(({ port: each }) => each === listened)) return false;
+        return (await open().apps.remove({ port: listened })).removed;
+      },
       fetch: async (listened, request) => {
         const url = new URL(request.url);
         // The session object's own route to a port: a binding's caller is trusted, so no capability is asked.

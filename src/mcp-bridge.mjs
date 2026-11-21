@@ -15,13 +15,36 @@ import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
-const server = spawn(config.command, { shell: true, stdio: ["pipe", "pipe", "inherit"] });
-// The bridge lives and dies with its server: the computer starts both again.
-server.on("exit", (code) => process.exit(code ?? 1));
-
-const send = (message) => server.stdin.write(`${JSON.stringify(message)}\n`);
+// `sh -c` rather than `shell: true`: Nimbus's Node runs a command line through its shell only that way (its own `exec`
+// does the same), and a command started as `shell: true` ends at once with 127.
+const server = spawn("sh", ["-c", config.command], { stdio: ["pipe", "pipe", "pipe"] });
 const waiting = new Map();
 let next = 1;
+
+// What the server last wrote to its error stream, for the client to read when it ends.
+let said = "";
+server.stderr.on("data", (chunk) => {
+  process.stderr.write(chunk);
+  said = (said + chunk).slice(-2000);
+});
+// Why the server is gone, once it is: every request from then on gets it as its error.
+let gone;
+const end = (why, code) => {
+  if (gone !== undefined) return;
+  gone = { code: -32000, message: `${why}: ${said.trim() || "it wrote nothing"}` };
+  for (const answer of waiting.values()) answer({ jsonrpc: "2.0", error: gone });
+  waiting.clear();
+  // The bridge dies with its server, and the computer starts both again; first, a client has a while to read why.
+  setTimeout(() => process.exit(code), 10_000).unref();
+};
+server.on("exit", (code, signal) =>
+  end(`The server's command ended (${signal ?? `exit ${code}`})`, code ?? 1),
+);
+server.on("error", (error) => end(`The server's command did not start (${error.message})`, 1));
+
+const send = (message) => {
+  if (gone === undefined) server.stdin.write(`${JSON.stringify(message)}\n`);
+};
 
 createInterface({ input: server.stdout }).on("line", (line) => {
   let message;
@@ -43,6 +66,7 @@ createInterface({ input: server.stdout }).on("line", (line) => {
 /** One request to the server, under an id of the bridge's own: the server's answer, under the client's id. */
 const ask = (request) =>
   new Promise((resolve) => {
+    if (gone !== undefined) return resolve({ jsonrpc: "2.0", id: request.id, error: gone });
     const id = next++;
     waiting.set(id, (answer) => resolve({ ...answer, id: request.id }));
     send({ ...request, id });
