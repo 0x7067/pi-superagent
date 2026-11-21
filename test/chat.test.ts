@@ -1472,6 +1472,7 @@ describe("chat application", () => {
               "delete_trigger",
               // Connected apps, the vault and the search that loads MCP servers' tools: every bot's.
               "http_request",
+              "request_app",
               "use_login",
               "request_secret",
               "tool_search",
