@@ -15,7 +15,7 @@ import type { SpendGate } from "./model-spend.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
-  cadenceWords,
+  recurrenceWhen,
   type EndedDelivery,
   endedDeliveries,
   type LiveDelivery,
@@ -97,7 +97,7 @@ export type SupervisionOutcome = {
 
 /**
  * The same job, as two instructions describe it: the same words, in the same conversation, and the same time. A
- * recurring instruction's time is its cadence in its timezone; a one-off's is its own deadline, so two reminders
+ * recurring instruction's time is its cadence in its timezone, and for one on chosen days also its local time; a one-off's is its own deadline, so two reminders
  * with the same words at different hours are two jobs, and both wait. A chain's own next occurrence is a job of its
  * own: it does what the instruction it follows does, and cancelling it as a duplicate would stop the chain.
  */
@@ -107,7 +107,7 @@ const jobOf = (instruction: ScheduledInstruction): string => {
   const when =
     recurrence === undefined
       ? `once at ${instruction.runAt}`
-      : `${cadenceWords(recurrence)} ${recurrence.timezone}`;
+      : recurrenceWhen(recurrence, instruction.runAt);
   const chain = instruction.from === undefined ? "" : `:follows ${instruction.from}`;
   return `${instruction.conversationId}:${words}:${when}${chain}`;
 };

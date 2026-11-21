@@ -336,6 +336,7 @@ export function formatScheduledInstruction(scheduled: {
     };
     readonly timezone: string;
     readonly days?: readonly Weekday[];
+    readonly time?: string;
   };
 }): string {
   const text = `${SCHEDULED_INSTRUCTION_PREFIX}${scheduled.instruction}`;
@@ -343,9 +344,12 @@ export function formatScheduledInstruction(scheduled: {
   const {
     cadence: { interval, unit },
     days,
+    time,
   } = scheduled.recurrence;
   const repeats =
-    days === undefined ? `every ${interval} ${unit}${interval === 1 ? "" : "s"}` : daysPhrase(days);
+    days === undefined
+      ? `every ${interval} ${unit}${interval === 1 ? "" : "s"}`
+      : `${daysPhrase(days)}${time === undefined ? "" : ` at ${time}`}`;
   return `${text}${RECURRENCE_NOTE_PREFIX} It repeats ${repeats} in ${scheduled.recurrence.timezone}. Its next occurrence is already scheduled, so nothing has to be scheduled to keep it going. Carry it out, then end this check by calling nothing_to_report on its own, or by replying when there is something to tell. A check that must look again may schedule a follow-up of itself instead: two in a run and three in a chain at most, because work nobody asked for must not multiply.`;
 }
 
@@ -617,6 +621,10 @@ export interface ScheduledSummary {
   readonly days?: readonly Weekday[];
   /** With `days`: the wall-clock time it runs at in its own timezone, such as `08:00`. */
   readonly time?: string;
+  /** With `days`: its IANA timezone, which `time` is read in. */
+  readonly timezone?: string;
+  /** With `days`: that timezone's offset from UTC at `nextAt`, in minutes east, to tell whether it is the viewer's. */
+  readonly utcOffset?: number;
   /** A person or the agent paused it: it does not run until resumed. */
   readonly paused?: true;
   /**
@@ -1501,6 +1509,8 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       (item.every !== undefined && typeof item.every !== "string") ||
       (item.days !== undefined && !isWeekdays(item.days)) ||
       (item.time !== undefined && typeof item.time !== "string") ||
+      (item.timezone !== undefined && typeof item.timezone !== "string") ||
+      (item.utcOffset !== undefined && !Number.isFinite(item.utcOffset)) ||
       (item.paused !== undefined && item.paused !== true) ||
       (item.routine !== undefined && typeof item.routine !== "string")
     ) {
@@ -1514,6 +1524,8 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       ...(item.every === undefined ? {} : { every: item.every }),
       ...(item.days === undefined ? {} : { days: item.days }),
       ...(item.time === undefined ? {} : { time: item.time }),
+      ...(item.timezone === undefined ? {} : { timezone: item.timezone }),
+      ...(typeof item.utcOffset === "number" ? { utcOffset: item.utcOffset } : {}),
       ...(item.paused === true ? { paused: true as const } : {}),
       // An older Worker sent no routine: the occurrence's id is the best it has.
       routine: typeof item.routine === "string" ? item.routine : item.id,

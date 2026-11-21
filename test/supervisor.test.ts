@@ -158,6 +158,56 @@ describe("the session's supervisor", () => {
     }
   });
 
+  it("keeps two routines on the same days at different local times, and cancels one at the same time", async () => {
+    const session = await open();
+    try {
+      // NOW is Friday 15 January 2027, 08:00 UTC: three weekday checks of the queue, two at 08:00 and one at 18:00.
+      const instruction = (id: string, runAt: number, time: string): ScheduledInstruction => ({
+        id,
+        conversationId: ROOT_CONVERSATION_ID,
+        instruction: "Check the deploy queue",
+        runAt,
+        recurrence: {
+          cadence: { unit: "day", interval: 1 },
+          timezone: "UTC",
+          days: ["mon", "tue", "wed", "thu", "fri"],
+          time,
+        },
+      });
+      await session.session.commit(async (tx) => {
+        for (const each of [
+          instruction("schedule:morning", NOW + MINUTE, "08:01"),
+          instruction("schedule:evening", NOW + 10 * 60 * MINUTE + MINUTE, "18:01"),
+          instruction("schedule:morning-again", NOW + MINUTE + 3 * 24 * 60 * MINUTE, "08:01"),
+        ])
+          await tx.createTask(DeliverScheduledInstruction, each, {
+            ownership: { kind: "conversation" },
+            conversationId: ROOT_CONVERSATION_ID,
+            background: true,
+          });
+      }, context);
+      expect((await session.supervise()).acted).toEqual([
+        "cancelled schedule:morning-again, which does what schedule:morning does",
+      ]);
+      const live = await session.session.commit(async (tx) => {
+        const page = await tx.scanTasks({ kind: TASK_KIND.scheduledDelivery }, 10, undefined);
+        return page.items.map((record) => ({
+          id: (record.input as ScheduledInstruction).id,
+          cancelled: record.abortRequested === true,
+        }));
+      }, context);
+      expect(live).toEqual(
+        expect.arrayContaining([
+          { id: "schedule:morning", cancelled: false },
+          { id: "schedule:evening", cancelled: false },
+          { id: "schedule:morning-again", cancelled: true },
+        ]),
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
   it("keeps the next occurrence a recurring instruction armed for itself", async () => {
     const session = await open();
     try {

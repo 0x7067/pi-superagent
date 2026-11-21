@@ -17,6 +17,7 @@ import {
 } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
+  anchorRecurrence,
   cadenceWords,
   copyRecurrence,
   daysProblem,
@@ -304,7 +305,12 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
             MAX_BOT_NOTES,
           );
         });
-        for (const [index, routine] of template.routines.entries()) {
+        for (const [index, shared] of template.routines.entries()) {
+          // A routine on chosen days keeps its time; one shared without it takes its anchor's.
+          const routine = {
+            ...shared,
+            recurrence: anchorRecurrence(shared.recurrence, shared.anchor),
+          };
           const instruction: ScheduledInstruction = {
             id: `${HOST_REQUEST_PREFIX.schedule}template-${record.id}-${index}`,
             conversationId: record.id,

@@ -35,11 +35,18 @@ export type ScheduleRecurrence = {
   /** IANA timezone used to interpret calendar recurrence, including daylight-saving transitions. */
   readonly timezone: string;
   /**
-   * The days of the week it runs on, Monday first, at the local time of its deadline: only with a cadence of one day.
-   * Absent: every occurrence the cadence gives, as every recurrence stored before days existed.
+   * The days of the week it runs on, Monday first, at {@link time}: only with a cadence of one day. Absent: every
+   * occurrence the cadence gives, as every recurrence stored before days existed.
    */
   readonly days?: Weekday[];
+  /**
+   * With `days`: the local wall-clock time each run is due at, `HH:MM`, taken from the first deadline when it is
+   * scheduled. Every run is placed at it, so a run a daylight-saving gap moved does not move the ones after it.
+   */
+  readonly time?: string;
 };
+
+const WALL_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /**
  * Why a recurrence's days cannot be kept, in words the model can act on, or `undefined` when they can: a non-empty
@@ -51,6 +58,9 @@ export function daysProblem(recurrence: ScheduleRecurrence): string | undefined 
   if (!isWeekdays(days)) {
     return `recurrence.days must list at least one of ${WEEKDAYS.join(", ")}, each once`;
   }
+  if (recurrence.time !== undefined && !WALL_TIME.test(recurrence.time)) {
+    return "recurrence.time must be a local time such as 08:00";
+  }
   if (cadence.unit !== "day" || cadence.interval !== 1) {
     return (
       'recurrence.days names the days it runs on, so it needs cadence {"unit": "day", "interval": 1}; drop days to repeat every ' +
@@ -60,14 +70,29 @@ export function daysProblem(recurrence: ScheduleRecurrence): string | undefined 
   return undefined;
 }
 
-/** A plain copy of a recurrence, its days Monday first; absent days stay absent. */
+/** A plain copy of a recurrence, its days Monday first; absent days stay absent, and a time goes only with days. */
 export const copyRecurrence = (recurrence: ScheduleRecurrence): ScheduleRecurrence => ({
   cadence: { unit: recurrence.cadence.unit, interval: recurrence.cadence.interval },
   timezone: recurrence.timezone,
   ...(recurrence.days === undefined
     ? {}
     : { days: WEEKDAYS.filter((day) => recurrence.days!.includes(day)) }),
+  ...(recurrence.days === undefined || recurrence.time === undefined
+    ? {}
+    : { time: recurrence.time }),
 });
+
+/**
+ * A recurrence on chosen days fixed to the local time of `runAt`, its first deadline, unless it already has one; any
+ * other recurrence as it is.
+ */
+export function anchorRecurrence<R extends ScheduleRecurrence | undefined>(
+  recurrence: R,
+  runAt: number,
+): R {
+  if (recurrence?.days === undefined || recurrence.time !== undefined) return recurrence;
+  return { ...recurrence, time: wallTimeOf(localDateTime(runAt, recurrence.timezone)) };
+}
 
 /** Durable input of one scheduled delivery. */
 export type ScheduledInstruction = {
@@ -249,6 +274,10 @@ const addDays = (value: LocalDateTime, days: number): LocalDateTime => {
   };
 };
 
+/** A local time as `HH:MM`. */
+const wallTimeOf = (value: LocalDateTime): string =>
+  `${String(value.hour).padStart(2, "0")}:${String(value.minute).padStart(2, "0")}`;
+
 /** The day of the week a local date falls on. */
 const weekdayOf = (value: LocalDateTime): Weekday =>
   WEEKDAYS[(new Date(Date.UTC(value.year, value.month - 1, value.day)).getUTCDay() + 6) % 7]!;
@@ -281,14 +310,32 @@ export function nextRecurrenceRunAt(
   }
 
   const { days } = recurrence;
+  if (days !== undefined) {
+    // A routine on chosen days: each listed date after the previous deadline's, at the routine's own time rather than
+    // the previous deadline's, which a daylight-saving gap may have moved.
+    const [hour, minute] = (
+      recurrence.time ?? wallTimeOf(localDateTime(previousRunAt, recurrence.timezone))
+    )
+      .split(":")
+      .map(Number);
+    let date = localDateTime(previousRunAt, recurrence.timezone);
+    for (let attempts = 0; attempts < 1_000_000; attempts++) {
+      date = addDays(date, 1);
+      if (!days.includes(weekdayOf(date))) continue;
+      const next = localDateTimeToEpoch(
+        { ...date, hour: hour!, minute: minute!, second: 0, millisecond: 0 },
+        recurrence.timezone,
+      );
+      if (next > now) return next;
+    }
+    throw new Error("recurrence deadline search exceeded its safety limit");
+  }
   let local = localDateTime(previousRunAt, recurrence.timezone);
   for (let attempts = 0; attempts < 1_000_000; attempts++) {
     local =
       unit === "month"
         ? addMonths(local, interval)
         : addDays(local, interval * (unit === "week" ? 7 : 1));
-    // A day the routine does not run on is passed over at the same wall-clock time.
-    if (days !== undefined && !days.includes(weekdayOf(local))) continue;
     const next = localDateTimeToEpoch(local, recurrence.timezone);
     if (next > now) return next;
     // Continue from the resolved instant so catch-up follows the same sequence as materialized runs.
@@ -306,6 +353,18 @@ export function firstRunAt(runAt: number, recurrence: ScheduleRecurrence | undef
   if (days === undefined) return runAt;
   if (days.includes(weekdayOf(localDateTime(runAt, recurrence!.timezone)))) return runAt;
   return nextRecurrenceRunAt(runAt, recurrence!, runAt);
+}
+
+/**
+ * When a recurring instruction runs, as the supervisor tells two jobs apart: its cadence in its timezone, and for a
+ * routine on chosen days also its local time, so the same words at 08:00 and at 18:00 on the same days are two jobs.
+ */
+export function recurrenceWhen(recurrence: ScheduleRecurrence, runAt: number): string {
+  const time =
+    recurrence.days === undefined
+      ? ""
+      : ` at ${recurrence.time ?? wallTimeOf(localDateTime(runAt, recurrence.timezone))}`;
+  return `${cadenceWords(recurrence)}${time} ${recurrence.timezone}`;
 }
 
 /** The deliveries as version 1 stored them: the one follow-up a run could create, in one field. */
@@ -605,6 +664,8 @@ const titleOf = (instruction: ScheduledInstruction): string => {
 const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummary => {
   const { cadence, days, timezone } = input.recurrence ?? {};
   const at = days === undefined ? undefined : localDateTime(input.runAt, timezone!);
+  // Minutes east of UTC in the routine's timezone at its next run, so a client can tell whether that is its own.
+  const utcOffset = at === undefined ? 0 : Math.round((localEpoch(at) - input.runAt) / MINUTE_MS);
   return {
     id: input.id,
     title: titleOf(input),
@@ -615,7 +676,13 @@ const summaryOf = (input: ScheduledInstruction, paused = false): ScheduledSummar
     // A routine on chosen days: the days and its local time, and `every` in words a client without them still reads.
     ...(days === undefined || at === undefined
       ? {}
-      : { every: daysEvery(days), days: [...days], time: `${pad(at.hour)}:${pad(at.minute)}` }),
+      : {
+          every: daysEvery(days),
+          days: [...days],
+          time: input.recurrence!.time ?? wallTimeOf(at),
+          timezone: timezone!,
+          utcOffset,
+        }),
     ...(paused ? { paused: true as const } : {}),
     routine: routineOf(input),
   };

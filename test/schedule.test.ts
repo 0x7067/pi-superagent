@@ -2205,7 +2205,8 @@ describe("routines on chosen days of the week", () => {
       // Saturday and Sunday are passed over: the first run is Monday at 08:00 in Lisbon (UTC+0 in November).
       expect(first?.input).toMatchObject({
         runAt: at("2026-11-23T08:00:00Z"),
-        recurrence: weekdays("Europe/Lisbon"),
+        // It keeps the local time asked for, so every run is at 08:00 whatever a daylight-saving change does.
+        recurrence: { ...weekdays("Europe/Lisbon"), time: "08:00" },
       });
 
       // Monday's run arms Tuesday's.
@@ -2266,6 +2267,82 @@ describe("routines on chosen days of the week", () => {
         ),
       ),
     ).toBe("2026-03-09T12:00:00.000Z");
+  });
+
+  it("returns to its own local time after a daylight-saving gap moved one run", () => {
+    // New York skips 02:00-03:00 on Sunday 14 March 2027: a Sunday routine at 02:30 runs at 03:30 EDT that day, and
+    // at 02:30 again the Sunday after.
+    const sunday: ScheduleRecurrence = {
+      cadence: { unit: "day", interval: 1 },
+      timezone: "America/New_York",
+      days: ["sun"],
+      time: "02:30",
+    };
+    const gap = nextRecurrenceRunAt(at("2027-03-07T07:30:00Z"), sunday, at("2027-03-07T07:30:00Z"));
+    expect(iso(gap)).toBe("2027-03-14T07:30:00.000Z");
+    expect(iso(nextRecurrenceRunAt(gap, sunday, gap))).toBe("2027-03-21T06:30:00.000Z");
+    // Catching up across the gap lands on the requested time too.
+    expect(
+      iso(nextRecurrenceRunAt(at("2027-03-07T07:30:00Z"), sunday, at("2027-03-15T00:00:00Z"))),
+    ).toBe("2027-03-21T06:30:00.000Z");
+    // A weekday routine at 08:00 Lisbon made before the March change is at 08:00 the week after it.
+    const lisbon = { ...weekdays("Europe/Lisbon"), time: "08:00" };
+    expect(
+      iso(nextRecurrenceRunAt(at("2026-03-27T08:00:00Z"), lisbon, at("2026-04-02T12:00:00Z"))),
+    ).toBe("2026-04-03T07:00:00.000Z");
+  });
+
+  it("keeps a routine's time through a change of its days, and takes a new deadline's time", async () => {
+    const { faux, session, deliver, ask, results, live } = await openScheduleTools();
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("change_schedule", {
+            id: "schedule:stretch",
+            recurrence: { ...weekdays("Europe/Lisbon"), days: ["mon", "wed", "fri"] },
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Mondays, Wednesdays and Fridays now.")]),
+    ]);
+    try {
+      // A weekday routine at 08:00 whose next run, on Tuesday 6 January 2026, a change moves to Mon/Wed/Fri.
+      await deliver({
+        id: "schedule:stretch",
+        instruction: "Stretch",
+        runAt: at("2026-01-06T08:00:00Z"),
+        recurrence: { ...weekdays("Europe/Lisbon"), time: "08:00" },
+      });
+      await ask("Only Mondays, Wednesdays and Fridays.");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      const [changed] = await live();
+      expect(changed?.input).toMatchObject({
+        runAt: at("2026-01-07T08:00:00Z"),
+        recurrence: { days: ["mon", "wed", "fri"], time: "08:00" },
+      });
+
+      faux.setResponses([
+        fauxAssistantMessage(
+          [
+            fauxToolCall("change_schedule", {
+              id: (changed?.input as ScheduledInstruction).id,
+              at: "2026-01-09T09:30:00+00:00",
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("At 09:30 from Friday.")]),
+      ]);
+      await ask("Make it 09:30 from Friday.");
+      expect((await results()).at(-1)?.isError).toBe(false);
+      expect((await live())[0]?.input).toMatchObject({
+        runAt: at("2026-01-09T09:30:00Z"),
+        recurrence: { days: ["mon", "wed", "fri"], time: "09:30" },
+      });
+    } finally {
+      await session.close(context);
+    }
   });
 
   it("runs on Monday, Wednesday and Friday only, and catches up to the next listed day after a gap", () => {
@@ -2352,6 +2429,8 @@ describe("routines on chosen days of the week", () => {
         every: "weekday",
         days: WEEKDAYS_ONLY,
         time: "08:00",
+        timezone: "Europe/Lisbon",
+        utcOffset: 0,
         routine: "schedule:new",
       },
     ]);

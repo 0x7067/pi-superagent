@@ -16,6 +16,7 @@ import {
   daysProblem,
   describeScheduled,
   endedDelivery,
+  anchorRecurrence,
   firstRunAt,
   type LiveDelivery,
   liveDeliveries,
@@ -146,7 +147,9 @@ function validateRecurrence(
   }
   const problem = daysProblem(recurrence);
   if (problem !== undefined) throw new Error(problem);
-  return copyRecurrence(recurrence);
+  // A routine's time comes from its deadline (`anchorRecurrence`), never from the call's own recurrence.
+  const { time: _time, ...copy } = copyRecurrence(recurrence);
+  return copy;
 }
 
 /** The recurrence a tool takes: its cadence, its timezone, and the days of the week it may be kept to. */
@@ -368,15 +371,17 @@ export const scheduleTool: ToolRegistration = {
         return scheduled;
       }, context);
     } else {
-      const recurrence = validateRecurrence(args.recurrence);
-      const followUp = await scheduleFollowUp(args, recurrence, now, api, context);
+      const asked = validateRecurrence(args.recurrence);
+      const followUp = await scheduleFollowUp(args, asked, now, api, context);
       if (followUp !== undefined) return scheduleResult(followUp, now);
+      const deadline = resolveRunAt(args, now);
+      // A routine on chosen days keeps the local time of the deadline asked for, and first runs on one of its days.
+      const recurrence = anchorRecurrence(asked, deadline);
       const requested: ScheduledInstruction = {
         id: `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`,
         conversationId: api.conversationId,
         instruction: args.instruction,
-        // A routine on chosen days first runs on one of them.
-        runAt: firstRunAt(resolveRunAt(args, now), recurrence),
+        runAt: firstRunAt(deadline, recurrence),
         ...(recurrence === undefined ? {} : { recurrence }),
       };
       const deliveries = await api.snapshot(ScheduleDeliveries, context);
@@ -676,19 +681,24 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
         `${JSON.stringify(args.id)} is paused; resume it with ${RESUME_SCHEDULE_TOOL_NAME} before changing when it runs`,
       );
     }
+    const previous = found.instruction.recurrence;
     // A change of deadline alone keeps the cadence the instruction already had.
-    const recurrence =
-      args.recurrence === undefined
-        ? found.instruction.recurrence
-        : validateRecurrence(args.recurrence);
+    const cadence = args.recurrence === undefined ? previous : validateRecurrence(args.recurrence);
     const now = api.now();
+    const moved = args.delaySeconds !== undefined || args.at !== undefined;
+    const deadline = moved ? resolveRunAt(args, now) : found.instruction.runAt;
+    // A routine on chosen days runs at the local time of a new deadline; without one it keeps the time it had.
+    let recurrence: ScheduleRecurrence | undefined;
+    if (cadence !== undefined) {
+      const { time: _time, ...untimed } = cadence;
+      const kept = moved ? undefined : previous?.time;
+      recurrence = anchorRecurrence(
+        kept === undefined ? untimed : { ...untimed, time: kept },
+        deadline,
+      );
+    }
     // A routine moved onto chosen days next runs on one of them.
-    const runAt = firstRunAt(
-      args.delaySeconds === undefined && args.at === undefined
-        ? found.instruction.runAt
-        : resolveRunAt(args, now),
-      recurrence,
-    );
+    const runAt = firstRunAt(deadline, recurrence);
     if (runAt <= now) throw new Error("the new deadline must be in the future");
     // A change moves the routine to a new id; its history stays under the routine's own.
     const scheduled: ScheduledInstruction = {
