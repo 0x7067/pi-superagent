@@ -78,6 +78,9 @@
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 // s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
+// Library: s-library holds three things the bots made, newest first: a page the main bot shares by link, a page another
+// bot keeps private, and a file. library.manage changes them as the Worker does and sends session.library after it.
+//   GET  /test/library/<id>/<action>        200 only when the last library.manage did that to that item.
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
@@ -1233,6 +1236,55 @@ const scheduledLeft = (): unknown[] =>
   scheduledTwo().filter((each) => !scheduledCancelled.has((each as { id: string }).id));
 let lastCancelled = "";
 
+/** The Library of s-library, as the Worker lists it; library.manage changes it for the rest of the test. */
+type FixtureLibraryItem = {
+  id: string;
+  kind: "page" | "file";
+  title: string;
+  conversationId: number;
+  bot: string;
+  at: number;
+  updatedAt: number;
+  open: string;
+  shared?: string;
+};
+const libraryThree = (): FixtureLibraryItem[] => [
+  {
+    id: "p31",
+    kind: "page",
+    title: "Signups, last 30 days",
+    conversationId: 1,
+    bot: "Main",
+    at: 1_700_000_000_000,
+    updatedAt: 1_700_040_000_000,
+    open: "/api/pages/p31",
+    shared: "/api/p/repo/sharedtoken31/",
+  },
+  {
+    id: "p24",
+    kind: "page",
+    title: "Vendor quotes compared",
+    conversationId: 40,
+    bot: "Research",
+    at: 1_699_900_000_000,
+    updatedAt: 1_699_950_000_000,
+    open: "/api/pages/p24",
+  },
+  {
+    id: "p12",
+    kind: "file",
+    title: "Reconciled transactions",
+    conversationId: 1,
+    bot: "Main",
+    at: 1_699_800_000_000,
+    updatedAt: 1_699_800_000_000,
+    open: "/api/pages/p12",
+  },
+];
+let library = libraryThree();
+let lastLibrary = "";
+let libraryShares = 0;
+
 const task = (id: number, kind: string, conversationId: number, fields: object): unknown => ({
   id,
   kind,
@@ -1471,6 +1523,7 @@ const sessionOf = (socket: Socket): unknown => {
       ? { activity: activityGraph(), scheduled: scheduledLeft() }
       : {}),
     ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
+    ...(socket.data.id === "s-library" && library.length > 0 ? { library } : {}),
     ...(items.length === 0 ? {} : { workItems: items }),
     // The person's own draft: what they were writing, and no one else's.
     ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
@@ -1602,6 +1655,26 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets)
       send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+  } else if (command.type === "library.manage") {
+    // As the Worker does: sharing makes a new link, stopping ends it, removing takes the row away.
+    const id = String(command.itemId);
+    const action = String(command.action);
+    lastLibrary = `${id}/${action}`;
+    const item = library.find((each) => each.id === id);
+    if (item === undefined) {
+      send(socket, {
+        ...result,
+        ok: false,
+        error: { code: "invalid_command", message: `The Library has no item ${id}` },
+      });
+      return;
+    }
+    if (action === "share" && item.shared === undefined)
+      item.shared = `/api/p/repo/newtoken${++libraryShares}/`;
+    if (action === "unshare") delete item.shared;
+    if (action === "remove") library = library.filter((each) => each.id !== id);
+    send(socket, { ...result, ok: true });
+    for (const each of sockets) send(each, { type: "session.library", library });
   } else if (command.type === "conversation.create") {
     // The Worker makes an ownerless conversation the session lists: s-chats and s-long-repo are where a test drives it.
     if (socket.data.id !== "s-chats" && socket.data.id !== "s-long-repo") {
@@ -1880,6 +1953,9 @@ const server = Bun.serve<Data>({
             if (body.scenario !== undefined) {
               scheduledCancelled.clear();
               lastCancelled = "";
+              library = libraryThree();
+              lastLibrary = "";
+              libraryShares = 0;
               selectScenario(body.scenario);
             }
             if (body.served !== undefined) mode.served = body.served;
@@ -1983,6 +2059,11 @@ const server = Bun.serve<Data>({
     const cancelledId = /^\/test\/cancelled\/([^/]+)$/.exec(url.pathname);
     if (cancelledId !== null && request.method === "GET") {
       const holds = lastCancelled === decodeURIComponent(cancelledId[1]!);
+      return json({ holds }, holds ? 200 : 409);
+    }
+    const managed = /^\/test\/library\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+    if (managed !== null && request.method === "GET") {
+      const holds = lastLibrary === `${managed[1]}/${managed[2]}`;
       return json({ holds }, holds ? 200 : 409);
     }
     const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);

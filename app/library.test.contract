@@ -1,0 +1,89 @@
+// The Library: what the bots made, newest first, each with the bot that made it, opened by its link; a person shares
+// a page by link, copies that link, stops sharing it, and removes what they no longer want.
+
+test "the Library lists what the bots made, newest first, with the bot that made each and the ones shared by link"
+  time-zone "UTC"
+  locale "en-US"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-library"}
+  reload
+  clock settle
+  clock until state live.library.length == 3 within 15000
+  tap "workspace-menu-button"
+  clock settle
+  expect text "menu-library" == "Library"
+  tap "menu-library"
+  clock settle
+  expect tree has "library-screen"
+  expect text "library-title" == "Library"
+  expect state live.library.0.id == "p31"
+  expect state live.library.1.id == "p24"
+  expect state live.library.2.id == "p12"
+  expect text "library-name-p31" == "Signups, last 30 days"
+  expect text "library-bot-p31" == "Main"
+  expect text "library-name-p24" == "Vendor quotes compared"
+  expect text "library-bot-p24" == "Research"
+  expect text "library-name-p12" == "Reconciled transactions"
+  expect state live.library.0.kind == "page"
+  expect state live.library.2.kind == "file"
+  // Only the shared page carries its link's button; a private one opens with the person's sign-in alone.
+  expect text "library-copy-label-p31" == "Shared"
+  expect tree missing "library-copy-p24"
+  expect tree missing "library-copy-p12"
+  expect state live.library.1.shared == ""
+  expect tree missing "library-empty"
+
+test "a person shares a page by link, copies the link, stops sharing another and removes a file"
+  time-zone "UTC"
+  locale "en-US"
+  at "/library"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-library"}
+  reload
+  clock settle
+  clock until state live.library.length == 3 within 15000
+  expect tree has "library-screen"
+  // A private page's menu offers to share it; sharing gives it a link at once.
+  tap "library-p24" contextmenu
+  clock settle
+  expect text "library-menu-share" == "Share by link"
+  expect tree missing "library-menu-unshare"
+  tap "library-menu-share"
+  clock settle
+  request GET "/test/library/p24/share"
+  clock settle
+  expect tree has "library-copy-p24"
+  expect text "library-copy-label-p24" == "Shared"
+  tap "library-copy-p24"
+  clock settle
+  expect text "library-copy-label-p24" == "Copied"
+  clock +2100
+  expect text "library-copy-label-p24" == "Shared"
+  // A shared page's menu offers to stop; its link goes, and the row loses its button.
+  tap "library-p31" contextmenu
+  clock settle
+  expect text "library-menu-unshare" == "Stop sharing"
+  tap "library-menu-unshare"
+  clock settle
+  request GET "/test/library/p31/unshare"
+  clock until state live.library.0.shared == "" within 15000
+  expect tree missing "library-copy-p31"
+  // Removing takes the row away.
+  tap "library-p12" contextmenu
+  clock settle
+  tap "library-menu-remove"
+  clock settle
+  request GET "/test/library/p12/remove"
+  clock until state live.library.length == 2 within 15000
+  expect tree missing "library-p12"
+
+test "an empty Library says what will appear there"
+  at "/library"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect tree has "library-screen"
+  expect tree has "library-empty"
