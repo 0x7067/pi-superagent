@@ -485,6 +485,13 @@ class FakeContainer {
         return fail("✗ tab_locked");
       const id = taken ?? this.openTab("about:blank");
       if (taken === undefined) this.owned.set(name, [...(this.owned.get(name) ?? []), id]);
+      // A tab taken as a screen is no other bot's to close.
+      else
+        for (const [other, ids] of this.owned)
+          this.owned.set(
+            other,
+            ids.filter((each) => each !== id),
+          );
       // The session starts over: bound to the tab, then pinned to it.
       this.sessions.set(name, { tab: id, pinned: true });
       this.records.set(name, id);
@@ -895,7 +902,7 @@ describe("teaching a task by demonstration", () => {
       target: { tag: "a", label: "New report", href: "https://expenses.example/new" },
     });
     await settle();
-    expect(browser.status().recording).toEqual({ startedAt, steps: 6 });
+    expect(browser.status().recording).toEqual({ startedAt, steps: 6, bot: 1 });
 
     container.now += 5_000;
     const demonstration = await browser.stopRecording();
@@ -1500,6 +1507,15 @@ describe("each bot's screen on the shared browser", () => {
     expect(container.tabs.has(left)).toBe(false);
     expect(container.tabs.has(own)).toBe(false);
     expect(container.tabs.has(container.screenOf(1).id)).toBe(true);
+
+    // Unless another bot took it as its screen: bot 1 leaves its window for a free tab, and bot 3 takes the window.
+    await browser.run(3, ["get", "url"]);
+    const first = container.screenOf(1).id;
+    await browser.run(1, ["tab", container.openTab("https://elsewhere.example/")]);
+    expect((await browser.run(3, ["tab", first])).exitCode).toBe(0);
+    await browser.close(1);
+    expect(container.tabs.has(first)).toBe(true);
+    expect((await browser.run(3, ["get", "url"])).output).toBe("https://a.example/");
   });
 
   it("opens each bot's screen again on its page after the container stops, and keeps it through a restart of its object", async () => {
@@ -1694,7 +1710,11 @@ describe("teaching a task on a bot's screen", () => {
     const container = new FakeContainer();
     const browser = new BrowserCore(container.host);
     await browser.run(2, ["open", "https://shop.example/"]);
+    await browser.run(1, ["open", "https://teach.example/"]);
+    // A tab already open beside the screen is no page the person reached.
+    container.openTab("https://sibling.example/", undefined, container.screenOf(1).window);
     await browser.record(1);
+    expect(browser.status().recording?.bot).toBe(1);
     await settle();
     const chrome = container.devtools[0]!;
     const screen = container.screenOf(1).id;
@@ -1725,7 +1745,8 @@ describe("teaching a task on a bot's screen", () => {
     const demonstration = await browser.stopRecording();
     expect(
       demonstration?.steps.map((step) => (step.kind === "click" ? step.target.label : step.kind)),
-    ).toEqual(["Person's export", "Person's download", "Person's new tab"]);
+    ).toEqual(["page", "Person's export", "Person's download", "Person's new tab"]);
+    expect(demonstration?.steps[0]).toMatchObject({ kind: "page", url: "https://teach.example/" });
   });
 
   it("hands the demonstration to the bot it was recorded for, whichever screen the page shows when it stops", async () => {

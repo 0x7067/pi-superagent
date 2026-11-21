@@ -184,9 +184,12 @@ case "${1:-}" in
   screen)
     session=$(session_name "${2:-}")
     if [ -n "${3:-}" ]; then
-      # A tab the session switched to: it becomes its screen.
+      # A tab the session switched to: it becomes its screen, and no other bot's to close with that bot.
       tab_id "$3"
       target=$3
+      for own in "$SCREENS"/*.own; do
+        [ -f "$own" ] && sed -i "/^$target\$/d" "$own"
+      done
     else
       # A window, not a tab: Chrome stops drawing a tab its window does not show and slows its timers, so each bot's
       # page is the shown tab of a window of its own while another bot works in another window.

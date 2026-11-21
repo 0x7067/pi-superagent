@@ -280,9 +280,9 @@ async function chatOf(request: Request): Promise<{ readonly body: unknown; reado
  * workspace's prefix and `computer/`. `""` is the page, which opens on the screen of the bot its `?chat=` names,
  * `screen/...` is Voxl's viewer, which this Worker proxies so its port and its sign-in stay inside the sandbox Worker,
  * and `restart` and `reset` (POST) recover the browser. `screens` lists the bots' screens and `show` (POST
- * `{"chat"}`) puts one in front. `record` (POST `{"chat"?}`) starts recording a demonstration on that bot's screen and
- * `record/stop` (POST `{"description", "chat"?}`) stops it and gives it to the bot of `chat`, the main one by default
- * (src/teach.ts).
+ * `{"chat"}`) puts one in front. `record` (POST `{"chat"?}`) starts recording a demonstration on that bot's screen, the
+ * main one's by default, and `record/stop` (POST `{"description"}`) stops it and gives it to the bot it was recorded
+ * for (src/teach.ts); its `chat` names the bot only for a recording kept from before screens per bot.
  */
 export async function browserRoute(
   request: Request,
@@ -410,7 +410,12 @@ function takeOverPage(): Response {
     } catch {}
   }
   screens.onchange = () => show(Number(screens.value)).then(listScreens);
-  show(Number(params.get("chat") || 1)).then(listScreens, listScreens);
+  // A demonstration under way keeps its own screen in front, whichever chat the link names.
+  fetch("status").then((response) => response.json()).then((status) => {
+    const under = status.recording && Date.now() < status.recording.startedAt + LIMIT ? status.recording : undefined;
+    show(Number((under && under.bot) || params.get("chat") || 1)).then(listScreens, listScreens);
+    if (under) recording(under.startedAt);
+  }, () => show(Number(params.get("chat") || 1)).then(listScreens, listScreens));
   async function act(name, doing, done) {
     for (const button of document.querySelectorAll("button")) button.disabled = true;
     note.textContent = doing;
@@ -496,9 +501,6 @@ function takeOverPage(): Response {
       teach.disabled = false;
     }
   };
-  fetch("status").then((response) => response.json()).then((status) => {
-    if (status.recording && Date.now() < status.recording.startedAt + LIMIT) recording(status.recording.startedAt);
-  }, () => {});
   document.getElementById("restart").onclick = () =>
     act("restart", "Restarting the browser…", "The browser restarted, with its sign-ins.");
   document.getElementById("reset").onclick = () => {

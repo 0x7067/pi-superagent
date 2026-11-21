@@ -129,7 +129,12 @@ export type BrowserStatus = {
   /** The saved profile: when, and how large. */
   readonly saved?: { readonly at: number; readonly bytes: number };
   /** The demonstration being recorded: when it started, and how many steps it has. */
-  readonly recording?: { readonly startedAt: number; readonly steps: number };
+  readonly recording?: {
+    readonly startedAt: number;
+    readonly steps: number;
+    /** The bot whose screen it is recorded on. */
+    readonly bot?: number;
+  };
 };
 
 const decoder = new TextDecoder();
@@ -601,7 +606,13 @@ export class BrowserCore {
       ...(started === undefined || this.#host.demonstration.ended() !== undefined
         ? {}
         : {
-            recording: { startedAt: started, steps: this.#host.demonstration.counts().steps },
+            recording: {
+              startedAt: started,
+              steps: this.#host.demonstration.counts().steps,
+              ...(this.#host.demonstration.bot() === undefined
+                ? {}
+                : { bot: this.#host.demonstration.bot() }),
+            },
           }),
     };
   }

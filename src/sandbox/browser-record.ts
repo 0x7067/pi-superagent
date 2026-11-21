@@ -350,7 +350,17 @@ export class DemonstrationRecorder {
     const [its, screens] = await Promise.all([windowOf(targetId), windowOf(screen)]);
     if (typeof its !== "number" || its !== screens) return;
     this.#inWindow.add(targetId);
-    this.#target(info);
+    // Recorded from its next page on: a tab already open beside the screen is no page the person reached yet.
+    const target = this.#pages.get(targetId);
+    if (target !== undefined) return;
+    this.#pages.set(targetId, {
+      targetId,
+      type: "page",
+      url: text(field(info, "url")),
+      title: text(field(info, "title")),
+      openerId: text(field(info, "openerId")),
+    });
+    void this.#call("Target.attachToTarget", { targetId, flatten: true });
   }
 
   async #instrument(sessionId: string): Promise<void> {
