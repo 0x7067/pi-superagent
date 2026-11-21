@@ -1,4 +1,4 @@
-import { lexer, type Token, type Tokens } from "marked";
+import { Marked, type Token, type Tokens } from "marked";
 import { botPost } from "./protocol.ts";
 
 /**
@@ -49,15 +49,23 @@ export function saidLine(markdown: string): string {
 }
 
 /**
- * Markdown's text without its marks, on one line: what a reader sees of it. CommonMark's own reading decides what is a
- * mark (marked's lexer): a code span's and a code block's words stay as written, a link and an image leave their words,
- * a table its cells, and a heading, a quote or a list its text.
+ * Markdown's text without its marks, on one line: what a reader sees of it in the chat. CommonMark's own reading decides
+ * what is a mark (marked's lexer): a code span's and a code block's words stay as written, a link and an image leave
+ * their words, a table its cells, and a heading, a quote or a list its text. The chat draws HTML as the text it is, and
+ * strikes through only between double tildes, so the line does too.
  */
 export function plainText(markdown: string): string {
-  return decodeEntities(words(lexer(markdown, { gfm: true })))
-    .replace(/\s+/gu, " ")
-    .trim();
+  return words(reader.lexer(markdown)).replace(/\s+/gu, " ").trim();
 }
+
+/** GFM, whose tables the chat draws, with strikethrough between double tildes alone, as the chat draws it. */
+const reader = new Marked({
+  gfm: true,
+  tokenizer: {
+    // `false` hands `~~` to marked's own rule; `undefined` leaves a single tilde as text.
+    del: (source: string) => (source.startsWith("~~") ? false : undefined),
+  },
+});
 
 /** The words of a run of Markdown tokens: inline ones run on, and a block stands apart from its neighbours. */
 const words = (tokens: readonly Token[]): string => tokens.map(word).join("");
@@ -66,8 +74,12 @@ function word(token: Token): string {
   switch (token.type) {
     case "codespan":
     case "escape":
-    case "image":
       return token.text;
+    case "image":
+      return token.tokens === undefined ? token.text : words(token.tokens);
+    case "text":
+      // Prose: its character references read as the characters they stand for. Code and escapes keep theirs.
+      return token.tokens === undefined ? decodeEntities(token.text) : words(token.tokens);
     case "code":
       return ` ${token.text} `;
     case "table":
@@ -78,8 +90,8 @@ function word(token: Token): string {
     case "list":
       return ` ${token.items.map((item: Tokens.ListItem) => words(item.tokens)).join(" ")} `;
     case "html":
-      // A tag is markup; what it encloses is text of its own.
-      return token.text.replace(/<[^>]*>/gu, token.block === true ? " " : "");
+      // The chat draws HTML as its text, a placeholder such as `<project-name>` among it.
+      return token.block === true ? ` ${token.text} ` : token.text;
     case "paragraph":
     case "heading":
     case "blockquote":

@@ -45,7 +45,22 @@ describe("the last thing a bot said, as its row reads it", () => {
     ["See [the build log](<logs/build log.txt>).", "See the build log."],
     ["See [the guide]( https://example.com/guide ).", "See the guide."],
     ["1. Verify:\n\n    ```sh\n    pnpm test\n    ```", "Verify: pnpm test"],
-    ["Ship it &amp; tell <b>kim</b>", "Ship it & tell kim"],
+    // The chat draws HTML as the text it is: a placeholder stays, and so does a tag.
+    ["Ship it &amp; tell <b>kim</b>", "Ship it & tell <b>kim</b>"],
+    [
+      "Replace <project-name> with your workspace name.",
+      "Replace <project-name> with your workspace name.",
+    ],
+    // A character reference in prose reads as its character; in code, or escaped, it stays as written.
+    ["Set `&amp;` in the XML file &amp; save.", "Set &amp; in the XML file & save."],
+    ["```xml\n<a>&amp;</a>\n```", "<a>&amp;</a>"],
+    ["Escaped \\&amp; stays", "Escaped &amp; stays"],
+    // Strikethrough is between double tildes alone, as the chat draws it; a path's single tildes stay.
+    [
+      "Compare ~/logs/app.log~ with the current log.",
+      "Compare ~/logs/app.log~ with the current log.",
+    ],
+    ["![**Build** passed](https://x.example/b.png)", "Build passed"],
     [
       "Mail <mailto:kim@acme.example> or <https://acme.example>",
       "Mail mailto:kim@acme.example or https://acme.example",
