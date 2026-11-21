@@ -397,8 +397,8 @@ export class BrowserCore {
   }
 
   /**
-   * Runs agent-browser on the bot's screen: its output, and whether it succeeded. A bot without a screen in this
-   * container gets one first; one whose tab Chrome closed gets another, and the command runs there.
+   * Runs agent-browser on the bot's screen: its output, and whether it succeeded. A bot without a screen open in this
+   * Chrome gets one, on the page it last showed, and the command runs there.
    */
   run(bot: number, args: readonly string[]): Promise<{ exitCode: number; output: string }> {
     return this.#use(() =>

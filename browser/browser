@@ -190,6 +190,8 @@ case "${1:-}" in
     # that pins as it first attaches opens a stray tab of its own, one that is not pinned follows the window Chrome
     # shows last, and one whose Chrome restarted reattaches on its own (agent-browser 0.43.0, measured).
     agent-browser --session "$session" --cdp 9222 close >/dev/null 2>&1 || true
+    # Until it is pinned it has no screen: a binding that fails leaves `ab` refusing, and the object opens it another.
+    rm -f "$SCREENS/$session"
     agent-browser --session "$session" --cdp 9222 tab "$target" >/dev/null
     agent-browser --session "$session" --cdp 9222 --pin-tab tab "$target" >/dev/null
     mkdir -p "$SCREENS"
