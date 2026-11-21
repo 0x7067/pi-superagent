@@ -37,7 +37,7 @@ test "the Library lists what the bots made, newest first, with the bot that made
 test "a person shares a page by link, copies the link, stops sharing another and removes a file"
   time-zone "UTC"
   locale "en-US"
-  at "/library"
+  at "/repo/library"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-library"}
   reload
@@ -79,7 +79,7 @@ test "a person shares a page by link, copies the link, stops sharing another and
   expect tree missing "library-p12"
 
 test "an empty Library says what will appear there"
-  at "/library"
+  at "/repo/library"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload

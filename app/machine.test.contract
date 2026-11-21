@@ -93,7 +93,7 @@ test "a reset under way says so in place of the disk, holds both actions, and sh
 test "a reload of the Computer settings address reads the computer"
   time-zone "UTC"
   locale "en-US"
-  at "/machine"
+  at "/repo/machine"
   size 1280x840
   reload
   clock settle
