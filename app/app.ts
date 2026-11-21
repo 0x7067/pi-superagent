@@ -168,8 +168,101 @@ const redirected = (response: Response): boolean =>
 
 type ListState = "ok" | "none" | "token" | "signin" | "error";
 
+/**
+ * The API of a scope: "" is the repository's workspace, `ws:<uuid>` a workspace a person created, and any other value a
+ * shared instance's id. A workspace answers the same calls under its own path as an instance does under its own.
+ */
+const WORKSPACE_SCOPE = "ws:";
 const instanceApi = (instance: string): string =>
-  instance === "" ? "/api" : `/api/instances/${encodeURIComponent(instance)}`;
+  instance === ""
+    ? "/api"
+    : instance.startsWith(WORKSPACE_SCOPE)
+      ? `/api/workspaces/${encodeURIComponent(instance.slice(WORKSPACE_SCOPE.length))}`
+      : `/api/instances/${encodeURIComponent(instance)}`;
+
+/** Where a scope's pages are in the app: the contract's `instancePath` says the same. */
+const scopePath = (instance: string): string =>
+  instance === ""
+    ? ""
+    : instance.startsWith(WORKSPACE_SCOPE)
+      ? `/ws/${instance.slice(WORKSPACE_SCOPE.length)}`
+      : `/i/${instance}`;
+
+/** The workspaces a person created, and the repository's workspace when the deployment serves one. */
+const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> => {
+  const failure = (state: Exclude<ListState, "ok" | "none">): Result<"listWorkspaces"> => ({
+    state,
+    repository: "",
+    workspaces: [],
+  });
+  let response: Response;
+  try {
+    response = await fetch(`${origin}/api/workspaces`, {
+      headers: authorized(token),
+      redirect: "manual",
+    });
+  } catch {
+    return failure("error");
+  }
+  if (redirected(response)) return failure("signin");
+  if (response.status === 401) return failure("token");
+  if (!response.ok) return failure("error");
+  const body: unknown = await response.json().catch(() => undefined);
+  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  const repository =
+    typeof record.repository === "object" && record.repository !== null
+      ? (record.repository as Record<string, unknown>)
+      : {};
+  const listed = Array.isArray(record.workspaces) ? (record.workspaces as unknown[]) : [];
+  return {
+    state: "ok",
+    repository: typeof repository.name === "string" ? repository.name : "",
+    workspaces: listed.flatMap((value) =>
+      typeof value === "object" && value !== null && "id" in value && typeof value.id === "string"
+        ? [
+            {
+              id: value.id,
+              title:
+                "title" in value && typeof value.title === "string" && value.title !== ""
+                  ? value.title
+                  : "New workspace",
+            },
+          ]
+        : [],
+    ),
+  };
+};
+
+/** Creates a workspace that serves no repository. The client names it, so a repeated request makes one. */
+const createWorkspace = async (token: string): Promise<Result<"createWorkspace">> => {
+  const generic = "Could not create a workspace.";
+  try {
+    const response = await fetch(`${origin}/api/workspaces`, {
+      method: "POST",
+      headers: { ...authorized(token), "content-type": "application/json" },
+      body: JSON.stringify({ id: crypto.randomUUID() }),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    const workspace =
+      typeof body === "object" && body !== null && "workspace" in body
+        ? (body.workspace as Record<string, unknown> | null)
+        : null;
+    const id = typeof workspace?.id === "string" ? workspace.id : "";
+    if (!response.ok || id === "") {
+      const message =
+        typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
+      return {
+        ok: false,
+        id: "",
+        error: typeof message === "string" && message !== "" ? message : generic,
+      };
+    }
+    return { ok: true, id, error: "" };
+  } catch {
+    return { ok: false, id: "", error: generic };
+  }
+};
 
 const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
@@ -2051,10 +2144,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     itemGrant: detail?.grant ?? "",
     itemKey: detail?.key ?? "",
     itemHref: detail?.href ?? "",
-    itemLink:
-      detail === undefined
-        ? ""
-        : `${origin}${runtime.instanceId === "" ? "" : `/i/${runtime.instanceId}`}${detail.href}`,
+    itemLink: detail === undefined ? "" : `${origin}${scopePath(runtime.instanceId)}${detail.href}`,
     // As the deep link does: the item's key or the handle it answers to.
     itemConversation:
       wanted === "" ? 0 : (itemByReference(state.workItems, wanted)?.conversationId ?? 0),
@@ -2261,6 +2351,8 @@ const follow = (
 
 const sources: Sources = {
   listSessions: ([token, scope]) => listSessions(token, scope),
+  listWorkspaces: ([token]) => listWorkspaces(token),
+  createWorkspace: ([token]) => createWorkspace(token),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   readConfig: ([token, scope]) => readConfig(token, scope),
   saveConfig: ([token, scope, text]) => writeConfig(token, scope, "PUT", text),

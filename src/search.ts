@@ -18,7 +18,6 @@ import { outputCapHooks } from "./output-cap.ts";
 import { isChat } from "./person-chat.ts";
 import { personInput, type SearchMatch } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
-import { WorkItems } from "./workitems.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
 export const SEARCH_HISTORY_TOOL_NAME = "search_history";
@@ -137,8 +136,7 @@ async function searchConversation(
 }
 
 /**
- * Case-insensitive substring search over the ordinary turns of the main conversation, every chat a person started and
- * every work item's conversation. Every turn that invokes history search is skipped, so search questions and answers
+ * Case-insensitive substring search over the ordinary turns of the main conversation and every chat a person started. Every turn that invokes history search is skipped, so search questions and answers
  * derived from earlier searches never become evidence. Each page is read in its own commit so a scan never holds the
  * Session's commit line for long.
  */
@@ -149,13 +147,6 @@ export async function searchConversations(
 ): Promise<{ readonly matches: readonly ConversationMatch[]; readonly truncated: boolean }> {
   const needle = term.trim().toLowerCase();
   if (needle.length === 0) throw new Error("Search term must contain text");
-  const itemConversationIds = await api.commit(
-    async (tx) =>
-      Object.values((await tx.doc(WorkItems)).items)
-        .filter((item) => item.transcriptDeleted !== true)
-        .map((item) => item.conversationId),
-    context,
-  );
   // Chats a person started are conversations of their own, so what was said in them is found here too. The marker is
   // read, never drafted: a draft would write an empty document on a conversation that is no chat.
   const chatConversationIds: ConversationId[] = [];
@@ -168,11 +159,7 @@ export async function searchConversations(
     cursor = page.next;
   } while (cursor !== undefined);
   const conversationIds = [
-    ...new Set<ConversationId>([
-      ROOT_CONVERSATION_ID,
-      ...chatConversationIds,
-      ...itemConversationIds,
-    ]),
+    ...new Set<ConversationId>([ROOT_CONVERSATION_ID, ...chatConversationIds]),
   ];
   const collected: ConversationMatch[] = [];
   let truncated = false;
@@ -191,8 +178,8 @@ export async function searchConversations(
 export const searchConversationsTool: ToolRegistration = {
   name: SEARCH_CONVERSATIONS_TOOL_NAME,
   description:
-    "Find user and assistant messages containing a term in the main conversation, in the chats a person started " +
-    "and in work item conversations. " +
+    "Find user and assistant messages containing a term in the main conversation and in the chats a person " +
+    "started. " +
     `Case-insensitive substring match; returns at most ${MAX_MATCHES} matches with snippets.`,
   parameters: obj({
     term: str({ description: "Word or phrase to find, for example postgres" }),

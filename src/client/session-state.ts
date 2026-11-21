@@ -161,7 +161,7 @@ export interface SessionState {
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
    */
   readonly draft?: Draft;
-  /** The config override in force over `.pi/superagent.yml`; absent while the file decides alone. */
+  /** The workspace's settings a person set; absent while there are none. */
   readonly config?: {
     readonly keys: readonly string[];
     readonly by: string;

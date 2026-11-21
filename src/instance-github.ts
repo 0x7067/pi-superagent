@@ -5,11 +5,9 @@ import {
   githubRepos,
   githubUser,
   GitHubSetupError,
-  previewPolicy,
   registerApp,
   type GitHubApp,
   type GitHubConnection,
-  type RepositoryPolicy,
 } from "./github/app.ts";
 import { sameSecret } from "./signatures.ts";
 import type { SessionIndex } from "./session-index.ts";
@@ -25,11 +23,8 @@ type GitHubStage =
       readonly repository: number;
       readonly verifier: string;
     }
-  | {
-      readonly kind: "connected";
-      readonly connection: GitHubConnection;
-      readonly policy: RepositoryPolicy;
-    };
+  /** A setup stored before the policy left also holds `policy`, the admission file it offered; nothing reads it. */
+  | { readonly kind: "connected"; readonly connection: GitHubConnection };
 
 export type GitHubSetup = GitHubStage & { readonly revision: string };
 type InstanceStore = DurableObjectStub<SessionIndex>;
@@ -48,7 +43,6 @@ export function githubStatus(setup: GitHubSetup | undefined) {
       return {
         kind: setup.kind,
         repository: setup.connection.repository.name,
-        policy: setup.policy,
       };
     default:
       return { kind: "unconnected" };
@@ -197,8 +191,7 @@ export async function configureGitHub(
         repository: repo,
         login: user.login,
       };
-      const policy = await previewPolicy(connection);
-      await replace(store, setup, { kind: "connected", connection, policy });
+      await replace(store, setup, { kind: "connected", connection });
       return redirect(page);
     }
     return json({ error: "Not found" }, 404);

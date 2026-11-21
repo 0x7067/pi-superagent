@@ -37,13 +37,11 @@ export default defineConfig({
         bindings: {
           OPENCODE_API_KEY: "test-opencode-key",
           OPENROUTER_API_KEY: "test-openrouter-key",
-          GITHUB_WEBHOOK_SECRET: "test-webhook-secret",
           // The session suites exercise the chat protocol; test/auth.test.ts covers who gets in.
           AUTH: "off",
           SHARED_INSTANCES: "false",
           // wrangler.jsonc names the live deployment's repository and Access app; tests serve none unless they say so.
           GITHUB_REPO: "",
-          GITHUB_BOT_LOGIN: "",
           ACCESS_TEAM_DOMAIN: "",
           ACCESS_AUD: "",
           // wrangler.jsonc names the live deployment's models, on OpenRouter. A Session configures its conversations

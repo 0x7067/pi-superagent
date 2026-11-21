@@ -155,30 +155,52 @@ What Nimbus does not give: a browser (puppeteer and playwright are refused at in
 
 ## Where "one session = one repository" is assumed
 
-1. `src/github/webhook.ts:202-211`: `REPO_SESSION_PREFIX`, `REPO_SESSION_ID = "repo"`, `repoSessionName`.
-2. `src/index.ts:56`: the webhook routes by `repoSessionName(event.repo)`.
-3. `src/index.ts:87`: Slack routes to `repoSessionName(env.GITHUB_REPO)`.
-4. `src/index.ts:113-139`: `/api/sessions` returns `[]` without `GITHUB_REPO` and lists only `"repo"`.
-5. `src/index.ts:173, 218-222`: config and the socket answer only for `"repo"`; no route creates a session.
-6. `src/instances.ts:252-292`: an instance's chat opens only after its GitHub setup.
-7. `src/session-index.ts:152-166, 274-281`: one repository per instance.
-8. `src/session.ts:324-326, 344-345`: the session's repository; an instance without GitHub setup throws.
-9. `src/session.ts:784-795`: a session named for another repository gets no GitHub client.
-10. `src/session.ts:438-441, 1510`: the session title is stored under `"repo"`.
-11. `src/session.ts:956-958, 983-985, 1009-1011`: events refused when the file's `repo` is another.
-12. `src/session.ts:1261-1262`, `src/workitems.ts:2708, 8243`: fork and work-item tools need GitHub.
-13. `src/chat.ts:277-286`: "The repository this session serves … is your own code".
-14. `src/chat.ts:337-363, 380-405`: repository tools and `GH_TOKEN`/`GH_REPO` only with GitHub.
-15. `src/sandbox/linux.ts:69-90`, `wrangler.sandboxes.jsonc` `GITHUB_REPO`: container git signs one repository.
-16. `src/github/config.ts:20-74`: spend ceiling, mute, sandbox kind, concurrency and the Slack map live in the
-    repository's file.
-17. `wrangler.jsonc` `GITHUB_REPO`, `GITHUB_BOT_LOGIN`.
-18. PRODUCT.md "Every chat works in a repository … a chat with no repository does not exist"; README "there is no call
-    that creates a session".
-19. `app/app.contract:1336-1337`: the "No repository configured" gate and the `owner/repo` sidebar header.
+The list as the research found it, each place with what it became on `feat/workspaces` (ADR 0001, steps 10 and 12):
+**generic** where every workspace now does the same, **connector** where it stays the GitHub connector's, and
+**removed** where it existed only for work items.
 
-The engine already runs without GitHub: `createAgent` drops work items and repository tools when there is none
-(`src/chat.ts:191-194, 337-363`).
+1. `src/github/webhook.ts:202-211`: `REPO_SESSION_PREFIX`, `REPO_SESSION_ID = "repo"`, `repoSessionName`.
+   **Generic**: moved to `src/workspaces.ts`, which names the three kinds (`repo:`, `instance:`, `workspace:`).
+2. `src/index.ts:56`: the webhook routes by `repoSessionName(event.repo)`. **Removed**: the webhook fed only work items;
+   a repository's webhook can start a bot's work through an event trigger.
+3. `src/index.ts:87`: Slack routes to `repoSessionName(env.GITHUB_REPO)`. **Removed** with Slack, which fed only work
+   items.
+4. `src/index.ts:113-139`: `/api/sessions` returns `[]` without `GITHUB_REPO` and lists only `"repo"`. **Connector**:
+   it lists the served repository's workspace; a person's own workspaces are listed at `GET /api/workspaces`.
+5. `src/index.ts:173, 218-222`: config and the socket answer only for `"repo"`; no route creates a session.
+   **Generic**: `POST /api/workspaces` creates one, and `/api/workspaces/<id>/` answers config, the socket, sessions,
+   identity and triggers (`src/workspace-routes.ts`).
+6. `src/instances.ts:252-292`: an instance's chat opens only after its GitHub setup. **Connector**: an instance is
+   defined by its GitHub App; a workspace without a repository is the generic path.
+7. `src/session-index.ts:152-166, 274-281`: one repository per instance. **Connector**, kept; workspaces have a
+   directory of their own (`SessionIndex` `workspace-directory`) with no repository.
+8. `src/session.ts:324-326, 344-345`: the session's repository; an instance without GitHub setup throws.
+   **Generic**: a workspace's repository is empty, and it opens without one; the instance rule stays the connector's.
+9. `src/session.ts:784-795`: a session named for another repository gets no GitHub client. **Connector**: only a
+   workspace that serves a repository gets one.
+10. `src/session.ts:438-441, 1510`: the session title is stored under `"repo"`. **Generic**: a workspace keeps its
+    title in its directory; the repository's rows keep `"repo"`, which stored rows and socket paths carry.
+11. `src/session.ts:956-958, 983-985, 1009-1011`: events refused when the file's `repo` is another. **Removed** with
+    the webhook, Slack and the repository's file.
+12. `src/session.ts:1261-1262`, `src/workitems.ts:2708, 8243`: fork and work-item tools need GitHub. **Generic**: a fork
+    from the app is a conversation of its own in every workspace (`src/fork.ts`); the work-item tools are **removed**.
+13. `src/chat.ts:277-286`: "The repository this session serves … is your own code". **Connector**: said only in the
+    workspace of the repository the deployment is built from (`servesOwnCode`).
+14. `src/chat.ts:337-363, 380-405`: repository tools and `GH_TOKEN`/`GH_REPO` only with GitHub. **Connector**: the
+    read-only `gh` tool is offered only with the connector; `GH_TOKEN` in a sandbox's environment is **removed**.
+15. `src/sandbox/linux.ts:69-90`, `wrangler.sandboxes.jsonc` `GITHUB_REPO`: container git signs one repository.
+    **Connector**, kept: git transport adds the token on the way out.
+16. `src/github/config.ts:20-74`: spend ceiling, mute, sandbox kind, concurrency and the Slack map live in the
+    repository's file. **Generic**: the spend ceiling and the mute are the workspace's settings (`src/settings.ts`);
+    the rest is **removed** with the file.
+17. `wrangler.jsonc` `GITHUB_REPO`, `GITHUB_BOT_LOGIN`. **Connector**: `GITHUB_REPO` stays, empty for a deployment
+    that serves no repository; `GITHUB_BOT_LOGIN` is **removed**.
+18. PRODUCT.md "Every chat works in a repository … a chat with no repository does not exist"; README "there is no call
+    that creates a session". **Generic**: both describe workspaces without a repository.
+19. `app/app.contract:1336-1337`: the "No repository configured" gate and the `owner/repo` sidebar header.
+    **Generic**: the gate is `Your workspaces` with `New workspace`, and the header names the open workspace.
+
+The engine already ran without GitHub: `createAgent` drops the repository tools when there is none.
 
 ## Not documented by Grok Bot
 

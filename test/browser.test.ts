@@ -461,7 +461,7 @@ describe("the bots' browser tools", () => {
       sandboxes: undefined,
       browser: { browser: new MemoryBrowser(), takeOverUrl: async () => "" },
     });
-    expect(agent.chatTools.filter((name) => name.startsWith("browser_"))).toEqual([]);
+    expect(agent.mainTools.filter((name) => name.startsWith("browser_"))).toEqual([]);
   });
 });
 

@@ -1,12 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { InstanceId, InstanceOwner, InstanceSummary } from "./instances.ts";
 import type { GitHubSetup } from "./instance-github.ts";
-import {
-  GitHubSetupError,
-  installationToken,
-  writePolicy,
-  type GitHubConnection,
-} from "./github/app.ts";
+import { installationToken, type GitHubConnection } from "./github/app.ts";
 import {
   durableCredentials,
   instanceModels,
@@ -17,6 +12,7 @@ import {
 import type { Credential } from "@earendil-works/pi-ai";
 import { KeyedSerialQueue } from "./serial.ts";
 import { newTemplateCode, parseTemplate, type TemplateStore } from "./templates.ts";
+import type { WorkspaceId, WorkspaceOwner, WorkspaceSummary } from "./workspaces.ts";
 
 /** One session as the landing page lists it. */
 export type SessionListing = {
@@ -30,10 +26,22 @@ export type SessionListing = {
 
 const MAX_LISTED = 200;
 
+/** A workspace as the directory keeps it. */
+type WorkspaceRow = {
+  readonly id: WorkspaceId;
+  readonly name: string;
+  readonly title: string | null;
+  readonly created_at: number;
+};
+
+const workspaceSummary = (row: WorkspaceRow): WorkspaceSummary => {
+  const title = row.name !== "" ? row.name : (row.title ?? "");
+  return { id: row.id, ...(title === "" ? {} : { title }), createdAt: row.created_at };
+};
+
 /**
  * A word of a title that is shaped like a repository: `owner/name` in GitHub's characters — the owner's letters,
- * digits and hyphens, the name's letters, digits, hyphens, underscores and dots — as `.pi/superagent.yml` checks a
- * `repo` and `GITHUB_REPO` carries it.
+ * digits and hyphens, the name's letters, digits, hyphens, underscores and dots — as `GITHUB_REPO` carries it.
  */
 const NAMED_REPOSITORY = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9][A-Za-z0-9._-]*)$/u;
 
@@ -59,6 +67,7 @@ export function namesAnotherRepository(title: string, repo: string): boolean {
 
 export type FinishedSetup = {
   readonly selection: InstanceModel;
+  /** The pull request that added the repository's policy, for a setup finished before the policy left. */
   readonly policyPull?: string;
 };
 
@@ -148,6 +157,81 @@ export class SessionIndex extends DurableObject<Env> {
         owner,
       )
       .toArray();
+  }
+
+  /** Only the workspace directory uses this table: the workspaces people created, and whose each one is. */
+  #workspaceDirectory() {
+    const sql = this.ctx.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS workspaces (
+      id TEXT PRIMARY KEY,
+      owner TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      title TEXT,
+      created_at INTEGER NOT NULL
+    )`);
+    sql.exec("CREATE INDEX IF NOT EXISTS workspaces_by_owner ON workspaces (owner, created_at)");
+    return sql;
+  }
+
+  /**
+   * Records a workspace for its person. Creating one with an id that already exists is the same request repeated, and
+   * answers the workspace it made; an id another person holds answers nothing.
+   */
+  createWorkspace(
+    owner: WorkspaceOwner,
+    id: WorkspaceId,
+    name: string,
+    at: number,
+  ): WorkspaceSummary | undefined {
+    this.#workspaceDirectory().exec(
+      "INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+      id,
+      owner,
+      name,
+      at,
+    );
+    return this.ownedWorkspace(owner, id);
+  }
+
+  ownedWorkspace(owner: WorkspaceOwner, id: WorkspaceId): WorkspaceSummary | undefined {
+    const row = this.#workspaceDirectory()
+      .exec<WorkspaceRow>(
+        "SELECT id, name, title, created_at FROM workspaces WHERE owner = ? AND id = ?",
+        owner,
+        id,
+      )
+      .toArray()[0];
+    return row === undefined ? undefined : workspaceSummary(row);
+  }
+
+  listWorkspaces(owner: WorkspaceOwner): WorkspaceSummary[] {
+    return this.#workspaceDirectory()
+      .exec<WorkspaceRow>(
+        "SELECT id, name, title, created_at FROM workspaces WHERE owner = ? ORDER BY created_at DESC, id",
+        owner,
+      )
+      .toArray()
+      .map(workspaceSummary);
+  }
+
+  /** Whether a workspace with this id was created, whoever holds it: what a trigger's public call may ask. */
+  hasWorkspace(id: WorkspaceId): boolean {
+    return (
+      this.#workspaceDirectory().exec("SELECT 1 FROM workspaces WHERE id = ?", id).toArray()
+        .length === 1
+    );
+  }
+
+  /** The title a workspace's main bot gave it; a name its person gave wins over it in the list. */
+  workspaceTitle(id: WorkspaceId): string | undefined {
+    const row = this.#workspaceDirectory()
+      .exec<{ title: string | null }>("SELECT title FROM workspaces WHERE id = ?", id)
+      .toArray()[0];
+    return row?.title ?? undefined;
+  }
+
+  setWorkspaceTitle(id: WorkspaceId, title: string): void {
+    this.#workspaceDirectory().exec("UPDATE workspaces SET title = ? WHERE id = ?", title, id);
   }
 
   reserveInstanceRepository(id: string, repository: number): boolean {
@@ -323,19 +407,7 @@ export class SessionIndex extends DurableObject<Env> {
             ok: false,
             message: "This repository is already connected to a shared instance.",
           };
-        let policyPull: string | undefined;
-        try {
-          policyPull = await writePolicy(github, instance);
-        } catch (error) {
-          return {
-            ok: false,
-            message:
-              error instanceof GitHubSetupError
-                ? error.message
-                : "Could not set up the repository policy. Try again.",
-          };
-        }
-        const result = { selection, ...(policyPull === undefined ? {} : { policyPull }) };
+        const result = { selection };
         await this.ctx.storage.put("finished-setup", result);
         return { ok: true, result };
       } finally {
@@ -477,6 +549,11 @@ export class SessionIndex extends DurableObject<Env> {
     });
   }
 }
+
+/** The directory of the workspaces people created: one object, so a person's list is one read. */
+export const workspaceDirectory = (
+  env: Pick<Env, "SESSION_INDEX">,
+): DurableObjectStub<SessionIndex> => env.SESSION_INDEX.getByName("workspace-directory");
 
 /** The one index of this deployment. */
 export const sessionIndex = (

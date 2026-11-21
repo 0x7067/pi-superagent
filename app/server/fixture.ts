@@ -105,7 +105,7 @@ const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
 /** The session's config override, as the Worker keeps it; `s-config` starts with one in force. */
 type FixtureOverride = { readonly text: string; readonly by: string; readonly at: number };
-const configFile = { keys: ["repo", "mention", "allow", "record"] as string[], problem: "" };
+const configFile = { keys: ["maxDailySpend", "record"] as string[], problem: "" };
 let configOverride: FixtureOverride | null = null;
 /** The workspace's weekly pool of model spend in US dollars, or null while it has none. */
 let spendPool: number | null = null;
@@ -208,6 +208,8 @@ const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
 let minted = 0;
+/** The workspaces the person made in this run, newest first. */
+const workspaces: Array<{ id: string; title: string }> = [];
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
 
@@ -2454,8 +2456,34 @@ const server = Bun.serve<Data>({
       minted += 1;
       return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
     }
-    const scoped = /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname);
-    if (scoped !== null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
+    // The person's workspaces, which serve no repository: listed and made here, and each one opened as a scope below.
+    if (url.pathname === "/api/workspaces") {
+      if (request.method === "POST")
+        return request
+          .json()
+          .catch(() => ({}))
+          .then((body: { id?: unknown }) => {
+            const id = typeof body.id === "string" ? body.id : `ws-${workspaces.length + 1}`;
+            if (!workspaces.some((each) => each.id === id))
+              workspaces.unshift({ id, title: "New workspace" });
+            return json({ workspace: { id, title: "New workspace", url: `/ws/${id}/chat/1` } });
+          });
+      return json({
+        workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}/chat/1` })),
+        ...(mode.served ? { repository: { name: "acme/web", url: "/chat/1" } } : {}),
+      });
+    }
+    const space = /^\/api\/workspaces\/([^/]+)(\/.*)$/u.exec(url.pathname);
+    if (space !== null && !workspaces.some((each) => each.id === space[1]))
+      return json({ error: "Not found" }, 404);
+    if (space !== null && space[2] === "/sessions")
+      return json({
+        sessions: [{ id: "repo", title: "New workspace", repo: "", activeAt: 2000 }],
+      });
+    const scoped =
+      /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname) ??
+      (space === null ? null : space);
+    if (scoped !== null && space === null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
       return json({ error: "Not found" }, 404);
     const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
     if (apiPath === "/api/voice-notes" && request.method === "POST") {
@@ -2497,7 +2525,8 @@ const server = Bun.serve<Data>({
       });
     }
     if (apiPath === "/api/config") {
-      // The Worker's own answers: the file's keys, and the override a person set, refused when it cannot be read.
+      // The Worker's own answers: the settings a workspace may hold, and the ones a person set, refused when they cannot
+      // be read.
       if (request.method === "GET") {
         return json({
           file:
@@ -2532,8 +2561,7 @@ const server = Bun.serve<Data>({
             return json(
               {
                 ok: false,
-                error:
-                  "superagent.yml: Flow sequence in block collection must be inside brackets (in the override)",
+                error: "settings: Flow sequence in block collection must be inside brackets",
               },
               400,
             );
@@ -2543,7 +2571,7 @@ const server = Bun.serve<Data>({
               {
                 ok: false,
                 error:
-                  "superagent.yml: an override may not name \`merge\`, which this file does not define",
+                  "settings: \`merge\` is not a setting; the settings are maxDailySpend, record",
               },
               400,
             );
@@ -2629,7 +2657,9 @@ const server = Bun.serve<Data>({
       if (mode.offline) return json({ error: "offline" }, 503);
       if (mode.socket === "stall") return new Promise<Response>(() => {});
       // Only the repository's session exists, and only while a repository is served.
-      if (match[1] !== "repo" || !mode.served) return json({ error: "No such session" }, 404);
+      // A workspace the person made opens as well, served or not: it serves no repository.
+      if (match[1] !== "repo" || (!mode.served && space === null))
+        return json({ error: "No such session" }, 404);
       const username = url.searchParams.get("username") ?? "";
       const connection = (connections.get(mode.scenario) ?? 0) + 1;
       connections.set(mode.scenario, connection);

@@ -14,9 +14,9 @@ read the conversation and send messages to it.
 
 ## Product Purpose
 
-The app is the console of pi-superagent: the repository's workspace (what waits for a person, the main chat and work
-items, an editorial conversation thread with work capsules, full-session search, background activity and schedules),
-and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
+The app is the console of pi-superagent: a person's workspaces (what waits for a person, the main chat and the
+chats a person keeps, an editorial conversation thread with work capsules, full-session search, background activity
+and schedules), and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
 
 ## Positioning
 
@@ -30,13 +30,17 @@ austerity.
   tokens, and `app.ts` the data logic.
 - The same contract builds for the web (served by the Worker behind Cloudflare Access), macOS and iOS.
 - A session is shared: several people may be in it at once, each under a display name.
-- Requests also arrive from GitHub and Slack; the app shows their work items and proposals.
+- Requests also arrive from schedules, from other bots and from event triggers; each lands in the bot's own chat.
+- The coding agent's work items have left the core (ADR 0001). The app's work-item views (the `Work items` section,
+  the Issue and Pull request pills, worker-question and proposal cards, `/w/:item`) are fed by nothing now and leave
+  with the app's next change; this document still describes them until then.
 
 ## Capabilities and Constraints
 
 - A two-pane workspace on wide windows (`>= 900pt` and macOS) and a two-step push stack on phones: the unified
   sidebar (`/`), then an open conversation (`/chat/:id` or `/w/:item`). Sign-in (device token), the display-name
-  welcome, the sessions error and "no repository" are centered welcome cards before the workspace.
+  welcome and the sessions error are centered welcome cards before the workspace, and a deployment that serves no
+  repository opens on `Your workspaces`, the person's list with `New workspace`.
 - Secondary workflows — `Activity & Schedules`, `Connect another device`, and `Change display name` — open as native
   modal sheets from the sidebar header's `⋯` menu, rather than occupying top-level tabs.
 - A conversation holds a sticky translucent header (with its title, GitHub Issue and Pull request pills, a 1-tap
@@ -54,20 +58,21 @@ austerity.
 
 ## Design Direction
 
-One workspace per repository, a compact technical console, and an editorial reading flow. What waits for a person leads;
+Workspaces a person keeps, a compact technical console, and an editorial reading flow. What waits for a person leads;
 everything else stays quiet and legible without competing for attention.
 
 ### Workspace and Sidebar
 
-- Every chat works in a repository. A session is a repository's session; a chat with no repository does not exist.
-- A person writes in the repository's main chat. Work items branch from it, each as its own conversation, where a
-  person may also write to the worker directly. A person may also start a chat of their own — a fresh conversation in
+- A workspace holds a person's bots, their chats and one computer. The deployment's repository has one, and a person
+  makes more of their own from the app (New workspace), which serve no repository and keep their settings (the spend
+  ceiling and the mute) in the workspace.
+- A person writes in the workspace's main chat, whose bot works on the workspace's computer. A person may also start
+  a chat of their own — a fresh conversation in
   the same session, with its own transcript, its own row in the list and a title the agent gives it after its first
-  message — which is a place to put an unrelated question without mixing it into the main thread. A chat carries no
-  work of its own: work asked for in it becomes a work item with its own branch and pull request, tracked as work is
-  tracked anywhere.
+  message — which is a place to put an unrelated question without mixing it into the main thread. It runs the same
+  bot on the same computer.
   A message also offers one `Fork from here` action. It carries the history up to the message and opens a field for
-  what to do differently. A work item forks into an item of its own, and a chat forks into a conversation of its own.
+  what to do differently, and the fork is a conversation of its own.
 - A person manages each chat they started from that row's own actions: a quiet `⋯` at the row's trailing edge (a
   44-point target on a phone, 26 on a wide window) opens the platform's own menu with `Rename`, `Pin` or `Unpin`,
   `Archive` or `Unarchive`, and `Delete`. Nothing of the four shows until the row is asked, and none of them opens
@@ -82,9 +87,9 @@ everything else stays quiet and legible without competing for attention.
   goes: confirming stops whatever still runs for it — its turn, the messages queued behind it, the subagents it
   started — and then removes its durable rows, so the chat is gone for good, for the agent as much as for the person.
   A chat another conversation was forked from cannot be removed: that fork reads its history, and the refusal says so
-  in the platform's own alert that only tells. The four actions belong to a chat a person started: the main chat and a
-  work item's conversation carry none of them, because they belong to the session and to that item's worker, and a
-  fork's own conversation belongs to the task that runs it.
+  in the platform's own alert that only tells. The four actions belong to a chat a person started: the main chat
+  carries none of them, because it belongs to the session, and a fork's own conversation belongs to the task that
+  runs it.
 - A work item has an address of its own, `/w/42` for an issue and `/w/c2` for chat-originated work, which its header
   Copy link control places on the clipboard with a 2-second `Copied` confirmation; work asked for in the chat also
   answers to the short handle it carries from its title (`/w/tidy-chat`), which is the name it shows and a person
@@ -104,7 +109,7 @@ everything else stays quiet and legible without competing for attention.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
   quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
-  search runs across the main conversation, the person's own chats and every work item's conversation. Message matches render inline in
+  search runs across the main conversation and the person's own chats. Message matches render inline in
   the sidebar with bolded snippets; tapping a match opens its conversation, pages through history if needed, and
   scrolls directly to the matched message, highlighting it briefly.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill

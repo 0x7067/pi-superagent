@@ -1,7 +1,4 @@
 import { createPrivateKey, createSign } from "node:crypto";
-import { stringify } from "yaml";
-import { CONFIG_PATH, parseConfig } from "./config.ts";
-import { githubClient } from "./client.ts";
 
 export type GitHubApp = {
   readonly id: number;
@@ -111,10 +108,8 @@ export function appManifest({
     manifest: JSON.stringify({
       name: `pi-superagent-${id.slice(0, 8)}`,
       url: origin,
-      hook_attributes: {
-        url: `${origin}/api/github/webhook?instance=${encodeURIComponent(id)}`,
-        active: true,
-      },
+      // No webhook: the App's events started work items, which left the core with the coding agent (ADR 0001).
+      hook_attributes: { url: origin, active: false },
       redirect_url: `${origin}${apiPath}/github/registered`,
       setup_url: `${origin}${apiPath}/github/installed`,
       callback_urls: [`${origin}${apiPath}/github/authorized`],
@@ -128,14 +123,6 @@ export function appManifest({
         actions: "read",
         workflows: "write",
       },
-      default_events: [
-        "issues",
-        "issue_comment",
-        "pull_request",
-        "pull_request_review",
-        "pull_request_review_comment",
-        "workflow_run",
-      ],
     }),
   };
 }
@@ -287,119 +274,4 @@ export async function githubUser(
       );
     },
   };
-}
-
-export type RepositoryPolicy =
-  | { readonly kind: "existing" }
-  | { readonly kind: "create"; readonly text: string };
-
-export async function previewPolicy(connection: GitHubConnection): Promise<RepositoryPolicy> {
-  const { token } = await installationToken(
-    connection.app,
-    connection.installation,
-    connection.repository,
-  );
-  const { repository, app, login } = connection;
-  const client = githubClient({ repo: repository.name, token });
-  const existing = await client.readFile(CONFIG_PATH, repository.branch);
-  if (existing !== null) {
-    const config = parseConfig(existing);
-    if (config.repo.toLowerCase() !== repository.name.toLowerCase())
-      throw new GitHubSetupError(
-        409,
-        "The existing repository policy names a different repository",
-      );
-    return { kind: "existing" };
-  }
-  return {
-    kind: "create",
-    text: stringify({
-      repo: repository.name,
-      mention: `@${app.slug}`,
-      allow: [login],
-      baseBranch: repository.branch,
-      triage: "off",
-      merge: "person",
-    }),
-  };
-}
-
-export async function writePolicy(
-  connection: GitHubConnection,
-  instance: string,
-): Promise<string | undefined> {
-  const preview = await previewPolicy(connection);
-  if (preview.kind === "existing") return undefined;
-  const { repository, app, installation } = connection;
-  const { token } = await installationToken(app, installation, repository);
-  const root = `/repos/${repository.name}`;
-  const client = githubClient({ repo: repository.name, token });
-  const put = (branch: string) =>
-    api(`${root}/contents/${CONFIG_PATH}`, {
-      token,
-      method: "PUT",
-      allowed: [403, 409, 422],
-      body: {
-        branch,
-        message: "Configure pi-superagent",
-        content: Buffer.from(preview.text).toString("base64"),
-      },
-    });
-  const direct = await put(repository.branch);
-  if (direct.ok) {
-    await direct.body?.cancel();
-    return undefined;
-  }
-  await direct.body?.cancel();
-  if ((await client.readFile(CONFIG_PATH, repository.branch)) !== null) return undefined;
-
-  const branch = `superagent/setup-${instance.slice(0, 8)}`;
-  const head = await client.branchHead(repository.branch);
-  if (head === null)
-    throw new GitHubSetupError(
-      409,
-      "The repository needs a default branch before setup can finish",
-    );
-  if ((await client.branchHead(branch)) === null) {
-    const created = await api(`${root}/git/refs`, {
-      token,
-      method: "POST",
-      allowed: [422],
-      body: { ref: `refs/heads/${branch}`, sha: head },
-    });
-    await created.body?.cancel();
-    if (!created.ok && (await client.branchHead(branch)) === null)
-      throw new GitHubSetupError(409, "GitHub did not let the App create a setup branch");
-  }
-  const inBranch = await client.readFile(CONFIG_PATH, branch);
-  if (inBranch === null) {
-    const updated = await put(branch);
-    await updated.body?.cancel();
-    if (!updated.ok && (await client.readFile(CONFIG_PATH, branch)) !== preview.text)
-      throw new GitHubSetupError(409, "GitHub did not let the App write the repository policy");
-  } else if (inBranch !== preview.text) {
-    throw new GitHubSetupError(
-      409,
-      "The setup branch already contains a different repository policy",
-    );
-  }
-
-  const existing = await client.findPullRequest(branch);
-  if (existing !== null) return existing;
-  const opened = await api(`${root}/pulls`, {
-    token,
-    method: "POST",
-    allowed: [422],
-    body: {
-      title: "Configure pi-superagent",
-      head: branch,
-      base: repository.branch,
-      body: "Add the repository policy chosen during pi-superagent setup.",
-    },
-  });
-  if (opened.ok) return field(obj(await opened.json()).html_url);
-  await opened.body?.cancel();
-  const raced = await client.findPullRequest(branch);
-  if (raced !== null) return raced;
-  throw new GitHubSetupError(409, "GitHub did not let the App open the setup pull request");
 }

@@ -13,7 +13,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
-import { repoSessionName } from "../src/github/webhook.ts";
+import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { sqlitePageStore } from "../src/pages-store.ts";
 import type { LibraryItemSummary } from "../src/protocol.ts";

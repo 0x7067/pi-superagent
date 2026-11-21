@@ -34,7 +34,7 @@ import {
   type ParkedApproval,
   parkedApprovals,
 } from "../src/approvals.ts";
-import { admitPrompt, personOfTurn } from "../src/workitems.ts";
+import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
 import { createAgent } from "../src/chat.ts";
 import { type McpPort, type McpServer, mcpToolName } from "../src/mcp.ts";
 import { crashable, runningPhase } from "./crash.ts";

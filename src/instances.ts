@@ -7,12 +7,7 @@ import {
 } from "./auth.ts";
 import { configureGitHub, githubStatus } from "./instance-github.ts";
 import { sessionIndex } from "./session-index.ts";
-import {
-  closeFingerprint,
-  parseEvent,
-  verifySignature,
-  REPO_SESSION_ID,
-} from "./github/webhook.ts";
+import { REPO_SESSION_ID } from "./workspaces.ts";
 import { instanceDirectoryPage, instanceSetupPage } from "./onboarding-view.ts";
 import { normalizeUsername } from "./identity.ts";
 import { triggerApi } from "./trigger-routes.ts";
@@ -53,13 +48,9 @@ type SharedEnv = AuthEnv &
 
 const setupRoute = /^\/setup(?:\/([^/]+))?\/?$/u;
 const instanceRoute = /^\/api\/instances(?:\/([^/]+)(?:\/(.+))?)?\/?$/u;
-const githubWebhookPath = "/api/github/webhook";
 
-/** An instance delivery has its own App signature; deliveries without the selector belong to the existing bot. */
 export const isInstanceRoute = (url: URL): boolean =>
-  setupRoute.test(url.pathname) ||
-  instanceRoute.test(url.pathname) ||
-  (url.pathname === githubWebhookPath && url.searchParams.has("instance"));
+  setupRoute.test(url.pathname) || instanceRoute.test(url.pathname);
 
 const namePrefix = "instance:";
 const sessionName = (id: InstanceId) => namePrefix + id;
@@ -75,49 +66,6 @@ function field(value: unknown, key: string): unknown {
     : undefined;
 }
 
-async function instanceWebhook(
-  request: Request,
-  env: SharedEnv,
-  id: InstanceId,
-): Promise<Response> {
-  if (request.method !== "POST")
-    return reply({ error: "Method not allowed" }, 405, { Allow: "POST" });
-  const store = sessionIndex(env, id);
-  const github = await store.instanceGitHub();
-  if (github === undefined) return reply({ error: "Invalid signature" }, 401);
-  const raw = await request.text();
-  if (
-    !(await verifySignature(
-      raw,
-      request.headers.get("X-Hub-Signature-256"),
-      github.app.webhookSecret,
-    ))
-  )
-    return reply({ error: "Invalid signature" }, 401);
-  let body: unknown;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return reply({ error: "Invalid delivery" }, 400);
-  }
-  if (request.headers.get("X-GitHub-Event") === "ping") return reply({ result: "connected" }, 200);
-  if (
-    field(field(body, "installation"), "id") !== github.installation ||
-    field(field(body, "repository"), "id") !== github.repository.id ||
-    (await store.setupResult()) === undefined
-  )
-    return reply({ result: "ignored: repository is not connected" }, 200);
-  const event = parseEvent(request.headers.get("X-GitHub-Event"), body);
-  if (event.kind === "ignored") return reply({ result: `ignored: ${event.reason}` }, 200);
-  if (event.repo.toLowerCase() !== github.repository.name.toLowerCase())
-    return reply({ result: "ignored: repository name has changed" }, 200);
-  const verified =
-    event.kind !== "closed"
-      ? event
-      : { ...event, closed: { ...event.closed, delivery: await closeFingerprint(raw) } };
-  return reply(await env.SESSIONS.getByName(sessionName(id)).github(verified), 200);
-}
-
 export async function sharedInstances(request: Request, env: SharedEnv): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -125,12 +73,6 @@ export async function sharedInstances(request: Request, env: SharedEnv): Promise
   const match = instanceRoute.exec(path);
   const id = match?.[1] ?? page?.[1];
   const collection = path === "/api/instances" || path === "/api/instances/";
-  if (path === githubWebhookPath) {
-    const target = url.searchParams.get("instance");
-    return isInstanceId(target)
-      ? instanceWebhook(request, env, target)
-      : reply({ error: "Invalid signature" }, 401);
-  }
   if (!collection && match === null && page === null) return reply({ error: "Not found" }, 404);
 
   const authorization = await authorize(request, env);

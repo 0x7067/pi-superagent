@@ -9,12 +9,10 @@ import type {
 import { parkedApproval, parkedAtGate } from "./approvals.ts";
 import { type ActivityGraph, type ActivityTask, type ApprovalCard, TASK_KIND } from "./protocol.ts";
 import { Subagents } from "./subagents.ts";
-import { keyOf, type RunInput, WorkItems } from "./workitems.ts";
 
 /** What the tagger reads of the session: a task's input, and the documents that say which conversation it serves. */
 export interface ActivityReader {
   input(id: TaskId, context: Context): Promise<unknown>;
-  workItemConversation(key: string, context: Context): Promise<number | undefined>;
   subagent(
     parent: ConversationId,
     id: string,
@@ -31,8 +29,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * The conversation a task works for, when the engine files it under another: a work item's run task and a triage
- * under the main conversation, a subagent's tasks under the one that spawned it, with the subagent's label.
+ * The conversation a task works for, when the engine files it under another: a subagent's tasks under the one that
+ * spawned it, with the subagent's label.
  * Undefined for any other task.
  */
 const tagOf = async (
@@ -41,18 +39,6 @@ const tagOf = async (
   context: Context,
 ): Promise<Tag | undefined> => {
   switch (node.kind) {
-    case TASK_KIND.workItemRun: {
-      const input = await read.input(node.id, context);
-      if (!isRecord(input)) return undefined;
-      const subject = await read.workItemConversation(keyOf(input as RunInput), context);
-      return subject === undefined ? undefined : { subject };
-    }
-    case TASK_KIND.triage: {
-      const input = await read.input(node.id, context);
-      return isRecord(input) && typeof input.conversationId === "number"
-        ? { subject: input.conversationId }
-        : undefined;
-    }
     case TASK_KIND.subagentRun:
     case TASK_KIND.subagentFlush: {
       const input = await read.input(node.id, context);
@@ -114,8 +100,6 @@ export const harnessActivityReader = (
   harness: Pick<Harness, "getTask" | "snapshot" | "commit">,
 ): ActivityReader => ({
   input: async (id, context) => (await harness.getTask(id, context))?.input,
-  workItemConversation: async (key, context) =>
-    (await harness.snapshot(WorkItems, context))?.items[key]?.conversationId,
   subagent: async (parent, id, context) => {
     const record = (await harness.snapshot(Subagents, parent, context))?.agents[id];
     return record === undefined

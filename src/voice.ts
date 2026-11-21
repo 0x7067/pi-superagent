@@ -9,7 +9,7 @@ import {
   voiceLength,
 } from "./protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
-import { admitPrompt } from "./workitems.ts";
+import { admitPrompt } from "./prompt-identity.ts";
 
 /**
  * Workers AI's Whisper large-v3-turbo, the current Whisper model of its speech-to-text list

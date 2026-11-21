@@ -174,7 +174,7 @@ export const SubagentLink = defineDoc<{ parent?: { conversationId: ConversationI
 export const SandboxAssignment = defineDoc<{
   id?: string;
   kind?: SandboxKind;
-  /** The conversation's commands get `gh`, signed in as the agent, to attach evidence to its pull request. */
+  /** Set by the retired work items, whose commands got `gh` signed in as the agent; read by nothing now. */
   github?: boolean;
   /** A closed conversation keeps readable history and admits no further work. */
   historical?: true;

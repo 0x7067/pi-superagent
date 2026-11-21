@@ -25,7 +25,10 @@ const textOf = (message: Message): string =>
     : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 
 /** A workspace with in-memory sandboxes, whose model answers as `script` says, step by step. */
-async function openWorkspace(script: FauxResponseStep[]) {
+async function openWorkspace(
+  script: FauxResponseStep[],
+  connector: { readonly repo?: string; readonly github?: { api: () => Promise<never> } } = {},
+) {
   const faux = fauxProvider();
   faux.setResponses(script);
   const models = createModels();
@@ -36,6 +39,7 @@ async function openWorkspace(script: FauxResponseStep[]) {
     workerModel: model,
     sessionKey: "test",
     sandboxes: sandboxes.provider,
+    ...connector,
   });
   const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
   const chat = () => harness.createConversation({ ownership: { kind: "ownerless" } }, context);
@@ -83,6 +87,22 @@ describe("the workspace's computer", () => {
       });
     }
     expect([...world.sandboxes.files.keys()]).toEqual([computerId("test")]);
+    await world.harness.close(context);
+  });
+
+  it("is the main conversation's in a workspace that serves a repository too", async () => {
+    const world = await openWorkspace([fauxAssistantMessage([fauxText("Hello.")])], {
+      repo: "acme/widgets",
+      github: {
+        api: () => Promise.reject(new Error("GitHub is not called here")),
+      },
+    });
+    await say(world.root, "Hello.");
+    expect(await world.harness.snapshot(SandboxAssignment, world.root.id, context)).toEqual({
+      id: computerId("test"),
+      kind: "nimbus",
+      shared: true,
+    });
     await world.harness.close(context);
   });
 

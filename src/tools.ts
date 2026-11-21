@@ -30,7 +30,6 @@ import {
   stopDelivery,
 } from "./schedule.ts";
 import { MAX_PROMPT_CHARACTERS } from "./protocol.ts";
-import { supervisesByTurn } from "./supervisor.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 const WEATHER_CONDITIONS = ["sunny", "partly cloudy", "overcast", "light rain"] as const;
@@ -365,13 +364,6 @@ export const scheduleTool: ToolRegistration = {
       }, context);
     } else {
       const recurrence = validateRecurrence(args.recurrence);
-      // Looking at this session's own work is the harness's, in code and on its own schedule: a recurring instruction
-      // that asks a turn of it would spend a model turn an hour to find what the supervisor already knows.
-      if (recurrence !== undefined && supervisesByTurn(args.instruction)) {
-        throw new Error(
-          "This session supervises its own work itself, without a model turn: it reads the work items and their pull requests on its own schedule. Schedule the report or the reminder you want instead.",
-        );
-      }
       const followUp = await scheduleFollowUp(args, recurrence, now, api, context);
       if (followUp !== undefined) return scheduleResult(followUp, now);
       const requested: ScheduledInstruction = {

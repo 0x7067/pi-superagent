@@ -22,6 +22,21 @@ shape SessionList
   state: string
   sessions: Session[]
 
+// A workspace a person created, which serves no repository, as their list shows it.
+shape Workspace
+  id: string
+  title: string
+
+shape WorkspaceList
+  state: string
+  repository: string
+  workspaces: Workspace[]
+
+shape WorkspaceMade
+  ok: bool
+  id: string
+  error: string
+
 shape Viewport
   width: number
   height: number
@@ -428,8 +443,9 @@ fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteHard(body) != qu
 // The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
 fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
 
-fn routeView(name: string): string = name.startsWith("instance") ? name.slice(8).toLowerCase() : name
-fn instancePath(scope: string, route: string): string = scope == "" ? route : `/i/${scope}${route == "/" ? "" : route}`
+// A scope is "" for the repository's workspace, `ws:<uuid>` for a workspace a person created, and an instance's id.
+fn routeView(name: string): string = name.startsWith("instance") ? name.slice(8).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
+fn instancePath(scope: string, route: string): string = scope == "" ? route : (scope.startsWith("ws:") ? `/ws/${scope.slice(3)}${route == "/" ? "" : route}` : `/i/${scope}${route == "/" ? "" : route}`)
 
 routes nav
   home "/"
@@ -450,6 +466,13 @@ routes nav
       instanceProfile "/i/:instance/profile"
       instanceConfig "/i/:instance/config"
       instanceApps "/i/:instance/apps"
+    workspaceHome "/ws/:workspace"
+      workspaceChat "/ws/:workspace/chat/:id"
+      workspaceActivity "/ws/:workspace/activity"
+      workspaceProfile "/ws/:workspace/profile"
+      workspaceConfig "/ws/:workspace/config"
+      workspaceLibrary "/ws/:workspace/library"
+      workspaceApps "/ws/:workspace/apps"
 
 component App
   state token = "" persist
@@ -635,9 +658,11 @@ component App
   mutation forked as shape Forked then afterForked
   mutation checked as shape Watch then afterChecked
   mutation decided as shape Ack then afterDecided
+  mutation workspaceMade as shape WorkspaceMade then afterWorkspaceMade
+  mutation spacesAgain as shape Ack refreshes spaces
 
   derive stackEntries = stack(nav)
-  derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => "" }
+  derive instanceId = match stackEntries.filter(e => e.name == "instanceHome").at(-1) { case some(e) => e.params.instance, case none => (match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }) }
   derive openId = instanceId == "" ? "repo" : instanceId
   derive wantedWork = match stackEntries.filter(e => routeView(e.name) == "work").at(-1) { case some(e) => e.params.item, case none => "" }
   derive routed = match stackEntries.filter(e => routeView(e.name) == "chat" or routeView(e.name) == "session" or routeView(e.name) == "work").at(-1) { case some(e) => routeView(e.name) == "chat" ? e.params.id : (routeView(e.name) == "work" ? `${live.itemConversation}` : (searchParam(e, "conversation") == "" ? "1" : searchParam(e, "conversation"))), case none => "" }
@@ -651,6 +676,10 @@ component App
   derive noRepo = not pending(list) and list.state == "none"
   derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
   resource identity = loadIdentity(token, instanceId) with username when not blocked and not noRepo as shape Identity else empty()
+  // The person's workspaces, wherever they are: the gate offers them when nothing is served, and the menu lists them.
+  resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
+  derive spaceList = spaces.workspaces
+  derive spaceRepo = spaces.repository
   derive who = username != "" ? username : identity.name
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   resource time = exactTime() as shape Time
@@ -1218,7 +1247,7 @@ component App
     match configSaved
       case some(r)
         configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Override saved." : ""
+        configNotice = r.ok ? "Settings saved." : ""
         if r.ok
           send configRead = readConfig(token, instanceId)
       case none
@@ -1231,7 +1260,7 @@ component App
     match configCleared
       case some(r)
         configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Override cleared." : ""
+        configNotice = r.ok ? "Settings cleared." : ""
         if r.ok
           configInForce = ""
           configBy = ""
@@ -1728,6 +1757,15 @@ component App
       mintFailure = ""
       tokenCopied = false
       send minted = createToken()
+  // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
+  action newWorkspace
+    if not pending(workspaceMade)
+      send workspaceMade = createWorkspace(token)
+  action afterWorkspaceMade
+    let madeSpace = match workspaceMade { case some(r) => (r.ok ? r.id : ""), case none => "" }
+    if madeSpace != ""
+      nav = go(nav, path("workspaceChat", madeSpace, "1"))
+      send spacesAgain = retryList()
   action afterMint
     shownToken = match minted { case some(r) => r.token, case none => "" }
     mintFailure = match minted { case some(r) => r.error, case none => "" }
@@ -1764,8 +1802,16 @@ component App
           text "Loading…" color="text.secondary" testId="loading-list"
       else if noRepo
         Gate(ident="no-repo-screen", keys=keysUp)
-          text "No repository configured" font-size=22 font-weight=600 role="heading" aria-level=1
-          text "No repository is served by this agent." color="text.secondary" testId="no-repo"
+          text "Your workspaces" font-size=22 font-weight=600 role="heading" aria-level=1
+          if spaceList.length == 0
+            text "A workspace holds your bots, their chats and their computer. Make one to start." color="text.secondary" testId="no-repo"
+          for w in spaceList key=w.id
+            link href=`/ws/${w.id}/chat/1` min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
+              text w.title line-clamp=1
+          button press=newWorkspace disabled=pending(workspaceMade) appearance="none" min-height=44 padding="0 20px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="new-workspace"
+            text "New workspace"
+          if match workspaceMade { case some(r) => r.error != "", case none => false }
+            text (match workspaceMade { case some(r) => r.error, case none => "" }) role="alert" color="signal.fail" font-size=13 testId="new-workspace-error"
       else if askName
         Gate(ident="name-screen", keys=keysUp)
           text "Welcome" font-size=22 font-weight=600 role="heading" aria-level=1
@@ -1777,7 +1823,7 @@ component App
             text "Join workspace"
       else
         for e in stackEntries key=e.id
-          if (instanceId == "" and e.name == "home") or e.name == "instanceHome"
+          if (instanceId == "" and e.name == "home") or e.name == "instanceHome" or e.name == "workspaceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
               header display="flex" flex-wrap="wrap" align-items="center" gap=6 padding="10px 14px 6px" border-bottom-width=0 background-color="surface.sidebar" testId="sidebar-header"
                 if wideWeb
@@ -1824,7 +1870,7 @@ component App
                   text "Activity & schedules"
                 button press=openLibrary popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-library"
                   text "Library"
-                if instanceId == ""
+                if instanceId == "" or instanceId.startsWith("ws:")
                   button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="create-token"
                     text "Connect another device"
                 else
@@ -1833,9 +1879,20 @@ component App
                 button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-profile"
                   text `Display name (${who})`
                 button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-config"
-                  text "Session config"
+                  text "Workspace settings"
                 button press=openApps popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-apps"
                   text "Connected apps & vault"
+                hr
+                // Every workspace of the person's, the repository's first, and a new one: where a person switches.
+                if spaceRepo != "" and instanceId != ""
+                  link href="/chat/1" testId="workspace-repo"
+                    text spaceRepo
+                for w in spaceList key=w.id
+                  if instanceId != `ws:${w.id}`
+                    link href=`/ws/${w.id}/chat/1` testId=`menu-workspace-${w.id}`
+                      text w.title
+                button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
+                  text "New workspace"
                 if token != ""
                   hr
                   button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-disconnect"
@@ -2055,7 +2112,7 @@ component App
                   // A config override is in force: which keys, who set it, since when, and the action that clears it.
                   if live.configKeys != ""
                     row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
-                      text "Config override:" color="signal.wait" font-weight=500 testId="config-override-label"
+                      text "Settings:" color="signal.wait" font-weight=500 testId="config-override-label"
                       text live.configKeys font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="config-override-keys"
                       text `by ${live.configBy}` color="text.secondary" testId="config-override-by"
                       Stamp(at=live.configSince, day=today, offset=time.utcOffset, dateId="config-override-date", timeId="config-override-time", seconds=false)
@@ -2622,7 +2679,7 @@ component App
               header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
                 button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
                   image "symbol:close"
-                text "Session config" font-size=17 font-weight=600 role="heading" aria-level=1
+                text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
                 button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
                   text "Save"
               column gap=10 box-sizing="border-box" padding="16px 20px" max-width="30rem" width="100%" margin="0 auto"
@@ -2649,16 +2706,16 @@ component App
                     text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
                   if spendNotice != ""
                     text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
-                text "The repository's .pi/superagent.yml decides every key this override does not name. It is kept in this session, so it works while the file cannot be read." font-size=14 color="text.secondary" testId="config-caption"
+                text "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting." font-size=14 color="text.secondary" testId="config-caption"
                 if configFileKeys != ""
-                  text `The file defines: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
+                  text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
                 if configFileProblem != ""
                   text `The file cannot be read: ${configFileProblem}` role="alert" font-size=12 color="signal.fail" overflow-wrap="anywhere" testId="config-file-problem"
                 if configInForce != ""
                   row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
                     text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
                     text configInForce font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
-                textarea value=configDraft input=editConfigDraft aria-label="Config override" placeholder="record: false" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
+                textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
                 if configError != ""
                   text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
                 if configNotice != ""

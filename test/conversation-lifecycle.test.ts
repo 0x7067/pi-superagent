@@ -12,13 +12,13 @@ import { Harness, MemoryStorage, type ConversationId } from "@earendil-works/pi-
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { Anchor } from "../src/subagents.ts";
-import { admitPrompt, closeWorkItem, WorkItems } from "../src/workitems.ts";
+import { admitPrompt } from "../src/prompt-identity.ts";
+import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { uniqueName } from "./names.ts";
 
 const model = { provider: "faux", modelId: "faux-1" };
 
-it("closes only the named work chat, retains its transcript, and requires explicit permission to delete", async () => {
+it("closes only the named chat, retains its transcript, and requires explicit permission to delete", async () => {
   const queued: number[] = [];
   const models = createModels();
   const faux = fauxProvider();
@@ -26,13 +26,9 @@ it("closes only the named work chat, retains its transcript, and requires explic
   const agent = createAgent({
     mainModel: model,
     conversations: {
-      closeWorkItem: async (conversationId) =>
-        (await closeWorkItem(harness, undefined, { conversationId }, context, undefined, true)) !==
-        undefined,
       queueDeletion: async (id) => {
         queued.push(id);
       },
-      reconcileMerged: async () => {},
     },
   });
   const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
@@ -46,32 +42,6 @@ it("closes only the named work chat, retains its transcript, and requires explic
       const a = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
       const b = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
       await tx.appendEntry(a.id, { kind: "app.test-entry", data: "target history" });
-      const { items } = await tx.doc(WorkItems);
-      const base = {
-        repo: "acme/widgets",
-        baseBranch: "main",
-        prepared: true,
-        status: "running" as const,
-        pending: [],
-        handled: [],
-      };
-      items.c1 = {
-        ...base,
-        id: "c1",
-        title: "Target",
-        branch: "superagent/chat-1",
-        conversationId: a.id,
-        sandboxId: "one",
-        holds: [{ by: "kim", until: "design is final", to: { kind: "chat" } }],
-      };
-      items.c2 = {
-        ...base,
-        id: "c2",
-        title: "Unrelated",
-        branch: "superagent/chat-2",
-        conversationId: b.id,
-        sandboxId: "two",
-      };
       return [a.id, b.id];
     }, context);
     await harness.waitForIdle(context);
@@ -111,17 +81,11 @@ it("closes only the named work chat, retains its transcript, and requires explic
     expect(await ask(`Close chat ${target}`, "close", target)).toContain(
       "Its transcript is still readable",
     );
-    expect(await harness.snapshot(WorkItems, context)).toMatchObject({
-      items: {
-        c1: {
-          conversationId: target,
-          status: "closed",
-          stopped: true,
-          holds: [{ by: "kim", until: "design is final" }],
-        },
-        c2: { conversationId: unrelated, status: "running" },
-      },
-    });
+    // The named chat is history now, and the other one is untouched.
+    expect((await harness.snapshot(SandboxAssignment, target, context))?.historical).toBe(true);
+    expect((await harness.snapshot(SandboxAssignment, unrelated, context))?.historical).not.toBe(
+      true,
+    );
     const history = await (
       await harness.conversation(target, context)
     )?.entries({}, 5, undefined, context);

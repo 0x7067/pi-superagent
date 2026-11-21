@@ -30,7 +30,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent, createChatHarnessOptions, modelRef } from "../src/chat.ts";
 import { alarmAheadOnce } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
-import { repoSessionName } from "../src/github/webhook.ts";
+import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { namesAnotherRepository } from "../src/session-index.ts";
 import {
@@ -53,7 +53,7 @@ import { Anchor, BACKGROUND, SandboxAssignment, Subagents } from "../src/subagen
 import { PersonChat } from "../src/person-chat.ts";
 import { BotMemory, SharedMemory } from "../src/memory.ts";
 import { defaultBotPicture } from "../src/protocol.ts";
-import { PromptIdentitiesDoc, WorkItems } from "../src/workitems.ts";
+import { PromptIdentitiesDoc } from "../src/prompt-identity.ts";
 import { parkedApprovals } from "../src/approvals.ts";
 
 type ProtocolMessage = {
@@ -1348,10 +1348,6 @@ describe("chat application", () => {
               "use_login",
               "request_secret",
               "tool_search",
-              "gh",
-              "ci_runs",
-              "deploy_state",
-              "base_checks",
               "subagent_spawn",
               "subagent_list",
               "subagent_status",
@@ -2632,7 +2628,7 @@ describe("chat application", () => {
     );
     socket.close(1000, "test complete");
 
-    // The session GitHub deliveries reach now holds the prompt written through the chat.
+    // The repository's own session now holds the prompt written through the chat.
     const direct = await env.SESSIONS.getByName(repoSessionName(repo)).fetch(
       sessionSocketUrl("ignored", "Bob", "repo-session-direct"),
       { headers: { Upgrade: "websocket" } },
@@ -2645,63 +2641,6 @@ describe("chat application", () => {
     );
     directSocket.close(1000, "test complete");
   });
-
-  it.each(["Fix this error", ""])(
-    "routes images into a durable work-item reply through the session socket: %s",
-    async (content) => {
-      const sessionId = uniqueName("worker-image-route");
-      await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
-        await harness.root(BACKGROUND_CONTEXT);
-        await harness.commit(async (tx) => {
-          (await tx.doc(WorkItems)).items[7] = {
-            issue: 7,
-            title: "Image reply",
-            repo: "acme/widgets",
-            baseBranch: "main",
-            branch: "superagent/7",
-            conversationId: ROOT_CONVERSATION_ID,
-            sandboxId: "image-box",
-            status: "needs-human",
-            prepared: true,
-            handled: [],
-            pending: [],
-          };
-        }, BACKGROUND_CONTEXT);
-      });
-      const response = await fetchSession(
-        sessionId,
-        sessionSocketUrl(sessionId, "Lena", "image-worker-client"),
-        { headers: { Upgrade: "websocket" } },
-      );
-      const socket = response.webSocket!;
-      const messages = jsonMessages(socket);
-      socket.accept();
-      const images = [{ type: "image/png", data: PNG_IMAGE }];
-      socket.send(
-        JSON.stringify({
-          type: "prompt.submit",
-          requestId: "worker-image",
-          conversationId: 1,
-          content,
-          images,
-        }),
-      );
-      const result = await messages.nextMatching<{
-        type: string;
-        requestId?: string;
-        ok?: boolean;
-      }>((message) => message.type === "command.result" && message.requestId === "worker-image");
-      expect(result.ok).toBe(true);
-      socket.close(1000, "test complete");
-      const pending = await seedSession(
-        sessionId,
-        createChatHarnessOptions(),
-        async (harness) =>
-          (await harness.snapshot(WorkItems, BACKGROUND_CONTEXT))!.items[7]!.pending,
-      );
-      expect(pending).toMatchObject([{ request: content, author: "Lena", images, chat: true }]);
-    },
-  );
 
   it("refuses a prompt to a historical conversation and still permits its history read", async () => {
     const sessionId = uniqueName("historical-prompt");
@@ -2747,55 +2686,6 @@ describe("chat application", () => {
       (message) => message.type === "command.result" && message.requestId === "historical-read",
     );
     expect(read.ok).toBe(true);
-    socket.close(1000, "test complete");
-  });
-
-  it("lists a session's work items with its conversations", async () => {
-    const sessionId = uniqueName("work-item-summaries");
-    await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
-      harness.commit(async (tx) => {
-        (await tx.doc(WorkItems)).items[7] = {
-          issue: 7,
-          title: "Typo in README",
-          repo: "acme/widgets",
-          baseBranch: "main",
-          branch: "superagent/7",
-          conversationId: ROOT_CONVERSATION_ID,
-          sandboxId: "sandbox-7",
-          status: "done",
-          prepared: true,
-          prUrl: "https://github.com/acme/widgets/pull/8",
-          handled: [100],
-          pending: [],
-        };
-      }, BACKGROUND_CONTEXT),
-    );
-
-    const response = await fetchSession(
-      sessionId,
-      sessionSocketUrl(sessionId, "Alice", "work-item-summaries-client"),
-      { headers: { Upgrade: "websocket" } },
-    );
-    const socket = response.webSocket!;
-    const messages = jsonMessages(socket);
-    socket.accept();
-    const snapshot = await messages.nextMatching<{
-      type: string;
-      session: { workItems?: unknown };
-    }>(({ type }) => type === "session.snapshot");
-    expect(snapshot.session.workItems).toEqual([
-      {
-        id: "7",
-        conversationId: 1,
-        issue: 7,
-        title: "Typo in README",
-        repo: "acme/widgets",
-        status: "done",
-        prUrl: "https://github.com/acme/widgets/pull/8",
-        // Stored without the field, before it existed: a finished item with a pull request waits for review.
-        prReady: true,
-      },
-    ]);
     socket.close(1000, "test complete");
   });
 

@@ -95,7 +95,7 @@ export type ApprovalKind = "message" | "action" | "delete" | "payment" | "settin
 /** What an outward call would do, as its approval card shows it. */
 export type ApprovalOperation = {
   readonly kind: ApprovalKind;
-  /** The operation a rule names: `gh pr comment`, `work_item_drop`. */
+  /** The operation a rule names: `gh pr comment`, `send_email`. */
   readonly action: string;
   readonly target?: string;
   /** One sentence for the card. */
@@ -930,7 +930,7 @@ export type ServerEvent =
          * for a build without a tag.
          */
         readonly version?: string;
-        /** The config override in force over `.pi/superagent.yml`; absent while there is none. */
+        /** The workspace's settings a person set; absent while there are none. */
         readonly config?: {
           /** The keys it sets. */
           readonly keys: readonly string[];

@@ -312,18 +312,6 @@ export type GhDeps = {
   readonly repo: string;
 };
 
-/** Whether two commit names are the same commit: equal, or one the other's abbreviation. */
-export const sameCommit = (left: string, right: string): boolean => {
-  const one = left.trim().toLowerCase();
-  const other = right.trim().toLowerCase();
-  if (one === "" || other === "") return false;
-  if (one === other) return true;
-  return one.length >= 7 && other.length >= 7 && (one.startsWith(other) || other.startsWith(one));
-};
-
-/** The short name of a commit, as a report names it. */
-export const shortCommit = (sha: string): string => sha.slice(0, 7);
-
 /** One command's answer as gh would have printed it: the line, the output, and a failure's own words. */
 export function ghAnswer(result: GhResult): string {
   const lines = [`$ ${result.command}`];
@@ -573,11 +561,10 @@ export const createGhTool = (run: GhRunner) =>
       "Run one read-only gh command against the repository this session serves, with the bot's own GitHub account " +
       "already signed in, and read its answer bounded. It runs only: " +
       GH_COMMANDS.join("; ") +
-      ". gh api reads any GET of GitHub's API, which is every question below and the next ones too; gh run list " +
+      ". gh api reads any GET of GitHub's API; gh run list " +
       "and gh run view report a commit's or branch's workflow runs, and with --log-failed the end of the failing " +
       "job's log and the test it names; gh pr view and gh issue view report one pull request or issue. Use it for " +
-      "anything about the repository's CI, deploys, pull requests or issues that has no wrapper here (ci_runs, " +
-      "base_checks and deploy_state answer the common ones). A command that would write, authenticate as another " +
+      "anything about the repository's CI, deploys, pull requests or issues. A command that would write, authenticate as another " +
       "account, read another repository or fall outside that list is refused in plain words and nothing is run: a " +
       "refusal is not an empty answer. A command that fails answers with GitHub's own words and its exit code, " +
       'never as "there is nothing". Output is cut to ' +

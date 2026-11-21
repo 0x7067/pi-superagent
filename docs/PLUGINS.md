@@ -7,7 +7,7 @@ A plugin is an extension this repository did not write itself. The unit already 
 today, in a fixed order.
 
 This document plans three ways to bring an extension in from outside that order, in the sequence they should be
-built. It ships no code, no `plugins/` folder and no change to [`.pi/superagent.yml`](../.pi/superagent.yml): a plan is
+built. It ships no code, no `plugins/` folder and no change to the workspace's settings ([`src/settings.ts`](../src/settings.ts)): a plan is
 cheaper to argue with than a design that is already wired in.
 
 ## What the platform gives, and what it does not
@@ -49,8 +49,8 @@ Every claim here is checked against the installed package (`dist/harness/*.d.ts`
 
 The smallest seam, and the one that removes the hard-coded list. Today an extension is named in three places:
 `registry.install(...)` in [`src/chat.ts`](../src/chat.ts), the `defaultAgent` extension and tool arrays beside it,
-and `coding.agent(roleExtensions, controls)` for the two worker agents
-([`src/subagents.ts`](../src/subagents.ts), [`src/workitems.ts`](../src/workitems.ts)).
+and `coding.agent(roleExtensions, controls)` for the agents with a computer or a sandbox
+([`src/chat.ts`](../src/chat.ts), [`src/subagents.ts`](../src/subagents.ts)).
 
 - `plugins/<name>/index.ts` exports one `Extension`, built with `defineExtension`.
 - `src/plugin.ts` adds `definePlugin({ name, extension, enabledBy })`, a local identity function that types the pair
@@ -95,11 +95,10 @@ A plugin someone else writes ships as a package, and the dependency is the decla
   entry point its exports name. The exported extension's `name` is the plugin's name.
 - One generated module, `src/plugins.external.generated.ts`, imports the `plugin` export of every dependency with
   that field, so the bundle contains exactly the installed plugins and the imports are visible to `vite build`.
-- `.pi/superagent.yml` gains one key: `plugins: [linear]`, a list of names. It is validated in `normalizeConfig`
-  ([`src/github/config.ts`](../src/github/config.ts)) beside `sandbox` and `merge`, and a name no bundled plugin
-  provides is a `ConfigError`, so the whole file starts nothing new until it is fixed — the same answer the file
-  gives today for a `sandbox` it cannot read. `pnpm check` knows the bundled names too, so a typo is caught before the
-  deploy rather than at the decision that first needs the file.
+- The workspace's settings gain one key: `plugins: [linear]`, a list of names. It is validated in `parseSettings`
+  ([`src/settings.ts`](../src/settings.ts)) beside `maxDailySpend` and `record`, and a name no bundled plugin
+  provides is refused when the settings are written, with the name it does not know, so the settings stay as they
+  were until it is fixed.
 - The enabled list decides what is **installed**, at the registry built in `#initialize`
   ([`src/session.ts`](../src/session.ts)), not what a conversation selects. A plugin with a task cannot be installed
   and disabled, because a task resolves whatever the conversation selects.
@@ -203,8 +202,8 @@ previous version, and a plugin that cannot write one ships a new kind instead.
 
 - open its own Durable Object: a class in [`wrangler.jsonc`](../wrangler.jsonc) is a migration that cannot be rolled
   back, and `AGENTS.md` says so; a plugin that needs storage uses its documents;
-- add a key to `.pi/superagent.yml`: the file is one team's settings, validated in `normalizeConfig`, and a plugin's
-  own configuration is prompt text or a document its code seeds;
+- add a key to the workspace's settings: they are one workspace's, validated in `parseSettings`, and a plugin's own
+  configuration is prompt text or a document its code seeds;
 - register a task whose name another plugin could take — see Names;
 - provide a tool name or a section key it does not own, in order to replace another extension's: the composition keeps
   the last one silently, and `wrapTool`/`wrapSection` are the way to change another's work, with the harness
@@ -223,8 +222,8 @@ it is not:
   installed in [`src/chat.ts`](../src/chat.ts) — and a plugin is an extension whose module lives somewhere else. Nothing new is
   introduced to the agent: no lifecycle, no plugin API, no install DSL, no loader in seams one and two. The only new
   thing is where the list of installed extensions comes from.
-- **The only setting is a list of enabled names.** `plugins: [linear]` in `.pi/superagent.yml`, read the way the
-  rest of that file is read, kept nowhere else. A plugin's own switches would be settings of its own, which the
+- **The only setting is a list of enabled names.** `plugins: [linear]` in the workspace's settings, read the way
+  the rest of them are read, kept nowhere else. A plugin's own switches would be settings of its own, which the
   philosophy sends back as prompt text or as a default — hence no `plugins.<name>:` block.
 - **The claim that "an extension someone else wrote" is not a new concept** holds only while `definePlugin` stays a
   typed pair of an `Extension` and a name. The moment it grows its own `docs`, `settings` or `routes`, it is a

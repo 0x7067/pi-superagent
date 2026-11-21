@@ -1,5 +1,6 @@
 // Drives a superagent through its chat socket and prints the transcripts.
 // Usage: AGENT_URL=https://... ADMIN_TOKEN=... node scripts/live-chat.mjs "prompt" ["follow-up prompt" ...]
+// WORKSPACE=<uuid> drives a workspace a person created instead of the served repository's.
 // ADMIN_TOKEN is the admin token or a device token. Cloudflare Access lets the socket's path through untouched, so the
 // Worker checks the token itself, with or without Access in front.
 const base = process.env.AGENT_URL;
@@ -12,13 +13,15 @@ if (!base || !token || prompts.length === 0) {
 }
 const deadline = Date.now() + Number(process.env.TIMEOUT_MS ?? 420_000);
 
-// The Worker serves one session, the served repository's.
+// A scope holds one session, kept under "repo": the served repository's, or the workspace's.
 const sessionId = "repo";
-console.log(`session ${sessionId}`);
+const workspace = process.env.WORKSPACE;
+const scope = workspace ? `/api/workspaces/${workspace}` : "/api";
+console.log(workspace ? `workspace ${workspace}` : `session ${sessionId}`);
 
 // A browser's WebSocket sends no Authorization header, so the Worker reads the token from the query.
 const socket = new WebSocket(
-  `${base.replace(/^http/, "ws")}/api/sessions/${sessionId}?username=verify&token=${encodeURIComponent(token)}`,
+  `${base.replace(/^http/, "ws")}${scope}/sessions/${sessionId}?username=verify&token=${encodeURIComponent(token)}`,
 );
 const pending = new Map();
 const children = new Set();

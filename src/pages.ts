@@ -530,6 +530,9 @@ export function pageHeaders(file: PageFile, kind: LibraryKind, title: string): H
 }
 
 /** Answers a signed-in person's open of a Library item with the grant that shows it. */
+/** What a person's workspace is named in a page path: `w-<id>`, apart from an instance's bare id. */
+export const WORKSPACE_PAGE_PREFIX = "w-";
+
 export const grantRedirect = (location: string | undefined): Response =>
   location === undefined
     ? Response.json({ error: "No such page" }, { status: 404 })

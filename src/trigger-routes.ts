@@ -1,6 +1,6 @@
 import { isInstanceId } from "./instances.ts";
-import { repoSessionName } from "./github/webhook.ts";
-import { sessionIndex } from "./session-index.ts";
+import { isWorkspaceId, repoSessionName, workspaceSessionName } from "./workspaces.ts";
+import { sessionIndex, workspaceDirectory } from "./session-index.ts";
 import type { Session } from "./session.ts";
 import { MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
 
@@ -12,7 +12,10 @@ import { MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
 const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
-/** The public path a trigger's calls take: `/api/hooks/<id>`, with `?instance=<uuid>` for a shared instance. */
+/**
+ * The public path a trigger's calls take: `/api/hooks/<id>`, with `?instance=<uuid>` for a shared instance and
+ * `?workspace=<uuid>` for a workspace a person created.
+ */
 export const hookRoute = /^\/api\/hooks\/([^/]+)\/?$/u;
 
 /**
@@ -67,8 +70,18 @@ async function boundedText(request: Request, limit: number): Promise<string | un
 
 type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
 
-/** The workspace a trigger call names: the served repository's, or a shared instance that finished its setup. */
+/**
+ * The workspace a trigger call names: a workspace a person created (`?workspace=`), a shared instance that finished
+ * its setup (`?instance=`), or the served repository's.
+ */
 async function workspace(env: HookEnv, url: URL) {
+  const created = url.searchParams.get("workspace");
+  if (created !== null) {
+    // A workspace exists once the directory holds it; an id nobody created opens no session.
+    if (!isWorkspaceId(created) || !(await workspaceDirectory(env).hasWorkspace(created)))
+      return undefined;
+    return env.SESSIONS.getByName(workspaceSessionName(created));
+  }
   const instance = url.searchParams.get("instance");
   if (instance !== null) {
     if (!isInstanceId(instance)) return undefined;

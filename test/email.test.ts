@@ -40,7 +40,7 @@ import {
   type ParkedApproval,
   parkedApprovals,
 } from "../src/approvals.ts";
-import { recordPromptIdentity } from "../src/workitems.ts";
+import { recordPromptIdentity } from "../src/prompt-identity.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { SandboxAssignment } from "../src/subagents.ts";
 import { createTrigger } from "../src/triggers.ts";

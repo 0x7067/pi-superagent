@@ -23,6 +23,7 @@ import {
   type ConversationId,
 } from "@earendil-works/pi-durable";
 import { answersBackgroundTurn, createApprovals } from "./approvals.ts";
+import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
 import { createTemplateExtension, type TemplateStore } from "./templates.ts";
@@ -38,8 +39,7 @@ import { type McpPort, type McpRegistry, mcpOutward, mcpRegistry, sdkMcpPort } f
 import { type SecretBox, secretBox } from "./secrets.ts";
 import { createVaultExtension } from "./vault.ts";
 import { createHandoffExtension } from "./handoff.ts";
-import { createGhTool, createGhRunner, type GhRunner } from "./github/gh.ts";
-import { createRepositoryStateTools, stateGhRunner } from "./github/state.ts";
+import { createGhTool, createGhRunner } from "./github/gh.ts";
 import { imageGuardHooks } from "./image-guard.ts";
 import { emptyAnswerHooks } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
@@ -82,14 +82,7 @@ import {
 } from "./tools.ts";
 import { memoryExtension, memoryTools } from "./memory.ts";
 import { createEmailExtension, type EmailSender, emailOutward } from "./email.ts";
-import {
-  createRepositoryExtension,
-  createWorkItemExtension,
-  personOfTurn,
-  workGitToken,
-  type WorkItemDeps,
-  type WorkItemExtension,
-} from "./workitems.ts";
+import { personOfTurn } from "./prompt-identity.ts";
 
 /**
  * `opendesign`, the provider before OpenCode Go, answered by OpenCode Go with the same model ids. A task checkpoint
@@ -144,7 +137,7 @@ export type AgentConfig = {
   readonly models?: Models;
   /** Model of the main chat agent. */
   readonly mainModel: ModelRef;
-  /** Model of subagents and work items. */
+  /** Model of subagents. */
   readonly workerModel: ModelRef;
   readonly maxSubagents: number;
   /** Prefix of every sandbox id, unique to the session. */
@@ -157,19 +150,19 @@ export type AgentConfig = {
   readonly codemodeSandbox?: CodemodeSandboxBase;
   /** Minimum time between progress reports delivered per subagent. */
   readonly progressThrottleMs?: number;
-  /** The GitHub side of work items; without it the session opens none. */
-  readonly workItems?: Pick<WorkItemDeps, "github" | "git" | "slack" | "readConfig">;
-  /** `owner/name` of the served repository, for the `gh` of a work item's worker. */
+  /** The GitHub connector of a workspace that serves a repository: what the `gh` tool reads through. */
+  readonly github?: GitHubPort;
+  /** `owner/name` of the served repository; absent in a workspace without one. */
   readonly repo?: string;
+  /**
+   * Whether the served repository is the one this deployment is built from, so the prompt may call it the agent's own
+   * code. A shared instance serves another team's repository, and a person's workspace serves none.
+   */
+  readonly servesOwnCode?: boolean;
   /** The session list that keeps the title the agent gives the session; without it a session keeps none. */
   readonly sessionTitles?: SessionTitlePort;
   /** The commit the deployed Worker runs, as `/api/sessions` reports it; empty when its build has no tag. */
   readonly version?: string;
-  /**
-   * The commit the deployed Worker runs, read each time it is needed: a deploy reaches a live session's object without
-   * reopening it, so the supervisor asks rather than keeping the value it saw first.
-   */
-  readonly deployedVersion?: () => string;
   /**
    * The session's Harness, read when a tool needs it: `cancel_schedule` and `change_schedule` end and move delivery
    * tasks, which a tool's own transaction cannot reach. The session hands it in as it opens one.
@@ -204,17 +197,15 @@ export type AgentConfig = {
 
 export type Agent = {
   readonly options: HarnessOptions;
-  readonly workItems: WorkItemExtension;
-  /** What work items need besides GitHub; `undefined` while GitHub or the sandbox is not configured. */
-  readonly workItemDeps: WorkItemDeps | undefined;
   /** The model a new main conversation of this session gets. */
   readonly mainModel: ModelRef;
-  /** The model of this session's work items and subagents. */
+  /** The model of this session's subagents. */
   readonly workerModel: ModelRef;
-  /** Names of the tools a new main conversation of this session gets. */
+  /**
+   * Names of the tools the main conversation and every chat a person starts get: the main agent's, with the
+   * workspace's computer where there is one.
+   */
   readonly mainTools: readonly string[];
-  /** The tools every chat a person starts gets: the main agent's, with the workspace's computer where there is one. */
-  readonly chatTools: readonly string[];
   /** The thinking level a new main conversation of this session gets. */
   readonly mainThinking: string;
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
@@ -247,10 +238,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sessionKey = config.sessionKey ?? "session";
   // What the code that starts a model turn reads, and what the one config read of every decision feeds.
   const spend = createSpendWatch(config.spend, config.spendClock);
-  const workItemDeps: WorkItemDeps | undefined =
-    config.workItems === undefined || sandboxes === undefined
-      ? undefined
-      : { ...config.workItems, sandboxes, workerModel, sessionKey, spend };
   // The gate every conversation passes last. Who is in a run is read through the session's Harness: a hook reads only
   // documents, and the submissions of a run are not one. Without a Harness nobody is, and an approval expires.
   // A routine's run, an email or a fired trigger is background work, whoever's identity it carries.
@@ -270,7 +257,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
-  const workItems = createWorkItemExtension(workItemDeps, coding);
   const sessionTitles = createSessionTitleExtension(
     config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
     // The repository the deployment serves, so a session's title never names one it does not serve.
@@ -335,35 +321,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         config.fetch,
       ),
     ));
-  /**
-   * The session's one gh runner: the read-only command path the `gh` tool, the state tools below and the
-   * supervisor's deploy watch all go through, so every read of CI, checks and deploys is one seam, and a fix or a
-   * bound in it is a fix in all three. It is offered even where GitHub is not configured, because a read that cannot
-   * run must say so plainly rather than leave the agent to infer there is no CI.
-   */
-  const gh: GhRunner = stateGhRunner({ github: config.workItems?.github, repo: config.repo });
-  const stateTools = [
-    createGhTool(gh),
-    ...createRepositoryStateTools({
-      gh,
-      repo: config.repo ?? "",
-      baseBranch: async () => (await workItems.currentConfig())?.baseBranch ?? "main",
-      deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
-    }),
-  ];
+  // The GitHub connector's read path: one read-only gh command line through the Worker, with the bot's token kept
+  // here. Only a workspace that serves a repository has it; elsewhere there is nothing for it to read.
+  const stateTools =
+    config.github === undefined || config.repo === undefined
+      ? []
+      : [createGhTool(createGhRunner({ api: config.github.api, repo: config.repo }))];
   const repositoryStateExtension = defineExtension({
     name: "repository-state",
     tools: [...stateTools],
   });
   const supervisor = createSupervisorExtension({
-    workItems,
-    // The session's GitHub side is what reading a pull request needs, and it is the port, not the repository's name,
-    // that says whether the session has one. The deploy watch reads through the gh path as the tools do, and without
-    // a repository name it claims nothing rather than calling a path that refuses.
-    ...(config.workItems?.github === undefined ? {} : { github: config.workItems.github }),
-    ...(config.repo === undefined ? {} : { gh, repo: config.repo }),
-    ...(sandboxes === undefined ? {} : { sandboxes }),
-    deployedVersion: config.deployedVersion ?? (() => config.version ?? ""),
     ...(config.harness === undefined ? {} : { harness: config.harness }),
     spend,
   });
@@ -390,16 +358,21 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
           "You are a concise assistant. User messages may begin with a display name in brackets; treat it as speaker attribution.",
         { tag: false },
       ),
-      section(
-        // The agent serves the repository it is made of: saying so lets it answer what it can do from its own files.
-        "self",
-        () =>
-          `The repository this session serves${config.repo === undefined ? "" : `, ${config.repo},`} is your own ` +
-          "code: your tools, your extensions and this prompt are files in it, and the Worker you run in is that " +
-          `repository's deployment, whose commit ${DEPLOYED_VERSION_TOOL_NAME} reports. When someone asks what you ` +
-          "can do, read those files before you call a capability unavailable.",
-        { tag: false },
-      ),
+      // The agent serves the repository it is made of: saying so lets it answer what it can do from its own files.
+      // Only that workspace says it: another repository, or none, is not the agent's code.
+      ...(config.servesOwnCode === true
+        ? [
+            section(
+              "self",
+              () =>
+                `The repository this session serves${config.repo === undefined ? "" : `, ${config.repo},`} is your own ` +
+                "code: your tools, your extensions and this prompt are files in it, and the Worker you run in is that " +
+                `repository's deployment, whose commit ${DEPLOYED_VERSION_TOOL_NAME} reports. When someone asks what you ` +
+                "can do, read those files before you call a capability unavailable.",
+              { tag: false },
+            ),
+          ]
+        : []),
       section(
         "clock",
         // Minute precision: finer values would append a system-prompt delta on every request.
@@ -446,32 +419,13 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   for (const extension of coding.extensions) registry.install(extension);
   registry.install(subagents.worker);
   registry.install(subagents.guard);
-  registry.install(workItems.extension);
-  const repository = createRepositoryExtension({
-    github: config.workItems?.github,
-    deps: workItemDeps,
-    promote: workItems.promote,
-    currentConfig: workItems.currentConfig,
-    ...(config.workItems?.readConfig === undefined
-      ? {}
-      : { readConfig: config.workItems.readConfig }),
-    worker: workItems.worker,
-    decideAdmission: workItems.decideAdmission,
-    ...(config.conversations === undefined
-      ? {}
-      : { reconcileMerged: config.conversations.reconcileMerged }),
-  });
-  registry.install(repository.extension);
   registry.install(approvals.extension);
   const lifecycle =
     config.conversations === undefined ? undefined : conversationLifecycle(config.conversations);
   if (lifecycle !== undefined) registry.install(lifecycle.extension);
-  // Without GitHub the repository's tools could only fail, so the main agent does not get them.
-  const withGitHub = config.workItems?.github !== undefined;
-  // The workspace's computer (ADR 0001): the conversations a person talks to run the workers' coding tools, behind
-  // the same guard, on one sandbox the session keeps. Without sandboxes there is no computer, and the tools could only
-  // fail. A repository's main conversation routes the work to workers and changes nothing itself (AGENTS.md), so it
-  // keeps no computer until the coding template moves the repository's work to a bot of its own.
+  // The workspace's computer (ADR 0001): every conversation a person talks to, the main one included in every
+  // workspace, runs the coding tools, behind the guard, on one sandbox the session keeps. Without sandboxes there is no
+  // computer, and the tools could only fail.
   const hasComputer = sandboxes !== undefined;
   // Skills are files on the computer: a conversation without one has nowhere to keep or read them.
   // Pages and results are published from the computer's files, so they come with it.
@@ -498,7 +452,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     repositoryStateExtension,
     subagents.parent,
     ...(lifecycle === undefined ? [] : [lifecycle.extension]),
-    ...(withGitHub ? [repository.extension] : []),
   ];
   // The computer's browser half, a container of its own the bots share (src/browser.ts).
   const browserParts =
@@ -532,12 +485,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...stateTools,
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
-      ...(withGitHub ? repository.tools : []),
       approvals.tool,
     ],
   };
-  /** The main agent on the workspace's computer: every conversation a person talks to, but a repository's main one. */
-  const computerAgent = hasComputer
+  /** The main agent on the workspace's computer: every conversation a person talks to. */
+  const mainAgent = hasComputer
     ? {
         ...defaultAgent,
         // The browser comes before the computer's extensions, which end with the approvals gate (createWorkerCoding).
@@ -545,18 +497,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         tools: [...defaultAgent.tools, ...computer.tools, ...browserParts.tools],
       }
     : defaultAgent;
-  const agentOf = (id: ConversationId) =>
-    withGitHub && id === ROOT_CONVERSATION_ID ? defaultAgent : computerAgent;
-
   /** A conversation a person talks to: the main agent, on the workspace's computer. */
   const configureMain = async (
     tx: Tx,
     id: ConversationId = ROOT_CONVERSATION_ID,
   ): Promise<void> => {
-    const agent = agentOf(id);
     // Every bot gets the MCP servers' tools as they are installed now; a change of the list enables its new ones.
-    await configure(tx, id, { ...agent, tools: [...agent.tools, ...mcp.tools()] });
-    if (agent === computerAgent && hasComputer) await assignComputer(tx, id, sessionKey);
+    await configure(tx, id, { ...mainAgent, tools: [...mainAgent.tools, ...mcp.tools()] });
+    if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
 
   const options: HarnessOptions = {
@@ -576,21 +524,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       if (sandboxes === undefined) return undefined;
       const assignment = await read.snapshot(SandboxAssignment, conversationId, context);
       if (assignment?.id === undefined) return undefined;
-      const git = assignment.github === true ? config.workItems?.git : undefined;
-      const token = git === undefined ? "" : await workGitToken(git);
-      return new SandboxExecutionEnv(
-        sandboxes(assignment.id, assignment.kind),
-        cwd,
-        git !== undefined
-          ? {
-              GH_TOKEN: token,
-              // Nimbus's git reads these; the container's git asks gh, through the credential helper.
-              GIT_USERNAME: git.username,
-              GIT_TOKEN: token,
-              ...(config.repo === undefined ? {} : { GH_REPO: config.repo }),
-            }
-          : {},
-      );
+      // No credential is put in a command's environment: a sandbox is readable by everything that runs on it.
+      return new SandboxExecutionEnv(sandboxes(assignment.id, assignment.kind), cwd, {});
     },
     conversationCreated: (tx, conversation) =>
       conversation.owner === undefined && conversation.parent === undefined
@@ -599,15 +534,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   };
   return {
     options,
-    workItems,
     supervisor,
     sessionTitles,
     personChats,
-    workItemDeps,
     mainModel: defaultAgent.model,
     workerModel,
-    mainTools: agentOf(ROOT_CONVERSATION_ID).tools.map((tool) => tool.name),
-    chatTools: computerAgent.tools.map((tool) => tool.name),
+    mainTools: mainAgent.tools.map((tool) => tool.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,
     spend,
