@@ -9,24 +9,16 @@
 // under its own id. Each request is sent under an id of the bridge's own, so two clients' ids never meet. Answers go back
 // as JSON (the transport's single-response form); the server's notifications are dropped, and a request of its own
 // (sampling, roots) is answered as not supported, since no client here offers one.
-import { spawn } from "node:child_process";
+import { exec, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 
 const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
-// `sh -c` rather than `shell: true`: Nimbus's Node runs a command line through its shell only that way (its own `exec`
-// does the same), and a command started as `shell: true` ends at once with 127.
-const server = spawn("sh", ["-c", config.command], { stdio: ["pipe", "pipe", "pipe"] });
 const waiting = new Map();
 let next = 1;
-
 // What the server last wrote to its error stream, for the client to read when it ends.
 let said = "";
-server.stderr.on("data", (chunk) => {
-  process.stderr.write(chunk);
-  said = (said + chunk).slice(-2000);
-});
 // Why the server is gone, once it is: every request from then on gets it as its error.
 let gone;
 const end = (why, code) => {
@@ -37,31 +29,96 @@ const end = (why, code) => {
   // The bridge dies with its server, and the computer starts both again; first, a client has a while to read why.
   setTimeout(() => process.exit(code), 10_000).unref();
 };
-server.on("exit", (code, signal) =>
-  end(`The server's command ended (${signal ?? `exit ${code}`})`, code ?? 1),
-);
-server.on("error", (error) => end(`The server's command did not start (${error.message})`, 1));
 
-const send = (message) => {
-  if (gone === undefined) server.stdin.write(`${JSON.stringify(message)}\n`);
+const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+const run = (command) =>
+  new Promise((resolve, reject) =>
+    exec(command, { maxBuffer: 1 << 22 }, (error, stdout, stderr) =>
+      error
+        ? reject(new Error(`${command}: ${String(stderr).trim() || error.message}`))
+        : resolve(stdout),
+    ),
+  );
+
+/** Where `npx` packages are installed for the bridge, kept across restarts. */
+const PACKAGES = `${process.env.HOME || "/home/user"}/.pi/mcp/packages`;
+const NPX = /^npx\s+(?:(?:-y|--yes)\s+)?((?:@[^/\s]+\/)?[^@\s]+)(@\S+)?(.*)$/u;
+
+/**
+ * The command line the server runs as. WORKAROUND for Nimbus 0.26's process model, not a design: Nimbus starts a Node
+ * program it judges a server, one whose code can reach `createServer` or `listen` (every official MCP server's can,
+ * through its HTTP mode), as a detached resident without the pipe to its standard input, so `npx <server>` or
+ * `node <its entry>` started here ends at once with nothing said. Imported from `node -e`, whose own code starts no
+ * server, the same program stays this bridge's child, with its pipes. So an `npx` package is installed here and its bin
+ * imported that way; any other command runs as given. Upstream: Nimbus keeping a piped stdin for a resident it starts
+ * from a process's child_process.
+ */
+async function commandLine(command) {
+  const npx = NPX.exec(command.trim());
+  if (npx === null) return command;
+  const [, name, version = "", args] = npx;
+  await run(
+    `mkdir -p ${quote(PACKAGES)} && cd ${quote(PACKAGES)} && { test -f package.json || echo '{"private":true}' > package.json; } && npm install --no-audit --no-fund ${quote(name + version)}`,
+  );
+  const root = `${PACKAGES}/node_modules/${name}`;
+  const manifest = JSON.parse(readFileSync(`${root}/package.json`, "utf8"));
+  const bin =
+    typeof manifest.bin === "string"
+      ? manifest.bin
+      : (manifest.bin?.[name.split("/").pop()] ?? Object.values(manifest.bin ?? {})[0]);
+  if (typeof bin !== "string")
+    throw new Error(`${name} has no program to run (no "bin" in its package.json)`);
+  const entry = `${root}/${bin.replace(/^\.\//u, "")}`;
+  const code = `process.argv.splice(1, 0, ${JSON.stringify(entry)}); await import(${JSON.stringify(entry)});`;
+  return `node --input-type=module -e ${quote(code)}${args}`;
+}
+
+// `sh -c` rather than `shell: true`: Nimbus's Node runs a command line through its shell only that way (its own `exec`
+// does the same), and a command started as `shell: true` ends at once with 127.
+const started = commandLine(config.command).then(
+  (line) => {
+    const child = spawn("sh", ["-c", line], { stdio: ["pipe", "pipe", "pipe"] });
+    child.stderr.on("data", (chunk) => {
+      process.stderr.write(chunk);
+      said = (said + chunk).slice(-2000);
+    });
+    child.on("exit", (code, signal) =>
+      end(`The server's command ended (${signal ?? `exit ${code}`})`, code ?? 1),
+    );
+    child.on("error", (error) => end(`The server's command did not start (${error.message})`, 1));
+    listen(child.stdout);
+    return child;
+  },
+  (error) => {
+    said = error.message;
+    end("The server could not be installed", 1);
+    return undefined;
+  },
+);
+
+const send = async (message) => {
+  const server = await started;
+  if (gone === undefined) server?.stdin.write(`${JSON.stringify(message)}\n`);
 };
 
-createInterface({ input: server.stdout }).on("line", (line) => {
-  let message;
-  try {
-    message = JSON.parse(line);
-  } catch {
-    return; // A line that is not a message (a server's stray log) is not one.
-  }
-  if (message.method === undefined) {
-    const answer = waiting.get(message.id);
-    if (answer === undefined) return;
-    waiting.delete(message.id);
-    answer(message);
-  } else if (message.id !== undefined) {
-    send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Not offered" } });
-  }
-});
+function listen(output) {
+  createInterface({ input: output }).on("line", (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return; // A line that is not a message (a server's stray log) is not one.
+    }
+    if (message.method === undefined) {
+      const answer = waiting.get(message.id);
+      if (answer === undefined) return;
+      waiting.delete(message.id);
+      answer(message);
+    } else if (message.id !== undefined) {
+      send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Not offered" } });
+    }
+  });
+}
 
 /** One request to the server, under an id of the bridge's own: the server's answer, under the client's id. */
 const ask = (request) =>
