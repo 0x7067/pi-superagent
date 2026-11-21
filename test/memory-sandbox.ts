@@ -137,15 +137,28 @@ export class MemorySandboxes {
       list: async (path) => {
         const prefix = `${path}/`;
         const names = new Map<string, "file" | "directory">();
-        for (const file of files().keys()) {
+        // Made directories are entries too, empty ones and the parents `mkdir` made with them.
+        for (const file of [...files().keys(), ...(this.directories.get(id)?.keys() ?? [])]) {
           if (!file.startsWith(prefix)) continue;
           const rest = file.slice(prefix.length);
           const slash = rest.indexOf("/");
-          if (slash === -1) names.set(rest, names.get(rest) ?? "file");
+          if (slash === -1)
+            names.set(
+              rest,
+              this.directories.get(id)?.has(file) === true
+                ? "directory"
+                : (names.get(rest) ?? "file"),
+            );
           else names.set(rest.slice(0, slash), "directory");
         }
-        // A directory exists here while a file is under it; the root always does.
-        if (names.size === 0 && path !== "/home/user" && path !== "/workspace") return null;
+        // A directory exists here while it was made or a file is under it; the root always does.
+        if (
+          names.size === 0 &&
+          this.directories.get(id)?.has(path) !== true &&
+          path !== "/home/user" &&
+          path !== "/workspace"
+        )
+          return null;
         return [...names].map(([name, kind]) => ({
           name,
           kind,
@@ -156,6 +169,7 @@ export class MemorySandboxes {
       destroy: async () => {
         // Its files, its commands and its servers all go: nothing was started on the new one.
         this.files.delete(id);
+        this.directories.delete(id);
         this.listening.delete(id);
         for (const [key, run] of this.#runs)
           if (key.startsWith(`${id}/`)) {

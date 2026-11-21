@@ -107,6 +107,12 @@ describe("sandbox execution environment", () => {
       [second.value, 0o700],
     ]);
     expect(sandboxes.calls).toEqual([]);
+    // An empty directory, as the sandbox lists it.
+    const port = sandboxes.provider("box");
+    expect(await port.list?.(second.value)).toEqual([]);
+    expect(await port.list?.("/tmp")).toContainEqual(
+      expect.objectContaining({ name: second.value.slice("/tmp/".length), kind: "directory" }),
+    );
     expect(await env.writeFile(`${first.value}/image-1.png`, "png", context)).toEqual({
       ok: true,
       value: undefined,
@@ -118,6 +124,9 @@ describe("sandbox execution environment", () => {
     if (!file.ok) return;
     expect(file.value).toMatch(/^\/tmp\/tmp-[0-9a-f-]{36}\/out-[0-9a-f-]{36}\.log$/u);
     expect(sandboxes.text("box", file.value)).toBe("");
+    // A destroyed sandbox keeps none of them for the next one under its id.
+    await port.destroy("test");
+    expect(await sandboxes.provider("box").stat(second.value)).toBeNull();
   });
 
   it("says why the sandbox could not make a temporary directory", async () => {
