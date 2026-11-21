@@ -589,7 +589,6 @@ describe("Ravn instance ownership", () => {
             clientId: "client",
             clientSecret: "",
             pem: "",
-            webhookSecret: "secret",
           },
           installation: 12,
           repository: { id: 19, name: "ravn/test", branch: "main" },
