@@ -21,8 +21,12 @@ export const linkShardFixtures = () => {
 /**
  * Every test of app/*.test.contract, in file order: its name and its text from its `test "` line to the next. A shard
  * mixes tests of many files, so a file's own settings before its first test (such as `prefer permission.microphone
- * granted`) go into each of its tests, as the test's first lines; the file's comments stay behind.
+ * granted`) go into each of its tests, as the test's first lines; the file's comments stay behind. A test that sets the
+ * same thing itself (`prefer permission.microphone denied`) keeps its own: Exact refuses a setting declared twice.
  */
+/** What a settings line sets, without its value: `prefer permission.microphone granted` sets `prefer permission.microphone`. */
+const setting = (line) => line.replace(/\s+\S+$/u, "");
+
 export const appTests = () =>
   readdirSync(appDir)
     .filter((file) => file.endsWith(".test.contract"))
@@ -39,7 +43,9 @@ export const appTests = () =>
         .filter((block) => block.startsWith('test "'))
         .map((block) => {
           const [first, ...rest] = block.trimEnd().split("\n");
-          const text = [first, ...settings.map((line) => `  ${line}`), ...rest].join("\n");
+          const own = new Set(rest.map((line) => setting(line.trim())));
+          const carried = settings.filter((line) => !own.has(setting(line)));
+          const text = [first, ...carried.map((line) => `  ${line}`), ...rest].join("\n");
           return { name: /^test "([^"]*)"/.exec(block)[1], text: `${text}\n` };
         });
     });
