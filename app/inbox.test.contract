@@ -1,0 +1,65 @@
+// What waits for a person is one list: Needs you holds the questions a bot asked with `ask` beside the calls parked at
+// the approvals gate and the Secure Forms a bot waits on, and the person's workspaces show how much waits in each.
+test "a question is a card under Needs you, answered in its own field, which Send carries as the answer"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-question"}
+  reload
+  clock settle
+  clock until state live.needs.length == 2 within 15000
+  // The question first, then the Secure Form, each named for what it asks.
+  expect state live.needs.0.key == "a-35"
+  expect text "need-sub-a-35" == "Question"
+  expect text "need-text-a-35" == "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?"
+  expect text "need-text-f-form_7" == "Linear API key"
+  expect text "need-sub-f-form_7" == "Secure form"
+  expect text "attention-heading" == "Needs you (2)"
+  tap "need-a-35"
+  clock settle
+  expect text "approval-heading" == "Question"
+  expect text "approval-title" == "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?"
+  expect text "approval-allow" == "Send"
+  expect text "approval-deny" == "Skip"
+  expect tree missing "approval-always"
+  // Nothing to send until the person writes an answer.
+  expect disabled "approval-allow"
+  type "approval-body" "release/2.4"
+  expect enabled "approval-allow"
+  tap "approval-allow"
+  request GET "/test/decided/35/allow?body=release%2F2.4"
+  clock until state live.decisions.length == 0 within 15000
+  expect tree missing "approval"
+  // The Secure Form still waits, in the same chat and under Needs you.
+  expect state live.needs.length == 1
+  expect tree has "secure-form"
+
+test "Skip answers a question without an answer, and the form opens from Needs you"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-question"}
+  reload
+  clock settle
+  clock until state live.needs.length == 2 within 15000
+  tap "need-f-form_7"
+  clock settle
+  expect tree has "secure-form"
+  expect text "secure-form-title" == "Linear API key"
+  tap "approval-deny"
+  request GET "/test/decided/35/deny"
+  clock until state live.needs.length == 1 within 15000
+  expect state live.needs.0.key == "f-form_7"
+
+test "the person's workspaces show how much waits in each, those with something waiting first"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-question"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock until state spaces.state == "ok" within 15000
+  expect state spaceRows.0.id == "ws-taxes"
+  expect state spaceRows.1.id == "ws-trip"
+  tap "workspace-menu-button"
+  clock data
+  clock settle
+  expect text "menu-workspace-ws-taxes" == "Taxes · 2 waiting"

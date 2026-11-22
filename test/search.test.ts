@@ -10,6 +10,8 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import {
   type Conversation,
+  ConversationTranscript,
+  type ConversationView,
   createRegistry,
   defineExtension,
   Harness,
@@ -18,7 +20,8 @@ import {
 import { describe, expect, it } from "vitest";
 import { isEmptyAnswerNudge } from "../src/empty-answer.ts";
 import { createChat } from "../src/person-chat.ts";
-import { PERSON_INPUT_KIND } from "../src/protocol.ts";
+import { initialSessionState, sessionReducer } from "../src/client/session-state.ts";
+import { GROUP_RELAY_KIND, PERSON_INPUT_KIND } from "../src/protocol.ts";
 import {
   SEARCH_HISTORY_TOOL_NAME,
   conversationSearchExtension,
@@ -292,6 +295,79 @@ describe("history search subagent", () => {
       await harness.close(context);
     }
   });
+});
+
+it("finds in a bot's chat exactly what its chat draws, none of the turn it took for a group", async () => {
+  const harness = await openHarness([
+    fauxAssistantMessage([fauxText("Making the webhook for Ops.")]),
+    fauxAssistantMessage([fauxText("The webhook is up.")]),
+  ]);
+  try {
+    await harness.root(context);
+    const chat = await harness.commit((tx) => createChat(tx), context);
+    const bot = (await harness.conversation(chat.id, context))!;
+    await bot.configure({ model }, context);
+    // A group's message to the bot, as src/group.ts relays it, and the bot's answer for the group.
+    await (
+      await bot.submit(
+        {
+          type: "input",
+          content: "[group Ops · id 9 · hop 1] kim:\nMake a webhook",
+          entry: {
+            kind: GROUP_RELAY_KIND,
+            data: { group: 9, hop: 1, from: "kim", text: "Make a webhook" },
+          },
+        },
+        context,
+      )
+    ).wait(context);
+    // A host line inside the group's turn opens none of its own.
+    await harness.commit(
+      (tx) =>
+        tx.appendEntry(bot.id, {
+          kind: PERSON_INPUT_KIND,
+          data: { author: "", text: "The webhook's server started.", images: [], at: 1 },
+        }),
+      context,
+    );
+    const own = await (
+      await bot.submit(
+        {
+          type: "input",
+          content: "[kim]\nIs the webhook up?",
+          entry: { kind: PERSON_INPUT_KIND, data: { author: "kim", text: "Is the webhook up?" } },
+        },
+        context,
+      )
+    ).wait(context);
+    if (own.status !== "done" || own.type !== "input") throw new Error("The chat did not answer");
+
+    const found = await searchFrom(harness, "webhook");
+    expect(found.matches.map(({ entryId }) => entryId)).toEqual([own.answer, own.entry]);
+
+    // The chat, drawn from the same entries: what it shows with the term is what the search found.
+    const entries = (
+      await harness.commit((tx) => tx.scanEntries({ conversationId: bot.id }, 50), context)
+    ).items.toReversed();
+    const view = new ConversationTranscript(async () => ({ items: [] })).merge({
+      conversation: { id: bot.id },
+      entries,
+      docs: {},
+    } as unknown as ConversationView);
+    const drawn = sessionReducer(initialSessionState, {
+      type: "view",
+      conversationId: bot.id,
+      view,
+    }).snapshots[bot.id]!.entries;
+    expect(
+      drawn
+        .filter(({ text }) => text.toLowerCase().includes("webhook"))
+        .map(({ id }) => id)
+        .toReversed(),
+    ).toEqual(found.matches.map(({ entryId }) => entryId));
+  } finally {
+    await harness.close(context);
+  }
 });
 
 it("finds what was said in a chat a person started, and still skips an ownerless chat a task never owned", async () => {

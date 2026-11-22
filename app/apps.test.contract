@@ -6,7 +6,7 @@
 test "a Secure Form above the composer saves a key the bot never sees, and Connect apps then lists it"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-form"}
   reload
@@ -33,7 +33,7 @@ test "a Secure Form above the composer saves a key the bot never sees, and Conne
 test "Plugins adds a catalog app, which needs auth until its sign-in in the browser finishes, and then shows Connected"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   reload
   clock settle
@@ -86,7 +86,7 @@ test "Plugins adds a catalog app, which needs auth until its sign-in in the brow
 test "an app's page reconnects a refused account, turns a tool off, disconnects an account and removes the app"
   time-zone "UTC"
   locale "en-US"
-  at "/apps/app_00000000000000a2"
+  at "/repo/apps/app_00000000000000a2"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-apps"}
   reload
@@ -127,7 +127,7 @@ test "an app's page reconnects a refused account, turns a tool off, disconnects 
 test "a custom connector is a Remote HTTPS server or a command, and a refusal is said in the Worker's words"
   time-zone "UTC"
   locale "en-US"
-  at "/apps"
+  at "/repo/apps"
   size 1280x840
   reload
   clock settle
@@ -158,7 +158,7 @@ test "a custom connector is a Remote HTTPS server or a command, and a refusal is
 test "a token app's page saves its token, and Slack's page sets up its events and the bot that answers"
   time-zone "UTC"
   locale "en-US"
-  at "/apps"
+  at "/repo/apps"
   size 1280x840
   reload
   clock settle
@@ -198,7 +198,7 @@ test "a token app's page saves its token, and Slack's page sets up its events an
 test "Settings → Vault saves and removes a login"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   reload
   clock settle
@@ -218,3 +218,67 @@ test "Settings → Vault saves and removes a login"
   tap "apps-remove-login-login_1"
   clock data
   expect tree missing "apps-login-login_1"
+
+
+test "an in-chat Connect card opens its provider and returns to the same draft after sign-in"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chat-connect", "served": false}
+  request POST "/api/workspaces" {"id": "ws-connect"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-connect" within 15000
+  clock until state live.loaded == true within 15000
+  expect tree has "connect-card-3-linear"
+  expect layout "connect-card-3-linear" width <= 390
+  type "composer" "Keep this draft."
+  tap "connect-open-3-linear"
+  clock settle
+  clock data
+  expect tree has "plugin-add-linear"
+  expect tree missing "plugin-sentry"
+  expect tree missing "plugin-github"
+  tap "plugin-add-linear"
+  clock data
+  clock settle
+  expect tree has "plugin-screen"
+  expect text "plugin-status" == "Needs auth"
+  tap "plugin-authenticate"
+  clock data
+  expect text "sign-in-waiting-label" == "Still signing in to Linear"
+  request POST "/test/mode" {"signIn": "finish"}
+  clock +3100
+  clock data
+  expect text "plugin-status" == "Connected"
+  back
+  clock settle
+  back
+  clock settle
+  expect state message == "Keep this draft."
+  expect tree has "connect-card-3-linear"
+  tap "connect-open-3-linear"
+  clock settle
+  clock data
+  expect tree has "plugin-screen"
+  expect text "plugin-status" == "Connected"
+
+
+test "the chat Connect card completes a catalog token connection in a personal workspace"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chat-connect-token", "served": false}
+  request POST "/api/workspaces" {"id": "ws-connect-token"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  tap "connect-open-3-slack"
+  clock settle
+  clock data
+  tap "plugin-add-slack"
+  clock data
+  clock settle
+  expect text "plugin-status" == "Needs auth"
+  type "plugin-token-input" "xoxb-0123456789"
+  tap "plugin-token-save"
+  clock data
+  expect text "plugin-status" == "Connected"

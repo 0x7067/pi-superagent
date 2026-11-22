@@ -7,9 +7,10 @@ import {
   section,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { extractWWWAuthenticateParams } from "@modelcontextprotocol/client";
 import type { Outward } from "./approvals.ts";
 import { Apps, appStatus, type InstalledApp, serverUrl, signersOf } from "./apps.ts";
-import { CATALOG, type CatalogEntry, catalogEntry } from "./catalog.ts";
+import { CATALOG, type CatalogEntry, catalogEntry, listedEntries } from "./catalog.ts";
 import { isLocalHost, MAX_FETCH_BYTES } from "./fetch.ts";
 import type { SecretBox } from "./secrets.ts";
 
@@ -67,6 +68,7 @@ export const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 export const MAX_REQUEST_MILLISECONDS = 30_000;
 
 export const HTTP_REQUEST_TOOL_NAME = "http_request";
+export const REQUEST_APP_TOOL_NAME = "request_app";
 
 const HOST =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
@@ -119,11 +121,12 @@ export function credentialPrefix(header: string, input: string | undefined): str
 
 /**
  * How specific `scope` is for `url`, or undefined when it does not contain it: a prefix beats a host, and a longer
- * prefix a shorter one. Only https on the default port is ever signed.
+ * prefix a shorter one. Host-wide credentials sign only HTTPS on the default port.
  */
 function specificity(scope: SignerScope, url: URL): number | undefined {
-  if (url.protocol !== "https:" || url.port !== "") return undefined;
-  if ("hosts" in scope) return scope.hosts.includes(url.hostname.toLowerCase()) ? 1 : undefined;
+  if (url.protocol !== "https:") return undefined;
+  if ("hosts" in scope)
+    return url.port === "" && scope.hosts.includes(url.hostname.toLowerCase()) ? 1 : undefined;
   let prefix: URL;
   try {
     prefix = new URL(scope.prefix);
@@ -190,6 +193,8 @@ export interface TokenSource {
   refused(signer: Signer, context?: Context): Promise<boolean>;
   /** The resource refused a token fresh from a refresh too: the account is **Disconnected**. */
   disconnect(signer: Signer, context?: Context): Promise<void>;
+  /** A tool asked for permissions missing from the account’s grant. Reconnect requests those scopes. */
+  requireScopes(signer: Signer, scope: string): Promise<void>;
 }
 
 /** What opens the workspace's credentials: its box, and the Session's OAuth tokens. */
@@ -411,8 +416,16 @@ export function signingFetch(
     if (response.status === 401 && oauth !== undefined && credentials.tokens !== undefined) {
       if (await credentials.tokens.refused(oauth)) {
         await response.body?.cancel();
-        ({ response } = await send(await read(), spare));
+        ({ response, used } = await send(await read(), spare));
         if (response.status === 401) await credentials.tokens.disconnect(oauth);
+      }
+    }
+    if (response.status === 403) {
+      const challenge = extractWWWAuthenticateParams(response);
+      const signer = used.find(({ sign }) => sign.kind === "oauth");
+      if (signer && challenge.error === "insufficient_scope") {
+        if (challenge.scope) await credentials.tokens?.requireScopes(signer, challenge.scope);
+        else await credentials.tokens?.disconnect(signer);
       }
     }
     if (response.status < 300 || response.status > 399) return response;
@@ -448,7 +461,9 @@ export function scrubbedDeep<T>(value: T, secrets: readonly string[]): T {
     if (typeof each === "string") return scrubbed(each, secrets);
     if (Array.isArray(each)) return each.map(walk);
     if (typeof each === "object" && each !== null)
-      return Object.fromEntries(Object.entries(each).map(([key, item]) => [key, walk(item)]));
+      return Object.fromEntries(
+        Object.entries(each).map(([key, item]) => [scrubbed(key, secrets), walk(item)]),
+      );
     return each;
   };
   return walk(value) as T;
@@ -749,8 +764,12 @@ export function renderApps(
     "hosts, or an app's MCP tools, and the Worker signs the request with the app's credential on the way out; you " +
     "never see a credential and never send one, and none is on the computer. When an app has several accounts, " +
     "name the one the person means by its label (`account` on http_request, `app_account` on an MCP tool). When a " +
-    "task needs an app that is not connected, ask the person to connect it in Connect apps, or ask for its API key " +
-    "with `request_secret`, which never shows you the key.\n" +
+    "task needs a catalog app that is not connected, use `request_app` to offer its setup in chat. Catalog app " +
+    `IDs: ${
+      listedEntries(catalog)
+        .map(({ id }) => id)
+        .join(", ") || "none"
+    }. For other apps, ask the person to add a connector or use \`request_secret\` to ask for an API key you never see.\n` +
     (lines.length === 0 ? "None is connected yet." : lines.join("\n"))
   );
 }
@@ -759,10 +778,42 @@ async function readAppsSection(read: DocumentReader, context: Context) {
   return [...((await read.snapshot(Apps, context))?.apps ?? [])];
 }
 
+/** Offer a catalog app's setup. Only a person can install it or start a sign-in. */
+function requestAppTool(catalog: readonly CatalogEntry[]): ToolRegistration {
+  const listed = listedEntries(catalog);
+  return {
+    name: REQUEST_APP_TOOL_NAME,
+    description:
+      "Show an in-chat Connect card when a task needs a catalog app the person has not connected.",
+    parameters: obj({ app: str() }),
+    execute: async ({ app }: { app: string }, api, context) => {
+      const entry = catalogEntry(listed, app.trim().toLowerCase());
+      if (entry === undefined)
+        throw new ConnectorRefusal(
+          "Choose a listed app ID: " + (listed.map(({ id }) => id).join(", ") || "none"),
+        );
+      const apps = await readAppsSection(api, context);
+      if (
+        apps.some((each) => each.catalog === entry.id && appStatus(each, catalog) === "connected")
+      )
+        return { output: [{ type: "text", text: `${entry.title} is already connected.` }] };
+      return {
+        output: [
+          {
+            type: "text",
+            text: `Offered ${entry.title} setup in chat. The person can open it and connect their account.`,
+          },
+        ],
+        details: { app: entry.id, title: entry.title, line: entry.line },
+      };
+    },
+  };
+}
+
 /** The connected apps as an extension: the tool that calls them and the section that names them. */
 export function createConnectorExtension(config: ConnectorToolsConfig) {
   const catalog = config.catalog ?? CATALOG;
-  const tools = [createHttpRequestTool(config)];
+  const tools = [createHttpRequestTool(config), requestAppTool(catalog)];
   return {
     extension: defineExtension({
       name: "connectors",

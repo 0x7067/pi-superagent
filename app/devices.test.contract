@@ -1,0 +1,182 @@
+// The Devices sheet (src/device-routes.ts): every device signed in with a device token, each revoked on its own after
+// the platform's own confirmation, and a one-time token to connect another. The fixture answers /api/devices as the
+// Worker does, with an iPhone, a work laptop and the older devices.
+
+test "Devices lists each device and its use, and Connect another device mints a token that joins the list"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  expect text "menu-devices" == "Devices"
+  tap "menu-devices"
+  clock settle
+  clock data
+  expect tree has "device-screen"
+  expect text "device-title-dev_phone" == "iPhone"
+  expect text "device-detail-dev_phone" == "Connected Nov 9, 2023 · last used Nov 14, 2023 · expires Feb 7, 2024"
+  expect text "device-title-dev_laptop" == "Work laptop"
+  expect text "device-detail-dev_laptop" == "Connected Nov 3, 2023 · last used Nov 14, 2023 · expires Feb 1, 2024"
+  expect text "device-title-older" == "Older devices"
+  expect text "device-detail-older" == "Connected before devices were listed · last used Nov 12, 2023 · the last expires Jan 11, 2024"
+  expect text "device-revoke-dev_laptop" == "Revoke"
+  expect text "device-revoke-older" == "Revoke all older devices"
+  // Nothing is minted until the person asks for a token.
+  expect tree missing "device-token"
+  expect text "mint-again" == "Connect another device"
+  tap "mint-again"
+  clock settle
+  clock data
+  clock settle
+  clock data
+  expect text "device-token" == "pst_minted_1"
+  expect text "mint-again" == "Create another token"
+  expect text "device-title-dev_minted_1" == "Device"
+  expect text "device-detail-dev_minted_1" == "Connected Nov 14, 2023 · never used · expires Mar 17, 2030"
+  expect text "copy-device-token" == "Copy token"
+  tap "copy-device-token"
+  expect text "copy-device-token" == "Copied token"
+  // The token is shown once: closing the sheet forgets it.
+  tap "device-close"
+  clock settle
+  clock +5
+  expect state shownToken == ""
+  tap "workspace-menu-button"
+  tap "menu-devices"
+  clock settle
+  clock data
+  expect tree missing "device-token"
+  expect tree has "device-dev_minted_1"
+
+test "revoking a device asks first, then signs out that device alone, and the older devices all at once"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-devices"
+  clock settle
+  clock data
+  // Cancelling the confirmation leaves the device alone: nothing is sent.
+  tap "device-revoke-dev_laptop"
+  clock settle
+  expect text "device-confirm-message" == "Work laptop is signed out at once. To use it again, connect it with a new token."
+  expect text "device-confirm-ok" == "Revoke"
+  tap "device-confirm-cancel"
+  clock settle
+  request GET "/test/received/devices.revoke/0"
+  expect tree has "device-dev_laptop"
+  tap "device-revoke-dev_laptop"
+  clock settle
+  tap "device-confirm-ok"
+  clock data
+  clock settle
+  request GET "/test/received/devices.revoke/1"
+  expect tree missing "device-dev_laptop"
+  expect tree has "device-dev_phone"
+  expect tree has "device-older"
+  tap "device-revoke-older"
+  clock settle
+  expect text "device-confirm-message" == "Every device connected before devices were listed is signed out at once. Connect the ones you still use again with a new token."
+  expect text "device-confirm-ok" == "Revoke all"
+  tap "device-confirm-ok"
+  clock data
+  clock settle
+  request GET "/test/received/devices.revoke/2"
+  expect tree missing "device-older"
+  expect tree has "device-dev_phone"
+  expect tree missing "devices-error"
+
+test "revoking the device the app signed in with forgets its token and asks for another"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock data
+  type "token-input" "pst_fixture"
+  tap "token-save"
+  clock data
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-devices"
+  clock settle
+  clock data
+  expect text "device-detail-dev_phone" == "This device · Connected Nov 9, 2023 · last used Nov 14, 2023 · expires Feb 7, 2024"
+  tap "device-revoke-dev_phone"
+  clock settle
+  expect text "device-confirm-message" == "This device is signed out at once, and asks for a token again."
+  tap "device-confirm-ok"
+  clock data
+  clock settle
+  request GET "/test/received/devices.revoke/1"
+  expect state token == ""
+  clock settle
+  clock data
+  expect tree has "token-screen"
+  request POST "/test/mode" {"auth": false}
+
+test "the Devices sheet says why it could not read the devices or mint a token"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha", "devices": "broken", "tokens": "forbidden"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-devices"
+  clock settle
+  clock data
+  expect text "devices-error" == "The device directory did not answer"
+  expect text "devices-empty" == "No device is signed in with a token."
+  tap "mint-again"
+  clock settle
+  clock data
+  expect text "token-error" == "Only a signed-in person can create a device token"
+  expect tree missing "device-token"
+
+test "a reload on the Devices address lists the devices again"
+  time-zone "UTC"
+  locale "en-US"
+  at "/device"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock data
+  clock settle
+  clock data
+  expect tree has "device-screen"
+  expect text "device-title-dev_phone" == "iPhone"
+  expect text "device-title-dev_laptop" == "Work laptop"
+  expect tree missing "devices-empty"
+
+test "a device revoked from elsewhere signs out at once: the app forgets its token and asks for another"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-alpha"}
+  reload
+  clock settle
+  clock data
+  type "token-input" "pst_fixture"
+  tap "token-save"
+  clock data
+  clock until state live.status == "live" within 15000
+  expect state token == "pst_fixture"
+  request POST "/test/revoke-phone"
+  clock until state live.status == "failed" within 15000
+  clock settle
+  clock data
+  expect state token == ""
+  expect tree has "token-screen"
+  request POST "/test/mode" {"auth": false}

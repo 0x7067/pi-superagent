@@ -37,6 +37,8 @@ export type AppAccount = {
   readonly legacy?: true;
   /** When an OAuth access token expires, Unix milliseconds; absent when it does not say. */
   readonly expiresAt?: number;
+  /** Additional scopes the resource asked for, forwarded when the person reconnects. */
+  readonly requiredScope?: string;
   readonly by: string;
   readonly at: number;
 };

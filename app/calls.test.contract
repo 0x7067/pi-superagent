@@ -1,7 +1,7 @@
 // Tool calls fold into a human-phrased Work Capsule; a failure stays visible in crimson without opening it;
 // opened, the capsule expands into a clean verb timeline.
 test "two calls with the same id in one entry both render"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-dupe"}
   reload
   clock settle
@@ -17,7 +17,7 @@ test "two calls with the same id in one entry both render"
   expect text "tool-summary-3-1" == "b.txt"
 
 test "the agent's own CI reads draw as one capsule in their own plain words"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-gh"}
   reload
   clock settle
@@ -32,7 +32,7 @@ test "the agent's own CI reads draw as one capsule in their own plain words"
   expect text "tool-name-3-1" == "ci_runs"
 
 test "consecutive requests draw as one Work Capsule for every call, which opens to each call with the result it answered"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
@@ -63,7 +63,7 @@ test "consecutive requests draw as one Work Capsule for every call, which opens 
   expect tree missing "tool-3-0"
 
 test "a group of many calls opens its first six and offers the rest, so a long group stays readable"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-group"}
   reload
   clock settle
@@ -94,7 +94,7 @@ test "a group of many calls opens its first six and offers the rest, so a long g
   expect tree missing "tool-3-8"
 
 test "the agent's own words between two calls keep each call at its own place"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-split"}
   reload
   clock settle
@@ -118,7 +118,7 @@ test "the agent's own words between two calls keep each call at its own place"
   expect text "tool-out-6-0-0" == "two is fine"
 
 test "a step carries the time of its result and no fabricated duration"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
@@ -128,7 +128,7 @@ test "a step carries the time of its result and no fabricated duration"
   expect tree missing "tool-span-3-0"
 
 test "a failed call names its tool and its error in crimson without opening anything"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
@@ -145,7 +145,7 @@ test "a failed call names its tool and its error in crimson without opening anyt
   expect text "tool-diag-3-1-0" == "Warn: Quota exceeded"
 
 test "arguments, details and nested calls are collapsed until opened"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
@@ -170,7 +170,7 @@ test "arguments, details and nested calls are collapsed until opened"
   expect tree has "part-3-0-details-body"
 
 test "a request without text says nothing of its own"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-split"}
   reload
   clock settle
@@ -183,7 +183,7 @@ test "a request without text says nothing of its own"
   expect text "tool-out-6-0-0" == "two is fine"
 
 test "a call with no result and no run to answer it reads No result"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
@@ -194,7 +194,7 @@ test "a call with no result and no run to answer it reads No result"
   expect tree missing "tool-out-3-2-0"
 
 test "a result without its request shows alone, with no arguments"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
@@ -208,7 +208,7 @@ test "a result without its request shows alone, with no arguments"
   expect tree missing "part-8-0-args"
 
 test "live tool progress morphs the Work Capsule and shows running, waiting and completed steps"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-toolrun"}
   reload
   clock settle
@@ -225,7 +225,7 @@ test "live tool progress morphs the Work Capsule and shows running, waiting and 
   expect tree missing "part-3-1-details"
 
 test "a tool result's diagnostics list its severity and message"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle
@@ -235,7 +235,7 @@ test "a tool result's diagnostics list its severity and message"
   expect state live.entries.1.tools.1.diagnostics.0.message == "Quota exceeded"
 
 test "editorial thread: You sits in a speaker card on the right, teammates on the left, and agent prose stays open and unboxed"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-people"}
   reload
   clock settle
@@ -251,7 +251,7 @@ test "editorial thread: You sits in a speaker card on the right, teammates on th
   expect text "text-4-0" == "Passing it on."
 
 test "a message handed to a worker is one quiet line, and a refused relay shows as a failed tool"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-people"}
   reload
   clock settle
@@ -269,7 +269,7 @@ test "a message handed to a worker is one quiet line, and a refused relay shows 
   expect text "tool-name-4-0" == "subagent_message"
 
 test "every kind of entry carries its label and its words, with blank lines splitting paragraphs, and the model's own context is none of them"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-kinds"}
   reload
   clock settle
@@ -294,7 +294,7 @@ test "every kind of entry carries its label and its words, with blank lines spli
   expect text "text-10-0" == "The model failed"
 
 test "human speaker cards and special entries carry inline timestamps when present, and none when absent"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-kinds"}
   reload
   clock settle
@@ -311,7 +311,7 @@ test "human speaker cards and special entries carry inline timestamps when prese
   expect tree missing "time-8"
 
 test "a report from the agent's own work is a quiet callout line, and the model's time note is hidden"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-notes"}
   reload
   clock settle
@@ -329,7 +329,7 @@ test "a report from the agent's own work is a quiet callout line, and the model'
   expect text "text-2-0" == "Is the disk fix in?"
 
 test "the host's nudge after an empty answer reads as a quiet system line, not as the person's message"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-nudge"}
   reload
   clock settle
@@ -341,3 +341,18 @@ test "the host's nudge after an empty answer reads as a quiet system line, not a
   // The person's own message is theirs, and the answer the nudge brought is the agent's.
   expect text "speaker-you-2" == "You"
   expect text "text-5-0" == "The plan ships the retry on Friday."
+
+// What a script showed with image() reached the model in its result; the person sees it in the same step, so a bot
+// that says the screenshot is above is right.
+test "an image a script showed is in its step"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-script-image"}
+  reload
+  clock settle
+  clock until state live.entries.length == 3 within 15000
+  // The finished turn folds its work behind its footer: opened, the step shows the picture.
+  tap "turn-toggle-5"
+  clock settle
+  tap "fold-3"
+  clock settle
+  expect tree has "tool-photo-3-0-0"

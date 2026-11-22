@@ -1,54 +1,12 @@
-import { env as bindings, runInDurableObject } from "cloudflare:test";
+import { env as bindings } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS, type Fetch } from "../src/auth.ts";
+import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS } from "../src/auth.ts";
+import { accessIssuer, encode } from "./access.ts";
 
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-tag";
 const NOW = 1_800_000_000_000;
-
-const encode = (value: object | ArrayBuffer): string => {
-  const bytes =
-    value instanceof ArrayBuffer
-      ? new Uint8Array(value)
-      : new TextEncoder().encode(JSON.stringify(value));
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-};
-
-/** Signs tokens as Cloudflare Access does and serves the matching public key. */
-async function accessIssuer() {
-  const pair = (await crypto.subtle.generateKey(
-    {
-      name: "RSASSA-PKCS1-v1_5",
-      modulusLength: 2048,
-      publicExponent: new Uint8Array([1, 0, 1]),
-      hash: "SHA-256",
-    },
-    true,
-    ["sign", "verify"],
-  )) as CryptoKeyPair;
-  const jwk = {
-    ...((await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey),
-    kid: "key-1",
-  };
-  const sign = async (claims: object): Promise<string> => {
-    const body = `${encode({ alg: "RS256", kid: "key-1" })}.${encode(claims)}`;
-    const signature = await crypto.subtle.sign(
-      "RSASSA-PKCS1-v1_5",
-      pair.privateKey,
-      new TextEncoder().encode(body),
-    );
-    return `${body}.${encode(signature)}`;
-  };
-  const certs: Fetch = async (input) => {
-    expect(String(input)).toBe(`https://${TEAM}/cdn-cgi/access/certs`);
-    return Response.json({ keys: [jwk] });
-  };
-  return { sign, certs };
-}
 
 const request = (headers: Record<string, string> = {}, query = "") =>
   new Request(`https://agent.example/api/sessions/repo${query}`, { headers });
@@ -219,6 +177,8 @@ describe("chat API authorization", () => {
 
 const PERSON_SECRET = "person-secret";
 const NOW_SECONDS = NOW / 1000;
+/** What issuing a device token and checking one needs: the secret, and the directory that records each token. */
+const DEVICES = { PERSON_TOKEN_SECRET: PERSON_SECRET, SESSION_INDEX: bindings.SESSION_INDEX };
 const refused = { ok: false, reason: "authentication required" };
 
 /** Signs a payload the way a device token does, so a test can shape the claims. */
@@ -237,9 +197,9 @@ async function signedPersonToken(secret: string, claims: object): Promise<string
 
 describe("per-person tokens", () => {
   it("accepts a device token as a bearer header or a socket query, with its email", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
-    const env = { PERSON_TOKEN_SECRET: PERSON_SECRET };
-    const alice = { ok: true, via: "person", email: "alice@example.com" };
+    const { token, id } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
+    const env = DEVICES;
+    const alice = { ok: true, via: "person", email: "alice@example.com", device: id };
     expect(
       await authorize(request({ Authorization: `Bearer ${token}` }), env, { now: NOW }),
     ).toEqual(alice);
@@ -247,24 +207,29 @@ describe("per-person tokens", () => {
   });
 
   it("refuses a device token from its expiry on, and accepts it the second before", async () => {
-    const { token, expiresAt } = await issuePersonToken(
-      PERSON_SECRET,
+    const { token, id, expiresAt } = await issuePersonToken(
+      DEVICES,
       "alice@example.com",
       NOW_SECONDS,
     );
-    const env = { PERSON_TOKEN_SECRET: PERSON_SECRET };
+    const env = DEVICES;
     const headers = { Authorization: `Bearer ${token}` };
     expect(expiresAt).toBe(NOW_SECONDS + PERSON_TOKEN_TTL_SECONDS);
     expect(await authorize(request(headers), env, { now: (expiresAt - 1) * 1000 })).toEqual({
       ok: true,
       via: "person",
       email: "alice@example.com",
+      device: id,
     });
     expect(await authorize(request(headers), env, { now: expiresAt * 1000 })).toEqual(refused);
   });
 
   it("refuses a device token signed with another secret", async () => {
-    const { token } = await issuePersonToken("other-secret", "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(
+      { ...DEVICES, PERSON_TOKEN_SECRET: "other-secret" },
+      "alice@example.com",
+      NOW_SECONDS,
+    );
     expect(
       await authorize(
         request({ Authorization: `Bearer ${token}` }),
@@ -275,7 +240,7 @@ describe("per-person tokens", () => {
   });
 
   it("refuses a device token whose payload was changed under its signature", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
     const signature = token.split(".")[1]!;
     const forged = `pst_${encode({
       email: "mallory@example.com",
@@ -306,12 +271,62 @@ describe("per-person tokens", () => {
   });
 
   it("refuses every device token while the secret is empty or missing", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
     const headers = { Authorization: `Bearer ${token}` };
     expect(await authorize(request(headers), { PERSON_TOKEN_SECRET: "" }, { now: NOW })).toEqual(
       refused,
     );
     expect(await authorize(request(headers), {}, { now: NOW })).toEqual(refused);
+  });
+
+  it("ignores a claim it does not know, so a token a later version signs still signs in after a rollback", async () => {
+    const later = await signedPersonToken(PERSON_SECRET, {
+      email: "alice@example.com",
+      exp: NOW_SECONDS + 60,
+      scope: "chat",
+    });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${later}` }), DEVICES, { now: NOW }),
+    ).toEqual({
+      ok: true,
+      via: "person",
+      email: "alice@example.com",
+      deviceIssuedAt: (NOW_SECONDS + 60 - PERSON_TOKEN_TTL_SECONDS) * 1000,
+    });
+  });
+
+  it("refuses a well-signed token the device directory never issued, and every token without the directory", async () => {
+    const unknown = await signedPersonToken(PERSON_SECRET, {
+      email: "alice@example.com",
+      exp: NOW_SECONDS + 60,
+      jti: "never-issued",
+    });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${unknown}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: false, reason: "This device was signed out" });
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
+    expect(
+      await authorize(
+        request({ Authorization: `Bearer ${token}` }),
+        { PERSON_TOKEN_SECRET: PERSON_SECRET },
+        { now: NOW },
+      ),
+    ).toEqual({ ok: false, reason: "This device was signed out" });
+  });
+
+  it("refuses a token whose id another person's token was issued under, and still admits theirs", async () => {
+    const { token, id } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
+    const borrowed = await signedPersonToken(PERSON_SECRET, {
+      email: "mallory@example.com",
+      exp: NOW_SECONDS + 60,
+      jti: id,
+    });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${borrowed}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: false, reason: "This device was signed out" });
+    expect(
+      await authorize(request({ Authorization: `Bearer ${token}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: true, via: "person", email: "alice@example.com", device: id });
   });
 
   it("still accepts the admin token while person tokens are enabled", async () => {
@@ -363,19 +378,15 @@ describe("POST /api/tokens", () => {
     const response = await mint(await accessCaller());
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    const body: { token: string; expiresAt: number } = await response.json();
+    const body: { token: string; id: string; expiresAt: number } = await response.json();
     expect(body.expiresAt).toBe(NOW_SECONDS + PERSON_TOKEN_TTL_SECONDS);
     expect(
-      await authorize(
-        request({ Authorization: `Bearer ${body.token}` }),
-        { PERSON_TOKEN_SECRET: PERSON_SECRET },
-        { now: NOW },
-      ),
-    ).toEqual({ ok: true, via: "person", email: "alice@example.com" });
+      await authorize(request({ Authorization: `Bearer ${body.token}` }), DEVICES, { now: NOW }),
+    ).toEqual({ ok: true, via: "person", email: "alice@example.com", device: body.id });
   });
 
   it("refuses a device token caller, so a token cannot renew itself", async () => {
-    const { token } = await issuePersonToken(PERSON_SECRET, "alice@example.com", NOW_SECONDS);
+    const { token } = await issuePersonToken(DEVICES, "alice@example.com", NOW_SECONDS);
     const response = await mint({ Authorization: `Bearer ${token}` });
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
@@ -395,18 +406,17 @@ describe("POST /api/tokens", () => {
   });
 });
 
-describe("Ravn instance ownership", () => {
+describe("a signed-in person's way in", () => {
   const shared = {
     ...bindings,
     AUTH: "",
     ACCESS_TEAM_DOMAIN: TEAM,
     ACCESS_AUD: AUD,
     ADMIN_TOKEN: "admin",
-    SHARED_INSTANCES: "true",
+    // The app's files, as the assets binding serves them.
+    ASSETS: { fetch: async () => new Response("the app") } as unknown as Fetcher,
   };
   const origin = "https://agent.example";
-  const path = "/api/instances";
-  const id = "bb3d7f00-4e8c-4200-bc83-a59a8c79f9fc";
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -418,58 +428,37 @@ describe("Ravn instance ownership", () => {
     vi.unstubAllGlobals();
   });
 
-  it("lists only owned instances and cannot claim another person's ID", async () => {
-    const { sign, certs } = await accessIssuer();
-    vi.stubGlobal("fetch", certs);
-    const bearer = async (email: string, sub: string) => ({
-      "Cf-Access-Jwt-Assertion": await sign({
-        iss: `https://${TEAM}`,
-        aud: [AUD],
-        exp: NOW_SECONDS + 60,
-        email,
-        sub,
-      }),
-    });
-    const alice = await bearer("alice@ravn.co", "alice-subject");
-    const bob = await bearer("bob@ravn.co", "bob-subject");
-    const outsider = await bearer("alice@other-ravn.co", "outsider-subject");
-    const call = (route: string, init: RequestInit) =>
-      worker.fetch(new Request(origin + route, init), shared);
-    const create = (headers: Record<string, string>, from = origin) =>
-      call(path, {
-        method: "POST",
-        headers: { ...headers, Origin: from, "Content-Type": "application/json" },
-        body: JSON.stringify({ id }),
-      });
-
-    // Another site's page is refused before the route reads anything: its sign-in does not count.
-    expect((await create(alice, "https://other.example")).status).toBe(401);
-    expect((await create(outsider)).status).toBe(403);
-    expect((await create({ Authorization: "Bearer admin" })).status).toBe(403);
-    const expected = { id, createdAt: NOW };
-    expect(await (await create(alice)).json()).toEqual({ instance: expected });
-    expect(await (await create(alice)).json()).toEqual({ instance: expected });
-    expect(await (await call(path, { headers: alice })).json()).toEqual({ instances: [expected] });
-    expect(await (await call(path, { headers: bob })).json()).toEqual({ instances: [] });
-    expect((await call(`${path}/${id}`, { headers: bob })).status).toBe(404);
-    expect((await create(bob)).status).toBe(409);
-    expect(await (await call(`${path}/${id}`, { headers: alice })).json()).toEqual({
-      instance: expected,
-    });
+  const member = async (sign: (claims: object) => Promise<string>, username: string) => ({
+    "Cf-Access-Jwt-Assertion": await sign({
+      iss: `https://${TEAM}`,
+      aud: [AUD],
+      exp: NOW_SECONDS + 60,
+      email: `${username}@ravn.co`,
+      sub: `${username}-subject`,
+    }),
   });
 
-  it("hosts a person's workspaces beside the instances when it serves no repository", async () => {
+  it("opens the app at its root, which finds the person's bots, and serves no shared instance", async () => {
     const { sign, certs } = await accessIssuer();
     vi.stubGlobal("fetch", certs);
-    const alice = {
-      "Cf-Access-Jwt-Assertion": await sign({
-        iss: `https://${TEAM}`,
-        aud: [AUD],
-        exp: NOW_SECONDS + 60,
-        email: "alice@ravn.co",
-        sub: "alice-workspace-subject",
-      }),
-    };
+    const alice = await member(sign, "alice");
+    const deployed = { ...shared, GITHUB_REPO: "example/production" };
+    const call = (route: string, init?: RequestInit) =>
+      worker.fetch(new Request(origin + route, init), deployed);
+
+    for (const route of ["/", "/setup"]) {
+      const page = await call(route, { headers: alice });
+      expect(page.status).toBe(200);
+      expect(await page.text()).toBe("the app");
+    }
+    for (const route of ["/api/instances", `/api/instances/${crypto.randomUUID()}/sessions`])
+      expect((await call(route, { headers: alice })).status).toBe(404);
+  });
+
+  it("hosts a person's workspaces when it serves no repository", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const alice = await member(sign, "alice-workspace");
     const staging = { ...shared, GITHUB_REPO: "" };
     const call = (route: string, init?: RequestInit) =>
       worker.fetch(new Request(origin + route, init), staging);
@@ -481,7 +470,7 @@ describe("Ravn instance ownership", () => {
     });
     expect(made.status).toBe(200);
     const { workspace } = (await made.json()) as { workspace: { id: string; url: string } };
-    expect(workspace.url).toBe(`/ws/${workspace.id}/chat/1`);
+    expect(workspace.url).toBe(`/ws/${workspace.id}?open=primary`);
     expect(await (await call("/api/workspaces", { headers: alice })).json()).toEqual({
       workspaces: [expect.objectContaining({ id: workspace.id, title: "Staging check" })],
     });
@@ -498,137 +487,36 @@ describe("Ravn instance ownership", () => {
     expect(
       await (await call(`/api/workspaces/${workspace.id}/config`, { headers: alice })).json(),
     ).toMatchObject({ override: { text: "maxDailySpend: 5" } });
-    // No repository is served: its list is empty, and the instances keep their own router.
+    // No repository is served: its list is empty.
     expect(await (await call("/api/sessions", { headers: alice })).json()).toMatchObject({
       sessions: [],
     });
-    expect(await (await call(path, { headers: alice })).json()).toEqual({ instances: [] });
     expect((await call("/api/workspaces")).status).toBe(401);
   });
 
-  it("lists the existing repository for every Ravn member and preserves its API and webhook", async () => {
+  it("lists the served repository's workspace for every member, beside their own", async () => {
     const { sign, certs } = await accessIssuer();
     vi.stubGlobal("fetch", certs);
-    const member = async (username: string) => ({
-      "Cf-Access-Jwt-Assertion": await sign({
-        iss: `https://${TEAM}`,
-        aud: [AUD],
-        exp: NOW_SECONDS + 60,
-        email: `${username}@ravn.co`,
-        sub: `${username}-subject`,
-      }),
-    });
     const repo = "example/production";
     const deployed = { ...shared, GITHUB_REPO: repo };
     const call = (route: string, init?: RequestInit) =>
       worker.fetch(new Request(origin + route, init), deployed);
-    const alice = await member("alice");
-    const bob = await member("bob");
-    const homepage = await call("/");
-    expect(homepage.status).toBe(303);
-    expect(homepage.headers.get("Location")).toBe("/setup");
-    expect(await (await call("/setup", { headers: bob })).text()).toContain("Your instances");
-    const created = await call(path, {
-      method: "POST",
-      headers: { ...alice, Origin: origin },
-      body: JSON.stringify({ id }),
-    });
-    expect(created.status).toBe(200);
-    const repository = { name: repo, url: "/chat/1" };
-    expect(await (await call(path, { headers: alice })).json()).toEqual({
+    const alice = await member(sign, "alice-repo");
+    const bob = await member(sign, "bob-repo");
+
+    const repository = { name: repo, url: "/repo/chat/1" };
+    expect(await (await call("/api/workspaces", { headers: bob })).json()).toEqual({
+      workspaces: [],
       repository,
-      instances: [{ id, createdAt: NOW }],
     });
-    expect(await (await call(path, { headers: bob })).json()).toEqual({
-      repository,
-      instances: [],
-    });
-    for (const headers of [bob, { Authorization: "Bearer admin" }]) {
+    for (const headers of [alice, bob, { Authorization: "Bearer admin" }]) {
       expect(await (await call("/api/sessions", { headers })).json()).toMatchObject({
-        sessions: [{ id: "repo", repo, url: "/chat/1" }],
+        sessions: [{ id: "repo", repo, url: "/repo/chat/1" }],
       });
     }
 
     // GitHub's deliveries started work items, which left the core: their path is no longer open without a sign-in.
     const hook = { method: "POST", body: "{}" };
     expect((await call("/api/github/webhook", hook)).status).toBe(401);
-    expect((await call(`/api/github/webhook?instance=${id}`, hook)).status).toBe(401);
-  });
-
-  it("keeps a shared chat display name separate from the verified GitHub identity", async () => {
-    const { sign, certs } = await accessIssuer();
-    vi.stubGlobal("fetch", certs);
-    const instance = "67d72568-a91c-4687-ac85-ffb5e6d6e2a5";
-    const token = await sign({
-      iss: `https://${TEAM}`,
-      aud: [AUD],
-      exp: NOW_SECONDS + 60,
-      email: "alice@ravn.co",
-      sub: "profile-test-owner",
-    });
-    const headers = { "Cf-Access-Jwt-Assertion": token, Origin: origin };
-    const create = await worker.fetch(
-      new Request(origin + path, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ id: instance }),
-      }),
-      shared,
-    );
-    expect(create.status).toBe(200);
-
-    const settings = bindings.SESSION_INDEX.getByName(`instance:${instance}`);
-    await runInDurableObject(settings, async (actor, state) => {
-      await actor.updateGitHubSetup(undefined, {
-        kind: "connected",
-        revision: "connected-test-fixture",
-        connection: {
-          app: {
-            id: 11,
-            slug: "widget-bot",
-            clientId: "client",
-            clientSecret: "",
-            pem: "",
-          },
-          installation: 12,
-          repository: { id: 19, name: "ravn/test", branch: "main" },
-          login: "alice-gh",
-        },
-      });
-      await state.storage.put("finished-setup", {
-        selection: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
-      });
-    });
-    const socket = await worker.fetch(
-      new Request(`${origin}${path}/${instance}/sessions/repo?username=Alice%20Example`, {
-        headers: {
-          ...headers,
-          Upgrade: "websocket",
-          "x-superagent-identity": "forged-user",
-          "x-superagent-draft-principal": "mallory%40ravn.co",
-        },
-      }),
-      shared,
-    );
-    expect(socket.status).toBe(101);
-    const peer = socket.webSocket;
-    if (peer === null || peer === undefined) throw new Error("Expected a shared session socket");
-    peer.accept();
-    try {
-      const attached = await runInDurableObject(
-        bindings.SESSIONS.getByName(`instance:${instance}`),
-        (_actor, state) =>
-          state.getWebSockets().map((connection) => connection.deserializeAttachment()),
-      );
-      expect(attached).toEqual([
-        expect.objectContaining({
-          username: "Alice Example",
-          identity: "alice-gh",
-          draftPrincipal: "alice%40ravn.co",
-        }),
-      ]);
-    } finally {
-      peer.close(1000, "Test complete");
-    }
   });
 });
