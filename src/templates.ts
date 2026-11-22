@@ -254,7 +254,7 @@ export type TemplateAccess = {
   readonly store: () => TemplateStore | undefined;
   /** Configures a new bot with its template's agent, in place of the main agent it was created with. */
   readonly configure: (tx: Tx, id: ConversationId, agent: BotAgent) => Promise<void>;
-  /** Why this deployment cannot run `agent` (a name the main agent lacks, a model it cannot call), or undefined. */
+  /** Why this workspace cannot run `agent` (a name its main agent lacks, a model it cannot call), or undefined. */
   readonly check: (agent: BotAgent) => string | undefined;
 };
 
@@ -400,6 +400,10 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         const imports = await tx.doc(TemplateImports, api.conversationId);
         const done = imports.made[String(api.taskId)];
         if (done !== undefined) return done;
+        // Checked where it lands: a tool such as gh or an app's comes only with some workspaces, and a bot that runs
+        // without one it was made to use would fail its job quietly. Nothing is made until it holds.
+        const problem = template.agent === undefined ? undefined : access.check(template.agent);
+        if (problem !== undefined) return { refused: problem };
         const record = await createChat(tx, {
           name: template.name,
           picture: template.picture,
@@ -449,6 +453,7 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         imports.made = { ...imports.made, [String(api.taskId)]: entry };
         return entry;
       }, context);
+      if ("refused" in made) return { ...text(`Not imported: ${made.refused}.`), isError: true };
       const skipped: string[] = [...made.existing];
       for (const skill of template.skills) {
         if (made.existing.includes(skill.name)) continue;

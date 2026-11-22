@@ -681,14 +681,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
-  /** Why a bot agent a bot shares is not one this deployment runs, or undefined when it is. */
+  /** Why a bot agent a bot shares or imports is not one this workspace runs, or undefined when it is. */
   const checkBotAgent = (agent: BotAgent): string | undefined => {
     const unknown = (given: readonly string[] | undefined, own: readonly { name: string }[]) =>
       given?.filter((name) => !own.some((each) => each.name === name)) ?? [];
     const extensions = unknown(agent.extensions, [...mainAgent.extensions, mcp.extension()]);
-    if (extensions.length > 0) return `no extension of yours is named ${extensions.join(", ")}`;
+    if (extensions.length > 0)
+      return `this workspace has no extension named ${extensions.join(", ")}`;
     const tools = unknown(agent.tools, [...mainAgent.tools, ...mcp.tools()]);
-    if (tools.length > 0) return `no tool of yours is named ${tools.join(", ")}`;
+    if (tools.length > 0) return `this workspace has no tool named ${tools.join(", ")}`;
     if (agent.model !== undefined) {
       const { provider, modelId } = modelRef(agent.model);
       // The deployment's catalog: a model it lists is one it can address, whether or not its key is set.
