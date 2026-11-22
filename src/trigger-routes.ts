@@ -233,8 +233,8 @@ type TriggerSession = Pick<
 
 /**
  * A signed-in person managing a workspace's triggers: `GET` lists them, `POST {instruction, conversationId?, until?,
- * match?, batchMinutes?}` makes one and answers its key once, and `DELETE <id>` removes one. `id` is the path segment
- * after `triggers/`, if any.
+ * match?, batchMinutes?, workflow?}` makes one and answers its key once, and `DELETE <id>` removes one. `id` is the
+ * path segment after `triggers/`, if any.
  */
 export async function triggerApi(
   request: Request,
@@ -249,7 +249,7 @@ export async function triggerApi(
       return reply({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
     const input: unknown = await request.json().catch(() => null);
     if (typeof input !== "object" || input === null) return reply({ error: "invalid JSON" }, 400);
-    const { instruction, conversationId, until, match, batchMinutes } = input as Record<
+    const { instruction, conversationId, until, match, batchMinutes, workflow } = input as Record<
       string,
       unknown
     >;
@@ -269,6 +269,7 @@ export async function triggerApi(
       ...(until === undefined ? {} : { until }),
       ...(match === undefined ? {} : { match }),
       ...(batchMinutes === undefined ? {} : { batchMinutes }),
+      ...(workflow === undefined ? {} : { workflow }),
     });
     return made.ok ? reply(made.made, 200) : reply({ error: made.error }, 400);
   }

@@ -148,6 +148,23 @@ describe("trigger routes", () => {
       ).toBe(400);
   });
 
+  it("makes a trigger with the workflow a person names, and refuses one that names no skill", async () => {
+    const { call, made } = await withTrigger({ workflow: "triage" });
+    const listed = (await (await call("/api/triggers")).json()) as {
+      readonly triggers: readonly { readonly id: string; readonly workflow?: string }[];
+    };
+    expect(listed.triggers.find(({ id }) => id === made.trigger.id)?.workflow).toBe("triage");
+    for (const workflow of [5, "../triage", ""])
+      expect(
+        (
+          await call("/api/triggers", {
+            method: "POST",
+            body: JSON.stringify({ instruction: "Anything", workflow }),
+          })
+        ).status,
+      ).toBe(400);
+  });
+
   it("refuses a trigger on a conversation that is not a bot, and a call for a workspace that is not served", async () => {
     const { call } = serve();
     const refused = await call("/api/triggers", {

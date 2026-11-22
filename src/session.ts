@@ -1627,8 +1627,8 @@ export class Session extends DurableObject<SessionEnv> {
   /**
    * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
    * carries the key and the email alias (with the address it makes, while the workspace takes email), which nothing
-   * stores: this is the one time they are shown. `until`, `match` and `batchMinutes` come as the request sent them,
-   * and are checked here.
+   * stores: this is the one time they are shown. `until`, `match`, `batchMinutes` and `workflow` come as the request
+   * sent them, and are checked here.
    */
   async createTrigger(input: {
     readonly origin: string;
@@ -1638,6 +1638,7 @@ export class Session extends DurableObject<SessionEnv> {
     readonly until?: unknown;
     readonly match?: unknown;
     readonly batchMinutes?: unknown;
+    readonly workflow?: unknown;
   }): Promise<
     | {
         readonly ok: true;
