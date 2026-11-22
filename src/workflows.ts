@@ -149,7 +149,7 @@ export function workflowSource(callId: string): string | undefined {
 }
 
 type RunRecord = { readonly taskId?: TaskId; readonly result?: NestedResult };
-type NestedResult = {
+export type NestedResult = {
   readonly structuredOutput?: unknown;
   readonly isError?: boolean;
   readonly diagnostics?: readonly { readonly message?: string }[];
@@ -213,7 +213,7 @@ async function startRun(
  * WORKAROUND(pi-durable 1.6.0): Code Mode answers only formatted text, a "Script completed" or "Script failed" header and
  * then the output, so the outcome is read back from that text — replace with a structured Code Mode result (primitive 3).
  */
-function outcomeOf(result: NestedResult | undefined): WorkflowOutcome {
+export function outcomeOf(result: NestedResult | undefined): WorkflowOutcome {
   if (result === undefined)
     return { kind: "failed", reason: "the workflow ended without a result" };
   const output = result.structuredOutput;
@@ -230,9 +230,11 @@ function outcomeOf(result: NestedResult | undefined): WorkflowOutcome {
               : [],
           )
         : [];
-  const [header, ...rest] = texts;
-  const body = rest.join("\n").trim();
-  if (header === undefined || !/^Script (?:completed|failed)\n/u.test(header)) {
+  const [header = "", ...rest] = texts;
+  // The header's own lines; the Harness, cutting a result to its limits, joins the output into the header's block.
+  const own = /^Script (?:completed|failed)\n(?:Wall time [^\n]*\n)?(?:Output:\n)?/u.exec(header);
+  const body = [header.slice(own?.[0].length ?? 0), ...rest].join("\n").trim();
+  if (own === null) {
     // The Harness wrote the result itself: the call was blocked, unavailable or interrupted.
     const said = (result.diagnostics ?? []).flatMap(({ message }) => (message ? [message] : []));
     return {
@@ -266,6 +268,8 @@ export function createWorkflows(options: {
     name: WORKFLOW_TOOL_NAME,
     description: "Runs a skill's workflow script.",
     parameters: obj({ code: str() }),
+    // Code Mode's own: it bounds a script's output to its token budget, and the Harness's defaults would cut it again.
+    ...(codemode.outputLimits === undefined ? {} : { outputLimits: codemode.outputLimits }),
     callers: ["tools"],
     deferred: true,
     replay: "safe",
