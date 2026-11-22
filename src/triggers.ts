@@ -660,10 +660,7 @@ type OpenBatch = {
   /** The task that sends it; only that task's wake sends it. */
   readonly taskId: string;
   readonly events: GatheredEvent[];
-  /**
-   * Handed to its trigger's workflow, which its task runs: it takes no more events and is never sent as it is. Such
-   * batches stand in the order they were handed over, which is the order their workflows run in.
-   */
+  /** Handed to its trigger's workflow, which its task runs: it takes no more events and is never sent as it is. */
   readonly running?: true;
 };
 
@@ -831,27 +828,9 @@ export const SendTriggerBatch = defineTask<
     run: async (_task, runtime, context) => {
       const own = String(runtime.taskId);
       let found: { trigger: Trigger; events: GatheredEvent[] } | undefined;
-      let queued = false;
       await runtime.commit(async (tx) => {
         const batches = (await tx.doc(TriggerBatches, runtime.conversationId)).batches;
         const index = batches.findIndex(({ taskId }) => taskId === own);
-        // Code Mode's store is the conversation's, read when a script starts and written when it ends: one workflow
-        // runs at a time, in the order their batches were handed over, so no run overwrites what another stored.
-        const ahead: TaskId[] = [];
-        for (const earlier of index === -1 ? [] : batches.slice(0, index)) {
-          if (earlier.running !== true) continue;
-          const task = await tx.task(Number(earlier.taskId) as TaskId);
-          if (task !== undefined && task.state.status !== "terminal") ahead.push(task.id);
-        }
-        if (ahead.length > 0) {
-          queued = true;
-          return {
-            status: "waiting",
-            on: ahead,
-            policy: "allSettled",
-            checkpoint: { phase: "run" },
-          };
-        }
         const batch = batches[index];
         const trigger = (await tx.doc(Triggers, runtime.conversationId)).triggers.find(
           ({ id }) => id === batch?.triggerId,
@@ -860,11 +839,10 @@ export const SendTriggerBatch = defineTask<
           found = JSON.parse(JSON.stringify({ trigger, events: batch.events }));
         return undefined;
       }, context);
-      if (queued) return;
       const ran =
         found?.trigger.workflow === undefined
           ? undefined
-          : await runWorkflow(
+          : await runWorkflow<BatchState>(
               runtime,
               {
                 source: `trigger-${own}`,
@@ -877,9 +855,12 @@ export const SendTriggerBatch = defineTask<
                     ...(contentType === undefined ? {} : { contentType }),
                   })),
                 },
+                resume: { phase: "run" },
               },
               context,
             );
+      // Another of the bot's workflows is running: this task waits for it and runs this phase again.
+      if (ran === "waiting") return;
       const conversation = await runtime.conversation(runtime.conversationId, context);
       await runtime.commit(async (tx) => {
         const doc = await tx.doc(TriggerBatches, runtime.conversationId);

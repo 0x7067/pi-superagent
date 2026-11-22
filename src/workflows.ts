@@ -1,6 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
+  type ConversationId,
+  defineDoc,
   defineExtension,
   hook,
   type JsonObject,
@@ -23,6 +25,10 @@ import { SKILLS_DIRECTORY } from "./skills.ts";
  * outward, that a person would have to approve, or that is not on {@link WORKFLOW_READ_TOOLS} is refused, never parked,
  * whatever the Allow rules say. A routine's workflow may schedule a follow-up of its routine, within the follow-up caps,
  * and keep what it needs across runs with Code Mode's `store()`.
+ *
+ * Code Mode's store is the conversation's: a script reads it when it starts and writes the keys it stored when it ends.
+ * So a bot runs one workflow at a time, a routine's and a trigger's alike: one that would start while another of the
+ * bot's runs waits for it, and no run overwrites what another stored.
  */
 
 /** The file a skill's workflow is kept in, beside its `SKILL.md`. */
@@ -63,21 +69,48 @@ export type WorkflowOutcome =
   | { readonly kind: "silent" }
   | { readonly kind: "failed"; readonly reason: string };
 
-/** What starts a workflow: its source (a routine's schedule id, a trigger's run), the skill, and the script's input. */
-export type WorkflowRun = {
+/**
+ * What starts a workflow: its source (a routine's schedule id, a trigger's run), the skill, the script's input, and the
+ * host task's checkpoint it resumes at once the bot's run before it has ended.
+ */
+export type WorkflowRun<S> = {
   /** Unique per run and free of `/`: it names the run's calls, so a call can tell which run it belongs to. */
   readonly source: string;
   readonly skill: string;
   readonly input: JsonObject;
+  readonly resume: S;
+};
+
+/** The host task waits, at `checkpoint`, until the bot's workflows already running have ended. */
+type WaitForRuns<S> = {
+  readonly status: "waiting";
+  readonly on: readonly TaskId[];
+  readonly policy: "allSettled";
+  readonly checkpoint: S;
 };
 
 /** The parts of a host task's runtime a workflow runs through. */
-export type WorkflowRuntime = {
+export type WorkflowRuntime<S> = {
   readonly taskId: TaskId;
-  commit(change: (tx: Tx) => Promise<undefined>, context: Context): Promise<void>;
+  readonly conversationId: ConversationId;
+  commit(change: (tx: Tx) => Promise<WaitForRuns<S> | undefined>, context: Context): Promise<void>;
   env(context: Context): Promise<ExecutionEnv | undefined>;
   waitForTask(id: TaskId, context: Context): Promise<unknown>;
 };
+
+/**
+ * The scripts of the bot's workflows that were started, in the order they started: those still live keep the next one
+ * from starting. One whose task ended is dropped by the next start that looks. Conversation scope, as Code Mode's store.
+ */
+export const RunningWorkflows = defineDoc<{ scripts: number[] }>({
+  kind: "app.running-workflows",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ scripts: [] }),
+  checkpointWhen: () => false,
+});
 
 const MAX_REASON_CHARACTERS = 500;
 const shorten = (text: string): string =>
@@ -85,13 +118,14 @@ const shorten = (text: string): string =>
 
 /**
  * Runs a skill's workflow for the host task, once: a rerun of the host task's phase finds the run it started and reads
- * its result again. Waits for the script to end.
+ * its result again. Waits for the script to end. `"waiting"` when another of the bot's workflows is running: the host
+ * task now waits for it, to resume at `run.resume`, and its phase returns at once.
  */
-export async function runWorkflow(
-  runtime: WorkflowRuntime,
-  run: WorkflowRun,
+export async function runWorkflow<S>(
+  runtime: WorkflowRuntime<S>,
+  run: WorkflowRun<S>,
   context: Context,
-): Promise<WorkflowOutcome> {
+): Promise<WorkflowOutcome | "waiting"> {
   let started = await readRun(runtime, context);
   if (started === undefined) {
     const env = await runtime.env(context);
@@ -107,7 +141,16 @@ export async function runWorkflow(
         kind: "failed",
         reason: `${workflowPath(run.skill)} is longer than ${MAX_WORKFLOW_CHARACTERS} characters`,
       };
-    await startRun(runtime, run.source, withInput(file.value, run.input), context);
+    if (
+      (await startRun(
+        runtime,
+        run.source,
+        withInput(file.value, run.input),
+        run.resume,
+        context,
+      )) === "waiting"
+    )
+      return "waiting";
     started = await readRun(runtime, context);
   }
   if (started?.taskId === undefined)
@@ -156,7 +199,10 @@ export type NestedResult = {
 };
 
 /** The host task's run, as its nested call index holds it: a plain copy, read through a commit that changes nothing. */
-async function readRun(runtime: WorkflowRuntime, context: Context): Promise<RunRecord | undefined> {
+async function readRun<S>(
+  runtime: WorkflowRuntime<S>,
+  context: Context,
+): Promise<RunRecord | undefined> {
   let found: RunRecord | undefined;
   await runtime.commit(async (tx) => {
     const state = await tx.doc(NestedCallDoc, runtime.taskId, RUN_KEY, null);
@@ -170,22 +216,37 @@ async function readRun(runtime: WorkflowRuntime, context: Context): Promise<RunR
 }
 
 /**
- * Starts the script as a nested call of the host task.
+ * Starts the script as a nested call of the host task, unless a script of another of the bot's workflows is live: then
+ * the host task waits for every such script to end, and resumes at `resume`.
  *
  * WORKAROUND(pi-durable 1.6.0): a task's runtime has no `executeTool`, so this forges the nested ToolTask under the host
  * task and writes the NestedCallDoc index entry ToolTask's own `executeTool` writes, in the same commit, so the call
  * settles into the host task's index — replace with TaskRuntime.executeTool (primitive 1).
  */
-async function startRun(
-  runtime: WorkflowRuntime,
+async function startRun<S>(
+  runtime: WorkflowRuntime<S>,
   source: string,
   code: string,
+  resume: S,
   context: Context,
-): Promise<void> {
+): Promise<"started" | "waiting"> {
   const parentCallId = `${CALL_PREFIX}${source}`;
+  let waits = false;
   await runtime.commit(async (tx) => {
     const state = await tx.doc(NestedCallDoc, runtime.taskId, RUN_KEY, null);
     if (state.taskId !== undefined) return undefined;
+    // The tasks are read before the commit writes anything.
+    const running = await tx.doc(RunningWorkflows, runtime.conversationId);
+    const live: TaskId[] = [];
+    for (const script of running.scripts) {
+      const task = await tx.task(script as TaskId);
+      if (task !== undefined && task.state.status !== "terminal") live.push(task.id);
+    }
+    running.scripts = live.map(Number);
+    if (live.length > 0) {
+      waits = true;
+      return { status: "waiting", on: live, policy: "allSettled", checkpoint: resume };
+    }
     state.kind = "nested";
     state.taskId = await tx.createTask(
       ToolTask,
@@ -203,8 +264,10 @@ async function startRun(
       },
       { ownership: { kind: "task", taskId: runtime.taskId } },
     );
+    running.scripts.push(Number(state.taskId));
     return undefined;
   }, context);
+  return waits ? "waiting" : "started";
 }
 
 /**

@@ -594,6 +594,83 @@ describe("skill workflows", () => {
     }
   });
 
+  it("runs a routine's workflow and a trigger's for the same bot one at a time, whichever came first, so both updates last", async () => {
+    const bot = await openBot();
+    bot.files[workflowPath("count")] = [
+      "const count = (load('count') ?? 0) + 1;",
+      "await tools.http_request({ method: 'GET', url: 'https://api.example/' + count });",
+      "store('count', count);",
+      "return `count ${count}`;",
+    ].join("\n");
+    bot.faux.setResponses(
+      Array.from({ length: 4 }, () => fauxAssistantMessage([fauxText("Noted.")])),
+    );
+    const due = (id: string) =>
+      bot.root.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              conversationId: bot.root.id,
+              runAt: NOW - 1,
+              id,
+              instruction: "Count again",
+              workflow: "count",
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        context,
+      );
+    /** Whether a task of `kind` waits for another, rather than running its workflow alongside it. */
+    const waits = async (kind: string) =>
+      (await bot.harness.commit((tx) => tx.scanTasks({}, 200), context)).items.some(
+        (task) => task.kind === kind && task.state.status === "waiting",
+      );
+    try {
+      const { trigger, call } = await workflowTrigger(bot, "count");
+
+      // The routine's run reads the store and waits on its request; the trigger's event comes meanwhile.
+      let release = bot.hold();
+      await due("schedule:1");
+      await eventually(bot, () => bot.reached.length === 1);
+      expect(await call("{}", "e1")).toMatchObject({ kind: "accepted", duplicate: false });
+      await eventually(
+        bot,
+        async () => bot.reached.length === 2 || (await waits(TASK_KIND.triggerBatch)),
+      );
+      release();
+      await drain(bot.harness);
+
+      // And the other way round: the trigger's run waits on its request when the routine comes due.
+      release = bot.hold();
+      expect(await call("{}", "e2")).toMatchObject({ kind: "accepted", duplicate: false });
+      await eventually(bot, () => bot.reached.length === 3);
+      await due("schedule:2");
+      await eventually(
+        bot,
+        async () => bot.reached.length === 4 || (await waits(TASK_KIND.scheduledDelivery)),
+      );
+      release();
+      await drain(bot.harness);
+
+      expect(bot.reached).toEqual(
+        [1, 2, 3, 4].map((count) => `http_request GET https://api.example/${count}`),
+      );
+      const inputs = await bot.inputs();
+      expect(inputs).toHaveLength(4);
+      expect(inputs).toContainEqual(expect.stringContaining("returned:\ncount 1"));
+      expect(inputs).toContainEqual(
+        formatWorkflowInput(trigger, 1, { kind: "said", text: "count 2" }),
+      );
+      expect(inputs).toContainEqual(
+        formatWorkflowInput(trigger, 1, { kind: "said", text: "count 3" }),
+      );
+      expect(inputs).toContainEqual(expect.stringContaining("returned:\ncount 4"));
+    } finally {
+      await bot.close();
+    }
+  });
+
   // Every workaround in src/workflows.ts leans on pi-durable 1.6.0's internals: a new version must be checked against it.
   it("is pinned to the pi-durable version its workarounds were checked against", () => {
     const own = JSON.parse(ownManifest) as { dependencies: Record<string, string> };
