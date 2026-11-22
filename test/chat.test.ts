@@ -1490,6 +1490,8 @@ describe("chat application", () => {
               "change_schedule",
               "pause_schedule",
               "resume_schedule",
+              "reply",
+              "ask",
               "nothing_to_report",
               "search_history",
               "fetch_url",
@@ -1531,6 +1533,8 @@ describe("chat application", () => {
               "remove_skill",
               "publish_page",
               "save_result",
+              // A skill's workflow runs as this hidden tool; only a routine's or a trigger's run may call it.
+              "run_workflow",
               // The computer's browser half.
               "browser_open",
               "browser_snapshot",
@@ -1697,6 +1701,66 @@ describe("chat application", () => {
       harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
     );
     expect(after?.extensions).toContain("coding-direct");
+  });
+
+  it("runs a bot's template agent when the session opens, keeps it on the next open, and follows it when it changes", async () => {
+    const sessionId = uniqueName("template-agent");
+    const readAgents = (harness: Harness, chat: ConversationId) =>
+      Promise.all([
+        harness.snapshot(AgentDoc, chat, BACKGROUND_CONTEXT),
+        harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
+      ]);
+    // A bot made from a template with an agent, stored on the main agent, as a version before template agents left it.
+    const chat = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      return harness.commit(
+        async (tx) =>
+          (
+            await createChat(tx, {
+              name: "Notes",
+              template: "t_0123456789",
+              agent: { extensions: ["memory"], tools: ["remember"], instructions: "Keep notes." },
+            })
+          ).id,
+        BACKGROUND_CONTEXT,
+      );
+    });
+
+    const [opened, main] = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      readAgents(harness, chat),
+    );
+    expect(opened?.model).toEqual(modelRef(env.MAIN_MODEL));
+    expect(opened?.instructions).toBe("Keep notes.");
+    expect(opened?.tools).toContain("remember");
+    expect(opened?.tools).toContain("reply");
+    expect(opened?.tools).not.toContain("forget");
+    expect(opened?.tools).not.toContain("bash");
+    expect(main?.tools).toEqual(expect.arrayContaining(["forget", "bash"]));
+    expect(opened?.extensions).toContain("memory");
+    expect(opened?.extensions).not.toContain("computer");
+    expect((opened?.extensions as string[]).at(-1)).toBe((main?.extensions as string[]).at(-1));
+
+    // Opened again, the bot keeps the agent its template names: it is not compared with the main agent.
+    const kept = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const [agent] = await readAgents(harness, chat);
+      // The agent the bot keeps changes: it names `forget` too, and other instructions.
+      await harness.commit(async (tx) => {
+        (await tx.doc(PersonChat, chat)).agent = {
+          extensions: ["memory"],
+          tools: ["remember", "forget"],
+          instructions: "Keep short notes.",
+        };
+      }, BACKGROUND_CONTEXT);
+      return agent;
+    });
+    expect(kept).toEqual(opened);
+
+    const [changed] = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      readAgents(harness, chat),
+    );
+    expect(changed?.instructions).toBe("Keep short notes.");
+    expect(changed?.tools).toEqual(expect.arrayContaining(["remember", "forget"]));
+    expect(changed?.tools).not.toContain("bash");
   });
 
   it("moves other conversations on another provider to the worker model when the session opens", async () => {

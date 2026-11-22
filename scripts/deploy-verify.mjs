@@ -65,6 +65,15 @@ const result = spawnSync(
     // its sign-ins register by DCR until the owner adds the bypass production has (README, "Cloudflare Access").
     "--var",
     "OAUTH_CLIENT_DOCUMENT:off",
+    // VERIFY_MODEL runs staging on another model, such as the scripted `faux/reply` (src/faux-model.ts).
+    ...(process.env.VERIFY_MODEL === undefined
+      ? []
+      : [
+          "--var",
+          `MAIN_MODEL:${process.env.VERIFY_MODEL}`,
+          "--var",
+          `WORKER_MODEL:${process.env.VERIFY_MODEL}`,
+        ]),
     ...args,
   ],
   { env, stdio: "inherit" },

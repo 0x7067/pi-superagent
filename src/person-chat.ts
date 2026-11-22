@@ -17,6 +17,7 @@ import {
 } from "./protocol.ts";
 import { sessionTitleFromAnswer, sessionTitleInstruction } from "./session-title.ts";
 import { BACKGROUND, textOf } from "./subagents.ts";
+import type { BotAgent } from "./templates.ts";
 
 const done = { status: "terminal", outcome: { status: "completed", result: null } } as const;
 
@@ -45,6 +46,11 @@ export type PersonChatValue = {
   /** The template the bot started from; absent for the general bot, which is the default template. */
   template?: string;
   /**
+   * The agent the bot's template gave it, kept with the bot as the rest of the template is: the bot runs it, and each
+   * open of the session configures the bot with it again when its stored agent differs. Absent, the main agent.
+   */
+  agent?: BotAgent;
+  /**
    * Present on a group chat (src/group.ts): the bots that talk in it with the person. A group is a chat a person keeps,
    * not a bot: it has no picture of its own, no memory and no agent that answers.
    */
@@ -58,6 +64,8 @@ export type BotIdentity = {
   readonly name?: string;
   readonly picture?: BotPicture;
   readonly template?: string;
+  /** The agent its template gives it; absent, the main agent. */
+  readonly agent?: BotAgent;
   /** A group chat's bots: present only on a group. */
   readonly members?: readonly ConversationId[];
 };
@@ -177,7 +185,8 @@ export const isChat = async (
  * Creates a bot: a chat of the person's own. The conversation is ownerless, so the session answers it as it answers the
  * main conversation, and the document marks it as a chat rather than a leftover that no task ever owned. A name given
  * here is the person's (`rename`), so the agent never renames it; without one the agent names it after its first
- * message. Every bot gets a picture, its own default when none is given.
+ * message. Every bot gets a picture, its own default when none is given. The conversation starts on the main agent; a
+ * template's agent is recorded here, and the caller that holds the agent's composition configures the bot with it.
  */
 export async function createChat(tx: Tx, identity: BotIdentity = {}): Promise<ConversationRecord> {
   const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
@@ -187,6 +196,8 @@ export async function createChat(tx: Tx, identity: BotIdentity = {}): Promise<Co
   if (name !== "") doc.rename = name;
   doc.picture = identity.picture ?? defaultBotPicture(chat.id);
   if (identity.template !== undefined) doc.template = identity.template;
+  // A document holds arrays of its own.
+  if (identity.agent !== undefined) doc.agent = structuredClone(identity.agent);
   if (identity.members !== undefined) doc.members = [...identity.members];
   return chat;
 }

@@ -32,6 +32,7 @@ import {
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
+import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
 import {
   deliverEmail,
@@ -67,6 +68,7 @@ import {
   PrimaryBot,
   releasePrimaryBot,
 } from "./person-chat.ts";
+import type { BotAgent } from "./templates.ts";
 import { forgetSharedNotesOf } from "./memory.ts";
 import { readGroup, sayInGroup } from "./group.ts";
 import { listBots } from "./handoff.ts";
@@ -132,6 +134,8 @@ import {
   TASK_KIND,
 } from "./protocol.ts";
 import {
+  admitPageMessage,
+  embeddedPage,
   Library,
   LIBRARY_KIND,
   type LibraryItem,
@@ -160,6 +164,7 @@ import {
   testInstruction,
 } from "./schedule.ts";
 import {
+  attributesFrom,
   createTrigger,
   deleteTrigger,
   deliverWebhook,
@@ -170,6 +175,7 @@ import {
   TriggerRefusal,
   type TriggerSummary,
   triggerConversation,
+  triggerExpired,
   triggerPath,
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
@@ -242,6 +248,9 @@ const reportError = (
 
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 const HEARTBEAT_MS = 60_000;
+/** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
+const waitingCards = (graph: ActivityGraph): number =>
+  Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
 const CONVERSATION_PAGE_SIZE = 100;
 /**
  * How a row's last line is found: the newest entries a page at a time, and no further back than this many, since a
@@ -514,6 +523,14 @@ export class Session extends DurableObject<SessionEnv> {
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
   #tagger!: ActivityTagger;
   #tagging: Promise<unknown> = Promise.resolve();
+  /**
+   * What waits for the person, as Needs you counts it: the cards parked in the activity graph (questions and
+   * approvals) and the Secure Forms. A person's workspace reports the sum to the directory, so their list of workspaces
+   * shows it without opening each one.
+   */
+  readonly #waiting = { cards: 0, forms: 0 };
+  #waitingReported: number | undefined;
+  #waitingWrite: Promise<unknown> = Promise.resolve();
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
@@ -690,6 +707,8 @@ export class Session extends DurableObject<SessionEnv> {
     const sendEmail = this.#emailSender();
     const agent = createAgent({
       ...(this.#repo === "" ? {} : { repo: this.#repo }),
+      // A verification deployment with no model key runs the scripted model (src/faux-model.ts).
+      ...(modelRef(this.env.MAIN_MODEL).provider === FAUX_PROVIDER ? { models: fauxModels() } : {}),
       servesOwnCode: this.#servesOwnCode,
       // Each template records this session as its source, so deleting the workspace deletes the templates it shared.
       templates: templateStore(this.env, this.ctx.id.name),
@@ -845,7 +864,8 @@ export class Session extends DurableObject<SessionEnv> {
       } while (cursor !== undefined);
       return records;
     }, BACKGROUND_CONTEXT);
-    const personChats = new Set<ConversationId>();
+    // Each chat a person keeps, with the agent its template gave it, if any.
+    const personChats = new Map<ConversationId, BotAgent | undefined>();
     const slackThreads = new Set<ConversationId>();
     for (const record of conversations) {
       // A Slack thread's conversation is owned by its bot and runs the main agent, as a Slack thread runs it.
@@ -862,7 +882,8 @@ export class Session extends DurableObject<SessionEnv> {
         record.parent !== undefined
       )
         continue;
-      if (await isChat(harness, record.id, BACKGROUND_CONTEXT)) personChats.add(record.id);
+      const chat = await harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
+      if (chat?.chat === true) personChats.set(record.id, chat.agent);
     }
 
     // Update configuration before resume can run any work with the old model.
@@ -882,7 +903,14 @@ export class Session extends DurableObject<SessionEnv> {
           continue;
         }
         if (personChats.has(id)) {
-          const { model, tools, extensions } = await tx.doc(AgentDoc, id);
+          const stored = await tx.doc(AgentDoc, id);
+          // A bot made from a template with an agent runs that agent: it is compared with it, not with the main agent.
+          const template = personChats.get(id);
+          if (template !== undefined) {
+            if (!agent.runsBotAgent(stored, template)) await agent.configureBot(tx, id, template);
+            continue;
+          }
+          const { model, tools, extensions } = stored;
           // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
           // here, as it reaches the main conversation below.
           if (
@@ -931,12 +959,19 @@ export class Session extends DurableObject<SessionEnv> {
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
       this.#activity = activity;
       this.#tagger = new ActivityTagger(harnessActivityReader(harness), BACKGROUND_CONTEXT);
+      // What waits for the person as the session opens; the watch calls only with later changes.
+      this.#waiting.forms = (await harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms.length ?? 0;
+      this.#tag(activity.value).then(
+        (graph) => this.#countWaiting("cards", waitingCards(graph)),
+        (error: unknown) => reportError("Counting what waits for the person failed", error),
+      );
       activity.start(async (call) => {
         if (call.kind !== "value") return;
         const tagged = this.#tag(call.value);
-        await tagged.then((graph) =>
-          this.#broadcast({ type: "session.activity", activity: graph }),
-        );
+        await tagged.then((graph) => {
+          this.#broadcast({ type: "session.activity", activity: graph });
+          this.#countWaiting("cards", waitingCards(graph));
+        });
       });
       // Subagents are created by background tool tasks, not client commands.
       // Notify connected clients when their conversation records are committed.
@@ -998,6 +1033,7 @@ export class Session extends DurableObject<SessionEnv> {
               if (change.record.kind === VAULT_KIND) {
                 const vault = change.value as unknown as { forms: readonly SecureForm[] };
                 this.#broadcast({ type: "session.forms", forms: vault.forms.map(formSummary) });
+                this.#countWaiting("forms", vault.forms.length);
                 continue;
               }
               continue;
@@ -1196,6 +1232,19 @@ export class Session extends DurableObject<SessionEnv> {
     return repo === "" || token === undefined || token === "" || formerRepository
       ? undefined
       : githubClient({ token });
+  }
+
+  /** Counts what waits for the person, and tells a person's workspace directory when the sum changed. */
+  #countWaiting(kind: "cards" | "forms", count: number): void {
+    this.#waiting[kind] = count;
+    const workspace = this.#workspace;
+    const pending = this.#waiting.cards + this.#waiting.forms;
+    if (workspace === undefined || pending === this.#waitingReported) return;
+    this.#waitingReported = pending;
+    // One write at a time, in the order the counts came, so the directory ends on the last one.
+    this.#waitingWrite = this.#waitingWrite
+      .then(() => workspaceDirectory(this.env).setWorkspacePending(workspace, pending))
+      .catch((error: unknown) => reportError("Reporting what waits for the person failed", error));
   }
 
   /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */
@@ -1556,28 +1605,40 @@ export class Session extends DurableObject<SessionEnv> {
     );
   }
 
-  /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
+  /** Every event trigger of the workspace's bots, with the URL each one's calls go to, and `expired` once its until passed. */
   async triggers(origin: string): Promise<{
-    readonly triggers: ReadonlyArray<TriggerSummary & { readonly url: string }>;
+    readonly triggers: ReadonlyArray<
+      TriggerSummary & { readonly url: string; readonly expired?: true }
+    >;
   }> {
     this.#refuseErased();
     await this.#noteOrigin(origin);
     const triggers = await listTriggers(this.#harness, await this.#bots(), BACKGROUND_CONTEXT);
+    const now = Date.now();
     return {
-      triggers: triggers.map((trigger) => ({ ...trigger, url: this.#triggerUrl(trigger.id) })),
+      triggers: triggers.map((trigger) => ({
+        ...trigger,
+        url: this.#triggerUrl(trigger.id),
+        ...(triggerExpired(trigger, now) ? { expired: true as const } : {}),
+      })),
     };
   }
 
   /**
    * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
    * carries the key and the email alias (with the address it makes, while the workspace takes email), which nothing
-   * stores: this is the one time they are shown.
+   * stores: this is the one time they are shown. `until`, `match`, `batchMinutes` and `workflow` come as the request
+   * sent them, and are checked here.
    */
   async createTrigger(input: {
     readonly origin: string;
     readonly conversationId?: number;
     readonly instruction: string;
     readonly by: string;
+    readonly until?: unknown;
+    readonly match?: unknown;
+    readonly batchMinutes?: unknown;
+    readonly workflow?: unknown;
   }): Promise<
     | {
         readonly ok: true;
@@ -1594,6 +1655,7 @@ export class Session extends DurableObject<SessionEnv> {
           conversationId: (input.conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
           instruction: input.instruction,
           by: input.by,
+          attributes: attributesFrom(input),
         },
         (id) => this.#isBot(id),
         BACKGROUND_CONTEXT,
@@ -2302,6 +2364,30 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "library.grant": {
+        // The socket is the person's signed-in connection, on a native app too, where a frame of /api/pages/<id>
+        // would carry neither a device token nor an Access cookie: the grant it answers opens the page by itself.
+        const grant = await this.pageGrant(command.itemId);
+        this.#send(
+          socket,
+          grant === undefined
+            ? {
+                type: "command.result",
+                command: command.type,
+                requestId: command.requestId,
+                ok: false,
+                error: { code: "not_found", message: `The Library has no item ${command.itemId}` },
+              }
+            : {
+                type: "command.result",
+                command: command.type,
+                requestId: command.requestId,
+                ok: true,
+                grant,
+              },
+        );
+        return;
+      }
       case "draft.save": {
         // What the person is writing, kept where a reload or their other device finds it. It is the person's own
         // document, so nobody else's snapshot carries it; nothing is broadcast, because only they can see it.
@@ -2422,6 +2508,10 @@ export class Session extends DurableObject<SessionEnv> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
+        if (command.page !== undefined) {
+          await this.#submitPageMessage(socket, { ...command, page: command.page });
+          return;
+        }
         // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
@@ -2532,6 +2622,60 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       }
     }
+  }
+
+  /**
+   * The person sent what an embedded page proposed: it goes to the bot that made the page, marked as from the page, and
+   * counts as nothing the person said, so it closes none of the bot's open cards (src/pages.ts, `admitPageMessage`). A
+   * page that is gone or no longer embedded, or whose bot is gone or historical, takes no message.
+   */
+  async #submitPageMessage(
+    socket: WebSocket,
+    command: { readonly requestId: string; readonly content: string; readonly page: string },
+  ): Promise<void> {
+    const item = embeddedPage(
+      await this.#harness.snapshot(Library, BACKGROUND_CONTEXT),
+      command.page,
+    );
+    const conversation =
+      item === undefined
+        ? undefined
+        : await this.#sessionConversation(item.conversationId as ConversationId);
+    const historical =
+      conversation !== undefined &&
+      (await this.#harness.snapshot(SandboxAssignment, conversation.id, BACKGROUND_CONTEXT))
+        ?.historical === true;
+    if (item === undefined || conversation === undefined || historical) {
+      this.#send(socket, {
+        type: "command.result",
+        command: "prompt.submit",
+        requestId: command.requestId,
+        ok: false,
+        error: { code: "refused", message: "This page can no longer send its bot a message." },
+      });
+      return;
+    }
+    // Armed before the work is admitted, as a person's own message is.
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const submissionId = await admitPageMessage(
+      this.#harness,
+      conversation,
+      item,
+      {
+        author: connectionState(socket)?.username ?? "Guest",
+        text: command.content,
+        requestId: command.requestId,
+      },
+      BACKGROUND_CONTEXT,
+    );
+    this.#send(socket, {
+      type: "command.result",
+      command: "prompt.submit",
+      requestId: command.requestId,
+      ok: true,
+      conversationId: conversation.id,
+      submissionId,
+    });
   }
 
   /**
@@ -2830,6 +2974,8 @@ export class Session extends DurableObject<SessionEnv> {
         updatedAt: item.updatedAt,
         open: `${open}/${item.id}`,
         ...(item.share === undefined ? {} : { shared: `/api/p/${this.#pageScope}/${item.share}/` }),
+        ...(item.kind === "page" && item.embed === true ? { embed: true as const } : {}),
+        version: item.version,
       }));
   }
 

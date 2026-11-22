@@ -6,6 +6,7 @@ import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
+import { frameSource } from "./shared/client/page-frame.ts";
 import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
@@ -44,6 +45,7 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
   MAX_MESSAGE_IMAGE_BYTES,
+  MAX_PAGE_MESSAGE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
@@ -72,6 +74,7 @@ import {
   type ScheduledRun,
   type ScheduledSummary,
   type SearchMatch,
+  type SecureFormSummary,
 } from "./shared/protocol.ts";
 import type {
   Answer,
@@ -123,6 +126,19 @@ type Runtime = {
   /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
   rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
+  /**
+   * The grants embedded pages are framed from, by `<item>@<version>`, oldest first, as the session answered
+   * `library.grant` on its socket. A frame draws only from one of these, never from `/api/pages/<id>`: a native app has
+   * no Access cookie for that path, and a frame carries no device token. The last one is what a frame drawn now takes. A
+   * frame already open keeps its own grant until that one runs low, then steps to the grant minted at the first
+   * reconnect after that, so each frame renews on its own grant's clock and later reconnects leave it loaded (EmbedFrame
+   * in app.contract, `frameSource` in src/client/page-frame.ts).
+   */
+  frames: Map<string, FrameGrants>;
+  /** The `library.grant` requests the open socket has not answered, by request id: the frame each one is for. */
+  framing: Map<string, string>;
+  /** The frames whose grant the open socket was asked for: each connection asks once more, so a grant stays fresh. */
+  framed: Set<string>;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
   probes: Set<string>;
@@ -214,6 +230,11 @@ const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> 
                 "title" in value && typeof value.title === "string" && value.title !== ""
                   ? value.title
                   : "New workspace",
+              // What waits for the person there, as its session last counted: absent while nothing does.
+              pending:
+                "pending" in value && typeof value.pending === "number" && value.pending > 0
+                  ? value.pending
+                  : 0,
             },
           ]
         : [],
@@ -1201,6 +1222,9 @@ const newRuntime = (conversation: number, username: string, scope: string): Runt
   manages: new Map(),
   rules: new Map(),
   forks: new Map(),
+  frames: new Map(),
+  framing: new Map(),
+  framed: new Set(),
   outbox: new CommandOutbox(),
   probes: new Set(),
   connection: { kind: "connecting" },
@@ -1349,6 +1373,63 @@ const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptR
   return sent;
 };
 
+/** A revision's grants, oldest first, and where a frame drawn from each draws from now, worked out as each one comes. */
+type FrameGrants = {
+  readonly grants: readonly string[];
+  readonly steps: { readonly drawn: string; readonly src: string }[];
+};
+
+const frameGrants = (grants: readonly string[]): FrameGrants => ({
+  grants,
+  steps: grants.map((drawn) => ({
+    drawn: `${origin}${drawn}`,
+    src: `${origin}${frameSource(grants, drawn)}`,
+  })),
+});
+
+const frameKey = (item: { readonly id: string; readonly version: number }): string =>
+  `${item.id}@${item.version}`;
+
+/**
+ * Where a frame of an embedded page draws from: a frame drawn now from its revision's newest grant on the backend, or ""
+ * until the session answers; an open frame drawn from an earlier grant from the `src` of its step (src/client/page-frame.ts).
+ */
+const frameOf = (
+  runtime: Runtime,
+  item: SessionState["library"][number],
+): {
+  readonly frame: string;
+  readonly frameSteps: { readonly drawn: string; readonly src: string }[];
+} => {
+  const held =
+    item.kind === "page" && item.embed === true ? runtime.frames.get(frameKey(item)) : undefined;
+  const newest = held?.grants.at(-1);
+  if (held === undefined || newest === undefined) return { frame: "", frameSteps: [] };
+  return { frame: `${origin}${newest}`, frameSteps: held.steps };
+};
+
+/**
+ * Asks the session, on its socket, for the grant of each embedded page's revision this connection has not asked for. A
+ * republished page is a new revision, so its frames draw the new snapshot; a revision the Library no longer lists is
+ * forgotten. A grant opens its page for 12 hours (src/pages.ts, `GRANT_TTL_MS`), so each connection asks again, and a
+ * frame drawn after a reconnect opens.
+ */
+const askFrames = (runtime: Runtime, socket: StreamSocket): void => {
+  const wanted = new Set<string>();
+  for (const item of runtime.state.library) {
+    if (item.kind !== "page" || item.embed !== true) continue;
+    const key = frameKey(item);
+    wanted.add(key);
+    if (runtime.framed.has(key)) continue;
+    const requestId = crypto.randomUUID();
+    const command: ClientCommand = { type: "library.grant", requestId, itemId: item.id };
+    runtime.framing.set(requestId, key);
+    runtime.framed.add(key);
+    socket.send(JSON.stringify(command));
+  }
+  for (const key of runtime.frames.keys()) if (!wanted.has(key)) runtime.frames.delete(key);
+};
+
 const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void => {
   if (typeof data !== "string") {
     endFor(runtime, "Server sent a binary protocol frame.");
@@ -1425,6 +1506,17 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     );
     return;
   }
+  if (parsed.type === "command.result" && parsed.command === "library.grant") {
+    const key = runtime.framing.get(parsed.requestId);
+    runtime.framing.delete(parsed.requestId);
+    // A page the Library no longer holds has no grant, and its frame is not drawn.
+    if (key !== undefined && parsed.ok) {
+      const grants = runtime.frames.get(key)?.grants ?? [];
+      if (!grants.includes(parsed.grant))
+        runtime.frames.set(key, frameGrants([...grants, parsed.grant]));
+    }
+    return;
+  }
   if (parsed.type === "command.result" && parsed.command === "fork.submit") {
     const settle = runtime.forks.get(parsed.requestId);
     runtime.forks.delete(parsed.requestId);
@@ -1479,6 +1571,8 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     }
   }
   dispatch(runtime, { type: "event", event: parsed });
+  if (parsed.type === "session.snapshot" || parsed.type === "session.library")
+    askFrames(runtime, socket);
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
     const desired = runtime.selectedConversation;
@@ -2234,6 +2328,8 @@ const messagesOf = (
     // alone.
     const triggers: Result<"follow">["entries"][number]["triggers"] = [];
     const connectCards: Result<"follow">["entries"][number]["connectCards"] = [];
+    // The pages the bot published to show here: each draws inside the row, from the Library, while it is still embedded.
+    const embeds: Result<"follow">["entries"][number]["embeds"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -2266,6 +2362,15 @@ const messagesOf = (
             key: made.key,
             email: typeof made.email === "string" ? made.email : "",
           });
+      }
+      if (execution.name === PUBLISH_PAGE_TOOL && execution.status === "completed") {
+        const published = recordOf(execution.details);
+        if (
+          published.embed === true &&
+          typeof published.id === "string" &&
+          !embeds.some(({ item }) => item === published.id)
+        )
+          embeds.push({ card: `${row.id}-${embeds.length}`, item: published.id });
       }
       if (execution.name === "request_app" && execution.status === "completed") {
         const requested = recordOf(execution.details);
@@ -2328,6 +2433,7 @@ const messagesOf = (
       blocks: role === "assistant" ? replyBlocks(row.text, paragraphs) : [],
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
+      fromPage: row.page?.title ?? "",
       author,
       speakerName: row.speaker?.name ?? "",
       speakerPicture: row.speaker?.picture ?? "",
@@ -2359,7 +2465,8 @@ const messagesOf = (
         row.turn === undefined &&
         takeOver === undefined &&
         triggers.length === 0 &&
-        connectCards.length === 0,
+        connectCards.length === 0 &&
+        embeds.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -2378,6 +2485,7 @@ const messagesOf = (
       takeOverReason: takeOver ?? "",
       triggers,
       connectCards,
+      embeds,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -2410,6 +2518,8 @@ const messagesOf = (
 const TAKE_OVER_TOOL = "browser_take_over";
 /** The trigger tool whose result's details hand the person a new trigger's key (src/triggers.ts). */
 const CREATE_TRIGGER_TOOL = "create_trigger";
+/** The tool whose result's details name a page the bot shows inside its message (src/pages.ts). */
+const PUBLISH_PAGE_TOOL = "publish_page";
 
 /**
  * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind
@@ -2603,23 +2713,46 @@ const parkedCalls = (activity: ActivityGraph | undefined): ParkedCall[] =>
     )
     .toSorted((a, b) => a.taskId - b.taskId);
 
-/** What a card's heading says: a message is a draft that waits to be sent, anything else an action that waits. */
+/**
+ * What a card's heading says: a message is a draft that waits to be sent, a question waits for an answer, anything else
+ * an action that waits.
+ */
 const approvalHeading = (card: ApprovalCard): string =>
   card.kind === "message"
     ? "Needs approval · Draft"
-    : card.kind === "settings"
-      ? "Change Auto Review"
-      : "Needs approval";
+    : card.kind === "question"
+      ? "Question"
+      : card.kind === "settings"
+        ? "Change Auto Review"
+        : "Needs approval";
 
-/** What waits on a person's OK: the work behind each is stopped until they answer. */
-const needsOf = (parked: readonly ParkedCall[]): Result<"follow">["needs"] =>
-  parked.map(({ taskId, conversationId, card }) => ({
+/** What a Secure Form asks for, as its card and Needs you name it. */
+const formTitle = (form: SecureFormSummary): string =>
+  form.kind === "login" ? `Sign-in for ${form.host}` : form.label;
+
+/**
+ * What waits for the person: the calls parked on their answer, then the Secure Forms a bot waits on. The work behind
+ * each is stopped until they answer.
+ */
+const needsOf = (
+  parked: readonly ParkedCall[],
+  forms: readonly SecureFormSummary[],
+): Result<"follow">["needs"] => [
+  ...parked.map(({ taskId, conversationId, card }) => ({
     key: `a-${taskId}`,
     sentence: card.title,
     sub: approvalHeading(card),
     conversationId,
     searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
-  }));
+  })),
+  ...forms.map((form) => ({
+    key: `f-${form.id}`,
+    sentence: formTitle(form),
+    sub: "Secure form",
+    conversationId: form.conversationId,
+    searchText: `${formTitle(form)} ${form.host} secure form`.toLowerCase(),
+  })),
+];
 
 /** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
 const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
@@ -2636,9 +2769,15 @@ const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decis
   bodyLabel: card.body?.label ?? "",
   body: card.body?.text ?? "",
   editable: card.body !== undefined,
+  question: card.kind === "question",
   offerAlways: card.offerAlways,
-  allowLabel: card.kind === "message" ? "Send" : card.offerAlways ? "Allow once" : "Allow",
-  denyLabel: card.kind === "message" ? "Discard" : "Deny",
+  allowLabel:
+    card.kind === "message" || card.kind === "question"
+      ? "Send"
+      : card.offerAlways
+        ? "Allow once"
+        : "Allow",
+  denyLabel: card.kind === "message" ? "Discard" : card.kind === "question" ? "Skip" : "Deny",
   expiresAt: card.expiresAt ?? 0,
 });
 
@@ -2751,7 +2890,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         ? `${active.failure.kind} failed: ${active.failure.message}`
         : "",
     typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(parked),
+    needs: needsOf(parked, state.forms),
     rows,
     archivedRows,
     archivedCount: archivedRows.length,
@@ -2807,6 +2946,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       at: item.updatedAt,
       open: `${origin}${item.open}`,
       shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
+      embed: item.embed === true,
+      version: item.version,
+      ...frameOf(runtime, item),
     })),
     forms: state.forms.map((form) => ({
       id: form.id,
@@ -3008,6 +3150,8 @@ const follow = (
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.pages.clear();
+        current.framing.clear();
+        current.framed.clear();
         current.generation = attempt;
         current.heard = false;
         current.connection = { kind: "open", socket };
@@ -3027,6 +3171,8 @@ const follow = (
       if (event.type === "close" || event.type === "error") {
         const was = current.connection;
         current.pages.clear();
+        current.framing.clear();
+        current.framed.clear();
         current.probes.clear();
         failSearches(current);
         failChats(current);
@@ -3417,6 +3563,31 @@ const sources: Sources = {
       scheduleId,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  /**
+   * The person sends what an embedded page proposed, with their own press in the app: the session gives it to the bot
+   * that made the page, marked as from the page (src/pages.ts, `admitPageMessage`).
+   */
+  sendPageMessage: ([id, conversationId, item, text]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (text.trim() === "" || text.length > MAX_PAGE_MESSAGE_CHARACTERS)
+      return ack(false, "The page's message is empty or too long to send.");
+    return new Promise((resolve) => {
+      const accepted = (ok: boolean): void =>
+        resolve(ack(ok, ok ? "" : (runtime.state.error ?? "")));
+      sendRetriable(
+        runtime,
+        {
+          type: "prompt.submit",
+          requestId: crypto.randomUUID(),
+          conversationId,
+          content: text,
+          page: item,
+        },
+        accepted,
+      );
+    });
   },
   // A person shares a Library item, stops sharing it or removes it: the session sends the Library after the change.
   manageLibrary: ([id, itemId, action]) => {

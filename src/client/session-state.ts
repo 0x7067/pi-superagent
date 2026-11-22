@@ -21,6 +21,8 @@ import {
   parseScheduledInstruction,
   queuedInputs,
   botPost,
+  isOwnReply,
+  REPLY_TOOL_NAME,
   EMPTY_ANSWER_LINE,
   EMPTY_ANSWER_NUDGE,
   personInput,
@@ -38,6 +40,7 @@ import {
   type QueuedInput,
   type ServerEvent,
   type VoiceNote,
+  type FromPage,
 } from "../protocol.ts";
 
 /** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
@@ -88,6 +91,8 @@ export interface TranscriptEntry {
   readonly images?: readonly TranscriptImage[];
   /** The voice note a person's message was, when it was one: its words are the transcript. */
   readonly voice?: VoiceNote;
+  /** The embedded page whose proposed words the person sent, when the message is one. */
+  readonly page?: FromPage;
   readonly timestamp?: number;
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
@@ -337,7 +342,12 @@ export function conversationSnapshot(
     entries: chatEntries(view.items).map(transcriptEntry),
     earlier: view.items[0]?.kind === "earlier",
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
-    live: liveConversation(live.run !== undefined, partial, live.generation?.retry),
+    live: liveConversation(
+      live.run !== undefined,
+      partial,
+      live.generation?.retry,
+      live.run !== undefined && lastTurnReplied(view.items),
+    ),
     tools: (live.tools ?? []).map((slot) => ({
       callId: slot.callId,
       name: slot.name,
@@ -364,26 +374,58 @@ export function conversationSnapshot(
  * The entries a person reads in a conversation, oldest first. A group's message to a member bot opens a turn the bot
  * takes for the group, where the person reads it: that turn is not part of the bot's own chat, up to the next turn
  * something else opens, but for a card only the person acts on (`PERSON_CARD_TOOLS`), which the group cannot show. A gap
- * ends what is known of a turn, so the entries after it show.
+ * ends what is known of a turn, so the entries after it show. In a turn of the bot's own chat that sent a reply
+ * (src/reply.ts), the reply is the bot's message, and its working notes and the reply's own call fold away
+ * (`withoutNotes`): the steps stay as the turn's work. A turn that sent none reads as it always did.
  */
 function chatEntries(items: TranscriptView["items"]): EntryRecord[] {
   const shown: EntryRecord[] = [];
   let group = false;
+  let turn: EntryRecord[] = [];
+  const endTurn = () => {
+    if (turn.some(isOwnReply))
+      for (const entry of turn) {
+        const kept = withoutNotes(entry);
+        if (kept !== undefined) shown.push(kept);
+      }
+    else shown.push(...turn);
+    turn = [];
+  };
   for (const item of items) {
     if (item.kind !== "entry") {
+      endTurn();
       group = false;
       continue;
     }
     const opens = turnOpener(item.entry);
-    if (opens !== undefined) group = opens === "group";
+    if (opens !== undefined) {
+      endTurn();
+      group = opens === "group";
+    }
     if (item.entry.kind === WORKER_INPUT_KIND) continue;
-    if (!group) shown.push(item.entry);
+    if (!group) turn.push(item.entry);
     else {
       const card = cardOf(item.entry);
       if (card !== undefined) shown.push(card);
     }
   }
+  endTurn();
   return shown;
+}
+
+/**
+ * What of an entry in a turn that replied the person reads: an answer's tool calls but `reply`, without its text, and
+ * every other entry but the reply call's result; `undefined` for that result. An answer left with no call stays as an
+ * empty one, so the turn's footer still counts its time and its cost.
+ */
+function withoutNotes(entry: EntryRecord): EntryRecord | undefined {
+  const first = entry.model?.[0];
+  if (first?.role === "toolResult") return first.toolName === REPLY_TOOL_NAME ? undefined : entry;
+  if (first?.role !== "assistant") return entry;
+  const calls = first.content.filter(
+    (part) => part.type === "toolCall" && part.name !== REPLY_TOOL_NAME,
+  );
+  return { ...entry, model: [{ ...first, content: calls }, ...(entry.model?.slice(1) ?? [])] };
 }
 
 /**
@@ -445,15 +487,34 @@ function conversationFailure(
     : { taskId: compaction.taskId, kind: "Compaction", message: compaction.error };
 }
 
+/** Whether the newest turn has sent a reply: from then on the bot's other text in it is working notes. */
+function lastTurnReplied(items: TranscriptView["items"]): boolean {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (item?.kind !== "entry") return false;
+    if (isOwnReply(item.entry)) return true;
+    if (turnOpener(item.entry) !== undefined) return false;
+  }
+  return false;
+}
+
+/**
+ * What streams while the bot works: the `reply` it is writing, or, in a turn that has not replied, its text, which may
+ * be the answer. After a reply, its other text is notes the person does not read.
+ */
 function liveConversation(
   active: boolean,
   partial: AssistantMessage | undefined,
   retry: LiveConversation["retry"],
+  replied: boolean,
 ): LiveConversation | null {
   if (!active && partial === undefined && retry === undefined) return null;
   return {
     active,
-    text: partial === undefined ? "" : assistantText(partial.content),
+    text:
+      partial === undefined
+        ? ""
+        : (replyText(partial.content) ?? (replied ? "" : assistantText(partial.content))),
     ...(retry === undefined ? {} : { retry }),
   };
 }
@@ -476,16 +537,19 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       text: person.author === "" ? person.text : `[${person.author}]\n${person.text}`,
       images: person.images,
       ...(person.voice === undefined ? {} : { voice: person.voice }),
+      ...(person.page === undefined ? {} : { page: person.page }),
       ...(person.at === undefined ? {} : { timestamp: person.at }),
     };
-  // A bot's answer in a group chat, in the bot's own name and picture.
+  // A bot's answer in a group chat, in the bot's own name and picture, or its reply in its own chat, which needs neither.
   const posted = botPost(entry);
   if (posted !== undefined)
     return {
       ...base,
       role: "assistant",
       text: posted.text,
-      speaker: { name: posted.name, picture: posted.picture },
+      ...(posted.from === entry.conversationId
+        ? {}
+        : { speaker: { name: posted.name, picture: posted.picture } }),
       timestamp: posted.at,
     };
   // A machine line one of the main agent's controls wrote into a work item's conversation: quiet, outside model context.
@@ -653,6 +717,20 @@ function messageImages(messages: readonly Message[] | undefined): TranscriptImag
           return image === undefined ? [] : [image];
         }),
   );
+}
+
+/** The message of a `reply` the model is writing, as far as it has come: what the person reads while it streams. */
+function replyText(content: readonly unknown[]): string | undefined {
+  for (const part of content)
+    if (
+      isRecord(part) &&
+      part.type === "toolCall" &&
+      part.name === REPLY_TOOL_NAME &&
+      isRecord(part.arguments) &&
+      typeof part.arguments.message === "string"
+    )
+      return part.arguments.message;
+  return undefined;
 }
 
 function assistantText(content: readonly unknown[]): string {

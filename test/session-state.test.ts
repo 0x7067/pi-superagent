@@ -720,7 +720,14 @@ describe("session state", () => {
       type: "session.activity",
       activity: { tasks: { "7": expect.objectContaining({ approval: card }) } },
     });
-    expect(() => parked({ ...card, kind: "spend" })).toThrow(/approval is invalid/u);
+    // A kind a newer server added reads as no card: the task still shows, and the snapshot is not refused for it.
+    const unknownKind = parked({ ...card, kind: "spend" });
+    expect(unknownKind).toEqual({
+      type: "session.activity",
+      activity: { tasks: { "7": expect.objectContaining({ id: 7, kind: "pi.tool" }) } },
+    });
+    expect(unknownKind).not.toMatchObject({ activity: { tasks: { "7": { approval: {} } } } });
+    expect(() => parked({ ...card, kind: 3 })).toThrow(/approval is invalid/u);
     expect(() => parked({ ...card, body: { field: "text", text: "no label" } })).toThrow(
       /approval is invalid/u,
     );

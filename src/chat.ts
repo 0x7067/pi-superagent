@@ -12,6 +12,7 @@ import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/openc
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
+  type AgentState,
   configure,
   createRegistry,
   defineExtension,
@@ -23,11 +24,12 @@ import {
   type Tx,
   type ConversationId,
 } from "@earendil-works/pi-durable";
-import { answersBackgroundTurn, createApprovals } from "./approvals.ts";
+import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals, OUTWARD } from "./approvals.ts";
+import { createWorkflows } from "./workflows.ts";
 import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
-import { createTemplateExtension, type TemplateStore } from "./templates.ts";
+import { type BotAgent, createTemplateExtension, type TemplateStore } from "./templates.ts";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
   connectorOutward,
@@ -66,7 +68,7 @@ import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
-import { createTriggerExtension, triggerPath } from "./triggers.ts";
+import { createTriggerExtension, SendTriggerBatch, triggerPath } from "./triggers.ts";
 import { createSupervisorExtension, type SupervisorExtension } from "./supervisor.ts";
 import { conversationSearchExtension, searchHistoryTool } from "./search.ts";
 import {
@@ -100,6 +102,7 @@ import {
   triggerEmailAddress,
 } from "./email.ts";
 import { personOfTurn } from "./prompt-identity.ts";
+import { replyTool } from "./reply.ts";
 import { createSlackExtension, SLACK_THREAD_TOOLS } from "./slack.ts";
 
 /**
@@ -245,6 +248,10 @@ export type Agent = {
    * into the thread, and only the tools that reach nothing of the workspace's own (`SLACK_THREAD_TOOLS`).
    */
   configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
+  /** Gives a bot the agent its template names (src/templates.ts), on the workspace's computer as every bot is. */
+  configureBot(tx: Tx, conversationId: ConversationId, agent: BotAgent): Promise<void>;
+  /** Whether a bot's stored agent is the one its template names: the session configures it again when it is not. */
+  runsBotAgent(stored: AgentState, agent: BotAgent): boolean;
   /** Names of the tools a Slack thread's conversation gets. */
   readonly slackThreadTools: readonly string[];
   /** Names the session after its first request, once. */
@@ -291,6 +298,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
+  // Skill workflows (src/workflows.ts) run on code mode, read-only against the same outward tools the gate knows.
+  const workflows =
+    config.codemodeSandbox === undefined
+      ? undefined
+      : createWorkflows({
+          sandbox: config.codemodeSandbox,
+          outward: { ...OUTWARD, ...emailOutward, ...connectorOutward, ...mcpOutward },
+        });
   const sessionTitles = createSessionTitleExtension(
     config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
     // The repository the deployment serves, so a session's title never names one it does not serve.
@@ -319,6 +334,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const templates = createTemplateExtension({
     harness: sessionHarness,
     store: () => config.templates,
+    configure: (tx, id, agent) => configureBot(tx, id, agent),
+    check: (agent) => checkBotAgent(agent),
+    tools: (agent) => botTools(agent),
+    extensionOf: (tool) =>
+      mainAgent.extensions.find((each) => each.tools?.some(({ name }) => name === tool))?.name,
   });
   const email = createEmailExtension({
     harness: sessionHarness,
@@ -418,6 +438,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       changeScheduleTool,
       pauseScheduleTool,
       resumeScheduleTool,
+      replyTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
@@ -429,6 +450,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...outputCapHooks,
       ...emptyAnswerHooks,
       hook(DeliverScheduledInstruction, { due: () => spend.work() }),
+      // A trigger's batch whose window ended waits on the same gate before it starts the bot's run.
+      hook(SendTriggerBatch, { due: () => spend.work() }),
     ],
     sections: [
       section(
@@ -452,6 +475,22 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
             ),
           ]
         : []),
+      // The person reads the bot's replies, not its session (src/reply.ts), as DeepSeek's prompts/replies.md delivers.
+      // A question goes through `ask` where the conversation has it (src/approvals.ts), as DeepSeek's attention reply
+      // carries one structured question; a Slack thread has no `ask` and puts its question in a reply.
+      section(
+        "reply",
+        ({ agent }) =>
+          "A person reads only what you send with `reply`. Everything else you write, beside a tool call or at the end " +
+          "of a turn, is your working notes, kept for inspecting the work and not shown as a message. Answer a person " +
+          "with `reply`: confirm a request once when the work will take a while, then reply with the result, " +
+          (agent.tools.some(({ name }) => name === ASK_TOOL_NAME)
+            ? "or why you could not finish. When you need their decision or a fact only they have, ask it with " +
+              "`ask`: one concrete question, which waits for their answer. "
+            : "the one decision you need from them, or why you could not finish. ") +
+          "Put the whole message in the reply, since your notes do not reach them.",
+        { tag: false },
+      ),
       section(
         "clock",
         // Minute precision: finer values would append a system-prompt delta on every request.
@@ -462,11 +501,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         "scheduled",
         () =>
           "An input beginning \"Scheduled instruction due now:\" is this session's own reminder, not a person's " +
-          "message: carry it out exactly as written, including when it says to stay silent. Until its condition to " +
-          "speak is decided, check silently — no progress narration and no account of what you are reading, in any " +
-          "round: words written beside an earlier tool call are a message a person receives, and ending the run does " +
-          "not erase them. When the condition does not hold, end the check by calling `nothing_to_report` on its own, " +
-          "as the whole of your reply. A scheduled check reaches a person only when it has something to tell them.",
+          "message: carry it out exactly as written, including when it says to stay silent. Check silently, with no " +
+          "progress narration. When the condition to speak holds, tell the person with `reply`; when it does not, " +
+          "end the check by calling `nothing_to_report` on its own, with no reply. A scheduled check reaches a " +
+          "person only when it has something to tell them.",
         { tag: false },
       ),
     ],
@@ -501,6 +539,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const mcp = mcpRegistry(registry, mcpPort);
   registry.install(subagents.parent);
   for (const extension of coding.extensions) registry.install(extension);
+  if (workflows !== undefined) registry.install(workflows.extension);
   registry.install(subagents.worker);
   registry.install(subagents.guard);
   registry.install(approvals.extension);
@@ -514,8 +553,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   // Skills are files on the computer: a conversation without one has nowhere to keep or read them.
   // Pages and results are published from the computer's files, so they come with it.
   const computer = coding.agent(
-    [guardExtension, computerExtension, skillsExtension, pages.extension],
-    [...skillTools, ...pages.tools],
+    [
+      guardExtension,
+      computerExtension,
+      skillsExtension,
+      pages.extension,
+      ...(workflows === undefined ? [] : [workflows.extension]),
+    ],
+    [...skillTools, ...pages.tools, ...(workflows === undefined ? [] : [workflows.tool])],
     "model-and-scripts",
   );
   // The main agent's own extensions; the approvals gate is selected after them, and after the computer's, so it runs last.
@@ -554,6 +599,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       changeScheduleTool,
       pauseScheduleTool,
       resumeScheduleTool,
+      replyTool,
+      approvals.ask,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
@@ -591,6 +638,97 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     await configure(tx, id, { ...mainAgent, tools: [...mainAgent.tools, ...mcp.tools()] });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
+  // What a template cannot take from a bot: the chat's reply, sections and hooks, the workspace's apps, the computer's
+  // guard, and the approvals gate with its question and rules, which every bot passes last.
+  const keptExtensions = new Set([
+    chatExtension.name,
+    mcp.extension().name,
+    guardExtension.name,
+    approvals.extension.name,
+    // The hook that keeps a skill's workflow read-only goes wherever its hidden tool can.
+    ...(workflows === undefined ? [] : [workflows.extension.name]),
+  ]);
+  const keptTools = new Set([
+    replyTool.name,
+    nothingToReportTool.name,
+    approvals.ask.name,
+    approvals.tool.name,
+    ...(workflows === undefined ? [] : [workflows.tool.name]),
+  ]);
+  /**
+   * The agent a template gives a bot, as pi-durable stores it: the main agent narrowed to the extensions and tools the
+   * template names, in the main agent's order, with the workspace's apps' tools as every bot has them, and the
+   * template's model and instructions.
+   */
+  const botAgent = (agent: BotAgent) => {
+    const named = (list: readonly string[] | undefined, name: string, kept: Set<string>) =>
+      list === undefined || kept.has(name) || list.includes(name);
+    return {
+      model: agent.model === undefined ? mainAgent.model : modelRef(agent.model),
+      extensions: mainAgent.extensions.filter(({ name }) =>
+        named(agent.extensions, name, keptExtensions),
+      ),
+      tools: [
+        ...mainAgent.tools.filter(({ name }) => named(agent.tools, name, keptTools)),
+        ...mcp.tools(),
+      ],
+      instructions: agent.instructions,
+    };
+  };
+  /**
+   * The tools a bot with this agent can use, as pi-durable resolves the stored agent: the tools its selected extensions
+   * bring, narrowed to the ones its tool list names. A tool named without the extension that brings it is not one.
+   */
+  const botTools = (agent: BotAgent): string[] => {
+    const { extensions, tools } = botAgent(agent);
+    const brought = new Set(
+      extensions.flatMap((each) => (each.tools ?? []).map(({ name }) => name)),
+    );
+    return tools.map(({ name }) => name).filter((name) => brought.has(name));
+  };
+  const configureBot = async (tx: Tx, id: ConversationId, agent: BotAgent): Promise<void> => {
+    const { instructions, ...chosen } = botAgent(agent);
+    await configure(tx, id, {
+      ...chosen,
+      thinkingLevel: mainAgent.thinkingLevel,
+      instructions: instructions ?? null,
+    });
+    if (hasComputer) await assignComputer(tx, id, sessionKey);
+  };
+  /** Why a bot agent a bot shares or imports is not one this workspace runs, or undefined when it is. */
+  const checkBotAgent = (agent: BotAgent): string | undefined => {
+    const unknown = (given: readonly string[] | undefined, own: readonly { name: string }[]) =>
+      given?.filter((name) => !own.some((each) => each.name === name)) ?? [];
+    const extensions = unknown(agent.extensions, [...mainAgent.extensions, mcp.extension()]);
+    if (extensions.length > 0)
+      return `this workspace has no extension named ${extensions.join(", ")}`;
+    const tools = unknown(agent.tools, [...mainAgent.tools, ...mcp.tools()]);
+    if (tools.length > 0) return `this workspace has no tool named ${tools.join(", ")}`;
+    if (agent.model !== undefined) {
+      const { provider, modelId } = modelRef(agent.model);
+      // The deployment's catalog: a model it lists is one it can address, whether or not its key is set.
+      if ((config.models ?? models).getModel(provider, modelId) === undefined)
+        return `this deployment runs no model ${agent.model}`;
+    }
+    return undefined;
+  };
+  const runsBotAgent = (stored: AgentState, agent: BotAgent): boolean => {
+    const wanted = botAgent(agent);
+    const tools = new Set(wanted.tools.map(({ name }) => name));
+    const extensions = wanted.extensions.map(({ name }) => name);
+    return (
+      stored.model?.provider === wanted.model.provider &&
+      stored.model.modelId === wanted.model.modelId &&
+      stored.instructions === wanted.instructions &&
+      // In order: the gate is selected last.
+      Array.isArray(stored.extensions) &&
+      stored.extensions.join("\n") === extensions.join("\n") &&
+      // As a set: a tool a template left out is one to take away, and one it names is one to add.
+      Array.isArray(stored.tools) &&
+      stored.tools.length === tools.size &&
+      stored.tools.every((name) => tools.has(name))
+    );
+  };
   /**
    * A Slack thread speaks with people outside the workspace, whose words are never its person's permission: it gets
    * the main agent's model and the chat's own sections, the hook that posts its answers, the gate last, and only the
@@ -598,7 +736,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
    * memory, history search, schedules, handoffs or email: each would hand a Slack reader the workspace's private data
    * or act as its person. Widening this waits on a decision about who in Slack may ask (README "Slack").
    */
-  const slackTools = [nothingToReportTool, fetchUrlTool].filter((tool) =>
+  const slackTools = [replyTool, nothingToReportTool, fetchUrlTool].filter((tool) =>
     SLACK_THREAD_TOOLS.includes(tool.name),
   );
   const configureSlackThread = async (tx: Tx, id: ConversationId): Promise<void> => {
@@ -651,6 +789,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     spend,
     configureMain,
     configureSlackThread,
+    configureBot,
+    runsBotAgent,
     slackThreadTools: slackTools.map((tool) => tool.name),
     mcp,
     mcpPort,

@@ -15,6 +15,8 @@ const result = spawnSync(
     "shot",
     // Open the socket without advancing past the app's pending timers.
     "clock +1",
+    // The app enters a tick after it opens (an `after(1, …)`): settle runs it before the wait.
+    "clock settle",
     'clock until state live.status == "live" within 15000',
     "clock until state live.loaded == true within 15000",
     ...ops,

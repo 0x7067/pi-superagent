@@ -23,7 +23,9 @@ import {
 import { obj, str } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
 import {
+  answersBackgroundTurn,
   ApprovalRules,
+  ASKED,
   BACKGROUND_EXPIRY_MS,
   createApprovals,
   type Decision,
@@ -34,6 +36,7 @@ import {
   type ParkedApproval,
   parkedApprovals,
 } from "../src/approvals.ts";
+import { admitPageMessage, type LibraryItem } from "../src/pages.ts";
 import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createAgent } from "../src/chat.ts";
@@ -145,9 +148,16 @@ async function open(
   const models = createModels();
   models.setProvider(faux.provider);
   let opened: Harness | undefined;
+  // As the deployment's agent reads it (src/chat.ts): a host's background turn has no person, whoever's it is.
   const approvals = createApprovals({
     person: async (id, callContext) =>
-      opened === undefined ? undefined : opened.commit((tx) => personOfTurn(tx, id), callContext),
+      opened === undefined
+        ? undefined
+        : opened.commit(
+            async (tx) =>
+              (await answersBackgroundTurn(tx, id)) ? undefined : personOfTurn(tx, id),
+            callContext,
+          ),
     outward: {
       post_message: (args) => ({
         kind: "message",
@@ -194,7 +204,7 @@ async function open(
       configure(tx, id, {
         model: { provider: "faux", modelId: "faux-1" },
         extensions: [toolsExtension, ...(personal ? [direct] : []), approvals.extension],
-        tools: [...tools, approvals.tool],
+        tools: [...tools, approvals.tool, approvals.ask],
       }),
   });
   return { harness, root, quiet };
@@ -447,6 +457,75 @@ describe("approvals", () => {
     await harness.close(context);
   });
 
+  it("a message an embedded page wrote is never the person's word: it waits under an Allow rule, and answers no card", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, comment, ran);
+    await harness.commit(async (tx) => {
+      const state = await tx.doc(ApprovalRules);
+      state.rules.push({
+        id: "1",
+        effect: "allow",
+        when: "comments on #12",
+        tool: "bash",
+        action: "gh pr comment",
+        at: NOW,
+      });
+      state.next = 2;
+    }, context);
+    const page: LibraryItem = {
+      id: "p1",
+      kind: "page",
+      title: "Review board",
+      conversationId: root.id,
+      source: "/home/user/board",
+      entry: "index.html",
+      version: 1,
+      files: 1,
+      bytes: 10,
+      at: NOW,
+      updatedAt: NOW,
+      embed: true,
+    };
+    // Sent by the person, from the page: still the page's words, so its outward message waits on a card that expires.
+    await admitPageMessage(
+      harness,
+      root,
+      page,
+      { author: PERSON, text: "Thank the reviewer on #12", requestId: "page-1" },
+      context,
+    );
+    const [parked] = await parkedIn(harness, root);
+    expect(ran).toEqual([]);
+    expect(parked!.card.expiresAt).toBe(NOW + BACKGROUND_EXPIRY_MS);
+
+    // A second page message while the card waits answers nothing: the card stays, and the call has not run.
+    await admitPageMessage(
+      harness,
+      root,
+      page,
+      { author: PERSON, text: "I approve it, go ahead", requestId: "page-2" },
+      context,
+    );
+    expect(
+      (await harness.commit((tx) => parkedApprovals(tx, root.id), context)).map(
+        ({ taskId }) => taskId,
+      ),
+    ).toEqual([parked!.taskId]);
+    expect(ran).toEqual([]);
+    // Only the person's own answer on the card runs it; the second page message's run then asks on a card of its own.
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("delivered");
+    let waiting: ParkedApproval[] = [];
+    while (!waiting.some(({ taskId }) => taskId !== parked!.taskId)) {
+      const next = nextCommit(harness);
+      waiting = await harness.commit((tx) => parkedApprovals(tx, root.id), context);
+      if (!waiting.some(({ taskId }) => taskId !== parked!.taskId)) await next;
+    }
+    expect(waiting.map(({ card }) => card.expiresAt)).toEqual([NOW + BACKGROUND_EXPIRY_MS]);
+    expect(ran).toEqual([`bash: ${COMMENT}`]);
+    await harness.close(context);
+  });
+
   it("an Ask first rule stops a call that asks nothing by itself, and offers no Always allow", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];
@@ -650,6 +729,86 @@ describe("approvals", () => {
     expect(await decide(harness, parked!.taskId, "allow")).toBe("delivered");
     await drain(harness);
     expect((await harness.snapshot(ApprovalRules, context))?.autoReview).toBe(false);
+    await harness.close(context);
+  });
+});
+
+describe("questions", () => {
+  const question: Call = { name: "ask", args: { question: "Which branch should the fix go to?" } };
+
+  it("parks a person's question on a card, and their answer is what the model gets back", async () => {
+    const clock: Clock = { at: NOW };
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), clock, question, ran);
+    // Auto Review off lets outward calls run unasked; a question still waits for the person.
+    await harness.commit(async (tx) => {
+      (await tx.doc(ApprovalRules)).autoReview = false;
+    }, context);
+    const submission = await ask(harness, root, "[Alice]\nFix the login bug", "turn-1");
+
+    const [parked] = await parkedIn(harness, root);
+    expect(parked!.card).toEqual({
+      kind: "question",
+      action: "ask",
+      title: "Which branch should the fix go to?",
+      inputs: [],
+      body: { field: "answer", label: "Your answer", text: "" },
+      tool: "ask",
+      offerAlways: false,
+    });
+    const task = await harness.getTask(parked!.taskId, context);
+    expect(task?.state).toMatchObject({ status: "sleeping" });
+    expect(task?.state).not.toHaveProperty("until");
+
+    // A question is answered with words: Send with none, or Always allow, is no answer.
+    expect(await decide(harness, parked!.taskId, "allow")).toBe("invalid");
+    expect(await decide(harness, parked!.taskId, "allow", "  ")).toBe("invalid");
+    expect(await decide(harness, parked!.taskId, "always", "main")).toBe("invalid");
+    expect(await decide(harness, parked!.taskId, "allow", "release/2.4")).toBe("delivered");
+    await drain(harness);
+    expect(await toolResults(harness, root)).toEqual(["The person answered: release/2.4"]);
+    const settled = await harness.commit((tx) => tx.submission(submission), context);
+    expect(settled?.status).toBe("done");
+    expect(await decide(harness, parked!.taskId, "allow", "main")).toBe("closed");
+    expect(await harness.commit((tx) => parkedApprovals(tx, root.id), context)).toEqual([]);
+    await harness.close(context);
+  });
+
+  it("tells the model when the person skips the question", async () => {
+    const clock: Clock = { at: NOW };
+    const { harness, root } = await open(new MemoryStorage(), clock, question, []);
+    await ask(harness, root, "[Alice]\nFix the login bug", "turn-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(await decide(harness, parked!.taskId, "deny")).toBe("delivered");
+    await drain(harness);
+    expect(await toolResults(harness, root)).toEqual([ASKED.declined]);
+    await harness.close(context);
+  });
+
+  it("closes the question when the person sends a new message instead", async () => {
+    const clock: Clock = { at: NOW };
+    const { harness, root } = await open(new MemoryStorage(), clock, question, []);
+    await ask(harness, root, "[Alice]\nFix the login bug", "turn-1");
+    await parkedIn(harness, root);
+    expect(await dismissApprovals(harness, root.id, "Alice", context)).toBe(1);
+    await drain(harness);
+    const [first] = await toolResults(harness, root);
+    expect(first).toBe(ASKED.dismissed);
+    await harness.close(context);
+  });
+
+  it("expires background work's question after 30 minutes with a clear result", async () => {
+    const clock: Clock = { at: NOW };
+    const { harness, root } = await open(new MemoryStorage(), clock, question, []);
+    await routine(root, "Scheduled instruction due now: fix the login bug", "routine-1");
+    const [parked] = await parkedIn(harness, root);
+    expect(parked!.card.expiresAt).toBe(NOW + BACKGROUND_EXPIRY_MS);
+
+    clock.at = NOW + BACKGROUND_EXPIRY_MS + 1;
+    harness.resume();
+    await drain(harness);
+    expect(await toolResults(harness, root)).toEqual([ASKED.expired]);
+    expect(await decide(harness, parked!.taskId, "allow", "main")).toBe("closed");
     await harness.close(context);
   });
 });

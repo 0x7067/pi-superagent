@@ -69,6 +69,11 @@ export type WorkspaceSummary = {
   /** The name the person gave it, else the one its main bot gave it after its first request; absent until then. */
   readonly title?: string;
   readonly createdAt: number;
+  /**
+   * How many things in it wait for the person, as its Needs you counts them: questions, approvals and Secure Forms.
+   * Absent while nothing waits.
+   */
+  readonly pending?: number;
 };
 
 /** The most characters a workspace's name keeps. */

@@ -40,6 +40,7 @@ const QUIET: ReadonlySet<string> = new Set([
   TASK_KIND.subagentFlush,
   TASK_KIND.scheduledDelivery,
   TASK_KIND.supervisor,
+  TASK_KIND.triggerBatch,
 ]);
 
 /** The engine's own tasks, by what they do; the later of two running at once is the one a person wants to hear of. */

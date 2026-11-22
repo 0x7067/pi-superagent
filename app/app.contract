@@ -22,10 +22,11 @@ shape SessionList
   state: string
   sessions: Session[]
 
-// A workspace a person created, which serves no repository, as their list shows it.
+// A workspace a person created, which serves no repository, as their list shows it, with what waits for them there.
 shape Workspace
   id: string
   title: string
+  pending: number
 
 shape WorkspaceList
   state: string
@@ -176,6 +177,8 @@ shape Message
   label: string
   // "0:42" when the message was a voice note, else "".
   voice: string
+  // The embedded page's title when the person sent what that page proposed, else "".
+  fromPage: string
   detail: string
   text: string
   quoteAuthor: string
@@ -222,6 +225,13 @@ shape Message
   // The triggers the bot made in this row (create_trigger), each on a card of its own.
   triggers: TriggerCard[]
   connectCards: ConnectCard[]
+  // The pages the bot published to show in this row (publish_page with embed): each draws while the Library holds it.
+  embeds: EmbedCard[]
+
+// A page shown inside a message: `card` names its place, `item` the Library page it draws.
+shape EmbedCard
+  card: string
+  item: string
 
 // A trigger the bot made: its URL and its key, which only the person sees, and its own email address, a secret like its
 // key ("" while the workspace takes no email). `card` names the card: the message's id and the trigger's place in it.
@@ -299,7 +309,7 @@ shape ChatMade
   conversationId: number
   error: string
 
-// A call waiting at the approvals gate, as Needs you lists it.
+// What waits for the person, as Needs you lists it: a call parked on their answer, or a Secure Form a bot waits on.
 shape Need
   key: string
   sentence: string
@@ -331,7 +341,7 @@ shape DecisionInput
   value: string
 
 // An approval: a call parked until a person answers. Its task, what it would do, its inputs, the message a person may
-// edit before it goes, and the answers it offers.
+// edit before it goes, and the answers it offers. A question's title is the bot's question, and its body their answer.
 shape Decision
   key: string
   identity: string
@@ -342,6 +352,7 @@ shape Decision
   bodyLabel: string
   body: string
   editable: bool
+  question: bool
   offerAlways: bool
   allowLabel: string
   denyLabel: string
@@ -414,6 +425,22 @@ shape Lib
   at: number
   open: string
   shared: string
+  // A page its bot shows inside its message, where the page may propose a message to the bot.
+  embed: bool
+  // The revision it serves: a republish is a later one, which an open message draws in a new frame.
+  version: number
+  // Where a frame of that page drawn now draws from: the newest grant of its revision, which the app asked for over its
+  // own signed-in connection (a native app has no cookie for `open`), "" until the session answers. A frame already
+  // drawn keeps its own (EmbedFrame).
+  frame: string
+  // For each grant of that revision a frame may have been drawn from, the one it draws from now: its own while it has
+  // half its life left, then the grant minted at the first reconnect after that, so later reconnects leave it loaded.
+  frameSteps: FrameStep[]
+
+// Where an open frame drawn from the grant `drawn` draws from now (src/client/page-frame.ts, `frameSource`).
+shape FrameStep
+  drawn: string
+  src: string
 
 // One Auto Review rule as its sheet lists it: the person's words, and the call it covers in one line.
 shape Rule
@@ -612,6 +639,8 @@ fn callsNoun(n: number): string = n == 1 ? "1 call" : `${n} calls`
 fn deviceTitle(label: string, older: bool): string = older ? "Older devices" : (label == "" ? "Device" : label)
 fn deviceUse(lastUsedAt: number, offset: number): string = lastUsedAt == 0 ? "never used" : `last used ${formatDate(lastUsedAt, offset, "medium")}`
 fn moreNoun(n: number): string = `Show ${n} more`
+// A workspace as the person's lists name it, with how much waits for them there.
+fn spaceLabel(w: Workspace): string = w.pending > 0 ? `${w.title} · ${w.pending} waiting` : w.title
 fn initialOf(name: string): string = name.trim() == "" ? "•" : name.trim().slice(0, 1).toUpperCase()
 // A quoted reply carries the message it answers, shortened to its first two lines and one bounded line, so both the
 // person and the agent see the excerpt that was sent and the cut is never silent.
@@ -758,6 +787,16 @@ component App
   state copiedCode = ""
   // The trigger card whose key was copied last.
   state copiedTrigger = ""
+  // What an embedded page proposed to its bot, under the page until the person sends it or lets it go. One at a time:
+  // what a page posts while one waits is dropped, so a page that posts again and again sends nothing by itself. It
+  // belongs to the revision of the page that posted it: once the Library no longer holds that revision embedded (the
+  // page removed, no longer embedded or published again, or another workspace open), it is gone and another may propose.
+  state proposalCard = ""
+  state proposalItem = ""
+  state proposalVersion = 0
+  state proposalText = ""
+  // Why the proposal under the page was not sent: the session's refusal, "" while none.
+  state proposalError = ""
   state tokenCopied = false
   state configDraft = ""
   state configFileKeys = ""
@@ -973,6 +1012,7 @@ component App
   mutation pausedSchedule as shape Ack
   mutation testedSchedule as shape Ack then afterTestRoutine
   mutation libraryManaged as shape Ack
+  mutation pageSent as shape Ack then afterPageSent
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -1034,6 +1074,8 @@ component App
   // The person's workspaces, wherever they are: the gate offers them when nothing is served, and the menu lists them.
   resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
   derive spaceList = spaces.workspaces
+  // The workspaces as the person's lists show them: those where something waits for them first.
+  derive spaceRows = spaceList.filter(w => w.pending > 0).concat(spaceList.filter(w => w.pending == 0))
   derive spaceRepo = spaces.repository
   derive missingWorkspace = scopeId != "" and noRepo and spaces.state == "ok" and not spaceList.map(w => w.id).includes(scopeId.slice(3))
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
@@ -1408,6 +1450,44 @@ component App
       haptic("success")
   action clearCopiedTrigger
     copiedTrigger = ""
+  // An embedded page posted a message. Exact hears only the frame this card drew, from the opaque origin its sandbox
+  // gives (it checks the event's source window and origin); nothing goes until the person presses Send.
+  // One proposal at a time: what a page posts while one waits is dropped, so the text under Send cannot change. A
+  // proposal whose revision the Library no longer holds waits for nothing, and a retired revision proposes nothing.
+  action pageProposed(card: string, item: string, version: number, text: string)
+    if text.trim() != "" and not proposalLive and live.library.filter(l => l.id == item and l.embed and l.version == version).length > 0
+      proposalCard = card
+      proposalItem = item
+      proposalVersion = version
+      proposalText = text.trim()
+      proposalError = ""
+  action sendProposal(conversation: number)
+    if proposalLive and not proposalTooLong and not pending(pageSent)
+      proposalError = ""
+      send pageSent = sendPageMessage(openId, conversation, proposalItem, proposalText)
+  // Sent, the proposal is done; refused, it stays under its page with the reason, to send again or discard.
+  action afterPageSent
+    let sent = match pageSent { case some(r) => r.ok, case none => false }
+    let refused = match pageSent { case some(r) => r.error, case none => "" }
+    if sent
+      proposalCard = ""
+      proposalItem = ""
+      proposalVersion = 0
+      proposalText = ""
+      proposalError = ""
+    else
+      proposalError = (refused != "" ? refused : "The page's message was not sent.")
+  action discardProposal
+    proposalCard = ""
+    proposalItem = ""
+    proposalVersion = 0
+    proposalText = ""
+    proposalError = ""
+  // The waiting proposal's page is still drawn: it is in this workspace's Library, embedded, at that revision.
+  derive proposalLive = proposalText != "" and live.library.filter(l => l.id == proposalItem and l.embed and l.version == proposalVersion).length > 0
+  // A page may propose a click's worth of words (MAX_PAGE_MESSAGE_CHARACTERS in src/protocol.ts): more is refused
+  // under the page, where the person sees why, rather than sent and refused out of sight.
+  derive proposalTooLong = proposalText.length > 4000
   derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
   derive selShown = selParts.length > 0 and selText.trim() != ""
 
@@ -2602,8 +2682,10 @@ component App
           primaryError = r.error
       case none
         primaryError = "Could not change the primary bot."
+  // Also as the menu opens, so its workspaces show what waits in each now.
   action retrySpaces
-    send spacesAgain = retryList()
+    if not pending(spacesAgain)
+      send spacesAgain = retryList()
   action newWorkspace
     if not pending(workspaceMade)
       send workspaceMade = createWorkspace(token)
@@ -2907,9 +2989,9 @@ component App
               text "Retry"
           else if spaceList.length == 0 and spaceRepo == ""
             text "A workspace holds your bots, their chats and their computer. Make one to start." color="text.secondary" testId="no-repo"
-          for w in spaceList key=w.id
+          for w in spaceRows key=w.id
             button press=openWorkspace(w.id) disabled=pending(workspaceOpened) appearance="none" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
-              text w.title line-clamp=1
+              text spaceLabel(w) line-clamp=1
           if spaceRepo != ""
             link href="/repo/chat/1" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId="workspace-repo-entry"
               text spaceRepo line-clamp=1
@@ -2946,7 +3028,7 @@ component App
                   Icon(kind="compose", size=17)
                 // The app's floors for a target: 44 points on a phone, 28 on a wide window. New bot already keeps 44 at
                 // every width; the menu takes 44 where a finger is and its wider-window 32, above that floor.
-                button popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
+                button press=retrySpaces popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
@@ -3001,10 +3083,11 @@ component App
                 if spaceRepo != "" and scopeId != ""
                   link href="/repo/chat/1" testId="workspace-repo"
                     text spaceRepo
-                for w in spaceList key=w.id
+                for w in spaceRows key=w.id
                   if scopeId != `ws:${w.id}`
+                    // A menu item is one label on every platform: what waits there is part of it.
                     button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceOpened) testId=`menu-workspace-${w.id}`
-                      text w.title
+                      text spaceLabel(w)
                 button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
                   text "New workspace"
                 if token != ""
@@ -3246,6 +3329,11 @@ component App
                               row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`voice-${m.id}`
                                 Icon(kind="mic", size=13)
                                 text `Voice note · ${m.voice}` testId=`voice-label-${m.id}`
+                            // Sent from an embedded page: the page wrote these words, which the bot reads as the page's.
+                            if m.fromPage != ""
+                              row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`from-page-${m.id}`
+                                Icon(kind="external", size=12)
+                                text `From the page · ${m.fromPage}` min-width=0 line-clamp=1 testId=`from-page-label-${m.id}`
                             if m.photos.length > 0
                               row gap=8 flex-wrap="wrap"
                                 for ph in m.photos key=ph.key
@@ -3347,6 +3435,36 @@ component App
                                 Icon(kind=(copiedTrigger == t.card ? "check" : "copy"), size=12)
                                 text (copiedTrigger == t.card ? "Copied key" : "Copy key") testId=`trigger-copy-label-${t.card}`
                               text (t.email != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${t.card}`
+                        // A page the bot shows here: drawn from the person's own grant, sandboxed without the app's origin,
+                        // while the Library holds it as embedded. What it posts waits under it for the person's Send.
+                        // Keyed by its revision, so a republished page draws again in a new frame.
+                        for em in m.embeds key=em.card
+                          for lib in live.library.filter(l => l.id == em.item and l.embed) key=`${lib.id} ${lib.version}`
+                            column gap=0 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" overflow="hidden" background-color="surface.card" testId=`embed-${em.card}`
+                              row gap=8 align-items="center" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" background-color="surface.well"
+                                text lib.title flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId=`embed-title-${em.card}`
+                                link href=lib.open target="_blank" display="flex" align-items="center" gap=4 min-height=(phone ? 44 : 28) font-size=12 font-weight=500 color="text.secondary" aria-label=`Open ${lib.title} in a tab` testId=`embed-open-${em.card}`
+                                  text "Open"
+                                  Icon(kind="external", size=11)
+                              if lib.frame != ""
+                                EmbedFrame(card=em.card, grant=lib.frame, steps=lib.frameSteps, title=lib.title, phone=phone, propose=pageProposed(em.card, lib.id, lib.version))
+                              else
+                                column height=(phone ? 320 : 400) background-color="surface.page"
+                              if proposalCard == em.card and proposalLive
+                                row gap=10 align-items="center" flex-wrap="wrap" padding="10px 12px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="signal.wait-soft" font-size=13 role="status" testId=`embed-proposal-${em.card}`
+                                  column flex=1 min-width="10rem" gap=2
+                                    if proposalTooLong
+                                      text "Too long to send: a page may send at most 4,000 characters." role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
+                                    else if proposalError != ""
+                                      text proposalError role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
+                                    else
+                                      text `The page asks to message ${lib.bot}` font-size=12 font-weight=600 color="text.secondary"
+                                    text proposalText color="text.primary" overflow-wrap="anywhere" max-height=160 overflow-y="auto" testId=`embed-proposal-text-${em.card}`
+                                  button press=discardProposal appearance="none" min-height=(phone ? 44 : 32) padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" testId=`embed-discard-${em.card}`
+                                    text "Discard"
+                                  if not proposalTooLong
+                                    button press=sendProposal(lib.conversationId) disabled=pending(pageSent) appearance="none" min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label=`Send the page's message to ${lib.bot}` testId=`embed-send-${em.card}`
+                                      text "Send"
                         for a in m.connectCards key=a.app
                           row gap=10 align-items="center" flex-wrap="wrap" padding="11px 14px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" testId=`connect-card-${m.id}-${a.app}`
                             AppTile(title=a.title)
@@ -3505,7 +3623,11 @@ component App
                                   :hover
                                     background-color="surface.hover"
                                   Icon(kind="chevron-right", size=12)
-                          text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=3 testId="approval-title"
+                          // A question is read whole: the person answers it from this card alone.
+                          if d.question
+                            text d.title font-size=15 font-weight=600 line-height="22px" white-space="pre-wrap" overflow-wrap="anywhere" max-height=220 overflow="auto" testId="approval-title"
+                          else
+                            text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=3 testId="approval-title"
                           if d.inputs.length > 0
                             column gap=4 max-height=160 overflow="auto" testId="approval-inputs"
                               for i in d.inputs key=i.key
@@ -3532,7 +3654,7 @@ component App
                                 :hover
                                   background-color="surface.hover"
                                 text "Always allow"
-                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="approval-allow"
+                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="approval-allow"
                               text d.allowLabel
                     // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
                     if forking
@@ -4664,6 +4786,25 @@ component Gate
     column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
       column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius="radius.control" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair"
         children
+
+// An embedded page's frame, sandboxed without the app's origin. It keeps the grant it was drawn from: each connection
+// asks the session for a newer one, which a frame drawn afresh takes, so a reconnect does not reload an open page and
+// lose what the person typed into it. Only once its own grant has run low is it drawn again, from the grant minted at
+// the first reconnect after that, which in turn holds until it runs low itself (`steps`, src/client/page-frame.ts).
+component EmbedFrame
+  props
+    card: string
+    grant: string
+    steps: FrameStep[]
+    title: string
+    phone: bool
+    propose: action
+  state kept = grant
+  derive src = match steps.filter(s => s.drawn == kept).at(0) { case some(s) => s.src, case none => kept }
+  action posted(text: string)
+    propose(text)
+  view
+    iframe id=`embed-frame-${card}` src=src title=title sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" message=posted width="100%" height=(phone ? 320 : 400) border-width=0 background-color="surface.page" testId=`embed-frame-${card}`
 
 component LostBanner
   props

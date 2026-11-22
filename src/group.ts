@@ -84,8 +84,8 @@ export async function readGroup(
   };
 }
 
-/** A bot's name and picture, as a group shows its posts. */
-async function speaker(
+/** A bot's name and picture, as a group shows its posts and its own chat its replies. */
+export async function speaker(
   read: Pick<Harness, "snapshot">,
   id: ConversationId,
   context: Context,

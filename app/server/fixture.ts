@@ -111,6 +111,9 @@
 // that runs or ends leaves it.
 //   GET  /test/decided/<taskId>/<decision>  200 only when the last approval.decide answered that task so; with
 //                                           ?body=<words>, only when it carried those edited words too.
+// Questions: s-question holds a question the main conversation's bot asked with `ask` (task 35, parked on the same
+// signal, its answer the decision's body) and the Secure Form of s-form, so Needs you lists both; the person's
+// workspaces are "Trip planning", where nothing waits, and "Taxes", where two things do.
 // Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
 // every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
 // last one saved and whose it was.
@@ -128,6 +131,20 @@
 // Library: s-library holds three things the bots made, newest first: a page the main bot shares by link, a page another
 // bot keeps private, and a file. library.manage changes them as the Worker does and sends session.library after it.
 //   GET  /test/library/<id>/<action>        200 only when the last library.manage did that to that item.
+// Embedded pages: s-embed holds a turn in which Main published "Launch checklist" (p50) with embed, so its row shows
+// the page, and the Library lists it as embedded; a later turn published "Release notes" (p51), which the Library holds
+// only once POST /test/publish {"id": "p51"} publishes it. The checklist posts "Mark step 2 done" to its parent twice as
+// it loads, with nobody's press (a test cannot press inside a sandboxed frame), and twice more on each click; the notes
+// post "Approve the notes". library.grant answers the grant of a page's current snapshot over the socket, a new one
+// each time, as the Worker does. A prompt.submit naming an embedded page the Library holds lands in Main's conversation marked as from
+// the page, as the Worker's admitPageMessage writes it, and /test/prompt/<n>/page <id>/<text> then holds.
+//   POST /test/publish {"id": "p50", "post": string, "repeat": n}  publishes the page (again): a new snapshot, which
+//                                           posts `post` repeated n times from then on; every socket gets the Library.
+//   GET  /api/pages/<id>                    303 to the page's grant, as src/pages-route.ts answers a signed-in open.
+//   GET  /api/p/repo/<grant>/               the page, under the Worker's sandbox CSP, with no sign-in in any mode. The
+//                                           fixture is not the app's origin here, so it leaves out `frame-ancestors`.
+//                                           GET /test/received/page.<id>/<n> counts its loads; an expired grant is 404.
+//   POST /test/grant-clock {"advance": ms}  moves the session's clock on, so the grants minted before run low.
 // Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
 // two, Planning (chat 41). Main and Research each have a
 // routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
@@ -488,8 +505,8 @@ function revokePhone() {
   for (const socket of sockets)
     if (socket.data.phone) socket.close(1008, "This device was signed out");
 }
-/** The workspaces the person made in this run, newest first. */
-const workspaces: Array<{ id: string; title: string }> = [];
+/** The workspaces the person made in this run, newest first, with what waits for them in each. */
+const workspaces: Array<{ id: string; title: string; pending?: number }> = [];
 const workspacePrimaryBots = new Map<string, number>();
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
@@ -824,8 +841,16 @@ function selectScenario(scenario: string) {
           },
         ]
       : [];
+  // s-question: two workspaces besides the repository's, the older one with two things waiting.
+  if (scenario === "s-question")
+    workspaces.splice(
+      0,
+      workspaces.length,
+      { id: "ws-trip", title: "Trip planning" },
+      { id: "ws-taxes", title: "Taxes", pending: 2 },
+    );
   apps.forms =
-    mode.scenario === "s-form"
+    mode.scenario === "s-form" || mode.scenario === "s-question"
       ? [
           {
             id: "form_7",
@@ -1372,6 +1397,62 @@ const view = (socket: Socket, conversationId: number): unknown => {
       ),
     ];
   }
+  if (socket.data.id === "s-embed" && conversationId === 1) {
+    // Main published an embedded page: the result's details name it, and the Library holds it as embedded.
+    entries = [
+      user(2, 1, "[kim]\nMake me a launch checklist I can tick off here."),
+      requesting(3, "", [
+        {
+          id: "e1",
+          name: "publish_page",
+          arguments: { title: EMBEDDED_PAGE.title, path: "checklist", embed: true },
+        },
+      ]),
+      resulting(
+        4,
+        { id: "e1", name: "publish_page" },
+        'Published the page "Launch checklist" as p50, from /home/user/checklist (1 file).',
+        {
+          details: {
+            id: EMBEDDED_PAGE.id,
+            kind: "page",
+            title: EMBEDDED_PAGE.title,
+            files: 1,
+            bytes: 512,
+            updated: false,
+            embed: true,
+          },
+        },
+      ),
+      assistant(5, 1, "Here it is. Press a step's button when it is done."),
+      // A later turn shows a second page, drawn once the Library holds it (POST /test/publish {"id": "p51"}).
+      user(6, 1, "[kim]\nDraft the release notes for me to approve here."),
+      requesting(7, "", [
+        {
+          id: "e2",
+          name: "publish_page",
+          arguments: { title: RELEASE_NOTES_PAGE.title, path: "notes", embed: true },
+        },
+      ]),
+      resulting(
+        8,
+        { id: "e2", name: "publish_page" },
+        'Published the page "Release notes" as p51, from /home/user/notes (1 file).',
+        {
+          details: {
+            id: RELEASE_NOTES_PAGE.id,
+            kind: "page",
+            title: RELEASE_NOTES_PAGE.title,
+            files: 1,
+            bytes: 512,
+            updated: false,
+            embed: true,
+          },
+        },
+      ),
+      assistant(9, 1, "The notes are ready to approve."),
+    ];
+  }
   if (socket.data.id === "s-trigger" && conversationId === 1) {
     // The bot made an event trigger: the model read the URL, and the key is in the result's details alone.
     const url = "https://agent.example/api/hooks/1-0a1b2c3d4e5f60718293a4b5c6d7e8f9";
@@ -1532,6 +1613,66 @@ const view = (socket: Socket, conversationId: number): unknown => {
       requesting(6, "", [{ id: "two", name: "read", arguments: { path: "two.txt" } }]),
       resulting(7, { id: "two", name: "read" }, "two is fine"),
     ];
+  }
+  // A turn that replied (src/reply.ts): the person reads the reply, while the bot's notes and the words it ended the
+  // turn with fold away, and its steps stay as the turn's work.
+  // s-reply-notes and s-reply-streaming: the same turn still running after its reply. Its next words are notes, which
+  // stream nowhere; a second reply the model is writing streams as the bot's message.
+  const replying = ["s-reply", "s-reply-notes", "s-reply-streaming"].includes(socket.data.id);
+  if (replying && conversationId === 1) {
+    entries = [
+      user(2, 1, "Check the build"),
+      requesting(3, "Let me look at the log first.", [
+        { id: "log", name: "read", arguments: { path: "build.log" } },
+      ]),
+      resulting(4, { id: "log", name: "read" }, "Build passed.\n\nAll 12 suites green."),
+      requesting(5, "The log says green; telling them.", [
+        {
+          id: "say",
+          name: "reply",
+          arguments: { message: "The build is green: all 12 suites pass." },
+        },
+      ]),
+      {
+        id: 6,
+        conversationId,
+        kind: "app.bot-post",
+        data: {
+          from: 1,
+          name: "Main",
+          picture: "🤖",
+          text: "The build is green: all 12 suites pass.",
+          at: stamp(6),
+        },
+      },
+      resulting(7, { id: "say", name: "reply" }, "Sent."),
+    ];
+    const run = { taskId: 9, inputs: [2], turns: 2, first: 3 };
+    if (socket.data.id === "s-reply") entries.push(assistant(8, 1, "Replied with the result."));
+    if (socket.data.id === "s-reply-notes")
+      docs["pi.live"] = {
+        run,
+        generation: { attempt: 1, message: message("Recording the result.") },
+      };
+    if (socket.data.id === "s-reply-streaming")
+      docs["pi.live"] = {
+        run,
+        generation: {
+          attempt: 1,
+          message: {
+            ...message("One more note to myself."),
+            content: [
+              { type: "text", text: "One more note to myself." },
+              {
+                type: "toolCall",
+                id: "more",
+                name: "reply",
+                arguments: { message: "One more thing: the deploy" },
+              },
+            ],
+          },
+        },
+      };
   }
   if (socket.data.id === "s-turn" && conversationId === 1) {
     // One turn, two replies, and a reply that cost something: the price belongs to the whole turn and waits folded
@@ -1898,6 +2039,41 @@ const approvalGraph = (calls: readonly number[] = [31, 32]): unknown => ({
   ),
 });
 
+/** s-question's question, which the bot of the main conversation asked with `ask`, until the person answers it. */
+const questionGraph = (): unknown => ({
+  tasks: Object.fromEntries(
+    decidedTasks.has(35)
+      ? []
+      : [
+          [
+            "34",
+            task(34, "pi.generation", 1, {
+              background: false,
+              state: { status: "waiting", phase: "tools", on: [35], policy: "allSettled" },
+            }),
+          ],
+          [
+            "35",
+            task(35, "pi.tool", 1, {
+              background: false,
+              owner: 34,
+              state: GATE,
+              approval: {
+                kind: "question",
+                action: "ask",
+                title:
+                  "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?",
+                inputs: [],
+                body: { field: "answer", label: "Your answer", text: "" },
+                tool: "ask",
+                offerAlways: false,
+              },
+            }),
+          ],
+        ],
+  ),
+});
+
 /** The last runs of s-activity's routine, newest first: one that succeeded and one that failed, saying why. */
 const routineRuns = (): unknown[] => [
   { id: "sch0", at: 1_699_999_000_000, outcome: "succeeded" },
@@ -1920,7 +2096,63 @@ type FixtureLibraryItem = {
   updatedAt: number;
   open: string;
   shared?: string;
+  embed?: true;
+  /** The snapshot it serves, as the Worker numbers a publish: a republish has a larger one. */
+  version?: number;
 };
+/** s-embed's page, which Main shows inside its message. */
+const EMBEDDED_PAGE: FixtureLibraryItem = {
+  id: "p50",
+  kind: "page",
+  title: "Launch checklist",
+  conversationId: 1,
+  bot: "Main",
+  at: 1_700_050_000_000,
+  updatedAt: 1_700_050_000_000,
+  open: "/api/pages/p50",
+  embed: true,
+  version: 1,
+};
+/** s-embed's second page, which Main's later turn shows once POST /test/publish {"id": "p51"} publishes it. */
+const RELEASE_NOTES_PAGE: FixtureLibraryItem = {
+  id: "p51",
+  kind: "page",
+  title: "Release notes",
+  conversationId: 1,
+  bot: "Main",
+  at: 1_700_060_000_000,
+  updatedAt: 1_700_060_000_000,
+  open: "/api/pages/p51",
+  embed: true,
+  version: 1,
+};
+/** What each embedded page's current snapshot posts to its parent; /test/publish changes it with a new snapshot. */
+const embeddedPosts = new Map<string, string>();
+const firstPosts = (): void => {
+  embeddedPosts.clear();
+  embeddedPosts.set(EMBEDDED_PAGE.id, "Mark step 2 done");
+  embeddedPosts.set(RELEASE_NOTES_PAGE.id, "Approve the notes");
+};
+firstPosts();
+/**
+ * The grant the app frames an embedded page's snapshot from, as the Worker's library.grant answers it: each answer is a
+ * new one, good for twelve hours (GRANT_TTL_MS in src/protocol.ts) on the session's clock, which POST /test/grant-clock
+ * moves on.
+ */
+const GRANT_TTL = 12 * 60 * 60 * 1000;
+let grantClock = 4_102_444_800_000 - GRANT_TTL;
+let grantsIssued = 0;
+const embeddedGrant = (item: FixtureLibraryItem): string => {
+  grantsIssued += 1;
+  return `/api/p/repo/${item.id}.${grantClock + GRANT_TTL + grantsIssued}.v${item.version ?? 0}/`;
+};
+/** A page itself: one button, and a script that posts its message twice as it loads and on each press. */
+const embeddedHtml = (title: string, post: string): string =>
+  `<!doctype html><meta charset="utf-8"><title>${title}</title>` +
+  "<style>html,body{margin:0;height:100%}button{width:100%;height:100%;font:600 18px system-ui}</style>" +
+  `<button id="done">${title}</button><script>const text=${JSON.stringify(post)};` +
+  'const post=()=>{parent.postMessage(text,"*");parent.postMessage(text,"*")};post();' +
+  'document.getElementById("done").addEventListener("click",post)</script>';
 const libraryThree = (): FixtureLibraryItem[] => [
   {
     id: "p31",
@@ -1954,7 +2186,11 @@ const libraryThree = (): FixtureLibraryItem[] => [
     open: "/api/pages/p12",
   },
 ];
-let library = libraryThree();
+/** A scenario's Library: s-embed's holds its first embedded page before the others. */
+const libraryFor = (scenario: string): FixtureLibraryItem[] =>
+  scenario === "s-embed" ? [{ ...EMBEDDED_PAGE }, ...libraryThree()] : libraryThree();
+// `pnpm app:shot` picks the scenario by SUPERAGENT_FIXTURE_SCENARIO, as selectScenario does above.
+let library = libraryFor(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 let lastLibrary = "";
 let libraryShares = 0;
 
@@ -2127,12 +2363,16 @@ const sessionOf = (socket: Socket): unknown => ({
     : {}),
   ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
   ...(socket.data.id === "s-approvals" ? { activity: approvalGraph() } : {}),
+  ...(socket.data.id === "s-question" ? { activity: questionGraph() } : {}),
   ...(socket.data.id === "s-chats" || socket.data.id === "s-long-repo"
     ? { activity: approvalGraph([31]) }
     : {}),
   // The week's model spend against the workspace's pool, while it has one.
   ...(spendPool === null ? {} : { spend: spendUsage() }),
-  ...((socket.data.id === "s-library" || socket.data.id === "s-details") && library.length > 0
+  ...((socket.data.id === "s-library" ||
+    socket.data.id === "s-details" ||
+    socket.data.id === "s-embed") &&
+  library.length > 0
     ? { library }
     : {}),
   ...(socket.data.id === "s-details" ? { scheduled: scheduledLeft() } : {}),
@@ -2281,6 +2521,8 @@ const handle = (socket: Socket, raw: string): void => {
     for (const each of sockets)
       if (each.data.id === "s-approvals")
         send(each, { type: "session.activity", activity: approvalGraph() });
+      else if (each.data.id === "s-question")
+        send(each, { type: "session.activity", activity: questionGraph() });
   } else if (command.type === "approval.rules") {
     // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
     // held until the person confirms it, and every answer carries the rules after it.
@@ -2341,6 +2583,19 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets)
       send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+  } else if (command.type === "library.grant") {
+    // As the Worker does over the signed-in socket: the grant that frames the page's current snapshot.
+    const item = library.find((each) => each.id === String(command.itemId));
+    send(
+      socket,
+      item === undefined
+        ? {
+            ...result,
+            ok: false,
+            error: { code: "not_found", message: `The Library has no item ${command.itemId}` },
+          }
+        : { ...result, ok: true, grant: embeddedGrant(item) },
+    );
   } else if (command.type === "library.manage") {
     // As the Worker does: sharing makes a new link, stopping ends it, removing takes the row away.
     const id = String(command.itemId);
@@ -2499,6 +2754,46 @@ const handle = (socket: Socket, raw: string): void => {
           message: `Conversation ${command.conversationId} does not exist`,
         },
       });
+      return;
+    }
+    if (typeof command.page === "string") {
+      // As the Worker's admitPageMessage: the page's bot gets it, marked as from the page, whatever chat is open.
+      const page =
+        socket.data.id === "s-embed"
+          ? library.find((each) => each.id === command.page && each.embed === true)
+          : undefined;
+      if (page === undefined) {
+        send(socket, {
+          ...result,
+          ok: false,
+          error: { code: "refused", message: "This page can no longer send its bot a message." },
+        });
+        return;
+      }
+      lastPrompt = `${page.conversationId}/page ${page.id}/${command.content}`;
+      socket.data.next += 1;
+      const at = Date.now();
+      const author = socket.data.username;
+      append(socket, page.conversationId, {
+        id: 100 + socket.data.next,
+        conversationId: page.conversationId,
+        kind: "app.person-input",
+        data: {
+          author,
+          text: command.content,
+          images: [],
+          at,
+          page: { id: page.id, title: page.title },
+        },
+        model: [
+          {
+            role: "user",
+            content: `[From the page ${page.id} "${page.title}", sent by ${author}]\n${command.content}`,
+            timestamp: at,
+          },
+        ],
+      });
+      send(socket, { ...result, ok: true, conversationId: page.conversationId, submissionId: 1 });
       return;
     }
     lastPrompt = `${command.conversationId}/${command.content}`;
@@ -2721,7 +3016,8 @@ const server = Bun.serve<Data>({
               approvalRules.autoReview = true;
               approvalRules.next = 0;
               approvalRules.rules = [];
-              library = libraryThree();
+              library = libraryFor(body.scenario);
+              firstPosts();
               lastLibrary = "";
               libraryShares = 0;
               selectScenario(body.scenario);
@@ -2888,6 +3184,50 @@ const server = Bun.serve<Data>({
             ? String(lastTyping) === value
             : usernames.has(decodeURIComponent(value!));
       return json({ holds }, holds ? 200 : 409);
+    }
+    // A bot publishes an embedded page, or publishes it again: a new snapshot, whose page posts `post` (`repeat` times
+    // over), and the Library sent to every socket after it, as the Worker's publish_page does.
+    if (url.pathname === "/test/publish" && request.method === "POST") {
+      return request.json().then((body: { id?: string; post?: string; repeat?: number }) => {
+        const id = body.id ?? EMBEDDED_PAGE.id;
+        const held = library.find((each) => each.id === id);
+        if (held !== undefined) {
+          held.version = (held.version ?? 0) + 1;
+          held.updatedAt += 1000;
+        } else
+          library.unshift({
+            ...(id === RELEASE_NOTES_PAGE.id ? RELEASE_NOTES_PAGE : EMBEDDED_PAGE),
+          });
+        if (body.post !== undefined) embeddedPosts.set(id, body.post.repeat(body.repeat ?? 1));
+        for (const each of sockets) send(each, { type: "session.library", library });
+        return json({ ok: true });
+      });
+    }
+    // Hours pass on the session's clock: grants minted before run toward their expiry.
+    if (url.pathname === "/test/grant-clock" && request.method === "POST") {
+      return request.json().then((body: { advance?: number }) => {
+        grantClock += body.advance ?? 0;
+        return json({ ok: true });
+      });
+    }
+    // A published page opens by its grant alone, before any sign-in, as the Worker's PAGE_ROUTE does, until the grant
+    // expires; a grant opens the page's current snapshot. The fixture is not the app's origin here, so it leaves out
+    // `frame-ancestors 'self'`.
+    const granted = /^\/api\/p\/repo\/(p\d+)\.(\d+)\.v\d+\/$/.exec(url.pathname);
+    if (granted !== null && request.method === "GET") {
+      const item = library.find((each) => each.id === granted[1] && each.embed === true);
+      if (item === undefined || Number(granted[2]) <= grantClock)
+        return json({ error: "No such page" }, 404);
+      // Counted as GET /test/received/page.<id>/<n> reads it: each load of a frame, so a reload shows.
+      received.set(`page.${item.id}`, (received.get(`page.${item.id}`) ?? 0) + 1);
+      return new Response(embeddedHtml(item.title, embeddedPosts.get(item.id) ?? ""), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy":
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads",
+          "Cache-Control": "private, no-store",
+        },
+      });
     }
     const presentedToken =
       request.headers.get("authorization") === `Bearer ${TOKEN}` ||
@@ -3150,6 +3490,17 @@ const server = Bun.serve<Data>({
         : json({ error: "No such trigger" }, 404);
     }
     if (apiPath.startsWith("/api/computer/")) return computerAnswer(request, apiPath);
+    // An embedded page's signed-in open redirects to its grant, as src/pages-route.ts answers it behind the sign-in.
+    const pageOpen = /^\/api\/pages\/(p\d+)$/.exec(apiPath);
+    const opening =
+      pageOpen === null
+        ? undefined
+        : library.find((each) => each.id === pageOpen[1] && each.embed === true);
+    if (opening !== undefined && request.method === "GET")
+      return new Response(null, {
+        status: 303,
+        headers: { ...cors, Location: embeddedGrant(opening) },
+      });
     if (apiPath === "/api/machine" || apiPath.startsWith("/api/machine/"))
       return machineAnswer(request, apiPath);
     if (apiPath === "/api/identity") {
