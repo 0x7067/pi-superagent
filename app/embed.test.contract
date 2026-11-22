@@ -8,11 +8,11 @@ test "an embedded page's post proposes one message, which goes to its bot marked
   clock until state live.loaded == true within 15000
   expect tree has "embed-3-0"
   expect text "embed-title-3-0" == "Launch checklist"
-  expect tree has "embed-frame-3-0"
   // No other row draws the page.
   expect tree missing "embed-5-0"
   // The page posts its message twice as it loads, with nobody's press: one proposal shows, and nothing is sent.
   clock until state proposalText == "Mark step 2 done" within 15000
+  expect tree has "embed-frame-3-0"
   expect text "embed-proposal-text-3-0" == "Mark step 2 done"
   request GET "/test/received/prompt.submit/0"
   // Discarded, it sends nothing.
@@ -30,3 +30,88 @@ test "an embedded page's post proposes one message, which goes to its bot marked
   request GET "/test/prompt/1%2Fpage%20p50%2FMark%20step%202%20done"
   request GET "/test/received/prompt.submit/1"
   expect text "from-page-label-101" == "From the page · Launch checklist"
+
+// A native app has no Cloudflare Access cookie and a frame carries no device token: the page still draws, from a grant
+// the app asks for over its own signed-in connection.
+test "on a native app signed in with a device token, an embedded page draws and proposes its message"
+  at "/repo/chat/1"
+  size 390x844
+  request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-embed"}
+  reload
+  clock settle
+  clock data
+  type "token-input" "pst_fixture"
+  tap "token-save"
+  clock data
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  expect tree has "embed-3-0"
+  clock until state proposalText == "Mark step 2 done" within 15000
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+  request GET "/test/received/prompt.submit/0"
+
+// Published again, an open message draws the new revision, and what the old one proposed goes with it.
+test "a page published again draws its new revision in an open message, and the old revision's proposal goes"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  request POST "/test/publish" {"id": "p50", "post": "Mark step 3 done"}
+  clock until state proposalText == "Mark step 3 done" within 15000
+  clock settle
+  expect text "embed-proposal-text-3-0" == "Mark step 3 done"
+  expect state live.library.0.version == 2
+  tap "embed-send-3-0"
+  clock until state proposalText == "" within 15000
+  request GET "/test/prompt/1%2Fpage%20p50%2FMark%20step%203%20done"
+  request GET "/test/received/prompt.submit/1"
+
+// A proposal waits only while its page is drawn: removed from the Library, the page takes it along, and another
+// page's post shows in its place.
+test "a page removed from the Library takes its waiting proposal along, and another page then proposes"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  tap "workspace-menu-button"
+  clock settle
+  tap "menu-library"
+  clock settle
+  tap "library-p50" contextmenu
+  clock settle
+  tap "library-menu-remove"
+  clock settle
+  request GET "/test/library/p50/remove"
+  clock until state live.library.length == 3 within 15000
+  tap "library-close"
+  clock settle
+  expect tree missing "embed-3-0"
+  request POST "/test/publish" {"id": "p51"}
+  clock until state proposalText == "Approve the notes" within 15000
+  clock settle
+  expect tree has "embed-frame-7-0"
+  expect text "embed-proposal-text-7-0" == "Approve the notes"
+  request GET "/test/received/prompt.submit/0"
+
+// A page may send a click's worth of words: a longer post stays under the page with the reason, and nothing goes.
+test "a page's post too long to send shows why under the page and sends nothing"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  request POST "/test/publish" {"id": "p50", "post": "a", "repeat": 4001}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalItem == "p50" within 15000
+  clock settle
+  expect text "embed-proposal-error-3-0" == "Too long to send: a page may send at most 4,000 characters."
+  expect tree missing "embed-send-3-0"
+  request GET "/test/received/prompt.submit/0"
+  tap "embed-discard-3-0"
+  expect tree missing "embed-proposal-3-0"
+  request GET "/test/received/prompt.submit/0"
