@@ -1,3 +1,4 @@
+import type { Context } from "@earendil-works/chord/context";
 import { arr, nullable, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   type ConversationId,
@@ -8,6 +9,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { addNote, BotMemory, MAX_BOT_NOTES } from "./memory.ts";
 import { chatName, createChat, PersonChat, pictureOf } from "./person-chat.ts";
 import {
@@ -34,6 +36,7 @@ import {
 } from "./schedule.ts";
 import { MAX_SKILL_CHARACTERS, readSkill, saveSkill, SkillLibrary } from "./skills.ts";
 import { MIN_RECURRENCE_MINUTES } from "./tools.ts";
+import { MAX_WORKFLOW_CHARACTERS, workflowPath, workflowProblem } from "./workflows.ts";
 
 /**
  * A bot shared as a template (ADR 0001: "A template is how a bot starts"), as Grok Bot shares one
@@ -56,6 +59,8 @@ export type BotTemplate = {
     readonly description: string;
     /** The skill's steps, as its file holds them under its front matter. */
     readonly instructions: string;
+    /** Its `workflow.js` (src/workflows.ts), when it keeps one: what a routine naming the skill runs first. */
+    readonly workflow?: string;
   }[];
   /** Each recurring routine's instruction and cadence; its next run is computed where it is imported. */
   readonly routines: readonly {
@@ -63,6 +68,8 @@ export type BotTemplate = {
     readonly recurrence: ScheduleRecurrence;
     /** One past deadline of the routine, which sets its time of day where it is imported. */
     readonly anchor: number;
+    /** The skill whose workflow runs first when it is due, which the template carries among its skills. */
+    readonly workflow?: string;
   }[];
   /** The agent a bot made from it runs instead of the main agent; absent, the main agent, as the general bot runs. */
   readonly agent?: BotAgent;
@@ -166,8 +173,17 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
       SKILL_NAME.test(s.name) &&
       typeof s.description === "string" &&
       typeof s.instructions === "string" &&
-      s.instructions.length <= MAX_SKILL_CHARACTERS
-      ? [{ name: s.name, description: s.description, instructions: s.instructions }]
+      s.instructions.length <= MAX_SKILL_CHARACTERS &&
+      (s.workflow === undefined ||
+        (typeof s.workflow === "string" && s.workflow.length <= MAX_WORKFLOW_CHARACTERS))
+      ? [
+          {
+            name: s.name,
+            description: s.description,
+            instructions: s.instructions,
+            ...(s.workflow === undefined ? {} : { workflow: s.workflow as string }),
+          },
+        ]
       : [];
   });
   const routines = v.routines.flatMap((each) => {
@@ -182,8 +198,17 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
       !(
         recurrence.cadence.unit === "minute" && recurrence.cadence.interval < MIN_RECURRENCE_MINUTES
       ) &&
-      daysProblem(recurrence) === undefined
-      ? [{ instruction: r.instruction, recurrence: copyRecurrence(recurrence), anchor: r.anchor }]
+      daysProblem(recurrence) === undefined &&
+      (r.workflow === undefined ||
+        (typeof r.workflow === "string" && workflowProblem(r.workflow) === undefined))
+      ? [
+          {
+            instruction: r.instruction,
+            recurrence: copyRecurrence(recurrence),
+            anchor: r.anchor,
+            ...(r.workflow === undefined ? {} : { workflow: r.workflow as string }),
+          },
+        ]
       : [];
   });
   return {
@@ -205,14 +230,18 @@ export function describeTemplate(template: BotTemplate): string {
   if (template.skills.length > 0)
     lines.push(
       "Skills:",
-      ...template.skills.map((skill) => `- ${skill.name}: ${skill.description}`),
+      ...template.skills.map(
+        (skill) =>
+          `- ${skill.name}: ${skill.description}${skill.workflow === undefined ? "" : " (with a workflow)"}`,
+      ),
     );
   if (template.routines.length > 0)
     lines.push(
       "Routines:",
       ...template.routines.map(
-        ({ instruction, recurrence }) =>
-          `- ${cadenceWords(recurrence)}, ${recurrence.timezone}: ${instruction}`,
+        ({ instruction, recurrence, workflow }) =>
+          `- ${cadenceWords(recurrence)}, ${recurrence.timezone}` +
+          `${workflow === undefined ? "" : `, runs the skill ${workflow}'s workflow first`}: ${instruction}`,
       ),
     );
   const agent = template.agent;
@@ -228,6 +257,27 @@ export function describeTemplate(template: BotTemplate): string {
 }
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
+/** A call that changed nothing: the model reads why, and a program reads `isError`. */
+const refused = (value: string) => ({ ...text(value), isError: true });
+
+/** A skill's `workflow.js` on the computer: its script, `undefined` when it keeps none, or why it cannot be read. */
+async function readWorkflow(
+  env: ExecutionEnv | undefined,
+  skill: string,
+  context: Context,
+): Promise<string | undefined | { readonly problem: string }> {
+  if (env === undefined) return undefined;
+  const file = await env.readTextFile(workflowPath(skill), context);
+  if (!file.ok)
+    return file.error.code === "not_found"
+      ? undefined
+      : { problem: `the computer could not read ${workflowPath(skill)}: ${file.error.message}` };
+  if (file.value.length > MAX_WORKFLOW_CHARACTERS)
+    return {
+      problem: `${workflowPath(skill)} is longer than ${MAX_WORKFLOW_CHARACTERS} characters`,
+    };
+  return file.value;
+}
 
 /**
  * The routines a bot's live deliveries carry, one per routine: while an occurrence runs, the next one it armed is live
@@ -244,6 +294,7 @@ function routinesOf(live: readonly LiveDelivery[]): Map<string, BotTemplate["rou
       instruction: instruction.instruction,
       recurrence: instruction.recurrence,
       anchor: instruction.runAt,
+      ...(instruction.workflow === undefined ? {} : { workflow: instruction.workflow }),
     });
   }
   return routines;
@@ -258,10 +309,18 @@ export type TemplateAccess = {
   readonly check: (agent: BotAgent) => string | undefined;
 };
 
-/** The bot each `import_bot` call made, by the call's task id, and the skills the workspace already had. */
-const TemplateImports = defineDoc<{
-  made: Record<string, { id: number; existing: string[] }>;
-}>({
+/**
+ * What each `import_bot` call made, by the call's task id: the bot, the skills the workspace already had, and the
+ * routines it could not add. `routinesPending` marks a bot whose routines come after its skills' workflows are on the
+ * computer; an entry from before that has none, and its routines were made with the bot.
+ */
+type ImportRecord = {
+  id: number;
+  existing: string[];
+  routinesPending?: true;
+  notAdded?: string[];
+};
+const TemplateImports = defineDoc<{ made: Record<string, ImportRecord> }>({
   kind: "app.template-imports",
   version: 1,
   scope: "conversation",
@@ -276,8 +335,9 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
     name: SHARE_BOT_TOOL_NAME,
     description:
       "Share yourself as a template another workspace can import: your name and picture, the rules in your memory " +
-      "marked shareable, the skills you name, and your recurring routines. Never your conversation, your other " +
-      "memory, the computer's other files or any login. Use it when a person asks to share you or make a copy of you; " +
+      "marked shareable, the skills you name, and your recurring routines with the skills whose workflows they run. " +
+      "Never your conversation, your other memory, the computer's other files or any login. Use it when a person " +
+      "asks to share you or make a copy of you; " +
       "sharing again updates the same template. Tell them the code it answers and what the template holds.",
     parameters: obj({
       skills: opt(
@@ -338,12 +398,31 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
           library: (await tx.doc(SkillLibrary)).skills.map(({ name }) => name),
         };
       }, context);
+      // A routine's workflow goes with it: the skill it runs is shared whether or not it was named.
+      const needed = new Set(
+        routines.flatMap(({ workflow }) => (workflow === undefined ? [] : [workflow])),
+      );
+      const names = new Set([...(args.skills ?? []), ...needed]);
+      if (names.size > MAX_TEMPLATE_SKILLS)
+        return refused(
+          `Not shared: a template carries ${MAX_TEMPLATE_SKILLS} skills at most, and the skills named with those your routines' workflows run come to ${names.size}.`,
+        );
       const skills: BotTemplate["skills"][number][] = [];
-      for (const name of new Set(args.skills ?? [])) {
+      for (const name of names) {
         const saved = library.includes(name) ? await readSkill(session, name, context) : undefined;
         if (saved === undefined)
-          return text(`Not shared: no skill of the library is named ${name}.`);
-        skills.push({ name, ...saved });
+          return needed.has(name)
+            ? refused(
+                `Not shared: a routine runs the skill ${name}'s workflow, and no skill of the library is named ${name}.`,
+              )
+            : text(`Not shared: no skill of the library is named ${name}.`);
+        const workflow = await readWorkflow(api.env, name, context);
+        if (typeof workflow === "object") return refused(`Not shared: ${workflow.problem}.`);
+        if (workflow === undefined && needed.has(name))
+          return refused(
+            `Not shared: a routine runs the skill ${name}'s workflow, and ${workflowPath(name)} is not on the computer.`,
+          );
+        skills.push({ name, ...saved, ...(workflow === undefined ? {} : { workflow }) });
       }
       // The agent given here, checked against what this deployment runs; omitted, the bot's own; null, none.
       const given = args.agent === null ? undefined : args.agent && parseBotAgent(args.agent);
@@ -420,36 +499,16 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
             MAX_BOT_NOTES,
           );
         });
-        for (const [index, shared] of template.routines.entries()) {
-          // A routine on chosen days keeps its time; one shared without it takes its anchor's.
-          const routine = {
-            ...shared,
-            recurrence: anchorRecurrence(shared.recurrence, shared.anchor),
-          };
-          const instruction: ScheduledInstruction = {
-            id: `${HOST_REQUEST_PREFIX.schedule}template-${record.id}-${index}`,
-            conversationId: record.id,
-            instruction: routine.instruction,
-            // The routine's next deadline where it is imported: the one it had, or the first after now.
-            runAt: firstRunAt(
-              routine.anchor > now
-                ? routine.anchor
-                : nextRecurrenceRunAt(routine.anchor, routine.recurrence, now),
-              routine.recurrence,
-            ),
-            recurrence: routine.recurrence,
-          };
-          await tx.createTask(DeliverScheduledInstruction, instruction, {
-            ownership: { kind: "conversation" },
-            conversationId: record.id,
-            background: true,
-          });
-        }
         // The skills the workspace had before: a template's skill never replaces one of the same name.
         const existing = (await tx.doc(SkillLibrary)).skills
           .map(({ name }) => name)
           .filter((name) => template.skills.some((skill) => skill.name === name));
-        const entry = { id: record.id, existing };
+        // Its routines come once the workflows they run are on the computer, below.
+        const entry: ImportRecord = {
+          id: record.id,
+          existing,
+          ...(template.routines.length === 0 ? {} : { routinesPending: true as const }),
+        };
         imports.made = { ...imports.made, [String(api.taskId)]: entry };
         return entry;
       }, context);
@@ -461,10 +520,85 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         const outcome = await saveSkill(api, skill, context, false);
         if (!outcome.saved) skipped.push(skill.name);
       }
+      // Each workflow the skills carry, on the computer; why one is not, for the routines that would run it.
+      const missing = new Map<string, string>();
+      for (const skill of template.skills) {
+        if (skill.workflow === undefined) continue;
+        if (made.existing.includes(skill.name)) {
+          // The workspace's own skill stays, so its workflow is the one a routine would run.
+          if ((await readWorkflow(api.env, skill.name, context)) !== skill.workflow)
+            missing.set(
+              skill.name,
+              `this workspace already has a skill ${skill.name} with another workflow`,
+            );
+        } else if (skipped.includes(skill.name))
+          missing.set(skill.name, `the skill ${skill.name} was not added`);
+        else {
+          const wrote = await api.env?.writeFile(workflowPath(skill.name), skill.workflow, context);
+          if (wrote?.ok !== true)
+            missing.set(skill.name, `the computer could not write ${workflowPath(skill.name)}`);
+        }
+      }
+      const carried = new Set(
+        template.skills.flatMap(({ name, workflow }) => (workflow === undefined ? [] : [name])),
+      );
+      // A routine that runs a workflow is added only with it: without it, it would take a model turn every time.
+      const notAdded = await api.commit(async (tx) => {
+        const imports = await tx.doc(TemplateImports, api.conversationId);
+        const entry = imports.made[String(api.taskId)];
+        if (entry === undefined || entry.routinesPending !== true) return entry?.notAdded ?? [];
+        const refusals: string[] = [];
+        const bot = entry.id as ConversationId;
+        for (const [index, shared] of template.routines.entries()) {
+          if (shared.workflow !== undefined) {
+            const why = carried.has(shared.workflow)
+              ? missing.get(shared.workflow)
+              : `the template carries no workflow of the skill ${shared.workflow}`;
+            if (why !== undefined) {
+              refusals.push(`${JSON.stringify(shared.instruction)}, because ${why}`);
+              continue;
+            }
+          }
+          // A routine on chosen days keeps its time; one shared without it takes its anchor's.
+          const routine = {
+            ...shared,
+            recurrence: anchorRecurrence(shared.recurrence, shared.anchor),
+          };
+          const instruction: ScheduledInstruction = {
+            id: `${HOST_REQUEST_PREFIX.schedule}template-${bot}-${index}`,
+            conversationId: bot,
+            instruction: routine.instruction,
+            // The routine's next deadline where it is imported: the one it had, or the first after now.
+            runAt: firstRunAt(
+              routine.anchor > now
+                ? routine.anchor
+                : nextRecurrenceRunAt(routine.anchor, routine.recurrence, now),
+              routine.recurrence,
+            ),
+            recurrence: routine.recurrence,
+            ...(routine.workflow === undefined ? {} : { workflow: routine.workflow }),
+          };
+          await tx.createTask(DeliverScheduledInstruction, instruction, {
+            ownership: { kind: "conversation" },
+            conversationId: bot,
+            background: true,
+          });
+        }
+        const { routinesPending: _done, ...settled } = entry;
+        imports.made = {
+          ...imports.made,
+          [String(api.taskId)]: {
+            ...settled,
+            ...(refusals.length === 0 ? {} : { notAdded: refusals }),
+          },
+        };
+        return refusals;
+      }, context);
       return {
         ...text(
           `Imported ${template.name} (id ${made.id}).` +
-            (skipped.length === 0 ? "" : ` Skills not added: ${skipped.join(", ")}.`),
+            (skipped.length === 0 ? "" : ` Skills not added: ${skipped.join(", ")}.`) +
+            (notAdded.length === 0 ? "" : ` Routines not added: ${notAdded.join("; ")}.`),
         ),
         details: { id: made.id, code },
       };
