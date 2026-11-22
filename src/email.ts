@@ -350,61 +350,71 @@ export async function deliverEmail(
       ? `${HOST_REQUEST_PREFIX.email}${hash}`
       : await eventRequestId(trigger.id, event);
   const content = trigger === undefined ? framed : formatTriggerInput(trigger, event);
-  return harness.commit(async (tx): Promise<EmailDelivery> => {
-    const deliveries = await tx.doc(EmailDeliveries);
-    const remember = () => {
-      deliveries.delivered = [
-        ...deliveries.delivered,
-        { hash, conversationId: conversation.id, requestId, at: Date.now() },
-      ].slice(-REMEMBERED_DELIVERIES);
-    };
-    const taken =
-      trigger === undefined
-        ? (await tx.submissionByRequest(conversation.id, requestId)) !== undefined
-        : await eventTaken(tx, conversation.id, trigger.id, requestId);
-    if (taken) {
+  const admit = () =>
+    harness.commit(async (tx): Promise<EmailDelivery | "again"> => {
+      const deliveries = await tx.doc(EmailDeliveries);
+      const remember = () => {
+        deliveries.delivered = [
+          ...deliveries.delivered,
+          { hash, conversationId: conversation.id, requestId, at: Date.now() },
+        ].slice(-REMEMBERED_DELIVERIES);
+      };
+      const taken =
+        trigger === undefined
+          ? (await tx.submissionByRequest(conversation.id, requestId)) !== undefined
+          : await eventTaken(tx, conversation.id, trigger.id, requestId);
+      if (taken) {
+        remember();
+        return {
+          kind: "delivered",
+          conversationId: conversation.id,
+          requestId,
+          duplicate: true,
+          held: false,
+        };
+      }
+      const paused = gate();
+      if (paused !== undefined) {
+        await conversation.submit(tx, {
+          type: "write",
+          requestId,
+          entry: {
+            kind: EMAIL_HELD_KIND,
+            model: [{ role: "user", content, timestamp: Date.now() }],
+          },
+        });
+      } else if (trigger !== undefined) {
+        // As the trigger takes it: its own input, or into the batch its window gathers. Mail nobody can send again: an
+        // abort of the bot's run leaves it for the next run to read.
+        if (
+          (await admitEvent(tx, conversation, trigger, event, requestId, { onAbort: "keep" })) ===
+          "again"
+        )
+          return "again";
+      } else {
+        await conversation.submit(tx, {
+          type: "input",
+          content,
+          whenBusy: "followUp",
+          // Mail nobody can send again: an abort of the bot's run leaves it for the next run to read.
+          onAbort: "keep",
+          requestId,
+        });
+      }
       remember();
       return {
         kind: "delivered",
         conversationId: conversation.id,
         requestId,
-        duplicate: true,
-        held: false,
+        duplicate: false,
+        held: paused !== undefined,
       };
-    }
-    const paused = gate();
-    if (paused !== undefined) {
-      await conversation.submit(tx, {
-        type: "write",
-        requestId,
-        entry: {
-          kind: EMAIL_HELD_KIND,
-          model: [{ role: "user", content, timestamp: Date.now() }],
-        },
-      });
-    } else if (trigger !== undefined) {
-      // As the trigger takes it: its own input, or into the batch its window gathers. Mail nobody can send again: an
-      // abort of the bot's run leaves it for the next run to read.
-      await admitEvent(tx, conversation, trigger, event, requestId, { onAbort: "keep" });
-    } else {
-      await conversation.submit(tx, {
-        type: "input",
-        content,
-        whenBusy: "followUp",
-        // Mail nobody can send again: an abort of the bot's run leaves it for the next run to read.
-        onAbort: "keep",
-        requestId,
-      });
-    }
-    remember();
-    return {
-      kind: "delivered",
-      conversationId: conversation.id,
-      requestId,
-      duplicate: false,
-      held: paused !== undefined,
-    };
-  }, context);
+    }, context);
+  for (;;) {
+    const delivery = await admit();
+    // A batch of the trigger's went to make room for the mail: take it in a commit of its own.
+    if (delivery !== "again") return delivery;
+  }
 }
 
 /** Sends one email; the session's adapter over Cloudflare's `send_email` binding. Absent, the workspace sends none. */

@@ -28,10 +28,13 @@ import {
   formatTriggerBatch,
   formatTriggerInput,
   listTriggers,
+  MAX_OPEN_BATCHES_BYTES,
+  MAX_TRIGGER_BATCH_BYTES,
   MAX_TRIGGER_BATCH_EVENTS,
   MAX_TRIGGERS_PER_CONVERSATION,
   screenEvent,
   submitEvent,
+  TriggerBatches,
   Triggers,
   TriggerRefusal,
   triggerPath,
@@ -889,6 +892,124 @@ describe("a trigger's limits: match, until and batch", () => {
         sent,
         formatTriggerInput(trigger, { source: "webhook", body: '{"run":4}' }),
       ]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  /** A bot whose triggers each gather an hour's events, and a call to the one at `index`. */
+  const batching = async (triggers: number) => {
+    const world = await openWorkspace();
+    world.faux.setResponses(
+      Array.from({ length: 10 }, () => fauxAssistantMessage([fauxText("A digest.")])),
+    );
+    const made: Awaited<ReturnType<typeof createTrigger>>[] = [];
+    for (let index = 0; index < triggers; index++)
+      made.push(
+        await createTrigger(
+          world.harness,
+          {
+            conversationId: world.root.id,
+            instruction: `Summarize feed ${index}`,
+            by: "kim",
+            attributes: { batchMinutes: 60 },
+          },
+          world.isBot,
+          context,
+        ),
+      );
+    let deliveries = 0;
+    const call = async (index: number, body: string) =>
+      deliverWebhook(
+        world.harness,
+        {
+          triggerId: made[index]!.trigger.id,
+          key: made[index]!.key,
+          event: { source: "webhook", deliveryId: `d-${++deliveries}`, body },
+        },
+        open,
+        context,
+      );
+    const batches = async () =>
+      (await world.harness.snapshot(TriggerBatches, world.root.id, context))?.batches ?? [];
+    /** The open batches' bodies, as their document stores them. */
+    const openBytes = async () =>
+      (await batches())
+        .flatMap(({ events }) => events)
+        .reduce((sum, { body }) => sum + new TextEncoder().encode(JSON.stringify(body)).length, 0);
+    return { world, made, call, batches, openBytes };
+  };
+
+  it("sends a batch at once when an event would take its stored bytes past the batch's budget", async () => {
+    const { world, made, call, batches } = await batching(1);
+    try {
+      // 40 KB of quotes is 80 KB as stored, escaped: three fit a batch's 256 KiB, a fourth does not.
+      const quotes = (run: number) => `${run}${'"'.repeat(40_000)}`;
+      expect([3 * 80_010, 4 * 80_010].map((bytes) => bytes <= MAX_TRIGGER_BATCH_BYTES)).toEqual([
+        true,
+        false,
+      ]);
+      for (let run = 0; run < 4; run++)
+        expect(await call(0, quotes(run))).toMatchObject({ kind: "accepted", duplicate: false });
+      await drain(world.harness);
+      expect(await world.inputs(world.root.id)).toEqual([
+        formatTriggerBatch(
+          made[0]!.trigger,
+          [0, 1, 2].map((run) => ({ source: "webhook", body: quotes(run) })),
+        ),
+      ]);
+      expect((await batches()).map(({ events }) => events.map(({ body }) => body))).toEqual([
+        [quotes(3)],
+      ]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("sends the largest open batch first when an event would take the bot's open batches past their budget", async () => {
+    const { world, made, call, batches, openBytes } = await batching(5);
+    try {
+      const body = (feed: number, run: number) => `${feed}-${run}-${"x".repeat(62 * 1024)}`;
+      // Four feeds fill four batches with four calls each, close to the bot's budget; feed 1 gets a fifth, smaller one.
+      for (let feed = 0; feed < 4; feed++)
+        for (let run = 0; run < 4; run++) {
+          await call(feed, body(feed, run));
+          expect(await openBytes()).toBeLessThanOrEqual(MAX_OPEN_BATCHES_BYTES);
+        }
+      await call(1, "small");
+      expect(await world.inputs(world.root.id)).toEqual([]);
+      expect(await openBytes()).toBeGreaterThan(MAX_OPEN_BATCHES_BYTES - 62 * 1024);
+
+      // Feed 4's first call would cross it: the largest batch, feed 1's, goes, and the others keep gathering.
+      await call(4, body(4, 0));
+      await drain(world.harness);
+      expect(await openBytes()).toBeLessThanOrEqual(MAX_OPEN_BATCHES_BYTES);
+      expect(await world.inputs(world.root.id)).toEqual([
+        formatTriggerBatch(made[1]!.trigger, [
+          ...[0, 1, 2, 3].map((run) => ({ source: "webhook", body: body(1, run) })),
+          { source: "webhook", body: "small" },
+        ]),
+      ]);
+      expect((await batches()).map(({ triggerId, events }) => [triggerId, events.length])).toEqual(
+        [0, 2, 3, 4].map((feed) => [made[feed]!.trigger.id, feed === 4 ? 1 : 4]),
+      );
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("sends as many open batches as an event needs room for, in the one commit that admits it", async () => {
+    const { world, call, batches, openBytes } = await batching(MAX_TRIGGERS_PER_CONVERSATION);
+    try {
+      // Nineteen batches of one 55 KB call each nearly fill the budget; a 64 KB call needs two of them gone.
+      for (let feed = 0; feed < MAX_TRIGGERS_PER_CONVERSATION - 1; feed++)
+        await call(feed, `${feed}-${"x".repeat(55_000)}`);
+      expect(await openBytes()).toBeGreaterThan(MAX_OPEN_BATCHES_BYTES - 64 * 1024 + 55_000);
+      await call(MAX_TRIGGERS_PER_CONVERSATION - 1, "y".repeat(64 * 1024 - 1));
+      await drain(world.harness);
+      expect(await openBytes()).toBeLessThanOrEqual(MAX_OPEN_BATCHES_BYTES);
+      expect(await world.inputs(world.root.id)).toHaveLength(2);
+      expect(await batches()).toHaveLength(MAX_TRIGGERS_PER_CONVERSATION - 2);
     } finally {
       await world.harness.close(context);
     }

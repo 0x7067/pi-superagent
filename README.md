@@ -806,8 +806,9 @@ in its bot's own document and goes with the bot.
     `list_triggers` and the API's list say it has expired. It stays until it is deleted.
   - `batchMinutes`, from 1 to 1440: the first event opens a window that a sleeping durable task waits out, the events
     gather in the bot's document meanwhile, and the window's end sends them to the bot as one input that numbers each
-    payload. The twentieth event sends the batch at once and the next opens another; deleting the trigger drops what
-    it held. A retry of an event the batch holds or sent lands once.
+    payload. A batch holds at most twenty events and 256 KiB of bodies, and a bot's open batches 1 MiB together (the
+    document they gather in is written as one value): an event that would cross a bound sends its batch, or the
+    largest open one, at once. Deleting the trigger drops what its batch held. A retry of an event the batch holds or sent lands once.
 - **Call it** with an HTTP `POST` and `Authorization: Bearer <key>`; a sender that cannot set a header adds
   `?key=<key>` to the URL instead (a key in a URL reaches the sender's logs, so prefer the header where it is
   offered). The body, up to 64 KiB, reaches the bot as its next input after the work it is doing (a follow-up), with

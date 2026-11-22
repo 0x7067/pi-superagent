@@ -42,6 +42,16 @@ const MAX_DELIVERY_ID_CHARACTERS = 128;
 export const MAX_TRIGGER_BATCH_MINUTES = 24 * 60;
 /** How many events one batch holds: a full batch is sent at once, and the next event opens another. */
 export const MAX_TRIGGER_BATCH_EVENTS = 20;
+/**
+ * How many bytes of event bodies one batch holds, as stored: an event that would cross it sends the batch first and
+ * opens the next. It keeps the one input a batch makes a size a model reads whole.
+ */
+export const MAX_TRIGGER_BATCH_BYTES = 256 * 1024;
+/**
+ * How many bytes of event bodies a bot's open batches hold together, as stored: an event that would cross it sends the
+ * largest open batches first. Their document is written as one value, which a Durable Object refuses over 2 MB.
+ */
+export const MAX_OPEN_BATCHES_BYTES = 1024 * 1024;
 /** How many request ids of sent batches a bot remembers, so a sender's retry of a batched event lands once. */
 const REMEMBERED_BATCHED_EVENTS = 200;
 /** The longest a match's sender, path or value may be. */
@@ -636,6 +646,13 @@ export const TriggerBatches = defineDoc<{ batches: OpenBatch[]; sent: string[] }
   checkpointWhen: () => false,
 });
 
+/** A body's bytes as its batch document stores it: its JSON text, escapes included, in UTF-8. */
+const storedBytes = (body: string): number => new TextEncoder().encode(JSON.stringify(body)).length;
+
+/** The bytes of a batch's bodies as stored. */
+const batchBytes = (batch: OpenBatch): number =>
+  batch.events.reduce((sum, { body }) => sum + storedBytes(body), 0);
+
 /** What the session's gate tells a batch whose window ended: `undefined` to send it now, or until when to wait. */
 export type TriggerBatchHooks = {
   readonly due?: () => { readonly until: number } | undefined;
@@ -735,8 +752,13 @@ export async function eventTaken(
 
 /**
  * Admits one event in the caller's commit, before its first table write: as the bot's next input, or, for a trigger
- * with a batch window, into the batch it gathers, opening one (and its sleeping task) when none is open. A full batch
- * is sent at once, and the event opens the next.
+ * with a batch window, into the batch it gathers, opening one (and its sleeping task) when none is open. A batch the
+ * event would take past its count or its bytes is sent at once, and the event opens the next; when the event would
+ * take the bot's open batches together past their bytes, the largest of them is sent first.
+ *
+ * A commit admits one submission, so it sends at most one batch: `"again"` means it sent one to make room and did not
+ * take the event, and the caller commits again, checking afresh, until the event is taken. Each such commit sends one
+ * more batch, so it ends.
  */
 export async function admitEvent(
   tx: Tx,
@@ -745,7 +767,7 @@ export async function admitEvent(
   event: TriggerEvent,
   requestId: string,
   options: { readonly onAbort?: "keep" } = {},
-): Promise<void> {
+): Promise<"admitted" | "again"> {
   if (trigger.batchMinutes === undefined) {
     await conversation.submit(tx, {
       type: "input",
@@ -754,13 +776,32 @@ export async function admitEvent(
       whenBusy: "followUp",
       ...options,
     });
-    return;
+    return "admitted";
   }
   const doc = await tx.doc(TriggerBatches, conversation.id);
+  const send = (open: OpenBatch) =>
+    sendBatch(tx, conversation, { ...open, events: [...open.events] }, doc);
+  const size = storedBytes(event.body);
+  // With no batch open, an event alone always has room.
+  const crowded = () =>
+    doc.batches.length > 0 &&
+    doc.batches.reduce((sum, each) => sum + batchBytes(each), 0) + size > MAX_OPEN_BATCHES_BYTES;
   let batch = doc.batches.find(({ triggerId }) => triggerId === trigger.id);
-  if (batch !== undefined && batch.events.length >= MAX_TRIGGER_BATCH_EVENTS) {
-    await sendBatch(tx, conversation, { ...batch, events: [...batch.events] }, doc);
+  if (
+    batch !== undefined &&
+    (batch.events.length >= MAX_TRIGGER_BATCH_EVENTS ||
+      batchBytes(batch) + size > MAX_TRIGGER_BATCH_BYTES)
+  ) {
+    await send(batch);
+    if (crowded()) return "again";
     batch = undefined;
+  } else if (crowded()) {
+    const largest = doc.batches.reduce((most, next) =>
+      batchBytes(next) > batchBytes(most) ? next : most,
+    );
+    await send(largest);
+    if (crowded()) return "again";
+    if (largest.taskId === batch?.taskId) batch = undefined;
   }
   if (batch === undefined) {
     const taskId = await tx.createTask(
@@ -777,6 +818,7 @@ export async function admitEvent(
     body: event.body,
     ...(event.contentType === undefined ? {} : { contentType: event.contentType }),
   });
+  return "admitted";
 }
 
 /**
@@ -799,14 +841,19 @@ async function submitTo(
   const conversation = await harness.conversation(conversationId, context);
   if (conversation === undefined) return { kind: "unknown" };
   const requestId = await eventRequestId(trigger.id, event);
-  return harness.commit(async (tx): Promise<EventOutcome> => {
-    if (await eventTaken(tx, conversationId, trigger.id, requestId))
-      return { kind: "accepted", duplicate: true, conversationId };
-    const paused = gate();
-    if (paused !== undefined) return { kind: "paused", until: paused.until };
-    await admitEvent(tx, conversation, trigger, event, requestId);
-    return { kind: "accepted", duplicate: false, conversationId };
-  }, context);
+  for (;;) {
+    const outcome = await harness.commit(async (tx): Promise<EventOutcome | "again"> => {
+      if (await eventTaken(tx, conversationId, trigger.id, requestId))
+        return { kind: "accepted", duplicate: true, conversationId };
+      const paused = gate();
+      if (paused !== undefined) return { kind: "paused", until: paused.until };
+      if ((await admitEvent(tx, conversation, trigger, event, requestId)) === "again")
+        return "again";
+      return { kind: "accepted", duplicate: false, conversationId };
+    }, context);
+    // A batch went to make room for the event: take it in a commit of its own.
+    if (outcome !== "again") return outcome;
+  }
 }
 
 /**
