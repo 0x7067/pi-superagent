@@ -1677,14 +1677,14 @@ function resolveReplyLinks(
   return result + source.slice(cursor);
 }
 
-/** Keep inline punctuation literal when the image starts a new rendered block. */
+/** Escape only the new block start so inline code and soft line breaks stay intact. */
 function paragraphFragment(text: string): string {
   return text
     .trimStart()
     .replace(
-      /^([ \t]{0,3})([>#]|[+*-](?=[ \t]|$)|(\d{1,9})([.)])(?=[ \t]|$))/gmu,
-      (_match, indent: string, marker: string, number?: string, punctuation?: string) =>
-        punctuation ? indent + number + "\\" + punctuation : indent + "\\" + marker,
+      /^([>#]|[+*-](?=[ \t]|$)|(\d{1,9})([.)])(?=[ \t]|$))/u,
+      (_match, marker: string, number?: string, punctuation?: string) =>
+        punctuation ? number + "\\" + punctuation : "\\" + marker,
     );
 }
 

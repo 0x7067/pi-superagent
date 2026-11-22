@@ -1,4 +1,5 @@
 import { sha256Hex } from "@nimbus-sh/core/_shared/crypto.js";
+import { RUNTIME_BLOB_PIECE_BYTES } from "@nimbus-sh/core/runtime/installed-runtimes.js";
 import {
   catalogKey,
   fetchBlob,
@@ -9,9 +10,9 @@ import { describe, expect, it } from "vitest";
 
 const hash = (text: string) => sha256Hex(new TextEncoder().encode(text));
 
-async function fixtures() {
+async function fixtures(prefix = "") {
   // Workerd's colo cache outlives a repeat of the same test.
-  const blob = "embedded Python fixture " + crypto.randomUUID();
+  const blob = prefix + "embedded Python fixture " + crypto.randomUUID();
   const runtime = "3.13.14-test";
   const manifestKey = "manifests/cpython-" + runtime + ".json";
   const digest = await hash(blob);
@@ -86,8 +87,8 @@ describe("Nimbus runtime asset fallback", () => {
   });
 
   it("uses the packaged bytes when an opened R2 object stops delivering its body", async () => {
-    const { env, blob, file, assetReads } = await fixtures();
-    const firstPiece = new TextEncoder().encode(blob.slice(0, 8));
+    const { env, blob, file, assetReads } = await fixtures("p".repeat(RUNTIME_BLOB_PIECE_BYTES));
+    const firstPiece = new TextEncoder().encode(blob.slice(0, RUNTIME_BLOB_PIECE_BYTES));
     let delivered = false;
     const transportError = new Error("R2 lost the connection");
     const interrupted = new ReadableStream<Uint8Array>(
@@ -122,8 +123,14 @@ describe("Nimbus runtime asset fallback", () => {
     expect(version).toBeDefined();
     const manifest = await fetchManifest(unstable, version!);
     const bytes = await fetchBlob(unstable, manifest.files[0]!);
-    expect(await new Response(bytes).text()).toBe(blob);
-    expect(delivered).toBe(true);
+    const reader = bytes.getReader();
+    const prefix = await reader.read();
+    expect(prefix.value?.length).toBe(RUNTIME_BLOB_PIECE_BYTES);
+    expect(assetReads).not.toContain(file.content);
+
+    const suffix = await reader.read();
+    expect(new TextDecoder().decode(suffix.value)).toBe(blob.slice(RUNTIME_BLOB_PIECE_BYTES));
+    expect((await reader.read()).done).toBe(true);
     expect(assetReads.at(-1)).toBe(file.content);
   });
 
