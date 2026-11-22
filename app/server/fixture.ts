@@ -1194,7 +1194,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
           "[Markdown formatting guide](https://example.com/markdown)",
           "[Remote recording](https://media.example.com/interview.mp3)",
           "[Diagram on GitHub](https://github.com/acme/docs/blob/main/diagram.png)",
-          "The **comparison chart** below shows the trade-offs.\n![Chart with an adjacent caption](/qa/chart.png) >50% of respondents chose Obsidian.\n_Use the chart to choose._ Use `color:\n#336699` for the original palette.",
+          "The **comparison chart** below shows the trade-offs.\n![Chart with an adjacent caption](/qa/chart.png) >50% of respondents chose Obsidian.\n_Use the chart to choose._ Use `color:\n#336699` for the original palette. See [the release notes for\n2. March](https://example.com/releases).",
           "![First view](/qa/chart.png) ![Second view](https://media.example.com/second.png)",
           "Leave the code span `![literal](/qa/chart.png)` as text.",
           "1. Review ![The chart in the checklist](/qa/chart.png) before choosing.\n2. Compare the limits.",

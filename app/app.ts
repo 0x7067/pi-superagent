@@ -1,6 +1,6 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
-import { type Token, type Tokens, walkTokens } from "marked";
+import { Lexer, type Token, type Tokens, walkTokens } from "marked";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
@@ -1677,15 +1677,47 @@ function resolveReplyLinks(
   return result + source.slice(cursor);
 }
 
-/** Escape only the new block start so inline code and soft line breaks stay intact. */
+/** Preserve a paragraph fragment through Exact’s block scanner without rewriting literal code. */
 function paragraphFragment(text: string): string {
-  return text
-    .trimStart()
-    .replace(
-      /^([>#]|[+*-](?=[ \t]|$)|(\d{1,9})([.)])(?=[ \t]|$))/u,
-      (_match, marker: string, number?: string, punctuation?: string) =>
-        punctuation ? number + "\\" + punctuation : "\\" + marker,
-    );
+  const source = text.trimStart();
+  type Span = { start: number; end: number };
+  const codeSpans: Span[] = [];
+  const links: Span[] = [];
+  const locateInline = (tokens: Token[], input: string, offset: number) => {
+    let cursor = 0;
+    for (const token of tokens) {
+      const start = input.indexOf(token.raw, cursor);
+      if (start < 0) continue;
+      cursor = start + token.raw.length;
+      const span = { start: offset + start, end: offset + cursor };
+      if (token.type === "codespan") codeSpans.push(span);
+      if (token.type === "link") links.push(span);
+      if ("tokens" in token && Array.isArray(token.tokens)) {
+        locateInline(token.tokens, token.raw, span.start);
+      }
+    }
+  };
+  locateInline(Lexer.lexInline(source), source, 0);
+  const contains = (spans: Span[], position: number) =>
+    spans.some(({ start, end }) => start <= position && position < end);
+
+  return source.replace(
+    /\n|^([ \t]{0,3})([>#]|[+*-](?=[ \t]|$)|(\d{1,9})([.)])(?=[ \t]|$))/gmu,
+    (
+      match,
+      indent: string | undefined,
+      marker: string | undefined,
+      number: string | undefined,
+      punctuation: string | undefined,
+      start: number,
+    ) => {
+      const position = start + (indent?.length ?? 0);
+      if (contains(codeSpans, position)) return match;
+      if (contains(links, position)) return match === "\n" ? " " : match;
+      if (indent === undefined) return match;
+      return punctuation ? indent + number + "\\" + punctuation : indent + "\\" + marker;
+    },
+  );
 }
 
 function replyBlocks(

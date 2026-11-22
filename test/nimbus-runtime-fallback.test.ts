@@ -91,8 +91,9 @@ describe("Nimbus runtime asset fallback", () => {
     const firstPiece = new TextEncoder().encode(blob.slice(0, RUNTIME_BLOB_PIECE_BYTES));
     let delivered = false;
     const transportError = new Error("R2 lost the connection");
-    const interrupted = new ReadableStream<Uint8Array>(
+    const interrupted = new ReadableStream(
       {
+        type: "bytes",
         pull(controller) {
           if (!delivered) {
             delivered = true;
