@@ -28,3 +28,22 @@ test "a turn that replied shows the reply as the bot's message and folds its not
   tap "turn-toggle-6"
   tap "fold-3"
   expect text "tool-name-3-0" == "read"
+
+test "once a running turn has replied, its notes stream nowhere and a second reply streams as it is written"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-reply-notes"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect text "text-6-0" == "The build is green: all 12 suites pass."
+  // The turn is still working, and says so, but the words it writes now are notes.
+  expect tree has "live-status"
+  expect tree missing "live-text"
+  request POST "/test/mode" {"scenario": "s-reply-streaming"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect text "live-text" == "One more thing: the deploy"

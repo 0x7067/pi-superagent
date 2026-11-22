@@ -602,6 +602,18 @@ describe("a bot in Slack", () => {
     await world.harness.close(context);
   });
 
+  it("still posts the next reply when Slack refuses one", async () => {
+    const world = await openWorkspace();
+    world.slackAnswers.push(Response.json({ ok: false, error: "msg_too_long" }));
+    await world.receive(await signed(mention("Ev57", "1800000270.000670", "two reports please")));
+    await drain(world.harness);
+    expect(world.posted.map(({ body }) => String(body.markdown_text).slice(0, 7))).toEqual([
+      "First. ",
+      "Second.",
+    ]);
+    await world.harness.close(context);
+  });
+
   it("is kept unread while the workspace may not spend", async () => {
     const world = await openWorkspace();
     const request = await signed(mention("Ev60", "1800000300.000700", "status?"));

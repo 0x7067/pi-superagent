@@ -693,13 +693,7 @@ export function createSlackExtension(config: SlackRepliesConfig) {
             );
             return;
           }
-          if (posted.ok && sent + 1 < answers.length) {
-            await runtime.commit(
-              () => ({ status: "running", checkpoint: { phase: "post", sent: sent + 1 } }),
-              context,
-            );
-            return;
-          }
+          // A post Slack refused, or one that ran out of tries, is logged and the next reply still goes.
           if (!posted.ok)
             console.error(
               JSON.stringify({
@@ -708,6 +702,13 @@ export function createSlackExtension(config: SlackRepliesConfig) {
                 error: posted.error,
               }),
             );
+          if (sent + 1 < answers.length) {
+            await runtime.commit(
+              () => ({ status: "running", checkpoint: { phase: "post", sent: sent + 1 } }),
+              context,
+            );
+            return;
+          }
         }
         await runtime.commit(() => done, context);
       },

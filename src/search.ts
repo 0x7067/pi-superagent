@@ -16,7 +16,13 @@ import {
 import { emptyAnswerHooks, isEmptyAnswerNudge } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
 import { isChat } from "./person-chat.ts";
-import { botPost, isOwnReply, personInput, type SearchMatch } from "./protocol.ts";
+import {
+  botPost,
+  GROUP_RELAY_KIND,
+  isOwnReply,
+  personInput,
+  type SearchMatch,
+} from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
@@ -59,9 +65,14 @@ function invokesHistorySearch(entry: EntryRecord): boolean {
   );
 }
 
-/** A person's message starts a turn; the empty-answer nudge continues the turn it follows, so it starts none. */
+/**
+ * A person's message starts a turn, and so does a group's message to a member bot (src/group.ts); the empty-answer
+ * nudge continues the turn it follows, so it starts none.
+ */
 const startsTurn = (entry: EntryRecord): boolean =>
-  (UserEntry.is(entry) && !isEmptyAnswerNudge(entry)) || personInput(entry) !== undefined;
+  (UserEntry.is(entry) && !isEmptyAnswerNudge(entry)) ||
+  personInput(entry) !== undefined ||
+  entry.kind === GROUP_RELAY_KIND;
 
 function match(entry: EntryRecord, term: string): ConversationMatch | undefined {
   // A reply (src/reply.ts) is the bot's message: what the person read.

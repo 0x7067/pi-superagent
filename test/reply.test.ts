@@ -21,7 +21,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { conversationSnapshot } from "../src/client/session-state.ts";
 import { EMPTY_ANSWER_NUDGE } from "../src/empty-answer.ts";
-import { botPost } from "../src/protocol.ts";
+import { botPost, GROUP_RELAY_KIND } from "../src/protocol.ts";
 import { MAX_REPLIES_PER_RUN, repliesSince } from "../src/reply.ts";
 import { searchConversations } from "../src/search.ts";
 import { lastSaid, lastSaidBack } from "../src/said.ts";
@@ -218,6 +218,37 @@ describe("a bot's reply", () => {
     expect(found.matches).toMatchObject([{ role: "assistant", snippet: "Use the blue adapter." }]);
     expect((await searchConversations(world.harness, "recording", context)).matches).toEqual([]);
     expect((await searchConversations(world.harness, "weighing", context)).matches).toEqual([]);
+    await world.harness.close(context);
+  });
+
+  it("is still found after a group's turn that searched history", async () => {
+    const world = await open([
+      reply("Use the blue adapter."),
+      fauxAssistantMessage([fauxThinking("Done.")]),
+      fauxAssistantMessage([fauxToolCall("search_history", { question: "Which adapter?" })], {
+        stopReason: "toolUse",
+      }),
+      fauxAssistantMessage([fauxText("Nothing found.")]),
+      fauxAssistantMessage([fauxText("We picked one earlier.")]),
+    ]);
+    await world.say("Which adapter?");
+    // The group's message opens a turn of its own, which the search leaves out as a lookup.
+    const settled = await (
+      await world.root.submit(
+        {
+          type: "input",
+          content: "[group Team · id 9 · hop 0] Kim:\nWhat did we pick?",
+          entry: {
+            kind: GROUP_RELAY_KIND,
+            data: { group: 9, hop: 0, from: "Kim", text: "What did we pick?" },
+          },
+        },
+        context,
+      )
+    ).wait(context);
+    expect(settled.status).toBe("done");
+    const found = await searchConversations(world.harness, "blue adapter", context);
+    expect(found.matches).toMatchObject([{ role: "assistant", snippet: "Use the blue adapter." }]);
     await world.harness.close(context);
   });
 

@@ -1535,7 +1535,10 @@ const view = (socket: Socket, conversationId: number): unknown => {
   }
   // A turn that replied (src/reply.ts): the person reads the reply, while the bot's notes and the words it ended the
   // turn with fold away, and its steps stay as the turn's work.
-  if (socket.data.id === "s-reply" && conversationId === 1) {
+  // s-reply-notes and s-reply-streaming: the same turn still running after its reply. Its next words are notes, which
+  // stream nowhere; a second reply the model is writing streams as the bot's message.
+  const replying = ["s-reply", "s-reply-notes", "s-reply-streaming"].includes(socket.data.id);
+  if (replying && conversationId === 1) {
     entries = [
       user(2, 1, "Check the build"),
       requesting(3, "Let me look at the log first.", [
@@ -1562,8 +1565,33 @@ const view = (socket: Socket, conversationId: number): unknown => {
         },
       },
       resulting(7, { id: "say", name: "reply" }, "Sent."),
-      assistant(8, 1, "Replied with the result."),
     ];
+    const run = { taskId: 9, inputs: [2], turns: 2, first: 3 };
+    if (socket.data.id === "s-reply") entries.push(assistant(8, 1, "Replied with the result."));
+    if (socket.data.id === "s-reply-notes")
+      docs["pi.live"] = {
+        run,
+        generation: { attempt: 1, message: message("Recording the result.") },
+      };
+    if (socket.data.id === "s-reply-streaming")
+      docs["pi.live"] = {
+        run,
+        generation: {
+          attempt: 1,
+          message: {
+            ...message("One more note to myself."),
+            content: [
+              { type: "text", text: "One more note to myself." },
+              {
+                type: "toolCall",
+                id: "more",
+                name: "reply",
+                arguments: { message: "One more thing: the deploy" },
+              },
+            ],
+          },
+        },
+      };
   }
   if (socket.data.id === "s-turn" && conversationId === 1) {
     // One turn, two replies, and a reply that cost something: the price belongs to the whole turn and waits folded
