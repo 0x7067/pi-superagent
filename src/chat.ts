@@ -12,6 +12,7 @@ import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/openc
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
+  type AgentState,
   configure,
   createRegistry,
   defineExtension,
@@ -27,7 +28,7 @@ import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals } from "./approva
 import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
-import { createTemplateExtension, type TemplateStore } from "./templates.ts";
+import { type BotAgent, createTemplateExtension, type TemplateStore } from "./templates.ts";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
   connectorOutward,
@@ -246,6 +247,10 @@ export type Agent = {
    * into the thread, and only the tools that reach nothing of the workspace's own (`SLACK_THREAD_TOOLS`).
    */
   configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
+  /** Gives a bot the agent its template names (src/templates.ts), on the workspace's computer as every bot is. */
+  configureBot(tx: Tx, conversationId: ConversationId, agent: BotAgent): Promise<void>;
+  /** Whether a bot's stored agent is the one its template names: the session configures it again when it is not. */
+  runsBotAgent(stored: AgentState, agent: BotAgent): boolean;
   /** Names of the tools a Slack thread's conversation gets. */
   readonly slackThreadTools: readonly string[];
   /** Names the session after its first request, once. */
@@ -320,6 +325,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const templates = createTemplateExtension({
     harness: sessionHarness,
     store: () => config.templates,
+    configure: (tx, id, agent) => configureBot(tx, id, agent),
   });
   const email = createEmailExtension({
     harness: sessionHarness,
@@ -612,6 +618,66 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     await configure(tx, id, { ...mainAgent, tools: [...mainAgent.tools, ...mcp.tools()] });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
+  // What a template cannot take from a bot: the chat's reply, sections and hooks, the workspace's apps, the computer's
+  // guard, and the approvals gate with its question and rules, which every bot passes last.
+  const keptExtensions = new Set([
+    chatExtension.name,
+    mcp.extension().name,
+    guardExtension.name,
+    approvals.extension.name,
+  ]);
+  const keptTools = new Set([
+    replyTool.name,
+    nothingToReportTool.name,
+    approvals.ask.name,
+    approvals.tool.name,
+  ]);
+  /**
+   * The agent a template gives a bot, as pi-durable stores it: the main agent narrowed to the extensions and tools the
+   * template names, in the main agent's order, with the workspace's apps' tools as every bot has them, and the
+   * template's model and instructions.
+   */
+  const botAgent = (agent: BotAgent) => {
+    const named = (list: readonly string[] | undefined, name: string, kept: Set<string>) =>
+      list === undefined || kept.has(name) || list.includes(name);
+    return {
+      model: agent.model === undefined ? mainAgent.model : modelRef(agent.model),
+      extensions: mainAgent.extensions.filter(({ name }) =>
+        named(agent.extensions, name, keptExtensions),
+      ),
+      tools: [
+        ...mainAgent.tools.filter(({ name }) => named(agent.tools, name, keptTools)),
+        ...mcp.tools(),
+      ],
+      instructions: agent.instructions,
+    };
+  };
+  const configureBot = async (tx: Tx, id: ConversationId, agent: BotAgent): Promise<void> => {
+    const { instructions, ...chosen } = botAgent(agent);
+    await configure(tx, id, {
+      ...chosen,
+      thinkingLevel: mainAgent.thinkingLevel,
+      instructions: instructions ?? null,
+    });
+    if (hasComputer) await assignComputer(tx, id, sessionKey);
+  };
+  const runsBotAgent = (stored: AgentState, agent: BotAgent): boolean => {
+    const wanted = botAgent(agent);
+    const tools = new Set(wanted.tools.map(({ name }) => name));
+    const extensions = wanted.extensions.map(({ name }) => name);
+    return (
+      stored.model?.provider === wanted.model.provider &&
+      stored.model.modelId === wanted.model.modelId &&
+      stored.instructions === wanted.instructions &&
+      // In order: the gate is selected last.
+      Array.isArray(stored.extensions) &&
+      stored.extensions.join("\n") === extensions.join("\n") &&
+      // As a set: a tool a template left out is one to take away, and one it names is one to add.
+      Array.isArray(stored.tools) &&
+      stored.tools.length === tools.size &&
+      stored.tools.every((name) => tools.has(name))
+    );
+  };
   /**
    * A Slack thread speaks with people outside the workspace, whose words are never its person's permission: it gets
    * the main agent's model and the chat's own sections, the hook that posts its answers, the gate last, and only the
@@ -672,6 +738,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     spend,
     configureMain,
     configureSlackThread,
+    configureBot,
+    runsBotAgent,
     slackThreadTools: slackTools.map((tool) => tool.name),
     mcp,
     mcpPort,

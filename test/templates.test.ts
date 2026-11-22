@@ -9,10 +9,12 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import {
+  AgentDoc,
   type Conversation,
   type ConversationId,
   Harness,
   MemoryStorage,
+  ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
@@ -24,6 +26,7 @@ import { DeliverScheduledInstruction, liveDeliveries } from "../src/schedule.ts"
 import { SkillLibrary } from "../src/skills.ts";
 import {
   type BotTemplate,
+  MAX_AGENT_INSTRUCTIONS,
   newTemplateCode,
   parseTemplate,
   TEMPLATE_CODE,
@@ -65,8 +68,22 @@ async function openWorkspace(
     readonly text: string;
   }) => ReturnType<typeof fauxAssistantMessage>,
 ) {
-  const faux = fauxProvider();
-  const step: FauxResponseStep = (request) => {
+  const faux = fauxProvider({ models: [{ id: "faux-1" }, { id: "faux-2" }] });
+  // Every request's model and system prompt, sections included, in the order the model got them.
+  const requests: { readonly model: string; readonly system: string }[] = [];
+  const step: FauxResponseStep = (request, _options, _state, chosen) => {
+    requests.push({
+      model: chosen.id,
+      system: request.messages
+        .filter((message) => (message.role as string) === "system")
+        .flatMap((message) => [
+          textOf(message),
+          ...Object.values(
+            (message as { sections?: Record<string, string | null> }).sections ?? {},
+          ),
+        ])
+        .join("\n"),
+    });
     const last = request.messages.findLast((message) => (message.role as string) !== "system")!;
     return route({ role: last.role, text: textOf(last) });
   };
@@ -88,7 +105,7 @@ async function openWorkspace(
     { ...agent.options, models, now: () => NOW },
     context,
   );
-  return { harness, sandboxes, root: await harness.root(context) };
+  return { harness, sandboxes, requests, root: await harness.root(context) };
 }
 
 async function say(conversation: Conversation, content: string): Promise<void> {
@@ -310,5 +327,128 @@ describe("a bot shared as a template", () => {
     expect(results.at(-1)).toBe("Not imported: no template has code t_0000000000.");
     expect(await listBots(world.harness, context)).toHaveLength(before);
     await world.harness.close(context);
+  });
+});
+
+/** A template as a version before agents stored it: no `agent`. */
+const OLD_TEMPLATE = {
+  version: 1,
+  name: "Invoices",
+  picture: "📈",
+  instructions: ["Never send a reminder without approval."],
+  skills: [],
+  routines: [],
+} as const;
+
+const RESEARCHER = {
+  extensions: ["memory"],
+  tools: ["remember", "forget"],
+  model: "faux/faux-2",
+  instructions: "Cite a source for every claim.",
+};
+
+/** Imports `code` from the main conversation of `world`, and answers the new bot's id. */
+async function importInto(
+  templates: TemplateStore,
+  code: string,
+  extra: Parameters<typeof openWorkspace>[1] = () => answer("Done."),
+) {
+  let imported = 0;
+  const world = await openWorkspace(templates, (last) => {
+    if (last.role === "user" && last.text.includes("Import")) return call("import_bot", { code });
+    if (last.role === "toolResult" && last.text.startsWith("Imported")) {
+      imported = Number(/\(id (\d+)\)/u.exec(last.text)![1]);
+      return answer("Imported.");
+    }
+    return extra(last);
+  });
+  await say(world.root, `Import ${code}.`);
+  expect(imported).toBeGreaterThan(1);
+  return { world, bot: imported as ConversationId };
+}
+
+describe("a template's agent", () => {
+  it("runs a bot imported from a template that names one: its tools, model and instructions", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({ ...OLD_TEMPLATE, name: "Researcher", agent: RESEARCHER });
+    const { world, bot } = await importInto(templates, code);
+    const main = (await world.harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context))!;
+    const agent = (await world.harness.snapshot(AgentDoc, bot, context))!;
+    expect(agent.model).toEqual({ provider: "faux", modelId: "faux-2" });
+    expect(agent.instructions).toBe("Cite a source for every claim.");
+    // The tools it names, and the ones every bot keeps to answer and to ask; none of the main agent's others.
+    expect([...(agent.tools as string[])].sort()).toEqual(
+      ["approval_rules", "ask", "forget", "nothing_to_report", "remember", "reply"].sort(),
+    );
+    expect(main.tools).toEqual(expect.arrayContaining(["share_bot", "bash", "schedule"]));
+    // The extensions it names, beside the chat's own and the gate, which stays last.
+    expect(agent.extensions).toContain("memory");
+    expect(agent.extensions).not.toContain("templates");
+    expect((agent.extensions as string[]).at(-1)).toBe((main.extensions as string[]).at(-1));
+    expect((await world.harness.snapshot(PersonChat, bot, context))?.agent).toEqual(RESEARCHER);
+
+    // The bot's request goes to the template's model, with the template's instructions in its prompt.
+    const conversation = (await world.harness.conversation(bot, context))!;
+    const before = world.requests.length;
+    await say(conversation, "What do you know about tides?");
+    const request = world.requests[before]!;
+    expect(request.model).toBe("faux-2");
+    expect(request.system).toContain("Cite a source for every claim.");
+    expect(world.requests[0]!.model).toBe("faux-1");
+    expect(world.requests[0]!.system).not.toContain("Cite a source for every claim.");
+    await world.harness.close(context);
+  });
+
+  it("is passed on when a bot made from it is shared again", async () => {
+    const templates = new MemoryTemplates();
+    // The template names share_bot, so its bot can share itself.
+    const agent = { ...RESEARCHER, extensions: ["templates"], tools: ["share_bot"] };
+    const code = await templates.put({ ...OLD_TEMPLATE, agent });
+    let shared = "";
+    const { world, bot } = await importInto(templates, code, ({ role, text }) => {
+      if (role === "user" && text.includes("Share yourself")) return call("share_bot", {});
+      if (role === "toolResult" && text.startsWith("Shared as template"))
+        shared = /t_[a-z0-9]{10}/u.exec(text)![0];
+      return answer("Shared.");
+    });
+    await say((await world.harness.conversation(bot, context))!, "Share yourself.");
+    expect(shared).toMatch(TEMPLATE_CODE);
+    expect((await templates.get(shared))?.agent).toEqual(agent);
+    await world.harness.close(context);
+  });
+
+  it("is absent from a template without one, whose bot runs the main agent", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put(OLD_TEMPLATE);
+    const { world, bot } = await importInto(templates, code);
+    const main = await world.harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, context);
+    const agent = await world.harness.snapshot(AgentDoc, bot, context);
+    expect(agent?.model).toEqual(main?.model);
+    expect(agent?.tools).toEqual(main?.tools);
+    expect(agent?.extensions).toEqual(main?.extensions);
+    expect(agent?.instructions).toBeUndefined();
+    expect(await world.harness.snapshot(PersonChat, bot, context)).not.toHaveProperty("agent");
+    await world.harness.close(context);
+  });
+});
+
+describe("a stored template", () => {
+  it("reads unchanged when a version before agents stored it", () => {
+    const read = parseTemplate(JSON.parse(JSON.stringify(OLD_TEMPLATE)));
+    expect(read).toEqual(OLD_TEMPLATE);
+    expect(read).not.toHaveProperty("agent");
+  });
+
+  it("reads with its agent, and is no template when its agent does not hold together", () => {
+    expect(parseTemplate({ ...OLD_TEMPLATE, agent: RESEARCHER })?.agent).toEqual(RESEARCHER);
+    // Never read as the general bot: that would widen what the template's author chose.
+    for (const agent of [
+      "researcher",
+      { tools: "remember" },
+      { model: "faux-2" },
+      { instructions: 7 },
+      { instructions: "x".repeat(MAX_AGENT_INSTRUCTIONS + 1) },
+    ])
+      expect(parseTemplate({ ...OLD_TEMPLATE, agent })).toBeUndefined();
   });
 });
