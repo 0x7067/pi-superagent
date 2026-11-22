@@ -634,17 +634,20 @@ export const SLACK_GUIDE = (thread: SlackThreadValue): string =>
 export function createSlackExtension(config: SlackRepliesConfig) {
   const PostSlackReply = defineTask<
     { readonly answer: number; readonly first?: number },
-    { phase: "post"; attempt?: number },
+    { phase: "post"; attempt?: number; sent?: number },
     null
   >({
     name: "app.slack-reply",
     version: 1,
     initial: () => ({ phase: "post" }),
     phases: {
-      // Posted, then finished: a crash between the two posts the answer again rather than never. Slack's rate limit or
-      // its own failure puts the post to sleep for as long as Slack asks, a few times, rather than dropping it.
+      // Each reply is its own post, in the order the bot sent them, so each keeps a post's whole length. `sent` counts
+      // those posted: a post, then its count, so a crash between the two posts that one again rather than never, and a
+      // retry resumes at the post that failed. Slack's rate limit or its own failure puts the post to sleep for as long
+      // as Slack asks, a few times, rather than dropping it.
       post: async (task, runtime, context) => {
         const attempt = task.state.checkpoint.attempt ?? 1;
+        const sent = task.state.checkpoint.sent ?? 0;
         const thread = await runtime.snapshot(SlackThread, runtime.conversationId, context);
         const replies =
           task.input.first === undefined
@@ -654,12 +657,19 @@ export function createSlackExtension(config: SlackRepliesConfig) {
           replies.length > 0
             ? undefined
             : await runtime.entry(task.input.answer as EntryId, context);
-        const answer = (
+        const answers = (
           replies.length > 0
-            ? replies.map((reply) => reply.text).join("\n\n")
-            : textOf(entry?.model?.[0] as AssistantMessage | undefined)
-        ).trim();
-        if (thread?.channel !== undefined && thread.threadTs !== undefined && answer !== "") {
+            ? replies.map((reply) => reply.text)
+            : [textOf(entry?.model?.[0] as AssistantMessage | undefined)]
+        )
+          .map((answer) => answer.trim())
+          .filter((answer) => answer !== "");
+        const answer = answers[sent];
+        if (
+          thread?.channel !== undefined &&
+          thread.threadTs !== undefined &&
+          answer !== undefined
+        ) {
           const signers = await readSigners(runtime, context);
           const posted = await postSlackReply(
             config,
@@ -678,7 +688,14 @@ export function createSlackExtension(config: SlackRepliesConfig) {
           ) {
             await runtime.sleepUntil(
               runtime.now() + Math.min(posted.retryAfterMs, MAX_SLACK_RETRY_WAIT_MS),
-              { phase: "post", attempt: attempt + 1 },
+              { phase: "post", attempt: attempt + 1, sent },
+              context,
+            );
+            return;
+          }
+          if (posted.ok && sent + 1 < answers.length) {
+            await runtime.commit(
+              () => ({ status: "running", checkpoint: { phase: "post", sent: sent + 1 } }),
               context,
             );
             return;

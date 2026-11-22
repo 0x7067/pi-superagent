@@ -12,6 +12,8 @@ import {
   type ConversationId,
   ConversationTranscript,
   type ConversationView,
+  type Cursor,
+  type EntryQuery,
   Harness,
   MemoryStorage,
 } from "@earendil-works/pi-durable";
@@ -20,7 +22,8 @@ import { createAgent } from "../src/chat.ts";
 import { conversationSnapshot } from "../src/client/session-state.ts";
 import { EMPTY_ANSWER_NUDGE } from "../src/empty-answer.ts";
 import { botPost } from "../src/protocol.ts";
-import { MAX_REPLIES_PER_RUN } from "../src/reply.ts";
+import { MAX_REPLIES_PER_RUN, repliesSince } from "../src/reply.ts";
+import { searchConversations } from "../src/search.ts";
 import { lastSaid, lastSaidBack } from "../src/said.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -157,6 +160,86 @@ describe("a bot's reply", () => {
       ),
     );
     expect(refused).toEqual([`Not sent: one turn sends at most ${MAX_REPLIES_PER_RUN} replies.`]);
+    await world.harness.close(context);
+  });
+
+  it(`counts ${MAX_REPLIES_PER_RUN} across a turn's tool rounds, and starts over in the next turn`, async () => {
+    const world = await open([
+      reply("Update 1."),
+      reply("Update 2."),
+      reply("Update 3."),
+      reply("Update 4."),
+      fauxAssistantMessage([fauxThinking("Done.")]),
+      reply("Next turn."),
+      fauxAssistantMessage([fauxThinking("Done.")]),
+    ]);
+    await world.say("Keep me posted.");
+    await world.say("And now?");
+    const texts = (await entriesOf(world.harness)).flatMap((entry) => {
+      const post = botPost(entry);
+      return post === undefined ? [] : [post.text];
+    });
+    expect(texts).toEqual(["Update 1.", "Update 2.", "Update 3.", "Next turn."]);
+    await world.harness.close(context);
+  });
+
+  it("reads a turn's replies in the order the bot sent them", async () => {
+    const world = await open([
+      reply("On it."),
+      reply("Done: all green."),
+      fauxAssistantMessage([fauxThinking("Done.")]),
+    ]);
+    await world.say("Check the build.");
+    const api = {
+      entries: (
+        query: Omit<EntryQuery, "conversationId">,
+        limit: number,
+        cursor: Cursor | undefined,
+      ) =>
+        world.harness.commit(
+          (tx) => tx.scanEntries({ ...query, conversationId: 1 as ConversationId }, limit, cursor),
+          context,
+        ),
+    };
+    expect((await repliesSince(api, 1, context)).map((posted) => posted.text)).toEqual([
+      "On it.",
+      "Done: all green.",
+    ]);
+    await world.harness.close(context);
+  });
+
+  it("is found by search, and the notes of a turn that replied are not", async () => {
+    const world = await open([
+      reply("Use the blue adapter.", "Weighing the adapters."),
+      fauxAssistantMessage([fauxText("Done recording the recommendation.")]),
+    ]);
+    await world.say("Which adapter?");
+    const found = await searchConversations(world.harness, "blue adapter", context);
+    expect(found.matches).toMatchObject([{ role: "assistant", snippet: "Use the blue adapter." }]);
+    expect((await searchConversations(world.harness, "recording", context)).matches).toEqual([]);
+    expect((await searchConversations(world.harness, "weighing", context)).matches).toEqual([]);
+    await world.harness.close(context);
+  });
+
+  it("streams nothing of the bot's notes once the turn has replied", async () => {
+    const world = await open([
+      reply("Nothing is scheduled."),
+      fauxAssistantMessage([fauxThinking("Done.")]),
+    ]);
+    await world.say("What is scheduled?");
+    const view = new ConversationTranscript(async () => ({ items: [] })).merge({
+      conversation: { id: 1 as ConversationId },
+      entries: await entriesOf(world.harness),
+      docs: {
+        "pi.live": {
+          run: { taskId: 7, inputs: [] },
+          generation: {
+            message: { role: "assistant", content: [{ type: "text", text: "Recorded it." }] },
+          },
+        },
+      },
+    } as unknown as ConversationView);
+    expect(conversationSnapshot(1, view).live?.text).toBe("");
     await world.harness.close(context);
   });
 

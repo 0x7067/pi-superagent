@@ -339,7 +339,12 @@ export function conversationSnapshot(
     entries: chatEntries(view.items).map(transcriptEntry),
     earlier: view.items[0]?.kind === "earlier",
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
-    live: liveConversation(live.run !== undefined, partial, live.generation?.retry),
+    live: liveConversation(
+      live.run !== undefined,
+      partial,
+      live.generation?.retry,
+      live.run !== undefined && lastTurnReplied(view.items),
+    ),
     tools: (live.tools ?? []).map((slot) => ({
       callId: slot.callId,
       name: slot.name,
@@ -479,16 +484,34 @@ function conversationFailure(
     : { taskId: compaction.taskId, kind: "Compaction", message: compaction.error };
 }
 
+/** Whether the newest turn has sent a reply: from then on the bot's other text in it is working notes. */
+function lastTurnReplied(items: TranscriptView["items"]): boolean {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (item?.kind !== "entry") return false;
+    if (isOwnReply(item.entry)) return true;
+    if (turnOpener(item.entry) !== undefined) return false;
+  }
+  return false;
+}
+
+/**
+ * What streams while the bot works: the `reply` it is writing, or, in a turn that has not replied, its text, which may
+ * be the answer. After a reply, its other text is notes the person does not read.
+ */
 function liveConversation(
   active: boolean,
   partial: AssistantMessage | undefined,
   retry: LiveConversation["retry"],
+  replied: boolean,
 ): LiveConversation | null {
   if (!active && partial === undefined && retry === undefined) return null;
   return {
     active,
     text:
-      partial === undefined ? "" : (replyText(partial.content) ?? assistantText(partial.content)),
+      partial === undefined
+        ? ""
+        : (replyText(partial.content) ?? (replied ? "" : assistantText(partial.content))),
     ...(retry === undefined ? {} : { retry }),
   };
 }

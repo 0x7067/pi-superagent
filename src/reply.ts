@@ -24,8 +24,12 @@ export { REPLY_TOOL_NAME };
 /** How many replies one run sends: an acknowledgement, a question or a result, not a stream of them. */
 export const MAX_REPLIES_PER_RUN = 3;
 
-/** Which calls of a bot's current run replied, so a replay counts and sends each one once. */
-const RepliesSent = defineDoc<{ run?: number; calls: number[] }>({
+/**
+ * Which calls of a bot's current run replied, so a replay counts and sends each one once. `run` names the run by its
+ * first entry, which stays while each tool round hands the run to a new generation task (`LiveRun.taskId`); a run that
+ * lacks one is named by its generation.
+ */
+const RepliesSent = defineDoc<{ run?: string; calls: number[] }>({
   kind: "app.replies-sent",
   version: 1,
   scope: "conversation",
@@ -72,7 +76,8 @@ export const replyTool: ToolRegistration = {
       return text("Not sent: a group's message opened this turn; answer it with post_to_group.");
     const counted = await api.commit(async (tx) => {
       const sent = await tx.doc(RepliesSent, api.conversationId);
-      const run = (await tx.doc(LiveDoc, api.conversationId)).run?.taskId ?? 0;
+      const live = (await tx.doc(LiveDoc, api.conversationId)).run;
+      const run = live?.first === undefined ? `task:${live?.taskId ?? 0}` : `first:${live.first}`;
       if (sent.run !== run) {
         sent.run = run;
         sent.calls = [];
@@ -119,7 +124,13 @@ export async function repliesSince(
   const replies: BotPost[] = [];
   let cursor: Cursor | undefined;
   do {
-    const page = await api.entries({ minEntryId: first as never }, 50, cursor, context);
+    // An entries scan reads newest first unless asked otherwise.
+    const page = await api.entries(
+      { minEntryId: first as never, order: "ascending" },
+      50,
+      cursor,
+      context,
+    );
     replies.push(...ownReplies(page.items));
     cursor = page.next;
   } while (cursor !== undefined);
