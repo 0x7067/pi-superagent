@@ -32,6 +32,7 @@ import {
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
+import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
 import {
   deliverEmail,
@@ -690,6 +691,8 @@ export class Session extends DurableObject<SessionEnv> {
     const sendEmail = this.#emailSender();
     const agent = createAgent({
       ...(this.#repo === "" ? {} : { repo: this.#repo }),
+      // A verification deployment with no model key runs the scripted model (src/faux-model.ts).
+      ...(modelRef(this.env.MAIN_MODEL).provider === FAUX_PROVIDER ? { models: fauxModels() } : {}),
       servesOwnCode: this.#servesOwnCode,
       // Each template records this session as its source, so deleting the workspace deletes the templates it shared.
       templates: templateStore(this.env, this.ctx.id.name),
