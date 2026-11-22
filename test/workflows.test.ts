@@ -34,7 +34,7 @@ import {
   Triggers,
   triggerPath,
 } from "../src/triggers.ts";
-import { createWorkflows, workflowPath } from "../src/workflows.ts";
+import { createWorkflows, outcomeOf, workflowPath } from "../src/workflows.ts";
 import { drain } from "./drain.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -258,6 +258,41 @@ describe("skill workflows", () => {
     } finally {
       await bot.close();
     }
+  });
+
+  it("delivers a result longer than a tool's default output limits whole, never as silence", async () => {
+    const bot = await openBot();
+    // 2,500 lines: past the Harness's default 2,000, within Code Mode's own token budget.
+    bot.files[workflowPath("long")] =
+      "return Array.from({ length: 2500 }, (_, i) => `line ${i + 1}`).join('\\n');";
+    bot.faux.setResponses([fauxAssistantMessage([fauxText("Read it all.")])]);
+    try {
+      await bot.deliver({ id: "schedule:1", instruction: "Read the log", workflow: "long" });
+      const [only, ...more] = await bot.inputs();
+      expect(more).toEqual([]);
+      expect(only).toContain("line 1\nline 2\n");
+      expect(only).toContain("line 2500");
+    } finally {
+      await bot.close();
+    }
+  });
+
+  it("reads a script's output in the header's own block, as the Harness leaves it when it cuts a result", () => {
+    const header = "Script completed\nWall time 0.1 seconds\nOutput:\n";
+    expect(
+      outcomeOf({ structuredOutput: [{ type: "text", text: `${header}3 new issues` }] }),
+    ).toEqual({ kind: "said", text: "3 new issues" });
+    expect(
+      outcomeOf({
+        structuredOutput: [
+          { type: "text", text: header },
+          { type: "text", text: "2" },
+        ],
+      }),
+    ).toEqual({ kind: "said", text: "2" });
+    expect(outcomeOf({ structuredOutput: [{ type: "text", text: header }] })).toEqual({
+      kind: "silent",
+    });
   });
 
   it("tells the bot once when a routine's workflow cannot run", async () => {
