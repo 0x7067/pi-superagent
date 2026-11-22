@@ -290,7 +290,10 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         nullable(
           obj({
             tools: opt(
-              arr(str(), { maxItems: MAX_AGENT_NAMES, description: "Your tools it keeps" }),
+              arr(str(), {
+                maxItems: MAX_AGENT_NAMES,
+                description: "Your tools it keeps; every copy also keeps reply and ask",
+              }),
             ),
             extensions: opt(
               arr(str(), { maxItems: MAX_AGENT_NAMES, description: "Your extensions it keeps" }),

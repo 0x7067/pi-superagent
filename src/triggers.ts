@@ -1104,7 +1104,8 @@ const workflowSchema = () =>
   str({
     maxLength: 48,
     description:
-      "A skill whose workflow.js runs over the events first, without you; what it returns becomes the input, and nothing means no run",
+      "A skill whose workflow.js runs over the events first, without you; what it returns becomes the input, and nothing means no run. " +
+      "skills/<skill>/workflow.js is a Code Mode script body: input is { trigger, events: [{ source, body }] } with each body as text, and it may call only tools that read",
   });
 
 type CreateArguments = {
