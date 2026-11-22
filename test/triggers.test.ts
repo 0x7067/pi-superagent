@@ -1060,6 +1060,55 @@ describe("a trigger's limits: match, until and batch", () => {
     }
   });
 
+  it("answers a retry of a batched event as its duplicate however many batches went out after it", async () => {
+    const world = await openWorkspace();
+    const batches = 11;
+    world.faux.setResponses(
+      Array.from({ length: batches }, () => fauxAssistantMessage([fauxText("A full digest.")])),
+    );
+    try {
+      const { trigger, key } = await createTrigger(
+        world.harness,
+        {
+          conversationId: world.root.id,
+          instruction: "Summarize the failed runs",
+          by: "kim",
+          attributes: { batchMinutes: 60 },
+        },
+        world.isBot,
+        context,
+      );
+      const call = (run: number) =>
+        deliverWebhook(
+          world.harness,
+          {
+            triggerId: trigger.id,
+            key,
+            event: { source: "webhook", deliveryId: `run-${run}`, body: `{"run":${run}}` },
+          },
+          open,
+          context,
+        );
+      // Eleven full batches go out, the last when one more event opens the next: more events than a list of the last
+      // ones sent would keep.
+      for (let run = 0; run <= batches * MAX_TRIGGER_BATCH_EVENTS; run++)
+        expect(await call(run)).toMatchObject({ kind: "accepted", duplicate: false });
+      await drain(world.harness);
+      expect(await world.inputs(world.root.id)).toHaveLength(batches);
+      // A sender's late retry of the first event lands nowhere new.
+      expect(await call(0)).toMatchObject({ kind: "accepted", duplicate: true });
+      await drain(world.harness);
+      expect(await world.inputs(world.root.id)).toHaveLength(batches);
+      expect(
+        ((await world.harness.snapshot(TriggerBatches, world.root.id, context))?.batches ?? []).map(
+          ({ events }) => events.length,
+        ),
+      ).toEqual([1]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
   it("sets and clears match, until and batchMinutes with create_trigger and change_trigger", async () => {
     const world = await openWorkspace();
     const until = "2099-01-01T09:00:00+01:00";

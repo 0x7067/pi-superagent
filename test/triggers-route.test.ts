@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { MAX_TRIGGER_PAYLOAD_BYTES } from "../src/triggers.ts";
+import { type HookEnv, triggerCall } from "../src/trigger-routes.ts";
+import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "../src/triggers.ts";
 import { uniqueName } from "./names.ts";
 
 type Made = {
@@ -163,6 +164,21 @@ describe("trigger routes", () => {
           })
         ).status,
       ).toBe(400);
+  });
+
+  it("answers 429 with Retry-After while the trigger's bot holds all the events it may, so the sender retries", async () => {
+    const session = { hook: async () => ({ kind: "busy" }) };
+    const answered = await triggerCall(
+      new Request("https://agent.example/api/hooks/1-0123456789abcdef0123456789abcdef", {
+        method: "POST",
+        headers: { Authorization: "Bearer pst_any" },
+        body: "{}",
+      }),
+      { GITHUB_REPO: "acme/busy", SESSIONS: { getByName: () => session } } as unknown as HookEnv,
+      "1-0123456789abcdef0123456789abcdef",
+    );
+    expect(answered.status).toBe(429);
+    expect(answered.headers.get("Retry-After")).toBe(String(BACKLOG_RETRY_SECONDS));
   });
 
   it("refuses a trigger on a conversation that is not a bot, and a call for a workspace that is not served", async () => {

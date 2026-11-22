@@ -17,6 +17,7 @@ import { SandboxAssignment } from "./subagents.ts";
 import {
   admitEvent,
   type EventGate,
+  eventGathered,
   eventRequestId,
   eventTaken,
   formatTriggerInput,
@@ -350,6 +351,12 @@ export async function deliverEmail(
       ? `${HOST_REQUEST_PREFIX.email}${hash}`
       : await eventRequestId(trigger.id, event);
   const content = trigger === undefined ? framed : formatTriggerInput(trigger, event);
+  // A trigger whose events wait in a task (a batch window, a workflow) takes mail even while the workspace may not
+  // spend: the task sends nothing until it may, as it does for each event it holds.
+  const waits =
+    trigger !== undefined && (trigger.batchMinutes !== undefined || trigger.workflow !== undefined);
+  const gathered =
+    trigger !== undefined && (await eventGathered(harness, conversation.id, requestId, context));
   const admit = () =>
     harness.commit(async (tx): Promise<EmailDelivery | "again"> => {
       const deliveries = await tx.doc(EmailDeliveries);
@@ -359,23 +366,21 @@ export async function deliverEmail(
           { hash, conversationId: conversation.id, requestId, at: Date.now() },
         ].slice(-REMEMBERED_DELIVERIES);
       };
-      const taken =
-        trigger === undefined
-          ? (await tx.submissionByRequest(conversation.id, requestId)) !== undefined
-          : await eventTaken(tx, conversation.id, trigger.id, requestId);
-      if (taken) {
+      const duplicate = {
+        kind: "delivered",
+        conversationId: conversation.id,
+        requestId,
+        duplicate: true,
+        held: false,
+      } as const;
+      if (await eventTaken(tx, conversation.id, requestId, gathered)) {
         remember();
-        return {
-          kind: "delivered",
-          conversationId: conversation.id,
-          requestId,
-          duplicate: true,
-          held: false,
-        };
+        return duplicate;
       }
       const paused = gate();
-      if (paused !== undefined) {
-        await conversation.submit(tx, {
+      let held = paused !== undefined;
+      const hold = () =>
+        conversation.submit(tx, {
           type: "write",
           requestId,
           entry: {
@@ -383,14 +388,25 @@ export async function deliverEmail(
             model: [{ role: "user", content, timestamp: Date.now() }],
           },
         });
-      } else if (trigger !== undefined) {
+      if (trigger !== undefined && (paused === undefined || waits)) {
         // As the trigger takes it: its own input, or into the batch its window gathers. Mail nobody can send again: an
         // abort of the bot's run leaves it for the next run to read.
-        if (
-          (await admitEvent(tx, conversation, trigger, event, requestId, { onAbort: "keep" })) ===
-          "again"
-        )
-          return "again";
+        const admitted = await admitEvent(tx, conversation, trigger, event, requestId, {
+          onAbort: "keep",
+        });
+        if (admitted === "again") return "again";
+        if (admitted === "taken") {
+          remember();
+          return duplicate;
+        }
+        // The bot holds as many events as it may until its workflows have run, and mail is never sent again: it is
+        // kept as context instead.
+        if (admitted === "full") {
+          await hold();
+          held = true;
+        }
+      } else if (paused !== undefined) {
+        await hold();
       } else {
         await conversation.submit(tx, {
           type: "input",
@@ -407,7 +423,7 @@ export async function deliverEmail(
         conversationId: conversation.id,
         requestId,
         duplicate: false,
-        held: paused !== undefined,
+        held,
       };
     }, context);
   for (;;) {

@@ -1,7 +1,7 @@
 import { isWorkspaceId, repoSessionName, workspaceSessionName } from "./workspaces.ts";
 import { workspaceDirectory } from "./session-index.ts";
 import type { Session } from "./session.ts";
-import { MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
+import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
 import { SLACK_EVENTS_HOOK, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
 
 /**
@@ -104,8 +104,9 @@ export async function workspaceSession(
 /**
  * A sender's call to a trigger. 200 means the event was admitted to the bot's conversation (the run is not awaited);
  * `{"result": "ignored"}` with 200 an event the trigger's match turned away; 401 a missing or wrong key; 404 no such
- * trigger; 410 a trigger whose until has passed; 413 a body over the bound; 503 with `Retry-After` while the
- * workspace may not spend (nothing admitted). A failure before admission answers 500,
+ * trigger; 410 a trigger whose until has passed; 413 a body over the bound; 429 with `Retry-After` while the bot holds
+ * as many events as it may until its workflows have run, and 503 with `Retry-After` while the workspace may not spend
+ * (nothing admitted in either). A failure before admission answers 500,
  * so the sender retries, and the request id makes the retry land once.
  */
 export async function triggerCall(
@@ -158,6 +159,13 @@ export async function triggerCall(
         { "Retry-After": String(seconds) },
       );
     }
+    if (outcome.kind === "busy")
+      // Nothing was admitted: the bot's workflows have yet to run over what it holds, and a retry finds room after.
+      return reply(
+        { error: "The trigger's bot holds as many events as it can until its workflows have run" },
+        429,
+        { "Retry-After": String(BACKLOG_RETRY_SECONDS) },
+      );
     return reply({ result: outcome.duplicate ? "duplicate" : "accepted" }, 200);
   } catch (error) {
     console.error(
