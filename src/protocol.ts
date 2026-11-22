@@ -801,6 +801,8 @@ export interface LibraryItemSummary {
   readonly shared?: string;
   /** A page its bot shows inside its message, where the page may propose a message to the bot. */
   readonly embed?: true;
+  /** The snapshot it serves: a later publish has a larger one, so a frame showing an older one draws it again. */
+  readonly version: number;
 }
 
 /** What a person does to a Library item: share it by link, stop sharing it, or remove it. */
@@ -967,6 +969,15 @@ export type ClientCommand =
     }
   | {
       /**
+       * The grant an embedded page is framed from, asked over the app's own signed-in connection: a native app has no
+       * Cloudflare Access cookie for `/api/pages/<id>`, and a frame carries no device token.
+       */
+      readonly type: "library.grant";
+      readonly requestId: string;
+      readonly itemId: string;
+    }
+  | {
+      /**
        * What the person is writing, where a reload or another device will find it. Sent while they type, debounced by
        * the client; the empty draft is a save like any other, and `draft.clear` is the one that removes it.
        */
@@ -1024,9 +1035,14 @@ export type CommandResult =
           }
         | { readonly command: "approval.rules"; readonly rules: ApprovalRulesSummary }
         | {
+            readonly command: "library.grant";
+            /** The page's path on the public pages route, good for a few hours. */
+            readonly grant: string;
+          }
+        | {
             readonly command: Exclude<
               ClientCommandType,
-              "conversation.entries" | "session.search" | "approval.rules"
+              "conversation.entries" | "session.search" | "approval.rules" | "library.grant"
             >;
           }
       ))
@@ -1307,6 +1323,7 @@ const commandTypes = new Set<ClientCommandType>([
   "schedule.resume",
   "schedule.test",
   "library.manage",
+  "library.grant",
   "draft.save",
   "draft.clear",
   "approval.decide",
@@ -1614,6 +1631,8 @@ const parseLibrary = (value: unknown): LibraryItemSummary[] => {
       open: item.open,
       ...(item.shared === undefined ? {} : { shared: item.shared }),
       ...(item.embed === true ? { embed: true as const } : {}),
+      // A Worker from before revisions sends none: its pages draw as one revision.
+      version: typeof item.version === "number" ? item.version : 0,
     };
   });
 };
@@ -1972,6 +1991,16 @@ export function parseClientCommand(message: string): ClientCommand {
         action: value.action as LibraryAction,
       };
     }
+    case "library.grant": {
+      if (
+        typeof value.itemId !== "string" ||
+        value.itemId.trim().length === 0 ||
+        value.itemId.length > MAX_LIBRARY_ID_CHARACTERS
+      ) {
+        throw new InvalidClientCommand("itemId must name a Library item");
+      }
+      return { type: value.type, requestId, itemId: value.itemId };
+    }
     case "draft.save":
       return { type: value.type, requestId, draft: requireDraft(value.draft) };
     case "draft.clear":
@@ -2265,6 +2294,10 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         if (command === "approval.rules") {
           if (!isRulesSummary(value.rules)) throw new Error("Approval rules are invalid");
           return { ...receipt, command, rules: value.rules };
+        }
+        if (command === "library.grant") {
+          if (typeof value.grant !== "string") throw new Error("Page grant is invalid");
+          return { ...receipt, command, grant: value.grant };
         }
         return { ...receipt, command };
       }

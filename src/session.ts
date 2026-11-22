@@ -2363,6 +2363,30 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "library.grant": {
+        // The socket is the person's signed-in connection, on a native app too, where a frame of /api/pages/<id>
+        // would carry neither a device token nor an Access cookie: the grant it answers opens the page by itself.
+        const grant = await this.pageGrant(command.itemId);
+        this.#send(
+          socket,
+          grant === undefined
+            ? {
+                type: "command.result",
+                command: command.type,
+                requestId: command.requestId,
+                ok: false,
+                error: { code: "not_found", message: `The Library has no item ${command.itemId}` },
+              }
+            : {
+                type: "command.result",
+                command: command.type,
+                requestId: command.requestId,
+                ok: true,
+                grant,
+              },
+        );
+        return;
+      }
       case "draft.save": {
         // What the person is writing, kept where a reload or their other device finds it. It is the person's own
         // document, so nobody else's snapshot carries it; nothing is broadcast, because only they can see it.
@@ -2950,6 +2974,7 @@ export class Session extends DurableObject<SessionEnv> {
         open: `${open}/${item.id}`,
         ...(item.share === undefined ? {} : { shared: `/api/p/${this.#pageScope}/${item.share}/` }),
         ...(item.kind === "page" && item.embed === true ? { embed: true as const } : {}),
+        version: item.version,
       }));
   }
 

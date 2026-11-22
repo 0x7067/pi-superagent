@@ -209,6 +209,11 @@ async function connect(repo: string) {
       )) as { library: LibraryItemSummary[] };
       return update.library;
     },
+    /** Asks for the grant an embedded page is framed from, as the app does over its socket, and answers the result. */
+    grant: async (itemId: string, requestId: string) => {
+      socket.send(JSON.stringify({ type: "library.grant", requestId, itemId }));
+      return until((frame) => frame.type === "command.result" && frame.requestId === requestId);
+    },
     /** Sends what an embedded page proposed, as the person's press in the app does, and answers the session's result. */
     sendFromPage: async (page: string, content: string, requestId: string) => {
       socket.send(
@@ -316,6 +321,34 @@ describe("a published page on the Worker", () => {
           .count,
     );
     expect(rows).toBe(0);
+    app.close();
+  });
+
+  it("frames an embedded page from a grant the app's own socket asks for, with no cookie or token on the frame", async () => {
+    const repo = `acme/${uniqueName("embed-grant")}`;
+    await publishInSession(repo, { embed: true });
+    const app = await connect(repo);
+    const [item] = app.library;
+    // The revision it serves: a later publish has a larger one, so the app draws the frame again.
+    expect(item!.version).toBeGreaterThan(0);
+
+    const answered = (await app.grant(item!.id, "grant-1")) as { ok: boolean; grant?: string };
+    expect(answered.ok).toBe(true);
+    expect(answered.grant).toMatch(new RegExp(`^/api/p/repo/${item!.id}\\.\\d+\\.[\\w-]+/$`, "u"));
+    // The grant opens the page with no credentials at all, as a native app's frame asks for it: the Worker here
+    // demands a sign-in, and the frame's request carries none.
+    const signInDemanded = { ...env, GITHUB_REPO: repo, AUTH: "", ADMIN_TOKEN: "admin-secret" };
+    const page = await worker.fetch(
+      new Request(`https://app.example${answered.grant!}`),
+      signInDemanded,
+    );
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("<h1>Launch</h1>");
+    // An item the Library does not hold has no grant.
+    expect(await app.grant("p999", "grant-2")).toMatchObject({
+      ok: false,
+      error: { code: "not_found" },
+    });
     app.close();
   });
 
