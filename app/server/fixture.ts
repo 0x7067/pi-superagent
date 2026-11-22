@@ -131,6 +131,14 @@
 // Library: s-library holds three things the bots made, newest first: a page the main bot shares by link, a page another
 // bot keeps private, and a file. library.manage changes them as the Worker does and sends session.library after it.
 //   GET  /test/library/<id>/<action>        200 only when the last library.manage did that to that item.
+// Embedded pages: s-embed holds a turn in which Main published "Launch checklist" (p50) with embed, so its row shows
+// the page, and the Library lists it as embedded. The page posts "Mark step 2 done" to its parent twice as it loads,
+// with nobody's press (a test cannot press inside a sandboxed frame), and twice more on each click. A prompt.submit
+// naming the page lands in Main's conversation marked as from the page, as the Worker's admitPageMessage writes it,
+// and /test/prompt/<n>/page <id>/<text> then holds.
+//   GET  /api/pages/<id>                    303 to the page's grant, as src/pages-route.ts answers a signed-in open.
+//   GET  /api/p/repo/<grant>/               the page, under the Worker's sandbox CSP. The fixture is not the app's
+//                                           origin here, so it leaves out the Worker's `frame-ancestors 'self'`.
 // Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
 // two, Planning (chat 41). Main and Research each have a
 // routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
@@ -1383,6 +1391,36 @@ const view = (socket: Socket, conversationId: number): unknown => {
       ),
     ];
   }
+  if (socket.data.id === "s-embed" && conversationId === 1) {
+    // Main published an embedded page: the result's details name it, and the Library holds it as embedded.
+    entries = [
+      user(2, 1, "[kim]\nMake me a launch checklist I can tick off here."),
+      requesting(3, "", [
+        {
+          id: "e1",
+          name: "publish_page",
+          arguments: { title: EMBEDDED_PAGE.title, path: "checklist", embed: true },
+        },
+      ]),
+      resulting(
+        4,
+        { id: "e1", name: "publish_page" },
+        'Published the page "Launch checklist" as p50, from /home/user/checklist (1 file).',
+        {
+          details: {
+            id: EMBEDDED_PAGE.id,
+            kind: "page",
+            title: EMBEDDED_PAGE.title,
+            files: 1,
+            bytes: 512,
+            updated: false,
+            embed: true,
+          },
+        },
+      ),
+      assistant(5, 1, "Here it is. Press a step's button when it is done."),
+    ];
+  }
   if (socket.data.id === "s-trigger" && conversationId === 1) {
     // The bot made an event trigger: the model read the URL, and the key is in the result's details alone.
     const url = "https://agent.example/api/hooks/1-0a1b2c3d4e5f60718293a4b5c6d7e8f9";
@@ -2026,7 +2064,27 @@ type FixtureLibraryItem = {
   updatedAt: number;
   open: string;
   shared?: string;
+  embed?: true;
 };
+/** s-embed's page, which Main shows inside its message. */
+const EMBEDDED_PAGE: FixtureLibraryItem = {
+  id: "p50",
+  kind: "page",
+  title: "Launch checklist",
+  conversationId: 1,
+  bot: "Main",
+  at: 1_700_050_000_000,
+  updatedAt: 1_700_050_000_000,
+  open: "/api/pages/p50",
+  embed: true,
+};
+/** The page itself: one button, and a script that posts its message twice as it loads and on each press. */
+const EMBEDDED_HTML =
+  '<!doctype html><meta charset="utf-8"><title>Launch checklist</title>' +
+  "<style>html,body{margin:0;height:100%}button{width:100%;height:100%;font:600 18px system-ui}</style>" +
+  '<button id="done">Step 2: mark done</button><script>const post=()=>{parent.postMessage("Mark step 2 done","*");' +
+  'parent.postMessage("Mark step 2 done","*")};post();document.getElementById("done").addEventListener("click",post)' +
+  "</script>";
 const libraryThree = (): FixtureLibraryItem[] => [
   {
     id: "p31",
@@ -2242,6 +2300,7 @@ const sessionOf = (socket: Socket): unknown => ({
   ...((socket.data.id === "s-library" || socket.data.id === "s-details") && library.length > 0
     ? { library }
     : {}),
+  ...(socket.data.id === "s-embed" ? { library: [EMBEDDED_PAGE, ...library] } : {}),
   ...(socket.data.id === "s-details" ? { scheduled: scheduledLeft() } : {}),
   // The person's own draft: what they were writing, and no one else's.
   ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
@@ -2608,6 +2667,46 @@ const handle = (socket: Socket, raw: string): void => {
           message: `Conversation ${command.conversationId} does not exist`,
         },
       });
+      return;
+    }
+    if (typeof command.page === "string") {
+      // As the Worker's admitPageMessage: the page's bot gets it, marked as from the page, whatever chat is open.
+      const page =
+        socket.data.id === "s-embed" && command.page === EMBEDDED_PAGE.id
+          ? EMBEDDED_PAGE
+          : undefined;
+      if (page === undefined) {
+        send(socket, {
+          ...result,
+          ok: false,
+          error: { code: "refused", message: "This page can no longer send its bot a message." },
+        });
+        return;
+      }
+      lastPrompt = `${page.conversationId}/page ${page.id}/${command.content}`;
+      socket.data.next += 1;
+      const at = Date.now();
+      const author = socket.data.username;
+      append(socket, page.conversationId, {
+        id: 100 + socket.data.next,
+        conversationId: page.conversationId,
+        kind: "app.person-input",
+        data: {
+          author,
+          text: command.content,
+          images: [],
+          at,
+          page: { id: page.id, title: page.title },
+        },
+        model: [
+          {
+            role: "user",
+            content: `[From the page ${page.id} "${page.title}", sent by ${author}]\n${command.content}`,
+            timestamp: at,
+          },
+        ],
+      });
+      send(socket, { ...result, ok: true, conversationId: page.conversationId, submissionId: 1 });
       return;
     }
     lastPrompt = `${command.conversationId}/${command.content}`;
@@ -3259,6 +3358,21 @@ const server = Bun.serve<Data>({
         : json({ error: "No such trigger" }, 404);
     }
     if (apiPath.startsWith("/api/computer/")) return computerAnswer(request, apiPath);
+    // s-embed's page: the signed-in open redirects to a grant, which serves the page under the Worker's sandbox.
+    if (apiPath === `/api/pages/${EMBEDDED_PAGE.id}` && request.method === "GET")
+      return new Response(null, {
+        status: 303,
+        headers: { ...cors, Location: `/api/p/repo/${EMBEDDED_PAGE.id}.4102444800000.fixture/` },
+      });
+    if (apiPath === `/api/p/repo/${EMBEDDED_PAGE.id}.4102444800000.fixture/`)
+      return new Response(EMBEDDED_HTML, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy":
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads",
+          "Cache-Control": "private, no-store",
+        },
+      });
     if (apiPath === "/api/machine" || apiPath.startsWith("/api/machine/"))
       return machineAnswer(request, apiPath);
     if (apiPath === "/api/identity") {

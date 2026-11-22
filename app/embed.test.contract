@@ -1,0 +1,32 @@
+// A page a bot published with embed: its message shows the page, and what the page posts waits under it until the
+// person sends it, as a message to the bot that made the page, marked as from the page.
+test "an embedded page's post proposes one message, which goes to its bot marked as from the page only on Send"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "embed-3-0"
+  expect text "embed-title-3-0" == "Launch checklist"
+  expect tree has "embed-frame-3-0"
+  // No other row draws the page.
+  expect tree missing "embed-5-0"
+  // The page posts its message twice as it loads, with nobody's press: one proposal shows, and nothing is sent.
+  clock until state proposalText == "Mark step 2 done" within 15000
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+  request GET "/test/received/prompt.submit/0"
+  // Discarded, it sends nothing.
+  tap "embed-discard-3-0"
+  expect tree missing "embed-proposal-3-0"
+  request GET "/test/received/prompt.submit/0"
+  // Posted again by a fresh load, and sent with the person's press: one message, to Main, marked as from the page.
+  reload
+  clock settle
+  clock until state proposalText == "Mark step 2 done" within 15000
+  tap "embed-send-3-0"
+  clock until state proposalText == "" within 15000
+  clock settle
+  expect tree missing "embed-proposal-3-0"
+  request GET "/test/prompt/1%2Fpage%20p50%2FMark%20step%202%20done"
+  request GET "/test/received/prompt.submit/1"
+  expect text "from-page-label-101" == "From the page · Launch checklist"

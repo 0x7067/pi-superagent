@@ -888,14 +888,15 @@ export const APPROVALS_EXTENSION = "approvals";
 
 /**
  * The host's turns no person is in, whatever identity a run of them carries: a routine's run, an email to the
- * workspace, a fired event trigger, a Slack message from someone outside it. An outward call from one is background
- * work, so a message from it always waits.
+ * workspace, a fired event trigger, a Slack message from someone outside it, a message an embedded page wrote. An
+ * outward call from one is background work, so a message from it always waits.
  */
 const BACKGROUND_REQUESTS = [
   HOST_REQUEST_PREFIX.schedule,
   HOST_REQUEST_PREFIX.email,
   HOST_REQUEST_PREFIX.trigger,
   HOST_REQUEST_PREFIX.slack,
+  HOST_REQUEST_PREFIX.page,
 ] as const;
 
 /** Whether the conversation's current run answers one of the host's background turns (`BACKGROUND_REQUESTS`). */

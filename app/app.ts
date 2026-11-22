@@ -44,6 +44,7 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
   MAX_MESSAGE_IMAGE_BYTES,
+  MAX_PAGE_MESSAGE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
@@ -2240,6 +2241,8 @@ const messagesOf = (
     // alone.
     const triggers: Result<"follow">["entries"][number]["triggers"] = [];
     const connectCards: Result<"follow">["entries"][number]["connectCards"] = [];
+    // The pages the bot published to show here: each draws inside the row, from the Library, while it is still embedded.
+    const embeds: Result<"follow">["entries"][number]["embeds"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -2272,6 +2275,15 @@ const messagesOf = (
             key: made.key,
             email: typeof made.email === "string" ? made.email : "",
           });
+      }
+      if (execution.name === PUBLISH_PAGE_TOOL && execution.status === "completed") {
+        const published = recordOf(execution.details);
+        if (
+          published.embed === true &&
+          typeof published.id === "string" &&
+          !embeds.some(({ item }) => item === published.id)
+        )
+          embeds.push({ card: `${row.id}-${embeds.length}`, item: published.id });
       }
       if (execution.name === "request_app" && execution.status === "completed") {
         const requested = recordOf(execution.details);
@@ -2334,6 +2346,7 @@ const messagesOf = (
       blocks: role === "assistant" ? replyBlocks(row.text, paragraphs) : [],
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
+      fromPage: row.page?.title ?? "",
       author,
       speakerName: row.speaker?.name ?? "",
       speakerPicture: row.speaker?.picture ?? "",
@@ -2365,7 +2378,8 @@ const messagesOf = (
         row.turn === undefined &&
         takeOver === undefined &&
         triggers.length === 0 &&
-        connectCards.length === 0,
+        connectCards.length === 0 &&
+        embeds.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -2384,6 +2398,7 @@ const messagesOf = (
       takeOverReason: takeOver ?? "",
       triggers,
       connectCards,
+      embeds,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -2416,6 +2431,8 @@ const messagesOf = (
 const TAKE_OVER_TOOL = "browser_take_over";
 /** The trigger tool whose result's details hand the person a new trigger's key (src/triggers.ts). */
 const CREATE_TRIGGER_TOOL = "create_trigger";
+/** The tool whose result's details name a page the bot shows inside its message (src/pages.ts). */
+const PUBLISH_PAGE_TOOL = "publish_page";
 
 /**
  * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind
@@ -2842,6 +2859,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       at: item.updatedAt,
       open: `${origin}${item.open}`,
       shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
+      embed: item.embed === true,
     })),
     forms: state.forms.map((form) => ({
       id: form.id,
@@ -3452,6 +3470,31 @@ const sources: Sources = {
       scheduleId,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  /**
+   * The person sends what an embedded page proposed, with their own press in the app: the session gives it to the bot
+   * that made the page, marked as from the page (src/pages.ts, `admitPageMessage`).
+   */
+  sendPageMessage: ([id, conversationId, item, text]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (text.trim() === "" || text.length > MAX_PAGE_MESSAGE_CHARACTERS)
+      return ack(false, "The page's message is empty or too long to send.");
+    return new Promise((resolve) => {
+      const accepted = (ok: boolean): void =>
+        resolve(ack(ok, ok ? "" : (runtime.state.error ?? "")));
+      sendRetriable(
+        runtime,
+        {
+          type: "prompt.submit",
+          requestId: crypto.randomUUID(),
+          conversationId,
+          content: text,
+          page: item,
+        },
+        accepted,
+      );
+    });
   },
   // A person shares a Library item, stops sharing it or removes it: the session sends the Library after the change.
   manageLibrary: ([id, itemId, action]) => {
