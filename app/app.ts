@@ -1,6 +1,6 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
-import type { Token, Tokens } from "marked";
+import { type Token, type Tokens, walkTokens } from "marked";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
@@ -1677,6 +1677,17 @@ function resolveReplyLinks(
   return result + source.slice(cursor);
 }
 
+/** Keep inline punctuation literal when the image starts a new rendered block. */
+function paragraphFragment(text: string): string {
+  return text
+    .trimStart()
+    .replace(
+      /^([ \t]{0,3})([>#]|[+*-](?=[ \t]|$)|(\d{1,9})([.)])(?=[ \t]|$))/gmu,
+      (_match, indent: string, marker: string, number?: string, punctuation?: string) =>
+        punctuation ? indent + number + "\\" + punctuation : indent + "\\" + marker,
+    );
+}
+
 function replyBlocks(
   source: string,
   paragraphs: readonly string[],
@@ -1785,7 +1796,7 @@ function replyBlocks(
             .map((part) => part.raw)
             .join("")
             .trimEnd();
-          if (raw.trim()) add("prose", prose(raw, pending).trimStart());
+          if (raw.trim()) add("prose", paragraphFragment(prose(raw, pending)));
           pending = [];
         };
         for (const part of token.tokens) {
@@ -1803,6 +1814,12 @@ function replyBlocks(
         }
       }
       add("prose", prose(token.raw, [token]));
+      if (token.type === "list") {
+        // Preserve list numbering and indentation, with the images just beneath the list.
+        walkTokens([token], (part) => {
+          if (part.type === "image") addMedia(part as Tokens.Image);
+        });
+      }
     }
   }
   if (rich) {

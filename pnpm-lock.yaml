@@ -7,7 +7,7 @@ settings:
 patchedDependencies:
   '@cloudflare/vite-plugin@1.68.0': 003f42f734674edd478eaeb1cb32b648d3dc2b82ff3e9a3e9dfde7cf5ffcc2c7
   '@earendil-works/pi-durable@1.6.0': debd5aa4835da19a5f8df671017f9cbbcf8f6895b5192b629500484ddfa69a4c
-  '@nimbus-sh/worker@0.26.0': 4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d
+  '@nimbus-sh/worker@0.26.0': 8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a
 
 importers:
 
@@ -42,10 +42,10 @@ importers:
         version: 0.28.0
       '@nimbus-sh/sdk':
         specifier: 0.22.0
-        version: 0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0(patch_hash=4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d))
+        version: 0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0(patch_hash=8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a))
       '@nimbus-sh/worker':
         specifier: 0.26.0
-        version: 0.26.0(patch_hash=4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d)
+        version: 0.26.0(patch_hash=8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a)
       '@platformatic/vfs':
         specifier: ^0.5.0
         version: 0.5.0
@@ -3236,8 +3236,8 @@ snapshots:
   '@nimbus-sh/cli@0.2.13(@nimbus-sh/core@0.28.0)':
     dependencies:
       '@nimbus-sh/config': 0.3.3
-      '@nimbus-sh/sdk': 0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0(patch_hash=4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d))
-      '@nimbus-sh/worker': 0.26.0(patch_hash=4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d)
+      '@nimbus-sh/sdk': 0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0(patch_hash=8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a))
+      '@nimbus-sh/worker': 0.26.0(patch_hash=8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a)
     transitivePeerDependencies:
       - '@nimbus-sh/core'
       - bufferutil
@@ -3279,15 +3279,15 @@ snapshots:
     dependencies:
       '@nimbus-sh/core': 0.28.0
 
-  '@nimbus-sh/sdk@0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0(patch_hash=4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d))':
+  '@nimbus-sh/sdk@0.22.0(@nimbus-sh/core@0.28.0)(@nimbus-sh/worker@0.26.0(patch_hash=8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a))':
     dependencies:
       '@nimbus-sh/config': 0.3.3
       '@nimbus-sh/core': 0.28.0
       '@nimbus-sh/platform': 0.15.1
-      '@nimbus-sh/worker': 0.26.0(patch_hash=4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d)
+      '@nimbus-sh/worker': 0.26.0(patch_hash=8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a)
       zod: 4.6.6
 
-  '@nimbus-sh/worker@0.26.0(patch_hash=4881e7d73051fc5602d9a7399c503b57ebafc58250508b8a5e678be44b1ee46d)':
+  '@nimbus-sh/worker@0.26.0(patch_hash=8c3c2c96b1f67f9232bf1d87766c7134d22ebf99c416a4ad00d2c895f119fb3a)':
     dependencies:
       '@ai-sdk/openai-compatible': 2.0.93(zod@4.6.6)
       '@nimbus-sh/config': 0.3.3

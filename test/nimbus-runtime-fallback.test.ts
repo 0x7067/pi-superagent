@@ -9,7 +9,9 @@ import { describe, expect, it } from "vitest";
 
 const hash = (text: string) => sha256Hex(new TextEncoder().encode(text));
 
-async function fixtures(blob = "embedded Python fixture") {
+async function fixtures() {
+  // Workerd's colo cache outlives a repeat of the same test.
+  const blob = "embedded Python fixture " + crypto.randomUUID();
   const runtime = "3.13.14-test";
   const manifestKey = "manifests/cpython-" + runtime + ".json";
   const digest = await hash(blob);
@@ -83,9 +85,52 @@ describe("Nimbus runtime asset fallback", () => {
     expect(assetReads).toHaveLength(3);
   });
 
+  it("uses the packaged bytes when an opened R2 object stops delivering its body", async () => {
+    const { env, blob, file, assetReads } = await fixtures();
+    const firstPiece = new TextEncoder().encode(blob.slice(0, 8));
+    let delivered = false;
+    const transportError = new Error("R2 lost the connection");
+    const interrupted = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (!delivered) {
+            delivered = true;
+            controller.enqueue(firstPiece);
+          } else {
+            controller.error(transportError);
+          }
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const unstable = {
+      ...env,
+      NIMBUS_RUNTIME_CACHE: {
+        get: async () => ({
+          body: interrupted,
+          arrayBuffer: async () => {
+            throw transportError;
+          },
+          text: async () => {
+            throw transportError;
+          },
+        }),
+      },
+    };
+    const catalog = await fetchCatalog(unstable);
+    const version = catalog.runtimes.cpython?.versions["3.13.14-test"];
+    expect(version).toBeDefined();
+    const manifest = await fetchManifest(unstable, version!);
+    const bytes = await fetchBlob(unstable, manifest.files[0]!);
+    expect(await new Response(bytes).text()).toBe(blob);
+    expect(delivered).toBe(true);
+    expect(assetReads.at(-1)).toBe(file.content);
+  });
+
   it("uses the original pin when R2 is healthy", async () => {
-    const { env, assetReads } = await fixtures();
-    const primary = JSON.stringify({ version: 1, runtimes: {} });
+    const { env, assetReads, file } = await fixtures();
+    const original = { version: 1, runtimes: { [file.sha256]: { default: "1", versions: {} } } };
+    const primary = JSON.stringify(original);
     const primaryPin = await hash(primary);
     const get = async (key: string) => {
       if (key !== catalogKey(primaryPin)) return null;
@@ -102,7 +147,7 @@ describe("Nimbus runtime asset fallback", () => {
         NIMBUS_RUNTIME_CATALOG_SHA256: primaryPin,
         NIMBUS_RUNTIME_CACHE: { get },
       }),
-    ).toEqual({ version: 1, runtimes: {} });
+    ).toEqual(original);
     expect(assetReads).toEqual([]);
   });
 
@@ -115,7 +160,7 @@ describe("Nimbus runtime asset fallback", () => {
   });
 
   it("rejects a fallback blob whose bytes do not match the manifest", async () => {
-    const { env, assets, file } = await fixtures("a separate Python fixture");
+    const { env, assets, file } = await fixtures();
     assets.set(file.content, "tampered Python fixture");
     const bytes = await fetchBlob(env, file);
     await expect(new Response(bytes).text()).rejects.toThrow("sha256 mismatch");
