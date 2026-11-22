@@ -946,6 +946,10 @@ export type Admission = "admitted" | "again" | "taken" | "full";
  * A commit admits one submission, so it sends at most one batch: `"again"` means it sent one to make room and did not
  * take the event, and the caller commits again, checking afresh, until the event is taken or refused. Each such commit
  * sends one more gathering batch, so it ends.
+ *
+ * `paused`, while the workspace may not spend: a batch without a workflow would go straight to the bot and start a
+ * turn, so none is sent, and an event that needs one sent to fit is refused as `full`. A workflow's batch still goes,
+ * since its task waits for the work gate before it runs.
  */
 export async function admitEvent(
   tx: Tx,
@@ -953,8 +957,9 @@ export async function admitEvent(
   trigger: Pick<Trigger, "id" | "instruction" | "batchMinutes" | "workflow">,
   event: TriggerEvent,
   requestId: string,
-  options: { readonly onAbort?: "keep" } = {},
+  options: { readonly onAbort?: "keep"; readonly paused?: boolean } = {},
 ): Promise<Admission> {
+  const { paused = false, ...submitting } = options;
   const gathered: GatheredEvent = {
     requestId,
     source: event.source,
@@ -967,7 +972,7 @@ export async function admitEvent(
       content: formatTriggerInput(trigger, event),
       requestId,
       whenBusy: "followUp",
-      ...options,
+      ...submitting,
     });
     return "admitted";
   }
@@ -995,13 +1000,14 @@ export async function admitEvent(
     (batch.events.length >= MAX_TRIGGER_BATCH_EVENTS ||
       batchBytes(batch) + size > MAX_TRIGGER_BATCH_BYTES)
   ) {
+    if (paused && !workflows.has(batch.triggerId)) return "full";
     await send(batch);
     if (crowded()) return "again";
     batch = undefined;
   } else if (crowded()) {
     // A batch a workflow will run over keeps its room until it has run: sending it frees none.
     const freeing = gathering().filter(({ triggerId }) => !workflows.has(triggerId));
-    if (freeing.length === 0) return "full";
+    if (freeing.length === 0 || paused) return "full";
     const largest = freeing.reduce((most, next) =>
       batchBytes(next) > batchBytes(most) ? next : most,
     );
