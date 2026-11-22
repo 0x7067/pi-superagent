@@ -143,7 +143,8 @@
 //   GET  /api/pages/<id>                    303 to the page's grant, as src/pages-route.ts answers a signed-in open.
 //   GET  /api/p/repo/<grant>/               the page, under the Worker's sandbox CSP, with no sign-in in any mode. The
 //                                           fixture is not the app's origin here, so it leaves out `frame-ancestors`.
-//                                           GET /test/received/page.<id>/<n> counts its loads.
+//                                           GET /test/received/page.<id>/<n> counts its loads; an expired grant is 404.
+//   POST /test/grant-clock {"advance": ms}  moves the session's clock on, so the grants minted before run low.
 // Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
 // two, Planning (chat 41). Main and Research each have a
 // routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
@@ -2135,12 +2136,15 @@ const firstPosts = (): void => {
 firstPosts();
 /**
  * The grant the app frames an embedded page's snapshot from, as the Worker's library.grant answers it: each answer is a
- * new one, as the Worker's expiry moves with the clock.
+ * new one, good for twelve hours (GRANT_TTL_MS in src/protocol.ts) on the session's clock, which POST /test/grant-clock
+ * moves on.
  */
+const GRANT_TTL = 12 * 60 * 60 * 1000;
+let grantClock = 4_102_444_800_000 - GRANT_TTL;
 let grantsIssued = 0;
 const embeddedGrant = (item: FixtureLibraryItem): string => {
   grantsIssued += 1;
-  return `/api/p/repo/${item.id}.${4_102_444_800_000 + grantsIssued}.v${item.version ?? 0}/`;
+  return `/api/p/repo/${item.id}.${grantClock + GRANT_TTL + grantsIssued}.v${item.version ?? 0}/`;
 };
 /** A page itself: one button, and a script that posts its message twice as it loads and on each press. */
 const embeddedHtml = (title: string, post: string): string =>
@@ -3199,12 +3203,21 @@ const server = Bun.serve<Data>({
         return json({ ok: true });
       });
     }
-    // A published page opens by its grant alone, before any sign-in, as the Worker's PAGE_ROUTE does; a grant opens the
-    // page's current snapshot. The fixture is not the app's origin here, so it leaves out `frame-ancestors 'self'`.
-    const granted = /^\/api\/p\/repo\/(p\d+)\.\d+\.v\d+\/$/.exec(url.pathname);
+    // Hours pass on the session's clock: grants minted before run toward their expiry.
+    if (url.pathname === "/test/grant-clock" && request.method === "POST") {
+      return request.json().then((body: { advance?: number }) => {
+        grantClock += body.advance ?? 0;
+        return json({ ok: true });
+      });
+    }
+    // A published page opens by its grant alone, before any sign-in, as the Worker's PAGE_ROUTE does, until the grant
+    // expires; a grant opens the page's current snapshot. The fixture is not the app's origin here, so it leaves out
+    // `frame-ancestors 'self'`.
+    const granted = /^\/api\/p\/repo\/(p\d+)\.(\d+)\.v\d+\/$/.exec(url.pathname);
     if (granted !== null && request.method === "GET") {
       const item = library.find((each) => each.id === granted[1] && each.embed === true);
-      if (item === undefined) return json({ error: "No such page" }, 404);
+      if (item === undefined || Number(granted[2]) <= grantClock)
+        return json({ error: "No such page" }, 404);
       // Counted as GET /test/received/page.<id>/<n> reads it: each load of a frame, so a reload shows.
       received.set(`page.${item.id}`, (received.get(`page.${item.id}`) ?? 0) + 1);
       return new Response(embeddedHtml(item.title, embeddedPosts.get(item.id) ?? ""), {

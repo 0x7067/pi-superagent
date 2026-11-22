@@ -189,6 +189,8 @@ export interface ActivityGraph {
 export const MAX_PROMPT_CHARACTERS = 100_000;
 /** What an embedded page may propose to send at once: a click's worth of words, not a document. */
 export const MAX_PAGE_MESSAGE_CHARACTERS = 4_000;
+/** How long the grant a signed-in person opens a private Library item with stays good (src/pages.ts mints it). */
+export const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;

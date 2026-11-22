@@ -141,3 +141,30 @@ test "a reconnect leaves an open embedded page loaded, with its proposal waiting
   request GET "/test/received/page.p50/1"
   expect tree has "embed-frame-3-0"
   expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+
+// A frame's grant lasts twelve hours: a reconnect after it has expired draws the page again from the fresh grant, so its
+// files load, rather than keeping a frame whose grant the Worker refuses.
+test "a reconnect after an open page's grant has expired draws the page again from a fresh grant"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  tap "embed-discard-3-0"
+  clock settle
+  request GET "/test/received/page.p50/1"
+  // Thirteen hours on: the grant the frame was drawn from has expired.
+  request POST "/test/grant-clock" {"advance": 46800000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/2"
+  // Drawn again from the fresh grant, the page loads and posts its message once more.
+  clock until state proposalText == "Mark step 2 done" within 15000
+  request GET "/test/received/page.p50/2"
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"

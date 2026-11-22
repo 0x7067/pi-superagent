@@ -6,6 +6,7 @@ import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
+import { renewsFrame } from "./shared/client/page-frame.ts";
 import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
@@ -128,9 +129,14 @@ type Runtime = {
   /**
    * The grants embedded pages are framed from, by `<item>@<version>`, as the session answered `library.grant` on its
    * socket. A frame draws only from one of these, never from `/api/pages/<id>`: a native app has no Access cookie for
-   * that path, and a frame carries no device token.
+   * that path, and a frame carries no device token. `newest` is the last answer, which a frame drawn now takes; `drawn`
+   * is the oldest grant an open frame may hold, and `renewed` counts the times open frames were drawn again from a fresh
+   * grant because that one ran low (src/client/page-frame.ts).
    */
-  frames: Map<string, string>;
+  frames: Map<
+    string,
+    { readonly newest: string; readonly drawn: string; readonly renewed: number }
+  >;
   /** The `library.grant` requests the open socket has not answered, by request id: the frame each one is for. */
   framing: Map<string, string>;
   /** The frames whose grant the open socket was asked for: each connection asks once more, so a grant stays fresh. */
@@ -1372,11 +1378,19 @@ const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptR
 const frameKey = (item: { readonly id: string; readonly version: number }): string =>
   `${item.id}@${item.version}`;
 
-/** Where an embedded page's frame draws from: its revision's grant on the backend, or "" until the session answers. */
-const frameOf = (runtime: Runtime, item: SessionState["library"][number]): string => {
-  const grant =
+/**
+ * Where a frame of an embedded page drawn now draws from: its revision's newest grant on the backend, or "" until the
+ * session answers; and how many times its open frames were drawn again, which keys them.
+ */
+const frameOf = (
+  runtime: Runtime,
+  item: SessionState["library"][number],
+): { readonly frame: string; readonly renewed: number } => {
+  const held =
     item.kind === "page" && item.embed === true ? runtime.frames.get(frameKey(item)) : undefined;
-  return grant === undefined ? "" : `${origin}${grant}`;
+  return held === undefined
+    ? { frame: "", renewed: 0 }
+    : { frame: `${origin}${held.newest}`, renewed: held.renewed };
 };
 
 /**
@@ -1481,7 +1495,16 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     const key = runtime.framing.get(parsed.requestId);
     runtime.framing.delete(parsed.requestId);
     // A page the Library no longer holds has no grant, and its frame is not drawn.
-    if (key !== undefined && parsed.ok) runtime.frames.set(key, parsed.grant);
+    if (key !== undefined && parsed.ok) {
+      // An open frame keeps its grant, and what the person typed into it, until that grant runs low.
+      const held = runtime.frames.get(key);
+      runtime.frames.set(
+        key,
+        held === undefined || renewsFrame(held.drawn, parsed.grant)
+          ? { newest: parsed.grant, drawn: parsed.grant, renewed: (held?.renewed ?? -1) + 1 }
+          : { ...held, newest: parsed.grant },
+      );
+    }
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "fork.submit") {
@@ -2915,7 +2938,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
       embed: item.embed === true,
       version: item.version,
-      frame: frameOf(runtime, item),
+      ...frameOf(runtime, item),
     })),
     forms: state.forms.map((form) => ({
       id: form.id,

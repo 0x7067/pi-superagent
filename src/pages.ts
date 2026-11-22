@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { admitPrompt } from "./prompt-identity.ts";
-import { PERSON_INPUT_KIND } from "./protocol.ts";
+import { GRANT_TTL_MS, PERSON_INPUT_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 /**
@@ -521,8 +521,8 @@ export async function admitPageMessage(
 
 // --- Links -------------------------------------------------------------------------------------------------------
 
-/** How long the link a signed-in person opens a private item with stays good. */
-export const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
+/** How long the link a signed-in person opens a private item with stays good; the app reads it too. */
+export { GRANT_TTL_MS };
 
 const encoder = new TextEncoder();
 
