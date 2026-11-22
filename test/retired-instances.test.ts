@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
-import { configure, createRegistry, defineDoc, Harness } from "@earendil-works/pi-durable";
+import { configure, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgent } from "../src/chat.ts";
@@ -25,22 +25,6 @@ import { uniqueName } from "./names.ts";
 
 const model = { provider: "faux", modelId: "faux-1" } as const;
 
-/** The work items' document as an older version stored it; only the fields an erasure reads. */
-const StoredWorkItems = defineDoc<{
-  items: Record<string, { conversationId: number; sandboxId: string; sandbox?: string }>;
-}>({
-  kind: "app.work-items",
-  version: 3,
-  scope: "session",
-  initial: () => ({ items: {} }),
-  checkpointWhen: () => false,
-});
-
-type FakeLinux = {
-  destroyed(): Promise<string[] | undefined>;
-  unavailable(on: boolean): Promise<void>;
-};
-const linux = (id: string) => env.LINUX_SANDBOX.getByName(id) as unknown as FakeLinux;
 const AT = Date.parse("2026-11-21T12:00:00.000Z");
 
 const template = (name: string): BotTemplate => ({
@@ -262,49 +246,6 @@ describe("retiring the shared instances", () => {
     await runDurableObjectAlarm(instanceDirectory(env));
     expect(await instanceDirectory(env).instanceRetiring(id)).toBe(false);
     expect(await nimbus.destroyed()).toBe("This workspace was deleted");
-    expect(await stored(stub)).toEqual({ keys: [], tables: [], alarm: null });
-  });
-
-  it("keeps an instance listed, its work item's Linux sandbox counted, until that sandbox is destroyed", async () => {
-    const id = crypto.randomUUID();
-    const box = uniqueName("box");
-    const { stub } = names(id);
-    // A work item ran in a Linux sandbox, and only the work-item document still names it: its conversation is gone.
-    await runInDurableObject(stub, async (_instance, state) => {
-      await state.blockConcurrencyWhile(async () => {});
-      const harness = await Harness.open(
-        await openDurableObjectSqliteStorage(state.storage),
-        { models: createModels(), registry: createRegistry() },
-        BACKGROUND_CONTEXT,
-      );
-      try {
-        await harness.root(BACKGROUND_CONTEXT);
-        await harness.commit(async (tx) => {
-          (await tx.doc(StoredWorkItems)).items["1"] = {
-            conversationId: 9_999,
-            sandboxId: box,
-            sandbox: "linux",
-          };
-        }, BACKGROUND_CONTEXT);
-      } finally {
-        await harness.close(BACKGROUND_CONTEXT);
-      }
-    });
-    await evictDurableObject(stub);
-    await list({ id });
-    await linux(box).unavailable(true);
-
-    expect(await instanceDirectory(env).retireInstances([id])).toBe(1);
-    await runDurableObjectAlarm(instanceDirectory(env));
-    // Still listed, so the Linux report still asks it, and it still counts the sandbox it has to release.
-    expect(await instanceDirectory(env).instanceRetiring(id)).toBe(true);
-    expect(await stub.linuxSandboxes()).toEqual({ remaining: 1 });
-    expect(await linux(box).destroyed()).toBeUndefined();
-
-    await linux(box).unavailable(false);
-    await runDurableObjectAlarm(instanceDirectory(env));
-    expect(await linux(box).destroyed()).not.toBeUndefined();
-    expect(await instanceDirectory(env).instanceRetiring(id)).toBe(false);
     expect(await stored(stub)).toEqual({ keys: [], tables: [], alarm: null });
   });
 

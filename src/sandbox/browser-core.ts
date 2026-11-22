@@ -33,7 +33,7 @@ import {
   MAX_DEMONSTRATION_MS,
 } from "./browser-record.ts";
 
-/** A browser nobody has used, or watched, for this long is stopped, as the Linux sandbox is. */
+/** A browser nobody has used, or watched, for this long is stopped. */
 export const BROWSER_IDLE_STOP_MS = 10 * 60_000;
 /** While a demonstration records, the browser looks this often that its recorder is still connected. */
 export const RECORDING_CHECK_MS = 30_000;

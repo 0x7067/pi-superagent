@@ -1,29 +1,21 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  // The sandboxes the agent's workers run in, in a Worker of their own: the Nimbus sandbox (NimbusSession), the
-  // Linux sandbox (LinuxSandbox) and the workspace's browser (BrowserComputer). The agent (wrangler.jsonc) binds them
-  // by `script_name`. A deploy of the agent takes
+  // The sandboxes the agent's workers run in, in a Worker of their own: the Nimbus sandbox (NimbusSession) and the
+  // workspace's browser (BrowserComputer). The agent (wrangler.jsonc) binds them by `script_name`. A deploy of the
+  // agent takes
   // effect in its session at once, and leaves these objects, with the builds and pushes they run, alone; this Worker
   // is deployed only when its own code changes (`pnpm sandboxes:deploy`).
   "name": "pi-superagent-sandboxes",
   "main": "src/sandboxes.ts",
   "compatibility_date": "2026-09-23",
-  // @cloudflare/computer, behind the Linux sandbox, needs Node's built-ins. Nimbus refuses to start unless the Worker
-  // can see a client leave a response it is serving.
+  // Node's built-ins for the packages the sandboxes import. Nimbus refuses to start unless the Worker can see a client
+  // leave a response it is serving.
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   // Nimbus runs a sandbox's shell commands inside this Worker's Durable Objects; the 30 s default kills long ones.
   "limits": { "cpu_ms": 300000, "subrequests": 10000000 },
   // Spawns the isolates in which Nimbus runs node, npm, vite and its other tools.
   "worker_loaders": [{ "binding": "LOADER" }],
   "containers": [
-    {
-      // The Linux sandbox: each LinuxSandbox object starts its own container from this image. A container application
-      // belongs to its class's namespace and moved here with it, under the name the agent Worker gave it.
-      "name": "pi-superagent-linuxsandbox",
-      "class_name": "LinuxSandbox",
-      "scheduling_policy": "durable_object",
-      "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
-    },
     {
       // The workspace's browser (src/sandbox/browser.ts): one BrowserComputer object, and container, per session. Its
       // image links x264 (GPL) and is never published; it lives only in Cloudflare's private registry.
@@ -34,10 +26,9 @@
     },
   ],
   "durable_objects": {
-    // Nimbus finds its own namespace by this binding, and the Linux sandbox's container its workspace by that one.
-    // SESSIONS is the agent's: a workspace's Session signs what its sandboxes send out (src/sandbox/egress.ts).
+    // Nimbus finds its own namespace by this binding. SESSIONS is the agent's: a workspace's Session signs what its
+    // sandboxes send out (src/sandbox/egress.ts).
     "bindings": [
-      { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
       { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
       { "name": "SESSIONS", "class_name": "Session", "script_name": "pi-superagent" },
     ],
@@ -53,17 +44,15 @@
     { "binding": "NIMBUS_RUNTIME_CACHE", "bucket_name": "nimbus-runtime-cache-public" },
   ],
   "vars": {
-    // The repository whose git requests the Linux sandbox signs with GITHUB_TOKEN (a secret of this Worker too).
-    "GITHUB_REPO": "0x7067/pi-superagent",
     "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
     "NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256": "0e643d4309e482c3cc53f858127213b412bd2e7d65d4247054df8c0cecddb5dd",
   },
   // These namespaces moved from the agent Worker with their existing sandbox storage.
   "exports": {
-    "LinuxSandbox": {
-      "type": "durable-object",
-      "storage": "sqlite",
-    },
+    // The retired Linux sandbox (ADR 0001): this tombstone deletes its namespace, every LinuxSandbox object and its
+    // stored files, for good. Cloudflare refuses it while another Worker binds the class, so the agent's deploy, which
+    // drops its binding, comes first (scripts/deploy-sandboxes.mjs). Remove it once a deploy lists it as safe to remove.
+    "LinuxSandbox": { "type": "durable-object", "state": "deleted" },
     // Re-exported from @nimbus-sh/sdk/entrypoints in src/sandboxes.ts.
     "NimbusSession": {
       "type": "durable-object",
@@ -83,12 +72,6 @@
       "name": "pi-superagent-sandboxes-verify",
       "containers": [
         {
-          "name": "pi-superagent-linuxsandbox-verify",
-          "class_name": "LinuxSandbox",
-          "scheduling_policy": "durable_object",
-          "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } },
-        },
-        {
           "name": "pi-superagent-browser-verify",
           "class_name": "BrowserComputer",
           "scheduling_policy": "durable_object",
@@ -97,7 +80,6 @@
       ],
       "durable_objects": {
         "bindings": [
-          { "name": "LINUX_SANDBOX", "class_name": "LinuxSandbox" },
           { "name": "NIMBUS_SESSION", "class_name": "NimbusSession" },
           { "name": "SESSIONS", "class_name": "Session", "script_name": "pi-superagent-verify" },
         ],
@@ -120,15 +102,11 @@
         },
       ],
       "vars": {
-        "GITHUB_REPO": "0x7067/pi-superagent-local",
         "NIMBUS_RUNTIME_CATALOG_SHA256": "ff55c69911e82fcd3f527848bf8e0bd4a3939887ad03c500b2af4db3137b818a",
         "NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256": "0e643d4309e482c3cc53f858127213b412bd2e7d65d4247054df8c0cecddb5dd",
       },
       "exports": {
-        "LinuxSandbox": {
-          "type": "durable-object",
-          "storage": "sqlite",
-        },
+        "LinuxSandbox": { "type": "durable-object", "state": "deleted" },
         "NimbusSession": {
           "type": "durable-object",
           "storage": "sqlite",
