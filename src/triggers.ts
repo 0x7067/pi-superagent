@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
-import { runWorkflow, workflowProblem } from "./workflows.ts";
+import { runWorkflow, type WorkGateHooks, workGate, workflowProblem } from "./workflows.ts";
 
 /**
  * Event triggers: a URL and a bearer key that start a bot's work when something outside calls it. A trigger belongs to
@@ -708,9 +708,7 @@ function handOver(doc: { batches: OpenBatch[] }, index: number, taskId: string):
 }
 
 /** What the session's gate tells a batch whose window ended: `undefined` to send it now, or until when to wait. */
-export type TriggerBatchHooks = {
-  readonly due?: () => { readonly until: number } | undefined;
-};
+export type TriggerBatchHooks = WorkGateHooks;
 
 /** Where a submission is admitted inside a commit: a Harness's conversation, or a task's handle of one. */
 type Admitting = {
@@ -802,11 +800,7 @@ export const SendTriggerBatch = defineTask<
     open: (task, runtime, context) =>
       runtime.sleepUntil(runtime.now() + task.input.minutes * 60_000, { phase: "send" }, context),
     send: async (_task, runtime, context) => {
-      let until: number | undefined;
-      await runtime.hooks.each("due", (due) => {
-        const wait = due();
-        if (wait !== undefined) until = Math.max(until ?? wait.until, wait.until);
-      });
+      const until = await workGate(runtime.hooks);
       if (until !== undefined) return runtime.sleepUntil(until, { phase: "send" }, context);
       const conversation = await runtime.conversation(runtime.conversationId, context);
       await runtime.commit(async (tx) => {
