@@ -574,7 +574,17 @@ describe("a routine's workflow in a template", () => {
       await share({ extensions: ["memory"], tools: ["remember", "schedule", "write"] }),
     ).toMatch(/^Not shared: .*\bwrite\b.*\bcoding\b/u);
     expect(templates.bodies.size).toBe(0);
-    expect(await share({ tools: ["remember", "write"] })).toMatch(/^Shared as template /u);
+    const stored = async (reply: string | undefined) => {
+      expect(reply).toMatch(/^Shared as template /u);
+      return templates.get(/t_[a-z0-9]{10}/u.exec(reply!)![0]);
+    };
+    const standalone = await stored(await share({ tools: ["remember", "write"] }));
+    expect(standalone?.skills).toEqual([
+      expect.objectContaining({ name: "chase-invoices", workflow: WORKFLOW }),
+    ]);
+    // The bot's own routine runs no script, so it travels without a workflow.
+    expect(standalone?.routines?.map((routine) => routine.workflow)).toEqual([undefined]);
+    expect(standalone?.agent?.tools).toEqual(["remember", "write"]);
     // A routine that runs it is armed with schedule as well.
     await a.harness.commit(
       (tx) =>
@@ -593,9 +603,16 @@ describe("a routine's workflow in a template", () => {
       context,
     );
     expect(await share({ tools: ["remember", "write"] })).toMatch(/^Not shared: .*\bschedule\b/u);
-    expect(await share({ tools: ["remember", "schedule", "write"] })).toMatch(
-      /^Shared as template /u,
-    );
+    const armed = await stored(await share({ tools: ["remember", "schedule", "write"] }));
+    expect(armed?.skills).toEqual([
+      expect.objectContaining({ name: "chase-invoices", workflow: WORKFLOW }),
+    ]);
+    // The new routine travels with its workflow, beside the bot's own.
+    expect(armed?.routines?.map((routine) => routine.workflow)).toEqual([
+      undefined,
+      ROUTINE.workflow,
+    ]);
+    expect(armed?.agent?.tools).toEqual(["remember", "schedule", "write"]);
     await a.harness.close(context);
   });
 
