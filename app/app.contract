@@ -37,6 +37,10 @@ shape WorkspaceMade
   id: string
   error: string
 
+shape WorkspaceOpened
+  id: string
+  conversationId: number
+
 // What deleting a workspace answered: `ok` once it is gone from every route, a deletion already done included.
 shape WorkspaceDeleted
   ok: bool
@@ -162,6 +166,7 @@ shape ReplyBlock
   kind: string
   text: string
   url: string
+  detail: string
   rows: ReplyRow[]
 
 shape Message
@@ -216,9 +221,15 @@ shape Message
   takeOverReason: string
   // The triggers the bot made in this row (create_trigger), each on a card of its own.
   triggers: TriggerCard[]
+  connectCards: ConnectCard[]
 
 // A trigger the bot made: its URL and its key, which only the person sees, and its own email address, a secret like its
 // key ("" while the workspace takes no email). `card` names the card: the message's id and the trigger's place in it.
+shape ConnectCard
+  app: string
+  title: string
+  line: string
+
 shape TriggerCard
   card: string
   url: string
@@ -485,6 +496,7 @@ shape Plugin
   added: string
 
 shape Apps
+  scope: string
   ok: bool
   error: string
   ready: bool
@@ -540,6 +552,7 @@ shape Live
   retryMs: number
   error: string
   active: number
+  primaryBot: number
   activeTitle: string
   activeLabel: string
   chat: bool
@@ -618,6 +631,14 @@ fn starterTasks(): StarterTask[] = [
   StarterTask(title="Get help with a task", outcome="Research a choice and explain the trade-offs.", prompt="Compare three note-taking apps on price, offline use and export. Check the vendors' current documentation, link each source, and show the trade-offs in a short table. Don't create any accounts."),
   StarterTask(title="Give a bot a recurring job", outcome="Try a briefing before putting it on a schedule.", prompt="Make a sample morning briefing on the top tech news, with links. Show me what it would cover before setting up a schedule."),
   StarterTask(title="Plan a team of bots", outcome="Split a larger project into clear roles.", prompt="Propose a team of bots for planning a product launch. Give each bot a job, describe handoffs, and show where I should review the work. Wait for me before creating the bots.")
+]
+
+// A focused bot's job starts as an editable instruction.
+fn botJobs(): StarterTask[] = [
+  StarterTask(title="Email and inbox", outcome="Triage messages and prepare drafts.", prompt="Help me stay on top of my inbox. Ask which account and messages to work with, then show me how you would triage a few examples. Draft replies for me to approve."),
+  StarterTask(title="Calendar and scheduling", outcome="Prepare for meetings and find time.", prompt="Help me manage my calendar. Ask what calendar, hours, and time zone to use, then propose a first task. Ask before making any changes."),
+  StarterTask(title="Coding", outcome="Investigate an issue or plan a change.", prompt="Help me with software projects. Ask which project and issue to start with. Summarize what you find and show me a plan before changing files."),
+  StarterTask(title="Research and writing", outcome="Gather sources and turn them into a draft.", prompt="Help me research and write. Ask who the audience is and what question to start with. Cite the sources you use and share a draft for me to review.")
 ]
 
 // The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
@@ -721,6 +742,9 @@ component App
   state chatError = ""
   // The name a person types for a new bot, in the platform's own prompt.
   state newBotDraft = ""
+  state focusedBotSetup = false
+  state primaryPick = 1
+  state primaryError = ""
   // A new group chat: its name and the bots picked for it, as `|id|` marks.
   state groupName = ""
   state groupPick = "|"
@@ -731,6 +755,7 @@ component App
   state composing = false
   state floatH = 0
   state copiedReply = 0
+  state copiedCode = ""
   // The trigger card whose key was copied last.
   state copiedTrigger = ""
   state tokenCopied = false
@@ -753,6 +778,8 @@ component App
   state appsCatalog: Plugin[] = []
   state appsLogins: AppItem[] = []
   state pluginQuery = ""
+  state requestedPlugin = ""
+  state requestedPluginScope = ""
   state pluginsAll = false
   // A sign-in in the browser: its page (Reopen), the app it is for, and what that app looked like when it started, so
   // the sheet knows when it finished.
@@ -882,6 +909,8 @@ component App
   state detailsTab = "details" persist
   // The routine whose detail the panel shows: `s:<routine>` for a scheduled one, `h:<id>` for a webhook; none while "".
   state routineOpen = ""
+  state routineTesting = ""
+  state routineTestError = ""
   // The routine a person is deleting, which the platform's own confirmation names, and the id its deletion takes.
   state routineAimed = ""
   state routineAimedId = ""
@@ -942,6 +971,7 @@ component App
   mutation typed as shape Ack queue
   mutation cancelled as shape Ack
   mutation pausedSchedule as shape Ack
+  mutation testedSchedule as shape Ack then afterTestRoutine
   mutation libraryManaged as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
@@ -971,6 +1001,8 @@ component App
   mutation checked as shape Watch then afterChecked
   mutation decided as shape Ack then afterDecided
   mutation workspaceMade as shape WorkspaceMade then afterWorkspaceMade
+  mutation workspaceOpened as shape WorkspaceOpened then afterWorkspaceOpen
+  mutation primaryChanged as shape Ack then afterPrimaryChange
   mutation spacesAgain as shape Ack refreshes spaces
   mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
   mutation labelledChat as shape Ack then afterChatLabel
@@ -1008,11 +1040,13 @@ component App
   derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
   derive who = username != "" ? username : identity.name
   // Connect apps: the app whose page is open, the catalog rows the search or Featured shows, and the connected count.
+  derive appsSheetOpen = routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault"
+  derive staleApps = match appsRead { case some(r) => r.scope != scopeId, case none => false }
   derive pluginId = match stackEntries.filter(e => routeView(e.name) == "connector").at(-1) { case some(e) => e.params.app, case none => "" }
   derive pluginPage = appsInstalled.filter(a => a.id == pluginId)
   derive pluginIsSlack = pluginPage.filter(a => a.catalog == "slack").length > 0
   derive pluginTerm = pluginQuery.trim().toLowerCase()
-  derive pluginsShown = appsCatalog.filter(p => pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
+  derive pluginsShown = appsCatalog.filter(p => requestedPlugin != "" and requestedPluginScope == scopeId ? p.id == requestedPlugin : pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
   derive connectedCount = appsInstalled.filter(a => a.status == "connected").length
   derive signInTitle = match appsInstalled.filter(a => a.id == signInApp).at(0) { case some(a) => a.title, case none => "" }
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
@@ -1084,6 +1118,8 @@ component App
   derive activeRole = match activeRows.at(0) { case some(r) => r.label, case none => "" }
   derive activeOwn = match activeRows.at(0) { case some(r) => r.manageable and not r.group, case none => false }
   derive activeGroup = match activeRows.at(0) { case some(r) => r.group, case none => false }
+  derive emptyChat = live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
+  derive personalFirstChat = scopeId.startsWith("ws:") and (live.active == 1 or activeOwn)
   // This bot's routines: the scheduled ones and the ones its webhook starts, each opened as a detail.
   derive botScheds = live.scheduled.filter(s => s.conversation == live.active)
   derive botHooks = hooks.filter(h => h.conversation == live.active)
@@ -1146,7 +1182,7 @@ component App
 
   task opening mount
     after(1, start)
-  task landing when started and not atEntry and not landed and wide and routed == "" and not blocked and not askName key="landing"
+  task landing when started and not atEntry and not landed and (wide or searchParam(top(nav), "open") == "primary") and routed == "" and not blocked and not askName and (scopeId == "" or live.status == "live") key="landing"
     after(1, landOnMain)
   // `/` opens the person's own bots once per load: the workspace they had open last, else their newest, else a new one
   // with its first bot. Back at `/` afterwards, it lists their workspaces.
@@ -1185,6 +1221,8 @@ component App
     after(2000, clearCopiedReply)
   task uncopyingTrigger when copiedTrigger != "" key=`trigger-${copiedTrigger}`
     after(2000, clearCopiedTrigger)
+  task uncopyingCode when copiedCode != "" key=copiedCode
+    after(2000, clearCopiedCode)
   task untokenCopying when tokenCopied key="tok-copy"
     after(2000, clearTokenCopied)
   task unslackCopying when slackUrlCopied key="slack-url-copy"
@@ -1215,7 +1253,9 @@ component App
   // Connect apps and Vault read the workspace's apps whenever they open, from the menu or a reload of their address;
   // while a sign-in runs in the browser, every 3 s, so the app shows Connected without a reload. A sign-in left open
   // stops being watched after its 10 minutes.
-  task appsOpening when routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" key=`apps-${scopeId}-${top(nav).id}`
+  task appsOpening when appsSheetOpen key=`apps-${scopeId}-${top(nav).id}`
+    after(1, loadApps)
+  task appsReloadScope when appsSheetOpen and staleApps and not pending(appsRead) key=scopeId
     after(1, loadApps)
   task signingIn when signInApp != "" key=`sign-in-${signInApp}-${signInBaseline}`
     every(3000, loadApps)
@@ -1295,7 +1335,7 @@ component App
     // The device sheet belongs to no workspace: reloaded, it opens again over the one the app opens.
     let device = top(nav).name == "device"
     if target != ""
-      nav = device ? push(open(nav, path("workspaceChat", target, "1")), "/device") : open(nav, path("workspaceChat", target, "1"))
+      openWorkspace(target)
     else if not pending(workspaceMade)
       deviceAfterMade = device
       send workspaceMade = createWorkspace(token)
@@ -1309,7 +1349,7 @@ component App
   action landOnMain
     landed = true
     if routed == "" and routeView(top(nav).name) == "home"
-      nav = go(nav, scopePath(scopeId, "/chat/1"))
+      nav = go(nav, scopePath(scopeId, `/chat/${live.primaryBot}`))
   action back
     nav = back(nav)
   action showOfflineNow
@@ -1397,6 +1437,11 @@ component App
     quoteReply(author, selText)
     selParts = []
     selEntry = 0
+  action copyCode(node: string, body: string)
+    copyText(body)
+    copiedCode = node
+  action clearCopiedCode
+    copiedCode = ""
   action copyDeviceToken
     if shownToken != ""
       copyText(shownToken)
@@ -1606,10 +1651,24 @@ component App
       case none
         configError = ""
   action openApps
+    requestedPlugin = ""
+    requestedPluginScope = ""
     appsError = ""
     if routeView(top(nav).name) != "apps"
       nav = push(nav, scopePath(scopeId, "/apps"))
     loadApps()
+  action openRequestedPlugin(app: string, title: string)
+    openApps()
+    pluginQuery = title
+    requestedPlugin = app
+    requestedPluginScope = scopeId
+  action showRequestedPlugin(installed: Installed[])
+    if requestedPlugin != "" and requestedPluginScope == scopeId and routeView(top(nav).name) == "apps"
+      let target = match installed.filter(a => a.catalog == requestedPlugin).at(0) { case some(a) => a.id, case none => "" }
+      if target != ""
+        requestedPlugin = ""
+        requestedPluginScope = ""
+        openPlugin(target)
   action loadApps
     if not pending(appsRead)
       send appsRead = readApps(token, scopeId)
@@ -1626,25 +1685,29 @@ component App
   action afterAppsRead
     match appsRead
       case some(r)
-        appsError = r.ok ? "" : r.error
-        if r.ok
-          appsReady = r.ready
-          appsInstalled = r.installed
-          appsCatalog = r.catalog
-          appsLogins = r.logins
-          appsSlackUrl = r.slackUrl
-          appsSlackConfigured = r.slackConfigured
-          appsSlackReplies = r.slackReplies
-          appsSlackBot = r.slackBot
-          appsSlackBots = r.slackBots
-          // A sign-in finished once its app changed: signed in, or another account added.
-          if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
-            signInUrl = ""
-            signInApp = ""
-            haptic("success")
+        if r.scope == scopeId
+          appsError = r.ok ? "" : r.error
+          if r.ok
+            appsReady = r.ready
+            appsInstalled = r.installed
+            appsCatalog = r.catalog
+            appsLogins = r.logins
+            appsSlackUrl = r.slackUrl
+            appsSlackConfigured = r.slackConfigured
+            appsSlackReplies = r.slackReplies
+            appsSlackBot = r.slackBot
+            appsSlackBots = r.slackBots
+            showRequestedPlugin(r.installed)
+            // A sign-in finished once its app changed: signed in, or another account added.
+            if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
+              signInUrl = ""
+              signInApp = ""
+              haptic("success")
       case none
         appsError = ""
   action editPluginQuery(v: string)
+    requestedPlugin = ""
+    requestedPluginScope = ""
     pluginQuery = v
   action toggleAllPlugins
     pluginsAll = not pluginsAll
@@ -1759,34 +1822,37 @@ component App
   action afterAppsChange
     match appsChanged
       case some(r)
-        appsError = r.ok ? "" : r.error
-        if r.ok
-          applyApps(r)
-          slackSecretDraft = ""
-          addName = ""
-          addHost = ""
-          addSecret = ""
-          addExtra = ""
-        else
-          signInApp = ""
+        if r.scope == scopeId
+          appsError = r.ok ? "" : r.error
+          if r.ok
+            applyApps(r)
+            showRequestedPlugin(r.installed)
+            slackSecretDraft = ""
+            addName = ""
+            addHost = ""
+            addSecret = ""
+            addExtra = ""
+          else
+            signInApp = ""
       case none
         appsError = ""
   // A custom connector added: the form closes, and an OAuth server's sign-in opens as Authenticate's would.
   action afterCustomAdded
     match customAdded
       case some(r)
-        appsError = r.ok ? "" : r.error
-        if r.ok
-          applyApps(r)
-          customOpen = false
-          customName = ""
-          customUrl = ""
-          customHeaderName = ""
-          customHeaderValue = ""
-          customClientId = ""
-          customClientSecret = ""
-          customCommand = ""
-          customArgs = ""
+        if r.scope == scopeId
+          appsError = r.ok ? "" : r.error
+          if r.ok
+            applyApps(r)
+            customOpen = false
+            customName = ""
+            customUrl = ""
+            customHeaderName = ""
+            customHeaderValue = ""
+            customClientId = ""
+            customClientSecret = ""
+            customCommand = ""
+            customArgs = ""
       case none
         appsError = ""
   action openMachine
@@ -2451,8 +2517,9 @@ component App
       send gapAsked = fillGap(openId, live.active, after)
   // A bot of the person's own (ADR 0001: a bot is a chat a person keeps): the platform's own prompt asks its name, the
   // Worker gives it a picture of its own, and its job is given in its first message.
-  action newBot
+  action newBot(focused: bool)
     if live.status == "live" and not pending(made)
+      focusedBotSetup = focused
       newBotDraft = ""
       showModal("new-bot")
   action startWithBot(id: number)
@@ -2489,7 +2556,13 @@ component App
     let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
     if created != 0
       follow(scopePath(scopeId, `/chat/${created}`))
-      focus("composer")
+      if scopeId == "" or live.rows.filter(r => r.id == created and r.group).length > 0
+        focus("composer")
+    else
+      let refused = match made { case some(r) => r.error, case none => "" }
+      if refused != ""
+        chatError = refused
+        showModal("chat-error")
   action createToken
     if not pending(minted)
       shownToken = ""
@@ -2497,6 +2570,38 @@ component App
       tokenCopied = false
       send minted = createToken()
   // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
+  action openWorkspace(id: string)
+    if not pending(workspaceOpened)
+      send workspaceOpened = workspacePrimary(token, id)
+  action afterWorkspaceOpen
+    match workspaceOpened
+      case some(r)
+        let target = path("workspaceChat", r.id, `${r.conversationId}`)
+        if top(nav).name == "device"
+          nav = push(open(nav, target), "/device")
+        else
+          follow(target)
+      case none
+        entered = false
+  action askPrimaryBot
+    primaryPick = live.primaryBot
+    primaryError = ""
+    showModal("primary-bot")
+  action pickPrimaryBot(id: number)
+    primaryPick = id
+  action savePrimaryBot
+    if scopeId != "" and not pending(primaryChanged) and groupCandidates.filter(r => r.id == primaryPick).length > 0
+      primaryError = ""
+      send primaryChanged = changePrimaryBot(token, scopeId, primaryPick)
+  action afterPrimaryChange
+    match primaryChanged
+      case some(r)
+        if r.ok
+          close("primary-bot")
+        else
+          primaryError = r.error
+      case none
+        primaryError = "Could not change the primary bot."
   action retrySpaces
     send spacesAgain = retryList()
   action newWorkspace
@@ -2571,8 +2676,26 @@ component App
       teachDraft = ""
   action openRoutine(key: string)
     routineOpen = key
+    routineTestError = ""
   action closeRoutine
     routineOpen = ""
+  action draftRoutine(prefix: string)
+    if not message.startsWith(prefix)
+      editMessage(`${prefix}${message}`)
+    closeDetails()
+    focus("composer")
+  action testRoutine(id: string)
+    routineTesting = `s:${id}`
+    routineTestError = ""
+    send testedSchedule = testSchedule(openId, id)
+  action afterTestRoutine
+    match testedSchedule
+      case some(r)
+        if not r.ok and routineOpen == routineTesting
+          routineTestError = r.error
+      case none
+        routineTestError = ""
+    routineTesting = ""
   // A pause keeps the routine and its schedule; a resume runs it again at its next time.
   action pauseRoutine(id: string, paused: bool)
     send pausedSchedule = pauseSchedule(openId, id, not paused)
@@ -2785,7 +2908,7 @@ component App
           else if spaceList.length == 0 and spaceRepo == ""
             text "A workspace holds your bots, their chats and their computer. Make one to start." color="text.secondary" testId="no-repo"
           for w in spaceList key=w.id
-            link href=`/ws/${w.id}/chat/1` min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
+            button press=openWorkspace(w.id) disabled=pending(workspaceOpened) appearance="none" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
               text w.title line-clamp=1
           if spaceRepo != ""
             link href="/repo/chat/1" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId="workspace-repo-entry"
@@ -2817,7 +2940,7 @@ component App
                 // The platform's own create affordance, at the top where a person looks first: a 44-point target beside
                 // the ⋯ menu, in the accent that marks it as the action rather than a third glyph, on its own row above
                 // the search field so it displaces neither the field nor the list.
-                button press=newBot disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Start a chat" testId="new-bot"
+                button press=newBot(false) disabled=(live.status != "live" or pending(made)) appearance="none" width=44 height=44 padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" color=(live.status == "live" ? "fill.accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Start a chat" testId="new-bot"
                   :hover
                     background-color="surface.hover"
                   Icon(kind="compose", size=17)
@@ -2871,13 +2994,16 @@ component App
                 button press=openMachine popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-machine"
                   text "Computer settings"
                 hr
+                if scopeId != "" and live.status == "live"
+                  button press=askPrimaryBot popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-primary-bot"
+                    text "Replace primary bot"
                 // Every workspace of the person's, the repository's first, and a new one: where a person switches.
                 if spaceRepo != "" and scopeId != ""
                   link href="/repo/chat/1" testId="workspace-repo"
                     text spaceRepo
                 for w in spaceList key=w.id
                   if scopeId != `ws:${w.id}`
-                    link href=`/ws/${w.id}/chat/1` testId=`menu-workspace-${w.id}`
+                    button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceOpened) testId=`menu-workspace-${w.id}`
                       text w.title
                 button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
                   text "New workspace"
@@ -2966,12 +3092,12 @@ component App
                       if r.manageable
                         // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
                         // be done to it. Nothing of the four verbs shows until that is tapped.
-                        ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
+                        ChatRow(r=r, primary=(r.id == live.primaryBot), selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         link href=scopePath(scopeId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
                             background-color="surface.hover"
-                          ConversationRow(r=r, selected=(r.id == live.active and wide))
+                          ConversationRow(r=r, primary=(r.id == live.primaryBot), selected=(r.id == live.active and wide))
                   // A conversation a person forked from a message: named by its first request, and its own row.
                   if filteredForks.length > 0
                     column gap=3 testId="forks"
@@ -2980,7 +3106,7 @@ component App
                         link href=scopePath(scopeId, `/chat/${r.id}`) aria-current=(r.id == live.active and wide) display="flex" border-radius="radius.row" background-color=(r.id == live.active and wide ? "surface.selected" : "transparent") padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
                           :hover
                             background-color="surface.hover"
-                          ConversationRow(r=r, selected=(r.id == live.active and wide))
+                          ConversationRow(r=r, primary=false, selected=(r.id == live.active and wide))
                   // The chats a person archived: out of the active list, in a fold of their own, still readable and
                   // still answering at their address, and back in the list when they are unarchived.
                   if filteredArchived.length > 0
@@ -2993,7 +3119,7 @@ component App
                         text `Hidden bots (${filteredArchived.length})` flex=1 text-align="left"
                       if archivedOpen
                         for r in filteredArchived key=r.id
-                          ChatRow(r=r, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
+                          ChatRow(r=r, primary=false, selected=(r.id == live.active and wide), phone=phone, scope=scopeId, name=askChatName(r.id, r.title), picture=setChatPicture(r.id), pin=setChatPin(r.id, true), unpin=setChatPin(r.id, false), archive=setChatArchive(r.id, true), unarchive=setChatArchive(r.id, false), share=shareBot(r.id), remove=askChatDelete(r.id, r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
               // Connect apps, at the sidebar's foot as Grok Bot has it, with how many apps work.
@@ -3061,26 +3187,32 @@ component App
                     if live.earlier
                       button press=loadEarlier buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId="earlier"
                         text "Load earlier messages"
-                    // A workspace's first bot greets its person, as Grok Bot's first Bot does
-                    // (https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot): what it can do, how to ask, and a few
-                    // first tasks that put their words in the composer.
-                    if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == "" and live.active == 1 and scopeId.startsWith("ws:")
+                    // Main introduces the workspace. A focused bot starts by asking what job to take on.
+                    if emptyChat and personalFirstChat
                       column gap=12 padding="8px 14px 24px" testId="welcome"
-                        text "Main" font-size=13 font-weight=600 color="text.secondary"
-                        text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height="25px" color="text.primary"
+                        if live.active == 1
+                          text "Main" font-size=13 font-weight=600 color="text.secondary"
+                          text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height="25px" color="text.primary"
+                        else
+                          text live.activeTitle font-size=13 font-weight=600 color="text.secondary"
+                          text "Tell me what you want me to handle, what I should use, and when I should ask you to review." line-height="25px" color="text.primary"
                         if message.trim() == ""
                           column gap=8
-                            text "What would you like help with?" font-size=15 font-weight=600 color="text.primary"
-                            for t, i in starterTasks() key=t.title
+                            text (live.active == 1 ? "What would you like help with?" : "What should I help with most?") font-size=15 font-weight=600 color="text.primary" role="heading" aria-level=2
+                            for t, i in (live.active == 1 ? starterTasks() : botJobs()) key=t.title
                               button press=useStarter(t.prompt) appearance="none" text-align="start" min-height=44 padding="8px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" color="text.primary" testId=`starter-${i}`
                                 :hover
                                   background-color="surface.hover"
                                 column gap=3
                                   text t.title font-weight=600
                                   text t.outcome font-size=13 color="text.secondary"
-                            button press=focusStarterComposer buttonStyle="glass" align-self="flex-start" min-height=44 testId="starter-own"
-                              text "Type your own answer"
-                    else if live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
+                            row gap=8 flex-wrap="wrap"
+                              button press=focusStarterComposer buttonStyle="glass" min-height=44 testId="starter-own"
+                                text "Type your own answer"
+                              if live.active == 1
+                                button press=newBot(true) disabled=(live.status != "live" or pending(made)) buttonStyle="glass" min-height=44 testId="starter-bot"
+                                  text "Set up a focused bot"
+                    else if emptyChat
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                         text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
@@ -3166,7 +3298,7 @@ component App
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                             if m.role == "assistant"
                               for block in m.blocks key=block.idx
-                                ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id), viewImage=openLightbox)
+                                ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id), viewImage=openLightbox, copied=(copiedCode == `text-${m.id}-${block.idx}`), copy=copyCode)
                             else
                               for p in m.lines key=p.key
                                 text p.text user-select="text" line-height="23px" color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
@@ -3215,6 +3347,14 @@ component App
                                 Icon(kind=(copiedTrigger == t.card ? "check" : "copy"), size=12)
                                 text (copiedTrigger == t.card ? "Copied key" : "Copy key") testId=`trigger-copy-label-${t.card}`
                               text (t.email != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${t.card}`
+                        for a in m.connectCards key=a.app
+                          row gap=10 align-items="center" flex-wrap="wrap" padding="11px 14px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" testId=`connect-card-${m.id}-${a.app}`
+                            AppTile(title=a.title)
+                            column flex=1 min-width="9rem" gap=3
+                              text a.title font-size=14 font-weight=600 color="text.primary"
+                              text a.line font-size=12 color="text.secondary" overflow-wrap="anywhere"
+                            button press=openRequestedPlugin(a.app, a.title) buttonStyle="bordered-prominent" min-height=(phone ? 44 : 32) aria-label=`Connect ${a.title}` testId=`connect-open-${m.id}-${a.app}`
+                              text "Connect"
                         // The bot handed the person its browser's screen: one button opens it, beside what to do there.
                         if m.takeOver
                           row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`
@@ -3305,7 +3445,7 @@ component App
                       column gap=6 padding="0 14px" testId="live-message"
                         if live.liveText != ""
                           for block in live.liveBlocks key=block.idx
-                            ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=markSelection(0), viewImage=openLightbox)
+                            ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=markSelection(0), viewImage=openLightbox, copied=(copiedCode == (block.idx == 0 ? "live-text" : `live-text-${block.idx}`)), copy=copyCode)
                         // What the turn is doing and for how long: one quiet line that updates in place. Nothing
                         // announces the wait, and the words are the capsule's own.
                         text runningLine font-size=13 color="text.secondary" testId="live-status"
@@ -3527,7 +3667,11 @@ component App
                       // Details: the bot's routines, each opened as a detail of its own.
                       if detailsTab == "details" and routineOpen == ""
                         column gap=6 testId="details-routines"
-                          text "Routines" font-size=12 font-weight=600 color="text.secondary" padding="0 4px" role="heading" aria-level=3
+                          row align-items="center" justify-content="space-between" gap=6 padding="0 4px"
+                            text "Routines" font-size=12 font-weight=600 color="text.secondary" role="heading" aria-level=3
+                            if activeOwn or live.active == 1
+                              button press=draftRoutine("Set up a routine to ") buttonStyle="glass" testId="routine-add"
+                                text "Add routine"
                           if botScheds.length == 0 and botHooks.length == 0
                             text "Routines are tasks this bot runs on a schedule, or when its webhook is called. Ask it in chat to set one up." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="routines-empty"
                           for s in botScheds key=s.routine
@@ -3580,10 +3724,17 @@ component App
                                     text "Next run"
                                     Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId="routine-next-date", timeId="routine-next-time", seconds=false)
                               row gap=8 flex-wrap="wrap"
+                                if not phone
+                                  button press=testRoutine(s.routine) disabled=(live.status != "live" or pending(testedSchedule) or s.runs.filter(r => r.outcome == "running").length > 0) buttonStyle="bordered" testId="routine-test"
+                                    text ((routineTesting == routineOpen or s.runs.filter(r => r.outcome == "running").length > 0) ? "Running…" : "Test routine")
+                                button press=draftRoutine(`Edit your routine: ${s.title} (${s.routine})\n\n`) buttonStyle="bordered" testId="routine-edit"
+                                  text "Edit routine"
                                 button press=pauseRoutine(s.id, s.paused) disabled=(live.status != "live") buttonStyle="bordered" testId="routine-pause"
                                   text (s.paused ? "Resume routine" : "Pause routine")
                                 button press=askRoutineDelete(`s:${s.routine}`, s.id, s.title) disabled=(live.status != "live") buttonStyle="bordered" destructive=true testId="routine-delete"
                                   text "Delete routine"
+                              if routineTestError != ""
+                                text routineTestError role="alert" font-size=13 color="signal.fail" testId="routine-test-error"
                               column gap=4 testId="routine-runs"
                                 text "Run history" font-size=11 font-weight=600 color="text.tertiary"
                                 if s.runs.length == 0
@@ -3615,6 +3766,8 @@ component App
                                   text "Authorization: Bearer <key>" font-family="Ioskeley Mono" font-size=12 color="text.primary" user-select="text"
                                 text "The key was shown once, when this routine was made. A lost key means making another." font-size=12 line-height="17px" color="text.tertiary" testId="routine-webhook-key"
                               row gap=8 flex-wrap="wrap"
+                                button press=draftRoutine(`Edit your routine: ${h.instruction} (${h.id})\n\n`) buttonStyle="bordered" testId="routine-edit"
+                                  text "Edit routine"
                                 button press=askRoutineDelete(`h:${h.id}`, h.id, h.instruction) buttonStyle="bordered" destructive=true testId="routine-delete"
                                   text "Delete routine"
                           // A routine that ended or was deleted elsewhere leaves nothing to show; the list is one tap back.
@@ -4274,23 +4427,42 @@ component App
                     button press=saveLogin buttonStyle="bordered-prominent" align-self="flex-start" disabled=(addName.trim() == "" or addHost.trim() == "" or addSecret == "" or not appsReady) testId="apps-add-submit"
                       text "Save login"
 
-      // One picker reaches a bot already on the roster, a new bot, a group, or an imported template.
-      dialog id="new-bot" aria-label="Start a chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
+      dialog id="primary-bot" aria-label="Replace primary bot" padding=20 border-radius="radius.float" max-width="26rem" width="calc(100% - 28px)" box-sizing="border-box" testId="primary-picker"
         column gap=12
-          text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
-          row gap=8 flex-wrap="wrap"
-            button press=startGroupFromPicker buttonStyle="glass" min-height=44 testId="picker-group"
-              text "Create group chat"
-            button press=startImportFromPicker buttonStyle="glass" min-height=44 testId="picker-import"
-              text "Import a bot"
-          if groupCandidates.length > 0
-            scroll max-height=176 aria-label="Your bots"
-              column gap=4
-                for r in groupCandidates key=r.id
-                  button press=startWithBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 testId=`picker-bot-${r.id}`
-                    text r.picture
-                    text r.title
-          text "Create a bot" font-size=14 font-weight=600 role="heading" aria-level=3
+          text "Replace primary bot" font-size=17 font-weight=600 role="heading" aria-level=2
+          text "This is the bot that opens when you enter this workspace." font-size=13 color="text.secondary"
+          scroll max-height=260 aria-label="Active bots"
+            column gap=4
+              for r in groupCandidates key=r.id
+                button press=pickPrimaryBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 background-color=(primaryPick == r.id ? "surface.selected" : "transparent") aria-pressed=(primaryPick == r.id) testId=`primary-choice-${r.id}`
+                  text r.picture aria-hidden=true
+                  text r.title min-width=0 overflow-wrap="anywhere"
+          if primaryError != ""
+            text primaryError role="alert" color="signal.fail" font-size=13 testId="primary-error"
+          row gap=8 justify-content="flex-end"
+            button commandfor="primary-bot" command="close" buttonStyle="bordered" min-height=44
+              text "Cancel"
+            button press=savePrimaryBot disabled=(primaryPick == live.primaryBot or pending(primaryChanged)) buttonStyle="bordered-prominent" min-height=44 testId="primary-confirm"
+              text "Confirm"
+
+      // One picker reaches a bot already on the roster, a new bot, a group, or an imported template.
+      dialog id="new-bot" aria-label=(focusedBotSetup ? "Create a bot" : "Start a chat") padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
+        column gap=12
+          if not focusedBotSetup
+            text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
+            row gap=8 flex-wrap="wrap"
+              button press=startGroupFromPicker buttonStyle="glass" min-height=44 testId="picker-group"
+                text "Create group chat"
+              button press=startImportFromPicker buttonStyle="glass" min-height=44 testId="picker-import"
+                text "Import a bot"
+            if groupCandidates.length > 0
+              scroll max-height=176 aria-label="Your bots"
+                column gap=4
+                  for r in groupCandidates key=r.id
+                    button press=startWithBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 testId=`picker-bot-${r.id}`
+                      text r.picture
+                      text r.title
+          text "Create a bot" font-size=(focusedBotSetup ? 17 : 14) font-weight=600 role="heading" aria-level=(focusedBotSetup ? 2 : 3)
           input value=newBotDraft input=editNewBot submit=createBot placeholder="Name" aria-label="Bot name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-bot-input"
           text "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message." font-size=13 color="text.secondary" testId="new-bot-hint"
           row gap=8 justify-content="flex-end"
@@ -4407,6 +4579,11 @@ component ReplyContent
     node: string
     selected: action
     viewImage: action
+    copied: bool
+    copy: action
+  state mediaSource = ""
+  action loadMedia
+    mediaSource = block.url
   action selectBlock(s: Selection)
     selected(block.idx, s)
   action selectCell(row: number, column: number, s: Selection)
@@ -4430,7 +4607,13 @@ component ReplyContent
                   td padding="9px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair"
                     text cell.text markup="markdown" overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
     if block.kind == "code"
-      text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" background-color="surface.well" padding="12px 14px" border-radius="radius.card" selectionchange=selectBlock testId=node
+      column min-width=0 max-width="100%" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" background-color="surface.well" overflow="hidden"
+        row align-items="center" justify-content="space-between" gap=8 padding="1px 10px 1px 14px" background-color="surface.chip"
+          text (block.detail == "" ? "Code" : block.detail) font-family="Ioskeley Mono" font-size=12 color="text.secondary" min-width=0 overflow-wrap="anywhere" testId=`${node}-language`
+          button press=copy(node, block.text) appearance="none" display="flex" gap=6 align-items="center" min-height=44 padding="0 6px" color=(copied ? "fill.accent" : "text.primary") background-color="transparent" testId=`${node}-copy`
+            Icon(kind=(copied ? "check" : "copy"), size=14)
+            text (copied ? "Copied" : "Copy code") font-size=12 aria-live="polite" testId=`${node}-copy-label`
+        text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" padding="12px 14px" selectionchange=selectBlock testId=node
     if block.kind == "image"
       column align-items="flex-start" gap=5 min-width=0
         button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
@@ -4438,17 +4621,38 @@ component ReplyContent
         if block.text != ""
           text block.text font-size=13 color="text.secondary" overflow-wrap="anywhere"
     if block.kind == "external-image"
-      button press=viewImage(block.url) appearance="none" display="flex" align-items="center" align-self="flex-start" min-height=44 padding="8px 12px" gap=8 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" testId=node
-        Icon(kind="arrow", size=15)
-        text (block.text == "" ? "Open external image" : `Open image: ${block.text}`) font-size=14 overflow-wrap="break-word"
-    if block.kind == "video" or block.kind == "audio" or block.kind == "file"
-      column gap=7 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
-        if block.kind == "video"
-          video block.url controls=true playsinline=true preload="none" width="100%" max-height="24rem" aria-label=block.text testId=`${node}-video`
-        if block.kind == "audio"
-          audio src=block.url controls=true preload="none" width="100%" aria-label=block.text testId=`${node}-audio`
-        link href=block.url target="_blank" rel="noopener noreferrer" min-height=44 display="flex" align-items="center" font-size=14 color="fill.accent" text-decoration="underline" testId=`${node}-link`
-          text (block.text != "" ? block.text : "Open media") overflow-wrap="anywhere"
+      button press=viewImage(block.url) appearance="none" display="flex" text-align="start" align-items="center" align-self="stretch" min-height=52 padding="8px 12px" gap=10 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
+        :hover
+          background-color="surface.hover"
+        Icon(kind="photo", size=18)
+        column flex=1 min-width=0 gap=2
+          text (block.text == "" ? "Open image" : block.text) font-size=14 font-weight=600 overflow-wrap="anywhere" testId=`${node}-title`
+          text block.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
+        Icon(kind="arrow", size=16)
+    if block.kind == "video" or block.kind == "audio"
+      column gap=8 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
+        text (block.text != "" ? block.text : (block.kind == "video" ? "Video" : "Audio")) font-size=14 font-weight=600 overflow-wrap="anywhere"
+        if block.detail == "" or mediaSource == block.url
+          if block.kind == "video"
+            video block.url controls=true playsinline=true preload="metadata" width="100%" max-height="24rem" border-radius="radius.row" aria-label=block.text testId=`${node}-video`
+          else
+            audio src=block.url controls=true preload="metadata" width="100%" min-width=0 aria-label=block.text testId=`${node}-audio`
+        else
+          button press=loadMedia buttonStyle="glass" min-height=44 align-self="flex-start" testId=`${node}-load`
+            text (block.kind == "video" ? "Load video" : "Load audio")
+        link href=block.url target="_blank" rel="noopener noreferrer" min-height=44 align-self="flex-start" display="flex" gap=5 align-items="center" font-size=13 color="fill.accent" testId=`${node}-link`
+          text (block.detail == "" ? "Open original" : `Open on ${block.detail}`) overflow-wrap="anywhere"
+          Icon(kind="external", size=12)
+    if block.kind == "file" or block.kind == "link"
+      link href=block.url target="_blank" rel="noopener noreferrer" display="flex" align-items="center" gap=10 min-height=52 padding="8px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" text-decoration="none" testId=node
+        :hover
+          background-color="surface.hover"
+        Icon(kind=block.kind, size=18)
+        column flex=1 min-width=0 gap=2
+          text block.text font-size=14 font-weight=600 overflow-wrap="anywhere" testId=`${node}-link`
+          if block.detail != ""
+            text block.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`${node}-detail`
+        Icon(kind="external", size=16)
 
 component Gate
   props
@@ -4590,6 +4794,7 @@ component Skeleton
 component ConversationRow
   props
     r: Row
+    primary: bool
     selected: bool
   view
     row gap=10 align-items="center" flex=1 min-width=0
@@ -4602,7 +4807,7 @@ component ConversationRow
       column flex=1 min-width=0 gap=1
         row gap=5 align-items="center" min-width=0
           text r.title font-size=14 font-weight=(selected ? 650 : 500) color="text.primary" line-clamp=1 testId=`row-title-${r.id}` min-width=0
-          if r.id == 1 and r.kind == "chat"
+          if primary and r.kind == "chat"
             text "★" aria-label="Primary bot" font-size=11 color="text.secondary" flex-shrink=0 testId="row-primary"
           if r.label != ""
             text r.label font-size=10 line-clamp=1 max-width="45%" color="text.secondary" background-color="surface.chip" border-radius="radius.tag" padding="1px 5px" testId=`row-label-${r.id}`
@@ -4611,6 +4816,7 @@ component ConversationRow
 component ChatRow
   props
     r: Row
+    primary: bool
     selected: bool
     phone: bool
     scope: string
@@ -4629,7 +4835,7 @@ component ChatRow
       link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected flex=1 min-width=0 display="flex" border-radius="radius.row" padding="6px 8px" transition="background-color 140ms ease" testId=`conversation-${r.id}`
         :hover
           background-color="surface.hover"
-        ConversationRow(r=r, selected=selected)
+        ConversationRow(r=r, primary=primary, selected=selected)
       // The row's own menu: the platform's pull-down, holding the four things a person may do to this chat.
       button popovertarget=`chat-menu-${r.id}` appearance="none" box-sizing="border-box" width=(phone ? 44 : 26) height=(phone ? 44 : 26) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" flex-shrink=0 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label=`Manage ${r.title}` testId=`row-actions-${r.id}`
         :hover

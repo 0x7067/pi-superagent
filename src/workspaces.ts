@@ -78,5 +78,5 @@ export const MAX_WORKSPACE_NAME = 80;
 export const workspaceName = (value: unknown): string =>
   typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, MAX_WORKSPACE_NAME) : "";
 
-/** Where the app opens a workspace's main bot. */
-export const workspaceUrl = (id: WorkspaceId): string => `/ws/${id}/chat/1`;
+/** A workspace link opens whichever bot currently holds its primary role. */
+export const workspaceUrl = (id: WorkspaceId): string => `/ws/${id}?open=primary`;

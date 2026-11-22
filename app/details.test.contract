@@ -89,6 +89,46 @@ test "Details lists the bot's own routines, and one opens with its instruction, 
   expect tree has "details-routines"
   expect tree missing "routine-sch-1"
 
+test "a routine can be tested without changing its schedule, and editing opens an unsent draft"
+  at "/repo/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "routine-sch-1"
+  clock settle
+  tap "routine-test"
+  clock until state live.scheduled.0.runs.0.id == "sch-test" within 15000
+  expect text "routine-run-label-sch-test" == "Succeeded"
+  expect text "routine-cadence" == "Weekdays at 08:00 Lisbon time"
+  tap "routine-edit"
+  clock settle
+  expect state message == "Edit your routine: Dependency check (sch-1)\n\n"
+  expect state detailsOpen == false
+
+test "mobile routine controls keep a draft and offer Add without exposing desktop testing"
+  at "/repo/chat/40"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  type "composer" "Check the calendar on Monday."
+  tap "details-toggle-name"
+  clock settle
+  tap "routine-sch-1"
+  clock settle
+  expect tree missing "routine-test"
+  tap "routine-back"
+  clock settle
+  tap "routine-add"
+  clock settle
+  expect state message == "Set up a routine to Check the calendar on Monday."
+  expect state detailsSheet == false
+
 test "a webhook routine shows where a sender posts and the header that carries its key, and deletes after asking"
   at "/repo/chat/40"
   size 1280x840

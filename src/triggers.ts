@@ -417,6 +417,7 @@ export function triggerPath(id: string, scope?: { readonly workspace: string }):
 
 export const CREATE_TRIGGER_TOOL_NAME = "create_trigger";
 export const LIST_TRIGGERS_TOOL_NAME = "list_triggers";
+export const CHANGE_TRIGGER_TOOL_NAME = "change_trigger";
 export const DELETE_TRIGGER_TOOL_NAME = "delete_trigger";
 
 /** What the trigger tools need from the session: the URL a trigger's calls go to, and the address mail fires it at. */
@@ -503,7 +504,7 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
   const list: ToolRegistration = {
     name: LIST_TRIGGERS_TOOL_NAME,
     description:
-      "List this conversation's event triggers: the id delete_trigger takes, the URL and the instruction of each. Keys are never shown again.",
+      "List this conversation's event triggers: the id change_trigger or delete_trigger takes, the URL and the instruction of each. Keys are never shown again.",
     parameters: obj({}),
     replay: "safe",
     execute: async (_args: Record<string, never>, api, context) => {
@@ -526,6 +527,29 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
           triggers: triggers.map((trigger) => ({ ...trigger, url: config.url(trigger.id) })),
         },
       };
+    },
+  };
+  const change: ToolRegistration = {
+    name: CHANGE_TRIGGER_TOOL_NAME,
+    description:
+      "Change the instruction of this conversation's event trigger. Its webhook URL, key and email alias stay the same.",
+    parameters: obj({ id: str({ minLength: 1, maxLength: 80 }), instruction: str() }),
+    replay: "safe",
+    execute: async ({ id, instruction }: { id: string; instruction: string }, api, context) => {
+      const updated = await api.commit(async (tx) => {
+        if (triggerConversation(id) !== api.conversationId) return false;
+        const doc = await tx.doc(Triggers, api.conversationId);
+        const index = doc.triggers.findIndex((trigger) => trigger.id === id);
+        const current = doc.triggers[index];
+        if (current === undefined) return false;
+        doc.triggers[index] = { ...current, instruction: validInstruction(instruction) };
+        return true;
+      }, context);
+      if (!updated)
+        throw new TriggerRefusal(
+          `${JSON.stringify(id)} names no trigger of this conversation; call ${LIST_TRIGGERS_TOOL_NAME} for its ids`,
+        );
+      return { output: [{ type: "text", text: `Updated trigger ${id}.` }] };
     },
   };
   const remove: ToolRegistration = {
@@ -553,7 +577,7 @@ export function createTriggerTools(config: TriggerToolsConfig): ToolRegistration
       };
     },
   };
-  return [create, list, remove];
+  return [create, list, change, remove];
 }
 
 /** The tools as an extension, with their documents. */

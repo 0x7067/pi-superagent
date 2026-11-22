@@ -173,6 +173,53 @@ async function wirePayload(
 }
 
 describe("event triggers", () => {
+  it("edits an own webhook instruction in place and preserves both secret hashes", async () => {
+    const { harness, root, other, isBot, faux, ask, results } = await openWorkspace();
+    try {
+      const mine = await createTrigger(
+        harness,
+        { conversationId: root.id, instruction: "Check reports", by: "kim" },
+        isBot,
+        context,
+      );
+      const theirs = await createTrigger(
+        harness,
+        { conversationId: other.id, instruction: "Check imports", by: "kim" },
+        isBot,
+        context,
+      );
+      const before = await harness.snapshot(Triggers, root.id, context);
+      faux.setResponses([
+        fauxAssistantMessage(
+          [
+            fauxToolCall(
+              "change_trigger",
+              { id: mine.trigger.id, instruction: "Review incoming reports" },
+              { id: "mine" },
+            ),
+            fauxToolCall(
+              "change_trigger",
+              { id: theirs.trigger.id, instruction: "Wrong bot" },
+              { id: "theirs" },
+            ),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("Edited the report trigger.")]),
+      ]);
+      await ask("Update my webhook instructions.");
+      expect((await results(root.id)).map(({ isError }) => isError)).toEqual([false, true]);
+      expect((await harness.snapshot(Triggers, root.id, context))?.triggers).toEqual([
+        { ...before?.triggers[0], instruction: "Review incoming reports" },
+      ]);
+      expect((await listTriggers(harness, [other.id], context))[0]?.instruction).toBe(
+        "Check imports",
+      );
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   // The key reaches the person only through the app, which reads it from the model's own call: a script's call would
   // make a trigger whose key nobody is ever shown.
   it("makes a trigger only from the model's own call, never from a script, and hands its key to the person", async () => {

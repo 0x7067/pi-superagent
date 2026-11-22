@@ -30,6 +30,7 @@ import {
  *   nothing of it is left; 202 when it is gone from every route and the rest is released in the background; 404 for
  *   a workspace the person does not hold, one already deleted included. The repository's workspace is not a
  *   workspace of this list, and is not deleted here.
+ * - `GET /api/workspaces/<id>/primary-bot` reads the selected bot; `PUT` with `{conversationId}` selects one.
  * - `/api/workspaces/<id>/sessions`, `/sessions/repo` (the socket), `/identity`, `/config`, `/triggers[/<id>]`,
  *   `/spend`, `/voice-notes`, `/apps…`, `/pages/<item>`, the computer's Settings (`/machine…`) and its browser
  *   (`/computer/…`): the same calls the repository's workspace answers under `/api/`, so the app speaks to both one
@@ -135,6 +136,24 @@ export async function workspaceApi(
       },
       200,
     );
+  }
+  if (operation === "primary-bot") {
+    if (request.method === "GET") return reply({ conversationId: await session.primaryBot() }, 200);
+    if (request.method !== "PUT")
+      return reply({ error: "Method not allowed" }, 405, { Allow: "GET, PUT" });
+    const input: unknown = await request.json().catch(() => null);
+    const conversationId =
+      typeof input === "object" && input !== null
+        ? (input as { conversationId?: unknown }).conversationId
+        : undefined;
+    if (
+      typeof conversationId !== "number" ||
+      !Number.isSafeInteger(conversationId) ||
+      conversationId < 1
+    )
+      return reply({ error: "Choose a valid conversation id." }, 400);
+    const result = await session.choosePrimaryBot(conversationId);
+    return reply(result, result.ok ? 200 : 400);
   }
   if (operation === "identity" && request.method === "GET") {
     const username = normalizeUsername(authorization.email?.split("@")[0] ?? "");

@@ -221,6 +221,44 @@ const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> 
   };
 };
 
+/** Resolve the default only when opening a workspace. Explicit chat URLs keep their conversation ids. */
+const workspacePrimary = async (token: string, id: string): Promise<Result<"workspacePrimary">> => {
+  let conversationId: number = ROOT_CONVERSATION_ID;
+  try {
+    const response = await fetch(`${origin}${scopeApi(`ws:${id}`)}/primary-bot`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const choice = response.ok ? recordOf(await response.text()).conversationId : undefined;
+    if (typeof choice === "number" && Number.isSafeInteger(choice) && choice > 0)
+      conversationId = choice;
+  } catch {
+    // Opening Main still gives the person a workspace if the preference could not be read.
+  }
+  return { id, conversationId };
+};
+
+const changePrimaryBot = async (
+  token: string,
+  scope: string,
+  conversationId: number,
+): Promise<Result<"changePrimaryBot">> => {
+  const fallback = "Could not change the primary bot.";
+  try {
+    const response = await fetch(`${origin}${scopeApi(scope)}/primary-bot`, {
+      method: "PUT",
+      headers: { ...authorized(token), "content-type": "application/json" },
+      body: JSON.stringify({ conversationId }),
+      redirect: "error",
+    });
+    if (response.ok) return { ok: true, error: "" };
+    const stated = recordOf(await response.text().catch(() => "")).error;
+    return { ok: false, error: typeof stated === "string" ? stated : fallback };
+  } catch {
+    return { ok: false, error: fallback };
+  }
+};
+
 /** Creates a workspace that serves no repository. The client names it, so a repeated request makes one. */
 const createWorkspace = async (token: string): Promise<Result<"createWorkspace">> => {
   const generic = "Could not create a workspace.";
@@ -760,7 +798,8 @@ const teachTask = async (
 /** The workspace's apps as Connect apps lists them (src/workspace-apps.ts): names and statuses, never a credential. */
 type AppsView = Result<"readApps">;
 
-const emptyApps = (error = ""): AppsView => ({
+const emptyApps = (scope: string, error: string): AppsView => ({
+  scope,
   ok: false,
   error,
   ready: true,
@@ -785,10 +824,11 @@ const recordsOf = (value: unknown): Record<string, unknown>[] =>
 const objectOf = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 
-const appsOf = (body: unknown): AppsView => {
+const appsOf = (scope: string, body: unknown): AppsView => {
   const record = objectOf(body);
   const slack = objectOf(record.slack);
   return {
+    scope,
     ok: true,
     error: "",
     ready: record.ready !== false,
@@ -872,11 +912,11 @@ const appsCall = async (
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
       const error = textOf(objectOf(body).error);
-      return emptyApps(error || "The Worker refused that.");
+      return emptyApps(scope, error || "The Worker refused that.");
     }
-    return appsOf(body);
+    return appsOf(scope, body);
   } catch {
-    return emptyApps("Could not reach the session.");
+    return emptyApps(scope, "Could not reach the session.");
   }
 };
 
@@ -976,7 +1016,7 @@ const changeApps = (
         method: "DELETE",
       });
     default:
-      return Promise.resolve(emptyApps(`Nothing to do as ${what}.`));
+      return Promise.resolve(emptyApps(scope, `Nothing to do as ${what}.`));
   }
 };
 
@@ -1359,7 +1399,9 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   }
   if (
     parsed.type === "command.result" &&
-    (parsed.command === "conversation.manage" || parsed.command === "approval.decide")
+    (parsed.command === "conversation.manage" ||
+      parsed.command === "approval.decide" ||
+      parsed.command === "schedule.test")
   ) {
     const pending = runtime.manages.get(parsed.requestId);
     runtime.manages.delete(parsed.requestId);
@@ -1493,6 +1535,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   retryMs: 0,
   error: "",
   active: 0,
+  primaryBot: ROOT_CONVERSATION_ID,
   activeTitle: "",
   activeLabel: "Conversation",
   chat: false,
@@ -1565,17 +1608,16 @@ const linesOf = (prefix: string, paragraphs: readonly string[]) =>
   paragraphs.map((text, idx) => ({ key: `${prefix}-${idx}`, idx, text }));
 
 /** The browser can show these sources directly, with ordinary links as the fallback for other destinations. */
-function mediaSource(href: string): URL | undefined {
+function mediaSource(href: string): { url: URL; relative: boolean; sameSite: boolean } | undefined {
   try {
+    const relative = /^\/(?![\/\\])/u.test(href);
+    if (!relative && !/^https?:\/\//iu.test(href)) return undefined;
     const url = new URL(href, "https://local.invalid");
     const fixture = url.origin === origin && url.hostname === "127.0.0.1";
     if ((!fixture && url.protocol !== "https:") || url.username || url.password) return undefined;
-    if (
-      url.origin === "https://local.invalid" &&
-      (!href.startsWith("/") || url.pathname.startsWith("//"))
-    )
+    if (relative && (url.origin !== "https://local.invalid" || url.pathname.startsWith("//")))
       return undefined;
-    return url;
+    return { url, relative, sameSite: relative || fixture };
   } catch {
     return undefined;
   }
@@ -1640,12 +1682,13 @@ function replyBlocks(
   paragraphs: readonly string[],
 ): Result<"follow">["liveBlocks"] {
   const blocks: Result<"follow">["liveBlocks"] = [];
-  const add = (kind: string, text: string, url = "", rows: string[][] = []) => {
+  const add = (kind: string, text: string, url = "", rows: string[][] = [], detail = "") => {
     blocks.push({
       idx: blocks.length,
       kind,
       text,
       url,
+      detail,
       rows: rows.map((cells, idx) => ({
         idx,
         cells: cells.map((text, column) => ({ column, text })),
@@ -1685,7 +1728,8 @@ function replyBlocks(
       add("table", "", "", [cells(header), ...rows.map(cells)]);
       rich = true;
     } else if (token.type === "code") {
-      add("code", token.text);
+      const code = token as Tokens.Code;
+      add("code", code.text, "", [], code.lang?.trim().split(/\s+/u, 1)[0]?.slice(0, 32) ?? "");
       rich = true;
     } else {
       const part =
@@ -1697,27 +1741,40 @@ function replyBlocks(
       const src =
         media === undefined || footnotes.has(media.raw) ? undefined : mediaSource(media.href);
       if (src && media) {
-        const path = src.pathname.toLowerCase();
-        const kind = /\.(mp4|webm|mov|m4v)$/.test(path)
-          ? "video"
-          : /\.(mp3|m4a|aac|wav|ogg|opus)$/.test(path)
-            ? "audio"
-            : media.type === "image"
-              ? src.origin === "https://local.invalid" || src.origin === origin
-                ? "image"
-                : "external-image"
-              : /\.(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt)$/.test(path)
-                ? "file"
-                : "";
-        if (kind !== "") {
-          const href =
-            src.origin === "https://local.invalid"
-              ? `${src.pathname}${src.search}${src.hash}`
-              : src.href;
-          add(kind, media.text, href);
-          rich = true;
-          continue;
+        const { url, relative, sameSite } = src;
+        const path = url.pathname.toLowerCase();
+        const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
+        let kind = "link";
+        if (
+          media.type === "image" ||
+          (sameSite && /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension))
+        ) {
+          kind = sameSite ? "image" : "external-image";
+        } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
+          kind = "video";
+        } else if (/^(mp3|m4a|aac|wav|ogg|opus|flac)$/u.test(extension)) {
+          kind = "audio";
+        } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
+          kind = "file";
         }
+        const href = relative ? `${url.pathname}${url.search}${url.hash}` : url.href;
+        const title =
+          media.text !== "" && media.text !== media.href
+            ? media.text
+            : kind === "link"
+              ? sameSite
+                ? url.pathname
+                : url.hostname
+              : (url.pathname.split("/").at(-1) ?? "");
+        const detail =
+          kind === "file"
+            ? [extension.toUpperCase(), sameSite ? "" : url.hostname].filter(Boolean).join(" · ")
+            : sameSite
+              ? ""
+              : url.hostname;
+        add(kind, title, href, [], detail);
+        rich = true;
+        continue;
       }
       add("prose", prose(token.raw, [token]));
     }
@@ -2085,6 +2142,7 @@ const messagesOf = (
     // The triggers the bot made: each one's URL, and the key and email address its result's details carry for the person
     // alone.
     const triggers: Result<"follow">["entries"][number]["triggers"] = [];
+    const connectCards: Result<"follow">["entries"][number]["connectCards"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -2117,6 +2175,21 @@ const messagesOf = (
             key: made.key,
             email: typeof made.email === "string" ? made.email : "",
           });
+      }
+      if (execution.name === "request_app" && execution.status === "completed") {
+        const requested = recordOf(execution.details);
+        if (
+          typeof requested.app === "string" &&
+          /^[a-z][a-z0-9_-]{0,19}$/u.test(requested.app) &&
+          typeof requested.title === "string" &&
+          typeof requested.line === "string"
+        ) {
+          if (!connectCards.some(({ app }) => app === requested.app)) {
+            connectCards.push({ app: requested.app, title: requested.title, line: requested.line });
+          }
+          // The card itself is this tool's visible result.
+          continue;
+        }
       }
       const idx = tools.length;
       const summary = toolTarget(args);
@@ -2194,7 +2267,8 @@ const messagesOf = (
         !carriesWords(row) &&
         row.turn === undefined &&
         takeOver === undefined &&
-        triggers.length === 0,
+        triggers.length === 0 &&
+        connectCards.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -2212,6 +2286,7 @@ const messagesOf = (
       takeOver: takeOver !== undefined,
       takeOverReason: takeOver ?? "",
       triggers,
+      connectCards,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -2561,6 +2636,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
     active: activeId,
+    primaryBot: state.primaryBot,
     loaded: active !== undefined,
     entries: messages,
     newest: messages.at(-1)?.id ?? 0,
@@ -2897,6 +2973,9 @@ const sources: Sources = {
   listSessions: ([token, scope]) => listSessions(token, scope),
   listWorkspaces: ([token]) => listWorkspaces(token),
   createWorkspace: ([token]) => createWorkspace(token),
+  workspacePrimary: ([token, id]) => workspacePrimary(token, id),
+  changePrimaryBot: ([token, scope, conversationId]) =>
+    changePrimaryBot(token, scope, conversationId),
   deleteWorkspace: ([token, scope]) => deleteWorkspace(token, scope),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   readConfig: ([token, scope]) => readConfig(token, scope),
@@ -3208,6 +3287,18 @@ const sources: Sources = {
         ...(edited && decision !== "deny" ? { body } : {}),
       });
       if (!sent) {
+        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.manages.set(requestId, { settle: resolve });
+    });
+  },
+  testSchedule: ([id, scheduleId]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      if (!sendFrame(runtime, { type: "schedule.test", requestId, scheduleId })) {
         resolve(ack(false, runtime.state.error ?? "The session is not connected"));
         return;
       }

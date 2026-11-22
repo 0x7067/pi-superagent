@@ -151,6 +151,7 @@ export interface ConversationSnapshot {
 
 export interface SessionState {
   readonly conversations: readonly ConversationSummary[];
+  readonly primaryBot: number;
   readonly activeConversationId?: number;
   readonly snapshots: Readonly<Record<number, ConversationSnapshot>>;
   readonly activity?: ActivityGraph;
@@ -185,6 +186,7 @@ export type SessionAction =
 
 export const initialSessionState: SessionState = {
   conversations: [],
+  primaryBot: ROOT_CONVERSATION_ID,
   snapshots: {},
   scheduled: [],
   library: [],
@@ -227,6 +229,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       return {
         ...kept,
         conversations,
+        primaryBot: event.session.primaryBot ?? ROOT_CONVERSATION_ID,
         activeConversationId,
         ...(event.session.activity === undefined ? {} : { activity: event.session.activity }),
         scheduled: event.session.scheduled ?? [],

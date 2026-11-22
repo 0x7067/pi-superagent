@@ -86,6 +86,23 @@ export const PersonChat = defineDoc<PersonChatValue>({
   checkpointWhen: () => false,
 });
 
+/** A person's choice of which bot represents the workspace. Without a choice, Main is primary. */
+export const PrimaryBot = defineDoc<{ conversationId?: ConversationId }>({
+  kind: "app.primary-bot",
+  version: 1,
+  scope: "session",
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
+
+/** Hiding or deleting the selected bot returns the role to Main. */
+export async function releasePrimaryBot(tx: Tx, conversationId: ConversationId): Promise<boolean> {
+  const primary = await tx.doc(PrimaryBot);
+  if (primary.conversationId !== conversationId) return false;
+  delete primary.conversationId;
+  return true;
+}
+
 /** How long a name a person gives a chat may be: a name, not a paragraph. The list draws one line of it. */
 export const MAX_CHAT_NAME_CHARACTERS = MAX_BOT_NAME_CHARACTERS;
 

@@ -331,11 +331,14 @@ export function daysEvery(days: readonly Weekday[]): string {
 
 const SCHEDULED_INSTRUCTION_PREFIX = "Scheduled instruction due now: ";
 const RECURRENCE_NOTE_PREFIX = "\n\nThis instruction recurs.";
+const TRIAL_NOTE =
+  "\n\nThis is a one-time test of the existing routine. Carry it out once and leave its schedule in place.";
 
 /** Input submitted when a scheduled instruction is due. Self-contained; no system-prompt support needed. */
 export function formatScheduledInstruction(scheduled: {
   readonly id: string;
   readonly instruction: string;
+  readonly trial?: true;
   readonly recurrence?: {
     readonly cadence: {
       readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -347,6 +350,7 @@ export function formatScheduledInstruction(scheduled: {
   };
 }): string {
   const text = `${SCHEDULED_INSTRUCTION_PREFIX}${scheduled.instruction}`;
+  if (scheduled.trial) return `${text}${TRIAL_NOTE}`;
   if (scheduled.recurrence === undefined) return text;
   const {
     cadence: { interval, unit },
@@ -364,6 +368,7 @@ export function formatScheduledInstruction(scheduled: {
 export function parseScheduledInstruction(content: string): string | undefined {
   if (!content.startsWith(SCHEDULED_INSTRUCTION_PREFIX)) return undefined;
   const text = content.slice(SCHEDULED_INSTRUCTION_PREFIX.length);
+  if (text.endsWith(TRIAL_NOTE)) return text.slice(0, -TRIAL_NOTE.length);
   const note = text.lastIndexOf(RECURRENCE_NOTE_PREFIX);
   return note === -1 ? text : text.slice(0, note);
 }
@@ -552,7 +557,11 @@ const LEGACY_GROUP_RELAY = /^\[group [^\n]* · id \d+ · hop \d+\] /u;
  * Tools whose result carries a card only the person acts on: the browser handed to them, and a trigger's key. A bot
  * that calls one in a turn it takes for a group shows the card in its own chat, where the person can reach it.
  */
-export const PERSON_CARD_TOOLS: readonly string[] = ["browser_take_over", "create_trigger"];
+export const PERSON_CARD_TOOLS: readonly string[] = [
+  "browser_take_over",
+  "create_trigger",
+  "request_app",
+];
 
 /**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
@@ -894,6 +903,12 @@ export type ClientCommand =
       readonly scheduleId: string;
     }
   | {
+      /** Run the current instruction once now, by its routine's stable ID. */
+      readonly type: "schedule.test";
+      readonly requestId: string;
+      readonly scheduleId: string;
+    }
+  | {
       /** A person shares a Library item by link, stops sharing it (its link stops working), or removes it. */
       readonly type: "library.manage";
       readonly requestId: string;
@@ -981,6 +996,8 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
+        /** Chosen primary bot, omitted while Main has that role. */
+        readonly primaryBot?: number;
         /** Changes only when the repository workspace is reset. */
         readonly resetId?: string;
         readonly activity?: ActivityGraph;
@@ -1238,6 +1255,7 @@ const commandTypes = new Set<ClientCommandType>([
   "schedule.cancel",
   "schedule.pause",
   "schedule.resume",
+  "schedule.test",
   "library.manage",
   "draft.save",
   "draft.clear",
@@ -1857,7 +1875,8 @@ export function parseClientCommand(message: string): ClientCommand {
     }
     case "schedule.cancel":
     case "schedule.pause":
-    case "schedule.resume": {
+    case "schedule.resume":
+    case "schedule.test": {
       if (typeof value.scheduleId !== "string" || value.scheduleId.trim().length === 0) {
         throw new InvalidClientCommand("scheduleId must name a scheduled instruction");
       }
@@ -2072,6 +2091,11 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         type: value.type,
         session: {
           conversations,
+          ...(typeof value.session.primaryBot === "number" &&
+          Number.isSafeInteger(value.session.primaryBot) &&
+          value.session.primaryBot > ROOT_CONVERSATION_ID
+            ? { primaryBot: value.session.primaryBot }
+            : {}),
           ...(typeof value.session.resetId === "string" ? { resetId: value.session.resetId } : {}),
           ...(value.session.activity === undefined
             ? {}

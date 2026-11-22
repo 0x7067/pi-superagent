@@ -605,6 +605,42 @@ describe("chat application", () => {
     for (const client of [person, stranger, service]) client.socket.close(1000, "test complete");
   });
 
+  it("restores a saved test run for a one-time instruction after eviction", async () => {
+    const sessionId = uniqueName("one-time-trial-history");
+    const when = Date.parse("2100-01-01T00:00:00.000Z");
+    const routine = "schedule:once";
+    const run = { id: "schedule:test:once", at: 1_700_000_000_000, outcome: "succeeded" } as const;
+    await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      const root = await harness.root(BACKGROUND_CONTEXT);
+      await root.commit(async (tx) => {
+        await tx.createTask(
+          DeliverScheduledInstruction,
+          { id: routine, conversationId: root.id, instruction: "Check reports", runAt: when },
+          { ownership: { kind: "conversation" }, background: true },
+        );
+        (await tx.doc(RoutineRuns, root.id, routine, null)).runs.push(run);
+      }, BACKGROUND_CONTEXT);
+    });
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const response = await stub.fetch(sessionSocketUrl(sessionId, "kim", "test-history"), {
+      headers: { Upgrade: "websocket" },
+    });
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    try {
+      const snapshot = await messages.nextMatching<{
+        type: string;
+        session: { scheduled?: unknown };
+      }>(({ type }) => type === "session.snapshot");
+      expect(snapshot.session.scheduled).toEqual([
+        expect.objectContaining({ id: routine, nextAt: when, runs: [run] }),
+      ]);
+    } finally {
+      socket.close();
+    }
+  });
+
   it("pauses and resumes a scheduled instruction from Activity, with its routine's runs under it", async () => {
     const sessionId = uniqueName("schedule-pause");
     const farAway = Date.parse("2100-01-01T00:00:00.000Z");
@@ -1469,9 +1505,11 @@ describe("chat application", () => {
               "deployed_version",
               "create_trigger",
               "list_triggers",
+              "change_trigger",
               "delete_trigger",
               // Connected apps, the vault and the search that loads MCP servers' tools: every bot's.
               "http_request",
+              "request_app",
               "use_login",
               "request_secret",
               "tool_search",

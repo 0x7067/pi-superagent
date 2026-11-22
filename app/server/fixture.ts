@@ -490,6 +490,7 @@ function revokePhone() {
 }
 /** The workspaces the person made in this run, newest first. */
 const workspaces: Array<{ id: string; title: string }> = [];
+const workspacePrimaryBots = new Map<string, number>();
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
 
@@ -926,6 +927,7 @@ const resulting = (
 
 type Data = {
   id: string;
+  workspace: string;
   username: string;
   fromEntryId: number | undefined;
   entries: Map<number, number>;
@@ -1189,6 +1191,9 @@ const view = (socket: Socket, conversationId: number): unknown => {
           `[Download the report](http://127.0.0.1:${PORT}/qa/report.pdf)`,
           "![Vendor diagram](https://media.example.com/vendor.png)",
           'Write `[^source]` to cite a note. See [`[` operator][^docs] and [`]` operator][^docs] plus [title](https://example.com/title "What does ( mean?"). Another source[^example]. Search [backslash](https://example.com/search?q=foo\\\\.bar).',
+          "[Markdown formatting guide](https://example.com/markdown)",
+          "[Remote recording](https://media.example.com/interview.mp3)",
+          "[Diagram on GitHub](https://github.com/acme/docs/blob/main/diagram.png)",
           "[^notion]: https://notion.so\n[^docs]: https://example.com/notes-guide\n[^example]: https://example.com/second-source\n[^example]: https://example.com/repeated",
         ].join("\n\n"),
       ),
@@ -1338,6 +1343,29 @@ const view = (socket: Socket, conversationId: number): unknown => {
         model: [{ role: "user", content: EMPTY_ANSWER_NUDGE, timestamp: stamp(4) }],
       },
       assistant(5, 1, "The plan ships the retry on Friday."),
+    ];
+  }
+  if (["s-chat-connect", "s-chat-connect-token"].includes(socket.data.id) && conversationId === 1) {
+    const token = socket.data.id === "s-chat-connect-token";
+    const app = token ? "slack" : "linear";
+    const title = token ? "Slack" : "Linear";
+    entries = [
+      user(2, 1, token ? "Find the update in Slack." : "Find the issue in Linear."),
+      requesting(3, "", [{ id: "app1", name: "request_app", arguments: { app } }]),
+      resulting(4, { id: "app1", name: "request_app" }, `Offered ${title} setup in chat.`, {
+        details: {
+          app,
+          title,
+          line: token ? "Read channels and post messages" : "Manage issues and projects",
+        },
+      }),
+      assistant(
+        5,
+        1,
+        token
+          ? "Connect Slack so I can look for the update."
+          : "Connect Linear so I can look for the issue.",
+      ),
     ];
   }
   if (socket.data.id === "s-trigger" && conversationId === 1) {
@@ -1757,7 +1785,9 @@ const scheduledTwo = (): unknown[] => [
     timezone: "Portugal",
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
-    runs: routineRuns(),
+    runs: testedRoutines.has("sch-1")
+      ? [{ id: "sch-test", outcome: "succeeded", at: 1_700_050_000_000 }, ...routineRuns()]
+      : routineRuns(),
     // Research's routine, in its whole words.
     conversationId: 40,
     instruction: "Dependency check\nRun pnpm outdated and list what has a security fix.",
@@ -1776,6 +1806,7 @@ const scheduledTwo = (): unknown[] => [
 const scheduledCancelled = new Set<string>();
 /** The instructions a person paused in this test, as the Worker marks them in the list. */
 const scheduledPaused = new Set<string>();
+const testedRoutines = new Set<string>();
 const scheduledLeft = (): unknown[] =>
   scheduledTwo()
     .filter((each) => !scheduledCancelled.has((each as { id: string }).id))
@@ -2046,6 +2077,9 @@ const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
 };
 
 const sessionOf = (socket: Socket): unknown => ({
+  ...(workspacePrimaryBots.has(socket.data.workspace)
+    ? { primaryBot: workspacePrimaryBots.get(socket.data.workspace) }
+    : {}),
   ...(mode.resetId === "" ? {} : { resetId: mode.resetId }),
   conversations: [
     ...conversationsOf(socket.data.id).map((row) => {
@@ -2283,6 +2317,11 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       rules: { autoReview: approvalRules.autoReview, rules: approvalRules.rules },
     });
+  } else if (command.type === "schedule.test") {
+    testedRoutines.add(String(command.scheduleId));
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "schedule.cancel") {
     // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
     lastCancelled = String(command.scheduleId);
@@ -2319,8 +2358,8 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets) send(each, { type: "session.library", library });
   } else if (command.type === "conversation.create") {
-    // The Worker makes an ownerless conversation the session lists: s-chats and s-long-repo are where a test drives it.
-    if (socket.data.id !== "s-chats" && socket.data.id !== "s-long-repo") {
+    // The Worker makes an ownerless conversation in the active workspace.
+    if (!["s-chats", "s-long-repo", "s-new"].includes(socket.data.id)) {
       send(socket, {
         ...result,
         ok: false,
@@ -2671,6 +2710,7 @@ const server = Bun.serve<Data>({
             if (body.scenario !== undefined) {
               scheduledCancelled.clear();
               scheduledPaused.clear();
+              testedRoutines.clear();
               lastCancelled = "";
               decidedTasks.clear();
               lastDecided = undefined;
@@ -2910,10 +2950,12 @@ const server = Bun.serve<Data>({
             const id = typeof body.id === "string" ? body.id : `ws-${workspaces.length + 1}`;
             if (!workspaces.some((each) => each.id === id))
               workspaces.unshift({ id, title: "New workspace" });
-            return json({ workspace: { id, title: "New workspace", url: `/ws/${id}/chat/1` } });
+            return json({
+              workspace: { id, title: "New workspace", url: `/ws/${id}?open=primary` },
+            });
           });
       return json({
-        workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}/chat/1` })),
+        workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}?open=primary` })),
         ...(mode.served ? { repository: { name: "acme/web", url: "/repo/chat/1" } } : {}),
       });
     }
@@ -2925,11 +2967,32 @@ const server = Bun.serve<Data>({
       if (mode.workspaceDelete === "refused")
         return json({ error: "The workspace could not be deleted right now." }, 500);
       workspaces.splice(at, 1);
+      workspacePrimaryBots.delete(deleting[1]!);
       return json({ deleted: true });
     }
     const space = /^\/api\/workspaces\/([^/]+)(\/.*)$/u.exec(url.pathname);
     if (space !== null && !workspaces.some((each) => each.id === space[1]))
       return json({ error: "Not found" }, 404);
+    if (space !== null && space[2] === "/primary-bot") {
+      const scope = space[1]!;
+      if (request.method === "GET")
+        return json({ conversationId: workspacePrimaryBots.get(scope) ?? 1 });
+      if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
+      return request.json().then(({ conversationId }) => {
+        const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
+        if (
+          conversationId !== 1 &&
+          (bot === undefined || bot.archived || bot.members !== undefined)
+        )
+          return json({ ok: false, error: "Choose an active bot from this workspace." }, 400);
+        if (conversationId === 1) workspacePrimaryBots.delete(scope);
+        else workspacePrimaryBots.set(scope, conversationId);
+        for (const socket of sockets)
+          if (socket.data.workspace === scope)
+            send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+        return json({ ok: true, conversationId });
+      });
+    }
     if (space !== null && space[2] === "/sessions")
       return json({
         sessions: [{ id: "repo", title: "New workspace", repo: "", activeAt: 2000 }],
@@ -3129,6 +3192,7 @@ const server = Bun.serve<Data>({
         srv.upgrade(request, {
           data: {
             id: mode.scenario,
+            workspace: space?.[1] ?? "",
             username,
             fromEntryId: Number(url.searchParams.get("fromEntryId")) || undefined,
             entries: new Map(),

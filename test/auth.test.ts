@@ -470,7 +470,7 @@ describe("a signed-in person's way in", () => {
     });
     expect(made.status).toBe(200);
     const { workspace } = (await made.json()) as { workspace: { id: string; url: string } };
-    expect(workspace.url).toBe(`/ws/${workspace.id}/chat/1`);
+    expect(workspace.url).toBe(`/ws/${workspace.id}?open=primary`);
     expect(await (await call("/api/workspaces", { headers: alice })).json()).toEqual({
       workspaces: [expect.objectContaining({ id: workspace.id, title: "Staging check" })],
     });
