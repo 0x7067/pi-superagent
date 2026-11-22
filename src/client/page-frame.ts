@@ -47,12 +47,16 @@ export const frameSource = (grants: readonly string[], drawn: string): string =>
   const newest = grants.at(-1);
   if (newest === undefined) return drawn;
   let current = drawn;
-  // Each step expires at least half a grant's life later than the last, and the newest grant always qualifies.
+  let from = 0;
+  // Grants come in the order they were minted, so each step searches on from the last. Each expires at least half a
+  // grant's life later than the one before, and the newest grant always qualifies.
   while (renewsFrame(current, newest)) {
     const due = frameGrant(current).expires;
-    const next = grants.find((grant) => frameGrant(grant).renews >= due);
-    if (next === undefined) return current;
-    current = next;
+    let at = from;
+    while (at < grants.length && frameGrant(grants[at]!).renews < due) at += 1;
+    if (at === grants.length) return current;
+    current = grants[at]!;
+    from = at + 1;
   }
   return current;
 };

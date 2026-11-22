@@ -134,7 +134,7 @@ type Runtime = {
    * reconnect after that, so each frame renews on its own grant's clock and later reconnects leave it loaded (EmbedFrame
    * in app.contract, `frameSource` in src/client/page-frame.ts).
    */
-  frames: Map<string, readonly string[]>;
+  frames: Map<string, FrameGrants>;
   /** The `library.grant` requests the open socket has not answered, by request id: the frame each one is for. */
   framing: Map<string, string>;
   /** The frames whose grant the open socket was asked for: each connection asks once more, so a grant stays fresh. */
@@ -1373,6 +1373,20 @@ const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptR
   return sent;
 };
 
+/** A revision's grants, oldest first, and where a frame drawn from each draws from now, worked out as each one comes. */
+type FrameGrants = {
+  readonly grants: readonly string[];
+  readonly steps: { readonly drawn: string; readonly src: string }[];
+};
+
+const frameGrants = (grants: readonly string[]): FrameGrants => ({
+  grants,
+  steps: grants.map((drawn) => ({
+    drawn: `${origin}${drawn}`,
+    src: `${origin}${frameSource(grants, drawn)}`,
+  })),
+});
+
 const frameKey = (item: { readonly id: string; readonly version: number }): string =>
   `${item.id}@${item.version}`;
 
@@ -1387,17 +1401,11 @@ const frameOf = (
   readonly frame: string;
   readonly frameSteps: { readonly drawn: string; readonly src: string }[];
 } => {
-  const grants =
+  const held =
     item.kind === "page" && item.embed === true ? runtime.frames.get(frameKey(item)) : undefined;
-  const newest = grants?.at(-1);
-  if (grants === undefined || newest === undefined) return { frame: "", frameSteps: [] };
-  return {
-    frame: `${origin}${newest}`,
-    frameSteps: grants.map((drawn) => ({
-      drawn: `${origin}${drawn}`,
-      src: `${origin}${frameSource(grants, drawn)}`,
-    })),
-  };
+  const newest = held?.grants.at(-1);
+  if (held === undefined || newest === undefined) return { frame: "", frameSteps: [] };
+  return { frame: `${origin}${newest}`, frameSteps: held.steps };
 };
 
 /**
@@ -1503,8 +1511,9 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     runtime.framing.delete(parsed.requestId);
     // A page the Library no longer holds has no grant, and its frame is not drawn.
     if (key !== undefined && parsed.ok) {
-      const grants = runtime.frames.get(key) ?? [];
-      if (!grants.includes(parsed.grant)) runtime.frames.set(key, [...grants, parsed.grant]);
+      const grants = runtime.frames.get(key)?.grants ?? [];
+      if (!grants.includes(parsed.grant))
+        runtime.frames.set(key, frameGrants([...grants, parsed.grant]));
     }
     return;
   }
