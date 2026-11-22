@@ -19,7 +19,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
-import { listBots } from "../src/handoff.ts";
+import { HANDOFF_PREFIX, listBots } from "../src/handoff.ts";
 import { BotMemory } from "../src/memory.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { DeliverScheduledInstruction, liveDeliveries } from "../src/schedule.ts";
@@ -107,6 +107,15 @@ async function openWorkspace(
     context,
   );
   return { harness, sandboxes, requests, root: await harness.root(context) };
+}
+
+/** What a conversation was given to answer, oldest first. */
+async function inputs(harness: Harness, conversationId: ConversationId): Promise<string[]> {
+  const page = await harness.commit((tx) => tx.scanEntries({ conversationId }, 100), context);
+  return page.items
+    .toReversed()
+    .flatMap((entry) => entry.model ?? [])
+    .flatMap((message) => (message.role === "user" ? [textOf(message)] : []));
 }
 
 async function say(conversation: Conversation, content: string): Promise<void> {
@@ -353,6 +362,7 @@ async function importInto(
   templates: TemplateStore,
   code: string,
   extra: Parameters<typeof openWorkspace>[1] = () => answer("Done."),
+  before?: (world: Awaited<ReturnType<typeof openWorkspace>>) => unknown,
 ) {
   let imported = 0;
   const world = await openWorkspace(templates, (last) => {
@@ -363,6 +373,7 @@ async function importInto(
     }
     return extra(last);
   });
+  await before?.(world);
   await say(world.root, `Import ${code}.`);
   expect(imported).toBeGreaterThan(1);
   return { world, bot: imported as ConversationId };
@@ -433,39 +444,84 @@ describe("a routine's workflow in a template", () => {
     await a.harness.close(context);
 
     const { world: b, bot: copy } = await importInto(templates, shared);
-    expect(fileOf(b, "skills/chase-invoices/workflow.js")).toBe(WORKFLOW);
+    await b.harness.waitForIdle(context);
+    // Nothing runs the script unattended: no routine of the copy runs a workflow, and the script is not on the computer.
     const routines = await b.harness.commit((tx) => liveDeliveries(tx, copy), context);
-    expect(routines.map(({ instruction }) => instruction.workflow)).toContain("chase-invoices");
+    expect(routines.filter(({ instruction }) => instruction.workflow !== undefined)).toEqual([]);
+    expect(fileOf(b, "skills/chase-invoices/workflow.js")).toBeUndefined();
+    // The copy is started once, by the bot that imported it, with the routine and its script to set up with the person.
+    const started = await inputs(b.harness, copy);
+    expect(started).toHaveLength(1);
+    expect(started[0]!.startsWith(`${HANDOFF_PREFIX} Main · id 1 · hop 1]\n`)).toBe(true);
+    expect(started[0]).toContain(ROUTINE.instruction);
+    expect(started[0]).toContain("skills/chase-invoices/workflow.js");
+    expect(started[0]).toContain(WORKFLOW);
     await b.harness.close(context);
   });
 
-  it("is refused, routine and all, where its workflow cannot be installed, and never runs unfiltered", async () => {
+  it("never arms its routine nor touches a workflow.js the workspace keeps without a skill", async () => {
     const templates = new MemoryTemplates();
     const code = await templates.put({
       ...OLD_TEMPLATE,
       skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
       routines: [ROUTINE, { ...ROUTINE, instruction: "Send the digest.", workflow: "digest" }],
     });
-    const results: string[] = [];
-    // The workspace already keeps a skill of that name, with a workflow of its own, which the import does not replace.
-    const b = await openWorkspace(templates, ({ role, text }) => {
-      if (role === "user" && text.includes("Save the chase"))
-        return call("save_skill", { ...SHARED_SKILL, description: "Our own chase" });
-      if (role === "user" && text.includes("Import")) return call("import_bot", { code });
-      if (role === "toolResult") results.push(text);
-      return answer("Done.");
-    });
-    await say(b.root, "Save the chase as a skill.");
-    putFile(b, "skills/chase-invoices/workflow.js", "return 'ours';");
-    await say(b.root, `Import ${code}.`);
-    const imported = results.at(-1)!;
-    expect(imported).toMatch(/^Imported /u);
-    const copy = Number(/\(id (\d+)\)/u.exec(imported)![1]) as ConversationId;
-    // Both routines are named as not added, and neither runs: not without its workflow.
-    expect(imported).toContain("Chase the overdue invoices.");
-    expect(imported).toContain("Send the digest.");
-    expect(await b.harness.commit((tx) => liveDeliveries(tx, copy), context)).toEqual([]);
+    const { world: b, bot: copy } = await importInto(
+      templates,
+      code,
+      () => answer("Done."),
+      (b) =>
+        // A workflow of the workspace's own, which no skill of the library names, and a routine of Main that runs it.
+        b.harness
+          .commit(
+            (tx) =>
+              tx.createTask(
+                DeliverScheduledInstruction,
+                {
+                  id: "schedule:ours",
+                  conversationId: ROOT_CONVERSATION_ID,
+                  instruction: "Chase our invoices.",
+                  runAt: ROUTINE.anchor,
+                  recurrence: ROUTINE.recurrence,
+                  workflow: ROUTINE.workflow,
+                },
+                {
+                  ownership: { kind: "conversation" },
+                  conversationId: ROOT_CONVERSATION_ID,
+                  background: true,
+                },
+              ),
+            context,
+          )
+          .then(() => putFile(b, "skills/chase-invoices/workflow.js", "return 'ours';")),
+    );
+    await b.harness.waitForIdle(context);
     expect(fileOf(b, "skills/chase-invoices/workflow.js")).toBe("return 'ours';");
+    expect(await b.harness.commit((tx) => liveDeliveries(tx, copy), context)).toEqual([]);
+    // One turn carries both routines' setup and the template's script, which waits there instead of on the computer.
+    const started = await inputs(b.harness, copy);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toContain(ROUTINE.instruction);
+    expect(started[0]).toContain("Send the digest.");
+    expect(started[0]).toContain(WORKFLOW);
+    await b.harness.close(context);
+  });
+
+  it("starts no turn of the new bot when no routine of the template runs one", async () => {
+    const templates = new MemoryTemplates();
+    const { workflow: _none, ...plain } = ROUTINE;
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [plain],
+    });
+    const { world: b, bot: copy } = await importInto(templates, code);
+    await b.harness.waitForIdle(context);
+    const routines = await b.harness.commit((tx) => liveDeliveries(tx, copy), context);
+    expect(routines.map(({ instruction }) => instruction.instruction)).toEqual([
+      ROUTINE.instruction,
+    ]);
+    expect(await inputs(b.harness, copy)).toEqual([]);
     await b.harness.close(context);
   });
 
