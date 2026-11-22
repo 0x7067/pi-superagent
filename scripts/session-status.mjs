@@ -7,9 +7,8 @@ export const PRODUCTION_URL = "https://pi-superagent.pedroguimaraes.workers.dev"
 
 /** The session's first snapshot over its socket, as the web app gets it. */
 export async function sessionSnapshot(base, token, timeoutMs = 20_000) {
-  const socket = new WebSocket(
-    `${base.replace(/^http/, "ws")}/api/sessions/repo?username=status&token=${encodeURIComponent(token)}`,
-  );
+  const url = `${base}/api/sessions/repo?username=status&token=${encodeURIComponent(token)}`;
+  const socket = new WebSocket(url.replace(/^http/, "ws"));
   try {
     return await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error("no session snapshot")), timeoutMs);
@@ -21,12 +20,29 @@ export async function sessionSnapshot(base, token, timeoutMs = 20_000) {
       });
       socket.addEventListener("close", (event) => {
         clearTimeout(timer);
-        reject(new Error(`session socket closed: ${event.code} ${event.reason}`));
+        // A refused handshake reaches a WebSocket only as 1006, without the server's answer: ask again over HTTP, where
+        // the Worker says why, such as a device that was signed out.
+        void refusal(url).then(
+          (why) => reject(new Error(why ?? `session socket closed: ${event.code} ${event.reason}`)),
+          () => reject(new Error(`session socket closed: ${event.code} ${event.reason}`)),
+        );
       });
     });
   } finally {
     socket.close();
   }
+}
+
+/** Why the session's endpoint refuses `url`, from its HTTP status and error; undefined when it does not refuse. */
+async function refusal(url) {
+  const response = await fetch(url, { redirect: "manual" });
+  if (response.ok || response.status === 426) return undefined;
+  const body = await response.text();
+  let error = body.slice(0, 200);
+  try {
+    error = JSON.parse(body).error ?? error;
+  } catch {}
+  return `session refused: ${response.status} ${error}`.trim();
 }
 
 /** The token a script reads the session with, or a failure naming both. */

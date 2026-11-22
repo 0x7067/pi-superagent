@@ -1,0 +1,24 @@
+# pnpm app:exact test macos <evidence tests> (Exact 4d88fa4, macOS app on this Mac)
+test "evidence: served with the old frame-ancestors 'self', the page draws and proposes": FAIL
+  evidence: served with the old frame-ancestors 'self', the page draws and proposes: line 12: proposalText is "", expected "Mark step 2 done"
+test "evidence: served with the new frame-ancestors 'self' exact.invalid, the page draws and proposes": ok
+1 passed, 1 failed
+
+# pnpm app:exact test ios <evidence tests> (iOS 27.2 simulator)
+test "evidence: served with the old frame-ancestors 'self', the page draws and proposes": FAIL
+  evidence: served with the old frame-ancestors 'self', the page draws and proposes: line 12: proposalText is "", expected "Mark step 2 done"
+test "evidence: served with the new frame-ancestors 'self' exact.invalid, the page draws and proposes": ok
+1 passed, 1 failed
+
+# pnpm app:exact test macos embed.test.contract
+test "an embedded page's post proposes one message, which goes to its bot marked as from the page only on Send": ok
+test "on a native app signed in with a device token, an embedded page draws and proposes its message": FAIL
+test "on a native app, a page served with the Worker's frame-ancestors draws and proposes its message": ok
+test "a page published again draws its new revision in an open message, and the old revision's proposal goes": ok
+test "a page removed from the Library takes its waiting proposal along, and another page then proposes": FAIL
+test "a page's post too long to send shows why under the page and sends nothing": ok
+test "a reconnect leaves an open embedded page loaded, with its proposal waiting": ok
+test "a reconnect after an open page's grant has expired draws the page again from a fresh grant": ok
+test "a page opened after a reconnect keeps its frame when the grant the app was first given runs low": FAIL
+test "an open page drawn again after its grant ran low keeps the grant minted then through the next reconnect": FAIL
+6 passed, 4 failed

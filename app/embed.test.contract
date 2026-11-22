@@ -51,6 +51,21 @@ test "on a native app signed in with a device token, an embedded page draws and 
   expect text "embed-proposal-text-3-0" == "Mark step 2 done"
   request GET "/test/received/prompt.submit/0"
 
+// A native app frames the page from Exact's wrapper at exact.invalid, not from the Worker's origin: served with the
+// Worker's frame-ancestors (src/pages.ts, `pageHeaders`), the page still draws there and proposes its message. The web
+// app's origin is not the fixture's here, so only the native hosts run it.
+test "on a native app, a page served with the Worker's frame-ancestors draws and proposes its message" on ios, macos
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed", "frameAncestors": "'self' exact.invalid"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "embed-3-0"
+  clock until state proposalText == "Mark step 2 done" within 15000
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+  request GET "/test/received/prompt.submit/0"
+
 // Published again, an open message draws the new revision, and what the old one proposed goes with it.
 test "a page published again draws its new revision in an open message, and the old revision's proposal goes"
   at "/repo/chat/1"
