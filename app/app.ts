@@ -1,6 +1,6 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
-import type { Token, Tokens } from "marked";
+import { Lexer, type Token, type Tokens, walkTokens } from "marked";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
@@ -1623,6 +1623,21 @@ function mediaSource(href: string): { url: URL; relative: boolean; sameSite: boo
   }
 }
 
+/** Find label boundaries in the original Markdown, including escapes and code spans. */
+function rawLinkLabel(raw: string): { start: number; end: number } | undefined {
+  const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
+  if (opening < 0) return undefined;
+  let nesting = 1;
+  const syntax = /\\.|(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|[\[\]]/gu;
+  for (const part of raw.slice(opening + 1).matchAll(syntax)) {
+    if (part[0] === "[") nesting++;
+    if (part[0] === "]" && --nesting === 0) {
+      return { start: opening + 1, end: opening + part.index + 1 };
+    }
+  }
+  return undefined;
+}
+
 /** Keep the label's escapes and code spans while passing the lexer’s destination to Exact. */
 function linkMarkdown(
   { raw, href }: Tokens.Link | Tokens.Image,
@@ -1630,18 +1645,9 @@ function linkMarkdown(
 ): string {
   const marker = citation(raw);
   if (marker !== undefined) return marker;
-  const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
-  if (opening < 0) return raw;
-  let nesting = 1;
-  const syntax = /\\.|(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|[\[\]]/gu;
-  for (const part of raw.slice(opening + 1).matchAll(syntax)) {
-    if (part[0] === "[") nesting++;
-    if (part[0] === "]" && --nesting === 0) {
-      const label = raw.slice(0, opening + part.index + 2);
-      return `${label}(<${href.replace(/[<>\s\\]/gu, encodeURIComponent)}>)`;
-    }
-  }
-  return raw;
+  const label = rawLinkLabel(raw);
+  if (!label) return raw;
+  return `${raw.slice(0, label.end + 1)}(<${href.replace(/[<>\s\\]/gu, encodeURIComponent)}>)`;
 }
 
 /** Resolve links from parsed tokens and keep code, escaped text and raw HTML as source. */
@@ -1675,6 +1681,59 @@ function resolveReplyLinks(
   };
   write(tokens);
   return result + source.slice(cursor);
+}
+
+/** Preserve a paragraph fragment through Exact’s block scanner without rewriting literal code. */
+function paragraphFragment(text: string): string {
+  const source = text.trimStart();
+  type Span = { start: number; end: number };
+  const codeSpans: Span[] = [];
+  const links: Span[] = [];
+  const locateInline = (tokens: Token[], input: string, offset: number) => {
+    let cursor = 0;
+    for (const token of tokens) {
+      const start = input.indexOf(token.raw, cursor);
+      if (start < 0) continue;
+      cursor = start + token.raw.length;
+      const span = { start: offset + start, end: offset + cursor };
+      if (token.type === "codespan") codeSpans.push(span);
+      if (token.type === "link" || token.type === "image") {
+        if (token.type === "link") links.push(span);
+        const label = rawLinkLabel(token.raw);
+        if (label) {
+          // Marked unescapes brackets before lexing link children, so their offsets
+          // may not match the raw label. Lex the source label for literal code spans.
+          const raw = token.raw.slice(label.start, label.end);
+          const lexer = new Lexer();
+          lexer.state.inLink = true;
+          locateInline(lexer.inlineTokens(raw), raw, span.start + label.start);
+        }
+      } else if ("tokens" in token && Array.isArray(token.tokens)) {
+        locateInline(token.tokens, token.raw, span.start);
+      }
+    }
+  };
+  locateInline(Lexer.lexInline(source), source, 0);
+  const contains = (spans: Span[], position: number) =>
+    spans.some(({ start, end }) => start <= position && position < end);
+
+  return source.replace(
+    /\n|^([ \t]{0,3})([>#]|[+*-](?=[ \t]|$)|(\d{1,9})([.)])(?=[ \t]|$))/gmu,
+    (
+      match,
+      indent: string | undefined,
+      marker: string | undefined,
+      number: string | undefined,
+      punctuation: string | undefined,
+      start: number,
+    ) => {
+      const position = start + (indent?.length ?? 0);
+      if (contains(codeSpans, position)) return match;
+      if (contains(links, position)) return match === "\n" ? " " : match;
+      if (indent === undefined) return match;
+      return punctuation ? indent + number + "\\" + punctuation : indent + "\\" + marker;
+    },
+  );
 }
 
 function replyBlocks(
@@ -1720,6 +1779,44 @@ function replyBlocks(
     if (text !== source) rich = true;
     return text;
   };
+  const addMedia = (media: Tokens.Image | Tokens.Link): boolean => {
+    const src = footnotes.has(media.raw) ? undefined : mediaSource(media.href);
+    if (!src) return false;
+    const { url, relative, sameSite } = src;
+    const path = url.pathname.toLowerCase();
+    const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
+    let kind = "link";
+    if (
+      media.type === "image" ||
+      (sameSite && /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension))
+    ) {
+      kind = sameSite ? "image" : "external-image";
+    } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
+      kind = "video";
+    } else if (/^(mp3|m4a|aac|wav|ogg|opus|flac)$/u.test(extension)) {
+      kind = "audio";
+    } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
+      kind = "file";
+    }
+    const href = relative ? `${url.pathname}${url.search}${url.hash}` : url.href;
+    const title =
+      media.text !== "" && media.text !== media.href
+        ? media.text
+        : kind === "link"
+          ? sameSite
+            ? url.pathname
+            : url.hostname
+          : (url.pathname.split("/").at(-1) ?? "");
+    const detail =
+      kind === "file"
+        ? [extension.toUpperCase(), sameSite ? "" : url.hostname].filter(Boolean).join(" · ")
+        : sameSite
+          ? ""
+          : url.hostname;
+    add(kind, title, href, [], detail);
+    rich = true;
+    return true;
+  };
   for (const token of markdown) {
     if (token.type === "space" || token.type === "def") continue;
     if (token.type === "table") {
@@ -1738,45 +1835,39 @@ function replyBlocks(
         part?.type === "image" || part?.type === "link"
           ? (part as Tokens.Image | Tokens.Link)
           : undefined;
-      const src =
-        media === undefined || footnotes.has(media.raw) ? undefined : mediaSource(media.href);
-      if (src && media) {
-        const { url, relative, sameSite } = src;
-        const path = url.pathname.toLowerCase();
-        const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
-        let kind = "link";
-        if (
-          media.type === "image" ||
-          (sameSite && /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension))
-        ) {
-          kind = sameSite ? "image" : "external-image";
-        } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
-          kind = "video";
-        } else if (/^(mp3|m4a|aac|wav|ogg|opus|flac)$/u.test(extension)) {
-          kind = "audio";
-        } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
-          kind = "file";
+      if (media && addMedia(media)) continue;
+      if (token.type === "paragraph" && token.tokens?.some((part) => part.type === "image")) {
+        let pending: Token[] = [];
+        let split = false;
+        const flush = () => {
+          const raw = pending
+            .map((part) => part.raw)
+            .join("")
+            .trimEnd();
+          if (raw.trim()) add("prose", paragraphFragment(prose(raw, pending)));
+          pending = [];
+        };
+        for (const part of token.tokens) {
+          if (part.type === "image" && mediaSource((part as Tokens.Image).href)) {
+            flush();
+            addMedia(part as Tokens.Image);
+            split = true;
+          } else {
+            pending.push(part);
+          }
         }
-        const href = relative ? `${url.pathname}${url.search}${url.hash}` : url.href;
-        const title =
-          media.text !== "" && media.text !== media.href
-            ? media.text
-            : kind === "link"
-              ? sameSite
-                ? url.pathname
-                : url.hostname
-              : (url.pathname.split("/").at(-1) ?? "");
-        const detail =
-          kind === "file"
-            ? [extension.toUpperCase(), sameSite ? "" : url.hostname].filter(Boolean).join(" · ")
-            : sameSite
-              ? ""
-              : url.hostname;
-        add(kind, title, href, [], detail);
-        rich = true;
-        continue;
+        if (split) {
+          flush();
+          continue;
+        }
       }
       add("prose", prose(token.raw, [token]));
+      if (token.type === "list") {
+        // Preserve list numbering and indentation, with the images just beneath the list.
+        walkTokens([token], (part) => {
+          if (part.type === "image") addMedia(part as Tokens.Image);
+        });
+      }
     }
   }
   if (rich) {
