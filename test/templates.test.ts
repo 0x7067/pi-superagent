@@ -19,7 +19,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
-import { HANDOFF_PREFIX, listBots } from "../src/handoff.ts";
+import { HANDOFF_PREFIX, listBots, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
 import { BotMemory } from "../src/memory.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { DeliverScheduledInstruction, liveDeliveries } from "../src/schedule.ts";
@@ -507,7 +507,7 @@ describe("a routine's workflow in a template", () => {
     await b.harness.close(context);
   });
 
-  it("starts no turn of the new bot when no routine of the template runs one", async () => {
+  it("hands the new bot a script that came with no routine, and installs none itself", async () => {
     const templates = new MemoryTemplates();
     const { workflow: _none, ...plain } = ROUTINE;
     const code = await templates.put({
@@ -521,8 +521,146 @@ describe("a routine's workflow in a template", () => {
     expect(routines.map(({ instruction }) => instruction.instruction)).toEqual([
       ROUTINE.instruction,
     ]);
+    expect(fileOf(b, "skills/chase-invoices/workflow.js")).toBeUndefined();
+    const started = await inputs(b.harness, copy);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toContain("skills/chase-invoices/workflow.js");
+    expect(started[0]).toContain(WORKFLOW);
+    await b.harness.close(context);
+  });
+
+  it("starts no turn of the new bot when the template carries no script", async () => {
+    const templates = new MemoryTemplates();
+    const { workflow: _none, ...plain } = ROUTINE;
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [SHARED_SKILL],
+      routines: [plain],
+    });
+    const { world: b, bot: copy } = await importInto(templates, code);
+    await b.harness.waitForIdle(context);
+    const routines = await b.harness.commit((tx) => liveDeliveries(tx, copy), context);
+    expect(routines.map(({ instruction }) => instruction.instruction)).toEqual([
+      ROUTINE.instruction,
+    ]);
     expect(await inputs(b.harness, copy)).toEqual([]);
     await b.harness.close(context);
+  });
+
+  it("is not shared with an agent that could not install it or arm its routine", async () => {
+    const templates = new MemoryTemplates();
+    const results: string[] = [];
+    const a = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Save the chase"))
+        return call("save_skill", { ...SHARED_SKILL });
+      if (role === "user" && text.startsWith("Share:"))
+        return call("share_bot", {
+          skills: ["chase-invoices"],
+          agent: { tools: JSON.parse(text.slice("Share:".length)) },
+        });
+      if (role === "toolResult") results.push(text);
+      return answer("Done.");
+    });
+    const bot = await seedInvoicesBot(a);
+    await say(bot, "Save the chase as a skill.");
+    putFile(a, "skills/chase-invoices/workflow.js", WORKFLOW);
+    for (const tools of [
+      ["remember", "write"],
+      ["remember", "schedule"],
+    ]) {
+      await say(bot, `Share:${JSON.stringify(tools)}`);
+      expect(results.at(-1)).toMatch(/^Not shared: .*\b(schedule|write)\b/u);
+    }
+    expect(templates.bodies.size).toBe(0);
+    await say(bot, `Share:${JSON.stringify(["remember", "schedule", "write"])}`);
+    expect(results.at(-1)).toMatch(/^Shared as template /u);
+    await a.harness.close(context);
+  });
+
+  /** A workspace whose main bot imports `code` when a message says so, and the tool results it read. */
+  async function importer(templates: MemoryTemplates, code: string) {
+    const results: string[] = [];
+    const world = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Import")) return call("import_bot", { code });
+      if (role === "toolResult") results.push(text);
+      return answer("Done.");
+    });
+    return { world, results, before: await listBots(world.harness, context) };
+  }
+
+  it("refuses, making nothing, a stored template whose agent could not set its script up", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [ROUTINE],
+      agent: { tools: ["remember", "write"] },
+    });
+    const { world, results, before } = await importer(templates, code);
+    await say(world.root, `Import ${code}.`);
+    expect(results.at(-1)).toMatch(/^Not imported: .*\bschedule\b/u);
+    expect(await listBots(world.harness, context)).toEqual(before);
+    expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
+    await world.harness.close(context);
+  });
+
+  it("refuses, making nothing, an import whose request has passed through every bot it may", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [ROUTINE],
+    });
+    const { world, results, before } = await importer(templates, code);
+    // The request reached Main as the last handoff a chain may make.
+    const settled = await (
+      await world.root.submit(
+        {
+          type: "input",
+          content: `${HANDOFF_PREFIX} Helper · id 7 · hop ${MAX_HOPS}]\nImport ${code}.`,
+          requestId: `handoff:${MAX_HOPS}:7:1`,
+        },
+        context,
+      )
+    ).wait(context);
+    expect(settled.status).toBe("done");
+    expect(results.at(-1)).toMatch(/^Not imported, and nothing was made: /u);
+    expect(await listBots(world.harness, context)).toEqual(before);
+    await world.harness.close(context);
+  });
+
+  it("refuses, making nothing, an import in a turn that has already handed work to three bots", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [ROUTINE],
+    });
+    const results: string[] = [];
+    let helper = 0;
+    let sent = 0;
+    const world = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.startsWith("Ask the helper"))
+        return call("message_bot", { to: helper, message: "Note this." });
+      if (role === "toolResult" && text.startsWith("Sent to")) {
+        sent += 1;
+        return sent < MAX_MESSAGES_PER_RUN
+          ? call("message_bot", { to: helper, message: "Note this." })
+          : call("import_bot", { code });
+      }
+      if (role === "toolResult") results.push(text);
+      return answer("Done.");
+    });
+    helper = await world.harness.commit(
+      async (tx) => (await createChat(tx, { name: "Helper" })).id,
+      context,
+    );
+    const before = await listBots(world.harness, context);
+    await say(world.root, "Ask the helper three times, then import the template.");
+    expect(sent).toBe(MAX_MESSAGES_PER_RUN);
+    expect(results.at(-1)).toMatch(/^Not imported, and nothing was made: .*new turn/u);
+    expect(await listBots(world.harness, context)).toEqual(before);
+    await world.harness.close(context);
   });
 
   it("is kept when the template is stored and read back", () => {
