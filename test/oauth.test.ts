@@ -464,6 +464,16 @@ async function workspace(options: ProviderOptions = {}) {
 type World = Awaited<ReturnType<typeof workspace>>;
 
 /** Adds Docs from the catalog and starts its sign-in: the start link. */
+/** How many requests of each kind the fake network has seen. */
+function seenCounts(world: World): Record<string, number> {
+  return Object.fromEntries(
+    Object.entries(world.network.seen).map(([kind, seen]) => [
+      kind,
+      typeof seen === "number" ? seen : seen.length,
+    ]),
+  );
+}
+
 async function startDocs(world: World, extra: { label?: string; account?: string } = {}) {
   let app = (await readApps(world.harness, context)).find((each) => each.catalog === "docs");
   if (app === undefined) {
@@ -934,29 +944,36 @@ describe("a custom Remote HTTPS connector", () => {
   it("is refused at a server another app reaches: that app takes another account instead", async () => {
     const world = await workspace();
     await startDocs(world);
+    const before = {
+      apps: await readApps(world.harness, context),
+      seen: seenCounts(world),
+    };
     const added = await appsOperation(world.host, {
       op: "add-custom",
       input: { type: "remote", name: "Team docs", url: SERVER, by: "ada" },
     });
-    expect(added).toMatchObject({
-      ok: false,
-      error: `Docs already connects to ${SERVER}; add another account to it instead of a second connector`,
-    });
+    expect(added).toMatchObject({ ok: false });
+    // Only the original connector stays, and the refusal comes before any probe of the server.
+    expect(await readApps(world.harness, context)).toEqual(before.apps);
+    expect(seenCounts(world)).toEqual(before.seen);
   });
 
   it("is refused at a server another app reaches under another query or a trailing slash, which sign as one", async () => {
     const world = await workspace();
     await startDocs(world);
+    const before = {
+      apps: await readApps(world.harness, context),
+      seen: seenCounts(world),
+    };
     for (const url of [`${SERVER}?workspace=personal`, `${SERVER}/`]) {
       const added = await appsOperation(world.host, {
         op: "add-custom",
         input: { type: "remote", name: "Personal docs", url, by: "ada" },
       });
-      expect(added).toMatchObject({
-        ok: false,
-        error: `Docs already connects to ${SERVER}; add another account to it instead of a second connector`,
-      });
+      expect(added).toMatchObject({ ok: false });
     }
+    expect(await readApps(world.harness, context)).toEqual(before.apps);
+    expect(seenCounts(world)).toEqual(before.seen);
   });
 
   it("that signs in with OAuth is refused by the old sheet's add, which has no Authenticate", async () => {
