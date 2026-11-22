@@ -1623,6 +1623,21 @@ function mediaSource(href: string): { url: URL; relative: boolean; sameSite: boo
   }
 }
 
+/** Find label boundaries in the original Markdown, including escapes and code spans. */
+function rawLinkLabel(raw: string): { start: number; end: number } | undefined {
+  const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
+  if (opening < 0) return undefined;
+  let nesting = 1;
+  const syntax = /\\.|(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|[\[\]]/gu;
+  for (const part of raw.slice(opening + 1).matchAll(syntax)) {
+    if (part[0] === "[") nesting++;
+    if (part[0] === "]" && --nesting === 0) {
+      return { start: opening + 1, end: opening + part.index + 1 };
+    }
+  }
+  return undefined;
+}
+
 /** Keep the label's escapes and code spans while passing the lexer’s destination to Exact. */
 function linkMarkdown(
   { raw, href }: Tokens.Link | Tokens.Image,
@@ -1630,18 +1645,9 @@ function linkMarkdown(
 ): string {
   const marker = citation(raw);
   if (marker !== undefined) return marker;
-  const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
-  if (opening < 0) return raw;
-  let nesting = 1;
-  const syntax = /\\.|(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|[\[\]]/gu;
-  for (const part of raw.slice(opening + 1).matchAll(syntax)) {
-    if (part[0] === "[") nesting++;
-    if (part[0] === "]" && --nesting === 0) {
-      const label = raw.slice(0, opening + part.index + 2);
-      return `${label}(<${href.replace(/[<>\s\\]/gu, encodeURIComponent)}>)`;
-    }
-  }
-  return raw;
+  const label = rawLinkLabel(raw);
+  if (!label) return raw;
+  return `${raw.slice(0, label.end + 1)}(<${href.replace(/[<>\s\\]/gu, encodeURIComponent)}>)`;
 }
 
 /** Resolve links from parsed tokens and keep code, escaped text and raw HTML as source. */
@@ -1691,8 +1697,16 @@ function paragraphFragment(text: string): string {
       cursor = start + token.raw.length;
       const span = { start: offset + start, end: offset + cursor };
       if (token.type === "codespan") codeSpans.push(span);
-      if (token.type === "link") links.push(span);
-      if ("tokens" in token && Array.isArray(token.tokens)) {
+      if (token.type === "link" || token.type === "image") {
+        if (token.type === "link") links.push(span);
+        const label = rawLinkLabel(token.raw);
+        if (label) {
+          // Marked unescapes brackets before lexing link children, so their offsets
+          // may not match the raw label. Lex the source label for literal code spans.
+          const raw = token.raw.slice(label.start, label.end);
+          locateInline(Lexer.lexInline(raw), raw, span.start + label.start);
+        }
+      } else if ("tokens" in token && Array.isArray(token.tokens)) {
         locateInline(token.tokens, token.raw, span.start);
       }
     }
