@@ -19,5 +19,8 @@ test "a turn that replied shows the reply as the bot's message and folds its not
   expect tree missing "message-5"
   expect tree missing "message-8"
   expect state live.entries.1.toolsLabel == "Read 1 file"
+  // The work is one tap behind the reply's turn footer, as for any answer whose steps carry no words.
+  expect tree missing "fold-3"
+  tap "turn-toggle-6"
   tap "fold-3"
   expect text "tool-name-3-0" == "read"
