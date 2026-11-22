@@ -40,6 +40,8 @@ import {
 } from "./connectors.ts";
 import { CATALOG } from "./catalog.ts";
 import { oauthTokens } from "./oauth.ts";
+import { connectOutward, createConnectExtension } from "./connect.ts";
+import type { AppsHost } from "./workspace-apps.ts";
 import {
   computerMcpFetch,
   type McpPort,
@@ -207,6 +209,8 @@ export type AgentConfig = {
    * key, which refuses to keep any credential and says so.
    */
   readonly secrets?: SecretBox;
+  /** The workspace's apps as its operations reach them, once its storage is open: `connect_app` and the rest use it. */
+  readonly apps?: () => AppsHost | undefined;
   /**
    * Where a bot's use of the workspace's computer is recorded (a turn of a conversation that runs on it), so the
    * supervisor reads its disk only after one. Absent, it never reads it.
@@ -288,7 +292,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
             context,
           );
     },
-    outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
+    outward: { ...emailOutward, ...connectorOutward, ...mcpOutward, ...connectOutward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
   const sessionTitles = createSessionTitleExtension(
@@ -496,6 +500,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(triggers.extension);
   registry.install(connectors.extension);
   registry.install(vault.extension);
+  // A bot connects apps for the person: the Connect card, the catalog, custom servers (docs/adr/0002-connectors.md).
+  const connect = createConnectExtension({ apps: () => config.apps?.() });
+  registry.install(connect.extension);
   registry.install(toolSearch);
   // Installed empty here; the session installs it again with its servers once its storage is open.
   const mcp = mcpRegistry(registry, mcpPort);
@@ -526,6 +533,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     triggers.extension,
     connectors.extension,
     vault.extension,
+    connect.extension,
     toolSearch,
     mcp.extension(),
     email.extension,
@@ -566,6 +574,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...triggers.tools,
       ...connectors.tools,
       ...vault.tools,
+      ...connect.tools,
       ...(toolSearch.tools ?? []),
       ...stateTools,
       ...subagents.parentTools,

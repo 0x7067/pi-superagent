@@ -697,6 +697,31 @@ export interface SecureFormSummary {
   readonly askedAt: number;
 }
 
+/**
+ * A bot's **Connect** card (src/connect-cards.ts): the app it asks the person to sign in to, why, and where its
+ * sign-in stands. The app starts the sign-in over HTTPS (`POST /api/apps/<app>/accounts` with the card's id) and opens
+ * the provider's page in the browser; nothing of the sign-in crosses the session's socket but its link.
+ */
+export interface ConnectCardSummary {
+  readonly id: string;
+  readonly conversationId: number;
+  readonly app: string;
+  readonly title: string;
+  readonly line: string;
+  /** The provider's home, whose favicon is the app's picture. */
+  readonly site: string;
+  /** How many tools it had when last listed; 0 before its first sign-in. */
+  readonly tools: number;
+  /** The account a Reconnect names, or a new account's label; "" for none. */
+  readonly label: string;
+  readonly reason: string;
+  readonly askedAt: number;
+  /** The sign-in the card started, while it waits: **Reopen** opens it again. */
+  readonly signInUrl?: string;
+  /** The provider's words when the last sign-in failed: **Retry**. */
+  readonly error?: string;
+}
+
 /** The longest term `session.search` takes. */
 export const MAX_SEARCH_TERM_CHARACTERS = 200;
 
@@ -914,6 +939,8 @@ export type ServerEvent =
         readonly library?: readonly LibraryItemSummary[];
         /** The Secure Forms waiting for a person; absent while none waits. */
         readonly forms?: readonly SecureFormSummary[];
+        /** The Connect cards waiting for a person; absent while none waits. */
+        readonly cards?: readonly ConnectCardSummary[];
         /**
          * The commit the session's own code runs, its version's tag. A deploy can leave a working session on its old
          * code for a while, so this, not `/api/sessions`'s `version` (the Worker's), says what the session runs. Absent
@@ -952,6 +979,11 @@ export type ServerEvent =
       /** The Secure Forms waiting for a person, after one was asked for, answered or withdrawn. */
       readonly type: "session.forms";
       readonly forms: readonly SecureFormSummary[];
+    }
+  | {
+      /** The Connect cards waiting for a person, after one was asked for, signed in, failed or closed. */
+      readonly type: "session.cards";
+      readonly cards: readonly ConnectCardSummary[];
     }
   | {
       readonly type: "conversation.created";
@@ -1484,6 +1516,43 @@ const parseForms = (value: unknown): SecureFormSummary[] => {
   });
 };
 
+const parseCards = (value: unknown): ConnectCardSummary[] => {
+  if (!Array.isArray(value)) throw new Error("Cards payload is invalid");
+  return value.map((item: unknown) => {
+    if (
+      !isRecord(item) ||
+      typeof item.id !== "string" ||
+      typeof item.conversationId !== "number" ||
+      typeof item.app !== "string" ||
+      typeof item.title !== "string" ||
+      typeof item.line !== "string" ||
+      typeof item.site !== "string" ||
+      typeof item.tools !== "number" ||
+      typeof item.label !== "string" ||
+      typeof item.reason !== "string" ||
+      typeof item.askedAt !== "number" ||
+      (item.signInUrl !== undefined && typeof item.signInUrl !== "string") ||
+      (item.error !== undefined && typeof item.error !== "string")
+    ) {
+      throw new Error("Card is invalid");
+    }
+    return {
+      id: item.id,
+      conversationId: item.conversationId,
+      app: item.app,
+      title: item.title,
+      line: item.line,
+      site: item.site,
+      tools: item.tools,
+      label: item.label,
+      reason: item.reason,
+      askedAt: item.askedAt,
+      ...(item.signInUrl === undefined ? {} : { signInUrl: item.signInUrl }),
+      ...(item.error === undefined ? {} : { error: item.error }),
+    };
+  });
+};
+
 /** A non-empty list of distinct days of the week. */
 export const isWeekdays = (value: unknown): value is Weekday[] =>
   Array.isArray(value) &&
@@ -1973,6 +2042,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
             ? {}
             : { library: parseLibrary(value.session.library) }),
           ...(value.session.forms === undefined ? {} : { forms: parseForms(value.session.forms) }),
+          ...(value.session.cards === undefined ? {} : { cards: parseCards(value.session.cards) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
           ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
@@ -1990,6 +2060,8 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       return { type: value.type, library: parseLibrary(value.library) };
     case "session.forms":
       return { type: value.type, forms: parseForms(value.forms) };
+    case "session.cards":
+      return { type: value.type, cards: parseCards(value.cards) };
     case "conversation.created":
       return { type: value.type, conversation: parseConversationSummary(value.conversation) };
     case "session.activity":

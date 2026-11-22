@@ -32,6 +32,7 @@ import {
   type LibraryItemSummary,
   type ScheduledSummary,
   type SpendSummary,
+  type ConnectCardSummary,
   type SecureFormSummary,
   type QueuedInput,
   type ServerEvent,
@@ -159,6 +160,8 @@ export interface SessionState {
   readonly library: readonly LibraryItemSummary[];
   /** The Secure Forms waiting for a person. */
   readonly forms: readonly SecureFormSummary[];
+  /** The Connect cards waiting for the person. */
+  readonly cards: readonly ConnectCardSummary[];
   /**
    * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
@@ -187,6 +190,7 @@ export const initialSessionState: SessionState = {
   scheduled: [],
   library: [],
   forms: [],
+  cards: [],
 };
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
@@ -231,6 +235,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         ...(event.session.spend === undefined ? {} : { spend: event.session.spend }),
         library: event.session.library ?? [],
         forms: event.session.forms ?? [],
+        cards: event.session.cards ?? [],
         // One line an override sets, one line clearing it clears: every snapshot says what is in force.
         config: event.session.config,
         // The person's draft arrives with their snapshot and leaves with it: a snapshot without one means they have
@@ -249,6 +254,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
       return { ...state, library: event.library };
     case "session.forms":
       return { ...state, forms: event.forms };
+    case "session.cards":
+      return { ...state, cards: event.cards };
     case "conversation.created": {
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),

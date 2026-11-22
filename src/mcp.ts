@@ -377,8 +377,8 @@ function toolSchema(server: McpServer, tool: McpTool): { schema: JsonObject; pic
 
 /** What a tool answers when its account must sign in again: the bot shows the person the app's Connect card. */
 export const signInAgain = (server: McpServer): string =>
-  `${server.name} needs the person to sign in again: ask them to choose Reconnect on it in Connect apps, then try ` +
-  "again once it is connected.";
+  `${server.name} needs the person to sign in again: call connect_app with app "${server.name}" to show them its ` +
+  "Connect card, then try again once it is connected.";
 
 /** One tool of one server, as a deferred tool every bot can load. Its calls go from the Worker to the server. */
 function serverTool(

@@ -29,6 +29,7 @@ import {
 } from "./apps.ts";
 import { CATALOG, type CatalogEntry, catalogEntry, listedEntries } from "./catalog.ts";
 import { ConnectorRefusal, type FetchLike } from "./connectors.ts";
+import { cardSignIn, ConnectCards, failCard, wakeCards } from "./connect-cards.ts";
 import {
   enableTools,
   type McpComputer,
@@ -164,6 +165,8 @@ export type AppsRequest =
       readonly app: string;
       readonly account?: string;
       readonly label?: string;
+      /** The Connect card whose **Connect**, **Retry** or **Try again** started it. */
+      readonly card?: string;
       readonly by: string;
     }
   | {
@@ -422,13 +425,20 @@ export async function completeSignIn(
   report: (message: string, error: unknown) => void = () => {},
 ): Promise<CallbackOutcome> {
   const outcome = await finishSignIn(oauthHostOf(host), callback);
-  if (outcome.kind !== "connected") return outcome;
+  if (outcome.kind !== "connected") {
+    // A card's sign-in that failed leaves its call waiting, with the provider's words for **Retry**.
+    if (outcome.record?.card !== undefined)
+      await failCard(host.harness, outcome.record.card, outcome.error, host.context);
+    return outcome;
+  }
   try {
     await relistApp(depsOf(host), outcome.app, outcome.account);
   } catch (error) {
     report("Listing an app's tools after its sign-in failed", error);
   }
   await syncMcp(host);
+  // The tools are in every bot before the call that asked wakes: it uses them in the same run.
+  await wakeCards(host.harness, outcome.app, outcome.account, outcome.who, host.context);
   return outcome;
 }
 
@@ -475,14 +485,27 @@ export async function appsOperation(host: AppsHost, request: AppsRequest): Promi
         const origin = host.origin?.();
         if (origin === undefined || host.selector === undefined)
           return { ok: false, status: 400, error: "This workspace cannot start a sign-in here" };
+        // A card's sign-in is for the card's account and label, whatever the request says.
+        const card =
+          request.card === undefined
+            ? undefined
+            : (await harness.snapshot(ConnectCards, context))?.cards.find(
+                (each) => each.id === request.card && each.app === request.app,
+              );
+        if (request.card !== undefined && card === undefined) return missing("Connect card");
+        const account = card === undefined ? request.account : card.account;
+        const label = card === undefined ? request.label : card.label;
         const started = await startSignIn(oauthHostOf(host), {
           app: request.app,
           by: request.by,
           origin,
           selector: host.selector,
-          ...(request.account === undefined ? {} : { account: request.account }),
-          ...(request.label === undefined ? {} : { label: request.label }),
+          ...(account === undefined ? {} : { account }),
+          ...(label === undefined ? {} : { label }),
+          ...(card === undefined ? {} : { card: card.id }),
         });
+        if (card !== undefined)
+          await cardSignIn(harness, card.id, started, (host.now ?? Date.now)(), context);
         return { ok: true, view: await appsView(host), signIn: started };
       }
       case "save-token":
@@ -642,7 +665,7 @@ async function parseApp(
     return { op: "set-tools", app, off: off as string[] };
   }
   if (part === "accounts") {
-    const fields = strings(input ?? {}, "token", "label", "account");
+    const fields = strings(input ?? {}, "token", "label", "account", "card");
     if (fields === undefined)
       return { status: 400, error: "Sign an account in with its label, or its token" };
     const rest = {
@@ -651,6 +674,8 @@ async function parseApp(
       ...optional("label", fields.label),
       ...optional("account", fields.account),
     };
+    if (fields.card !== undefined && fields.token === undefined)
+      return { op: "sign-in", ...rest, card: fields.card };
     return fields.token === undefined
       ? { op: "sign-in", ...rest }
       : { op: "save-token", token: fields.token, ...rest };

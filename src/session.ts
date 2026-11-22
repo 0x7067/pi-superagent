@@ -173,7 +173,7 @@ import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
-import { migrateApps, readApps, serversOf } from "./apps.ts";
+import { APPS_KIND, migrateApps, readApps, serversOf } from "./apps.ts";
 import { CATALOG } from "./catalog.ts";
 import {
   type Callback,
@@ -183,6 +183,8 @@ import {
 } from "./oauth.ts";
 import { restoreComputer } from "./computer-restore.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
+import { cardSummary, ConnectCards, CONNECT_CARDS_KIND } from "./connect-cards.ts";
+import type { ConnectCardSummary } from "./protocol.ts";
 import {
   type AppsAnswer,
   type AppsHost,
@@ -690,6 +692,8 @@ export class Session extends DurableObject<SessionEnv> {
       },
       // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
       harness: () => this.#harness,
+      // `connect_app`, `add_app` and the rest run the operations a person's Connect apps runs.
+      apps: () => (this.#harness === undefined ? undefined : this.#apps()),
       triggerUrl: (id) => this.#triggerUrl(id),
       // Connected apps, MCP tokens and vault logins, sealed with the Worker's secret under this workspace's own key.
       secrets: secretBox(this.env.SECRETS_KEY, this.ctx.id.toString()),
@@ -922,6 +926,7 @@ export class Session extends DurableObject<SessionEnv> {
         advance: (publication) => {
           let scheduledChanged = false;
           let libraryChanged = false;
+          let cardsChanged = false;
           for (const change of publication.changes) {
             if (
               change.type === "task" &&
@@ -972,6 +977,12 @@ export class Session extends DurableObject<SessionEnv> {
                 libraryChanged = true;
                 continue;
               }
+              // A Connect card asked for, signed in, failed or closed, or an app it names changed: the app shows the
+              // cards still waiting, each with its app's name and tools.
+              if (change.record.kind === CONNECT_CARDS_KIND || change.record.kind === APPS_KIND) {
+                cardsChanged = true;
+                continue;
+              }
               // A Secure Form asked for, answered or withdrawn: the app shows the ones still waiting.
               if (change.record.kind === VAULT_KIND) {
                 const vault = change.value as unknown as { forms: readonly SecureForm[] };
@@ -996,6 +1007,12 @@ export class Session extends DurableObject<SessionEnv> {
             void this.#library().then(
               (library) => this.#broadcast({ type: "session.library", library }),
               (error: unknown) => reportError("Sending the Library failed", error),
+            );
+          }
+          if (cardsChanged) {
+            void this.#cards().then(
+              (cards) => this.#broadcast({ type: "session.cards", cards }),
+              (error: unknown) => reportError("Sending the Connect cards failed", error),
             );
           }
         },
@@ -1390,6 +1407,26 @@ export class Session extends DurableObject<SessionEnv> {
       clientDocument: this.env.OAUTH_CLIENT_DOCUMENT ?? "",
       context: BACKGROUND_CONTEXT,
     };
+  }
+
+  /** The Connect cards waiting for a person, each with its app's name, line and tools. */
+  async #cards(): Promise<ConnectCardSummary[]> {
+    const cards = (await this.#harness.snapshot(ConnectCards, BACKGROUND_CONTEXT))?.cards ?? [];
+    if (cards.length === 0) return [];
+    const apps = await readApps(this.#harness, BACKGROUND_CONTEXT);
+    return cards.map((card) => {
+      const { signIn, ...rest } = cardSummary(card);
+      const app = apps.find((each) => each.id === card.app);
+      const entry = CATALOG.find((each) => each.id === app?.catalog);
+      return {
+        ...rest,
+        title: app?.title ?? card.app,
+        line: entry?.line ?? "",
+        site: entry?.site ?? (app?.custom?.type === "remote" ? new URL(app.custom.url).origin : ""),
+        tools: app?.tools.length ?? 0,
+        ...(signIn === undefined ? {} : { signInUrl: signIn.url }),
+      };
+    });
   }
 
   /** Which workspace this is, as a sign-in's link and state name it. */
@@ -2592,6 +2629,7 @@ export class Session extends DurableObject<SessionEnv> {
     const forms = ((await this.#harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms ?? []).map(
       formSummary,
     );
+    const cards = await this.#cards();
     const override = await this.#settings();
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
@@ -2608,6 +2646,7 @@ export class Session extends DurableObject<SessionEnv> {
         ...(spend.poolUsd === undefined ? {} : { spend }),
         ...(library.length === 0 ? {} : { library }),
         ...(forms.length === 0 ? {} : { forms }),
+        ...(cards.length === 0 ? {} : { cards }),
         // The settings in force, so the app says so wherever a person looks: their keys, who set them and since when.
         ...(override === undefined
           ? {}
