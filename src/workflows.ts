@@ -1,0 +1,307 @@
+import type { Context } from "@earendil-works/chord/context";
+import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
+import {
+  defineExtension,
+  hook,
+  type JsonObject,
+  NestedCallDoc,
+  type TaskId,
+  ToolTask,
+  type ToolRegistration,
+  type Tx,
+} from "@earendil-works/pi-durable";
+import { createCodemodeTool } from "@earendil-works/pi-durable/codemode";
+import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { obj, str } from "@earendil-works/pi-schema";
+import { ApprovalRules, type Outward, review } from "./approvals.ts";
+import { SKILLS_DIRECTORY } from "./skills.ts";
+
+/**
+ * Skill workflows: a skill may keep a `workflow.js` beside its `SKILL.md`, a Code Mode script that a routine or a
+ * trigger naming the skill runs with no model turn. The script gets the routine's or the event's context as `input`;
+ * what it returns (or prints) becomes the bot's one input, and nothing means silence. It only reads: a call that writes
+ * outward, that a person would have to approve, or that is not on {@link WORKFLOW_READ_TOOLS} is refused, never parked,
+ * whatever the Allow rules say. A routine's workflow may schedule a follow-up of its routine, within the follow-up caps,
+ * and keep what it needs across runs with Code Mode's `store()`.
+ */
+
+/** The file a skill's workflow is kept in, beside its `SKILL.md`. */
+export const WORKFLOW_FILE = "workflow.js";
+export const workflowPath = (skill: string): string =>
+  `${SKILLS_DIRECTORY}/${skill}/${WORKFLOW_FILE}`;
+/** The longest script a workflow may be, as a skill's own text is bounded. */
+export const MAX_WORKFLOW_CHARACTERS = 20_000;
+/** A skill's name, as `save_skill` takes it. */
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
+
+/** Why `name` cannot name a skill workflow, or undefined when it can. */
+export const workflowProblem = (name: string): string | undefined =>
+  SKILL_NAME.test(name)
+    ? undefined
+    : `${JSON.stringify(name)} is not a skill's name: lowercase letters, digits and dashes`;
+
+/**
+ * The tools a workflow's script may call: tools that only read. `schedule` is here for a routine's follow-up of itself,
+ * which the schedule tool allows a workflow and nothing more (src/tools.ts).
+ */
+export const WORKFLOW_READ_TOOLS: ReadonlySet<string> = new Set([
+  "read",
+  "gh",
+  "fetch_url",
+  "http_request",
+  "search_history",
+  "search_conversations",
+  "list_schedules",
+  "list_triggers",
+  "deployed_version",
+  "schedule",
+]);
+
+/** What a workflow's run came to. */
+export type WorkflowOutcome =
+  | { readonly kind: "said"; readonly text: string }
+  | { readonly kind: "silent" }
+  | { readonly kind: "failed"; readonly reason: string };
+
+/** What starts a workflow: its source (a routine's schedule id, a trigger's run), the skill, and the script's input. */
+export type WorkflowRun = {
+  /** Unique per run and free of `/`: it names the run's calls, so a call can tell which run it belongs to. */
+  readonly source: string;
+  readonly skill: string;
+  readonly input: JsonObject;
+};
+
+/** The parts of a host task's runtime a workflow runs through. */
+export type WorkflowRuntime = {
+  readonly taskId: TaskId;
+  commit(change: (tx: Tx) => Promise<undefined>, context: Context): Promise<void>;
+  env(context: Context): Promise<ExecutionEnv | undefined>;
+  waitForTask(id: TaskId, context: Context): Promise<unknown>;
+};
+
+const MAX_REASON_CHARACTERS = 500;
+const shorten = (text: string): string =>
+  text.length <= MAX_REASON_CHARACTERS ? text : `${text.slice(0, MAX_REASON_CHARACTERS - 1)}…`;
+
+/**
+ * Runs a skill's workflow for the host task, once: a rerun of the host task's phase finds the run it started and reads
+ * its result again. Waits for the script to end.
+ */
+export async function runWorkflow(
+  runtime: WorkflowRuntime,
+  run: WorkflowRun,
+  context: Context,
+): Promise<WorkflowOutcome> {
+  let started = await readRun(runtime, context);
+  if (started === undefined) {
+    const env = await runtime.env(context);
+    if (env === undefined) return { kind: "failed", reason: "this conversation has no computer" };
+    const file = await env.readTextFile(workflowPath(run.skill), context);
+    if (!file.ok)
+      return {
+        kind: "failed",
+        reason: `the computer could not read ${workflowPath(run.skill)}: ${shorten(file.error.message)}`,
+      };
+    if (file.value.length > MAX_WORKFLOW_CHARACTERS)
+      return {
+        kind: "failed",
+        reason: `${workflowPath(run.skill)} is longer than ${MAX_WORKFLOW_CHARACTERS} characters`,
+      };
+    await startRun(runtime, run.source, withInput(file.value, run.input), context);
+    started = await readRun(runtime, context);
+  }
+  if (started?.taskId === undefined)
+    return { kind: "failed", reason: "the workflow did not start" };
+  if (started.result === undefined) {
+    await runtime.waitForTask(started.taskId, context);
+    started = await readRun(runtime, context);
+  }
+  return outcomeOf(started?.result);
+}
+
+/**
+ * The script with its input bound to `input`, on its first line of code so the script's line numbers stay its own: after
+ * the `// @options` line Code Mode reads first, when it has one.
+ */
+function withInput(code: string, input: JsonObject): string {
+  const binding = `const input = ${JSON.stringify(input)}; `;
+  const lines = code.split("\n");
+  const at = /^\s*\/\/\s*@options:/u.test(lines[0] ?? "") ? 1 : 0;
+  lines[at] = binding + (lines[at] ?? "");
+  return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The adapter: every use of pi-durable 1.6.0 off its public contract is below, each marked with what replaces it.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The name of the hidden tool a workflow's script runs as. */
+export const WORKFLOW_TOOL_NAME = "run_workflow";
+const CALL_PREFIX = "workflow:";
+/** The key of the run's call among the host task's nested calls: a host task runs one workflow. */
+const RUN_KEY = "run";
+
+/** The source of the workflow a call belongs to, the run's own call or any call its script makes; else undefined. */
+export function workflowSource(callId: string): string | undefined {
+  if (!callId.startsWith(CALL_PREFIX)) return undefined;
+  const end = callId.indexOf("/");
+  return end === -1 ? undefined : callId.slice(CALL_PREFIX.length, end);
+}
+
+type RunRecord = { readonly taskId?: TaskId; readonly result?: NestedResult };
+type NestedResult = {
+  readonly structuredOutput?: unknown;
+  readonly isError?: boolean;
+  readonly diagnostics?: readonly { readonly message?: string }[];
+};
+
+/** The host task's run, as its nested call index holds it: a plain copy, read through a commit that changes nothing. */
+async function readRun(runtime: WorkflowRuntime, context: Context): Promise<RunRecord | undefined> {
+  let found: RunRecord | undefined;
+  await runtime.commit(async (tx) => {
+    const state = await tx.doc(NestedCallDoc, runtime.taskId, RUN_KEY, null);
+    if (state.taskId !== undefined)
+      found = JSON.parse(
+        JSON.stringify({ taskId: state.taskId, result: state.result }),
+      ) as RunRecord;
+    return undefined;
+  }, context);
+  return found;
+}
+
+/**
+ * Starts the script as a nested call of the host task.
+ *
+ * WORKAROUND(pi-durable 1.6.0): a task's runtime has no `executeTool`, so this forges the nested ToolTask under the host
+ * task and writes the NestedCallDoc index entry ToolTask's own `executeTool` writes, in the same commit, so the call
+ * settles into the host task's index — replace with TaskRuntime.executeTool (primitive 1).
+ */
+async function startRun(
+  runtime: WorkflowRuntime,
+  source: string,
+  code: string,
+  context: Context,
+): Promise<void> {
+  const parentCallId = `${CALL_PREFIX}${source}`;
+  await runtime.commit(async (tx) => {
+    const state = await tx.doc(NestedCallDoc, runtime.taskId, RUN_KEY, null);
+    if (state.taskId !== undefined) return undefined;
+    state.kind = "nested";
+    state.taskId = await tx.createTask(
+      ToolTask,
+      {
+        kind: "nested",
+        parent: runtime.taskId,
+        parentCallId,
+        key: RUN_KEY,
+        call: {
+          type: "toolCall",
+          id: `${parentCallId}/${RUN_KEY}`,
+          name: WORKFLOW_TOOL_NAME,
+          arguments: { code },
+        },
+      },
+      { ownership: { kind: "task", taskId: runtime.taskId } },
+    );
+    return undefined;
+  }, context);
+}
+
+/**
+ * What the script came to.
+ *
+ * WORKAROUND(pi-durable 1.6.0): Code Mode answers only formatted text, a "Script completed" or "Script failed" header and
+ * then the output, so the outcome is read back from that text — replace with a structured Code Mode result (primitive 3).
+ */
+function outcomeOf(result: NestedResult | undefined): WorkflowOutcome {
+  if (result === undefined)
+    return { kind: "failed", reason: "the workflow ended without a result" };
+  const output = result.structuredOutput;
+  const texts =
+    typeof output === "string"
+      ? [output]
+      : Array.isArray(output)
+        ? output.flatMap((item: unknown) =>
+            typeof item === "object" &&
+            item !== null &&
+            (item as { type?: unknown }).type === "text" &&
+            typeof (item as { text?: unknown }).text === "string"
+              ? [(item as { text: string }).text]
+              : [],
+          )
+        : [];
+  const [header, ...rest] = texts;
+  const body = rest.join("\n").trim();
+  if (header === undefined || !/^Script (?:completed|failed)\n/u.test(header)) {
+    // The Harness wrote the result itself: the call was blocked, unavailable or interrupted.
+    const said = (result.diagnostics ?? []).flatMap(({ message }) => (message ? [message] : []));
+    return {
+      kind: "failed",
+      reason: shorten(said.join("; ") || body || "the workflow did not run"),
+    };
+  }
+  if (result.isError === true || header.startsWith("Script failed"))
+    return {
+      kind: "failed",
+      reason: shorten(body.replace(/^[\s\S]*?Script error:\n/u, "") || body),
+    };
+  return body === "" ? { kind: "silent" } : { kind: "said", text: body };
+}
+
+/**
+ * The workflows extension: the hidden tool a workflow runs as, and the hook that keeps a workflow read-only. Selected
+ * before the approvals gate, so its refusal comes first and no Allow rule lets a write through.
+ *
+ * WORKAROUND(pi-durable 1.6.0): Code Mode runs only as a tool, so the script runs as a hidden callable wrapper of
+ * `createCodemodeTool` (deferred, so the Code Mode prompt never lists it), refused by the hook below to any call but a
+ * routine's or trigger's run — replace with a host-run Code Mode primitive that takes the host's code (primitive 2).
+ */
+export function createWorkflows(options: {
+  readonly sandbox: CodemodeSandboxBase;
+  /** The outward tools the approvals gate knows, `OUTWARD`'s and the connectors'. */
+  readonly outward: Outward;
+}): { readonly extension: ReturnType<typeof defineExtension>; readonly tool: ToolRegistration } {
+  const codemode = createCodemodeTool({ sandbox: options.sandbox, models: false });
+  const tool: ToolRegistration = {
+    name: WORKFLOW_TOOL_NAME,
+    description: "Runs a skill's workflow script.",
+    parameters: obj({ code: str() }),
+    callers: ["tools"],
+    deferred: true,
+    replay: "safe",
+    execute: (args: { code: string }, api, context) => codemode.execute(args, api, context),
+  };
+  const readOnly = hook(ToolTask, {
+    beforeTool: async (call, api, context) => {
+      if (call.name === WORKFLOW_TOOL_NAME) {
+        const parent = call.parent?.callId;
+        const ownRun =
+          parent !== undefined &&
+          !parent.includes("/") &&
+          workflowSource(`${parent}/`) !== undefined &&
+          call.id === `${parent}/${RUN_KEY}`;
+        return ownRun
+          ? undefined
+          : { block: "Only a routine or a trigger runs a skill's workflow." };
+      }
+      if (workflowSource(call.id) === undefined) return undefined;
+      const refused = `A skill's workflow only reads, so it may not call ${call.name}`;
+      if (!WORKFLOW_READ_TOOLS.has(call.name))
+        return {
+          block: `${refused}. It may call ${[...WORKFLOW_READ_TOOLS].join(", ")}; return what you found instead.`,
+        };
+      // An outward write, or one an Ask first rule covers, is refused whatever the Allow rules or Auto Review say.
+      const state = await api.snapshot(ApprovalRules, context);
+      const rules = { rules: state?.rules ?? [], next: state?.next ?? 1 };
+      if (
+        review({ name: call.name, arguments: call.arguments }, rules, options.outward) !== undefined
+      )
+        return {
+          block: `${refused} this way: the call writes or needs a person's approval. Return what you found instead.`,
+        };
+      return undefined;
+    },
+  });
+  const extension = defineExtension({ name: "skill-workflows", tools: [tool], hooks: [readOnly] });
+  return { extension, tool };
+}

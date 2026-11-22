@@ -35,6 +35,7 @@ import {
 } from "./schedule.ts";
 import { MAX_PROMPT_CHARACTERS, WEEKDAYS } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
+import { workflowProblem, workflowSource } from "./workflows.ts";
 
 const WEATHER_CONDITIONS = ["sunny", "partly cloudy", "overcast", "light rain"] as const;
 
@@ -110,6 +111,7 @@ type ScheduleArguments = {
   readonly at?: string;
   readonly recurrence?: ScheduleRecurrence;
   readonly sourceScheduleId?: string;
+  readonly workflow?: string;
 };
 
 type DeadlineArguments = { readonly delaySeconds?: number; readonly at?: string };
@@ -191,6 +193,7 @@ function copyScheduledInstruction(scheduled: ScheduledInstruction): ScheduledIns
     ...(scheduled.recurrence === undefined
       ? {}
       : { recurrence: copyRecurrence(scheduled.recurrence) }),
+    ...(scheduled.workflow === undefined ? {} : { workflow: scheduled.workflow }),
   };
 }
 
@@ -227,7 +230,7 @@ async function scheduleFollowUp(
   args: ScheduleArguments,
   recurrence: ScheduleRecurrence | undefined,
   now: number,
-  api: Pick<ToolExecutionApi, "commit" | "taskId" | "conversationId">,
+  api: Pick<ToolExecutionApi, "commit" | "taskId" | "conversationId" | "callId">,
   context: Context,
 ): Promise<ScheduledInstruction | undefined> {
   return api.commit(async (tx) => {
@@ -236,19 +239,12 @@ async function scheduleFollowUp(
       ({ conversationId }) => conversationId === api.conversationId,
     );
     if (mine.length === 0) return undefined;
-    const inputs = (await tx.doc(LiveDoc, api.conversationId)).run?.inputs ?? [];
-    if (inputs.length === 0) return undefined;
-    const requestIds: string[] = [];
-    for (const submissionId of inputs) {
-      const requestId = (await tx.submission(submissionId))?.requestId;
-      if (requestId === undefined) return undefined;
-      requestIds.push(requestId);
-    }
-    // Every input of the run has to be a scheduled instruction's, never one a person's message started or joined.
-    if (!requestIds.every((requestId) => mine.some(({ scheduleId }) => scheduleId === requestId))) {
-      return undefined;
-    }
-    const source = mine.find(({ scheduleId }) => requestIds.includes(scheduleId));
+    // A routine's workflow runs without a model run: its calls carry the id of the delivery they run for.
+    const workflowRun = workflowSource(api.callId);
+    const source =
+      workflowRun === undefined
+        ? await scheduledRunSource(tx, api.conversationId, mine)
+        : mine.find(({ scheduleId }) => scheduleId === workflowRun);
     if (source === undefined) return undefined;
     if (recurrence !== undefined) {
       throw new Error(
@@ -274,6 +270,12 @@ async function scheduleFollowUp(
       runAt: resolveRunAt(args, now),
       from: source.scheduleId,
       followUpDepth,
+      // A follow-up the workflow makes runs the workflow again; the model names one for its own follow-up.
+      ...(args.workflow !== undefined
+        ? { workflow: args.workflow }
+        : workflowRun !== undefined && source.workflow !== undefined
+          ? { workflow: source.workflow }
+          : {}),
     };
     const intent = await tx.doc(ScheduleIntent, api.taskId);
     if (intent.scheduled !== undefined) return intent.scheduled;
@@ -286,6 +288,30 @@ async function scheduleFollowUp(
     });
     return followUp;
   }, context);
+}
+
+/**
+ * The active delivery whose run this is, read from the run's own inputs; undefined when the run is no scheduled
+ * instruction's alone.
+ */
+async function scheduledRunSource<T extends { readonly scheduleId: string }>(
+  tx: Tx,
+  conversationId: ConversationId,
+  mine: readonly T[],
+): Promise<T | undefined> {
+  const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
+  if (inputs.length === 0) return undefined;
+  const requestIds: string[] = [];
+  for (const submissionId of inputs) {
+    const requestId = (await tx.submission(submissionId))?.requestId;
+    if (requestId === undefined) return undefined;
+    requestIds.push(requestId);
+  }
+  // Every input of the run has to be a scheduled instruction's, never one a person's message started or joined.
+  if (!requestIds.every((requestId) => mine.some(({ scheduleId }) => scheduleId === requestId))) {
+    return undefined;
+  }
+  return mine.find(({ scheduleId }) => requestIds.includes(scheduleId));
 }
 
 /**
@@ -325,11 +351,20 @@ export const scheduleTool: ToolRegistration = {
           "Not needed to keep a recurring instruction going: it arms its own next occurrence when it runs. Naming a delivery whose next occurrence is already armed returns that occurrence instead of creating another; omit delaySeconds, at and recurrence because the source determines them",
       }),
     ),
+    workflow: opt(
+      str({
+        maxLength: 48,
+        description:
+          "A skill whose workflow.js runs first when it is due, without you; what it returns becomes the instruction's input, and nothing means no run",
+      }),
+    ),
   }),
   replay: "safe",
   execute: async (args: ScheduleArguments, api, context) => {
     const existing = (await api.snapshot(ScheduleIntent, api.taskId, context))?.scheduled;
     if (existing !== undefined) return scheduleResult(existing, api.now());
+    const problem = args.workflow === undefined ? undefined : workflowProblem(args.workflow);
+    if (problem !== undefined) throw new Error(problem);
 
     // Deadlines are stored on the Harness clock, which the sleeping delivery task wakes on.
     const now = api.now();
@@ -366,6 +401,7 @@ export const scheduleTool: ToolRegistration = {
           runAt: nextRecurrenceRunAt(source.runAt, sourceRecurrence, now),
           recurrence: sourceRecurrence,
           routine: source.routine ?? source.scheduleId,
+          ...(source.workflow === undefined ? {} : { workflow: source.workflow }),
         };
         source.successor = scheduled;
         await tx.createTask(DeliverScheduledInstruction, scheduled, {
@@ -379,6 +415,8 @@ export const scheduleTool: ToolRegistration = {
       const asked = validateRecurrence(args.recurrence);
       const followUp = await scheduleFollowUp(args, asked, now, api, context);
       if (followUp !== undefined) return scheduleResult(followUp, now);
+      if (workflowSource(api.callId) !== undefined)
+        throw new Error("A workflow may schedule only a follow-up of the routine it runs for");
       const deadline = resolveRunAt(args, now);
       // A routine on chosen days keeps the local time of the deadline asked for, and first runs on one of its days.
       const recurrence = anchorRecurrence(asked, deadline);
@@ -388,6 +426,7 @@ export const scheduleTool: ToolRegistration = {
         instruction: args.instruction,
         runAt: firstRunAt(deadline, recurrence),
         ...(recurrence === undefined ? {} : { recurrence }),
+        ...(args.workflow === undefined ? {} : { workflow: args.workflow }),
       };
       const deliveries = await api.snapshot(ScheduleDeliveries, context);
       if (
@@ -713,6 +752,7 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
       runAt,
       ...(recurrence === undefined ? {} : { recurrence }),
       routine: routineOf(found.instruction),
+      ...(found.instruction.workflow === undefined ? {} : { workflow: found.instruction.workflow }),
     };
     // The new delivery first, then the old one ends: a rerun after a crash finds both and finishes the same way,
     // rather than leaving the instruction unscheduled.
