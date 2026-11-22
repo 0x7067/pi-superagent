@@ -848,7 +848,7 @@ export const nothingToReportTool: ToolRegistration = {
   description:
     "End the current scheduled instruction's run when its condition to speak does not hold: the check is complete, " +
     "and the person is told nothing. Call it on its own, as the whole of your reply, with no words of your own before " +
-    "or after — any text you write is a message a person receives. Use it only while a scheduled instruction " +
+    "or after, and no reply. Use it only while a scheduled instruction " +
     "('Scheduled instruction due now: …') is being carried out, after any work it asked for — such as a follow-up " +
     "that looks again — is already done.",
   parameters: obj({}),

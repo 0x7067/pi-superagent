@@ -1490,6 +1490,7 @@ describe("chat application", () => {
               "change_schedule",
               "pause_schedule",
               "resume_schedule",
+              "reply",
               "nothing_to_report",
               "search_history",
               "fetch_url",

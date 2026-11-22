@@ -100,6 +100,7 @@ import {
   triggerEmailAddress,
 } from "./email.ts";
 import { personOfTurn } from "./prompt-identity.ts";
+import { replyTool } from "./reply.ts";
 import { createSlackExtension, SLACK_THREAD_TOOLS } from "./slack.ts";
 
 /**
@@ -418,6 +419,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       changeScheduleTool,
       pauseScheduleTool,
       resumeScheduleTool,
+      replyTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
@@ -452,6 +454,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
             ),
           ]
         : []),
+      // The person reads the bot's replies, not its session (src/reply.ts), as DeepSeek's prompts/replies.md delivers.
+      section(
+        "reply",
+        () =>
+          "A person reads only what you send with `reply`. Everything else you write, beside a tool call or at the end " +
+          "of a turn, is your working notes, kept for inspecting the work and not shown as a message. Answer a person " +
+          "with `reply`: confirm a request once when the work will take a while, then reply with the result, the one " +
+          "decision you need from them, or why you could not finish. Put the whole message in the reply, since your " +
+          "notes do not reach them.",
+        { tag: false },
+      ),
       section(
         "clock",
         // Minute precision: finer values would append a system-prompt delta on every request.
@@ -462,11 +475,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         "scheduled",
         () =>
           "An input beginning \"Scheduled instruction due now:\" is this session's own reminder, not a person's " +
-          "message: carry it out exactly as written, including when it says to stay silent. Until its condition to " +
-          "speak is decided, check silently — no progress narration and no account of what you are reading, in any " +
-          "round: words written beside an earlier tool call are a message a person receives, and ending the run does " +
-          "not erase them. When the condition does not hold, end the check by calling `nothing_to_report` on its own, " +
-          "as the whole of your reply. A scheduled check reaches a person only when it has something to tell them.",
+          "message: carry it out exactly as written, including when it says to stay silent. Check silently, with no " +
+          "progress narration. When the condition to speak holds, tell the person with `reply`; when it does not, " +
+          "end the check by calling `nothing_to_report` on its own, with no reply. A scheduled check reaches a " +
+          "person only when it has something to tell them.",
         { tag: false },
       ),
     ],
@@ -554,6 +566,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       changeScheduleTool,
       pauseScheduleTool,
       resumeScheduleTool,
+      replyTool,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,
@@ -598,7 +611,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
    * memory, history search, schedules, handoffs or email: each would hand a Slack reader the workspace's private data
    * or act as its person. Widening this waits on a decision about who in Slack may ask (README "Slack").
    */
-  const slackTools = [nothingToReportTool, fetchUrlTool].filter((tool) =>
+  const slackTools = [replyTool, nothingToReportTool, fetchUrlTool].filter((tool) =>
     SLACK_THREAD_TOOLS.includes(tool.name),
   );
   const configureSlackThread = async (tx: Tx, id: ConversationId): Promise<void> => {

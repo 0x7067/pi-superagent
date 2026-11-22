@@ -486,8 +486,21 @@ export function personInput(
   };
 }
 
-/** An answer a member bot posted in a group (src/group.ts): a passive entry of the group's transcript, in the bot's own name. */
+/**
+ * A bot's words for a person, in its own name: an answer a member bot posted in a group (src/group.ts), or a reply a bot
+ * sent in its own chat (src/reply.ts). A passive entry of the transcript the person reads.
+ */
 export const BOT_POST_KIND = "app.bot-post";
+
+/** The tool a bot speaks to a person with (src/reply.ts). */
+export const REPLY_TOOL_NAME = "reply";
+
+/** Whether an entry is a reply its own conversation's bot sent: a post whose sender is the conversation itself. */
+export const isOwnReply = (entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+  readonly conversationId: number;
+}): boolean => botPost(entry)?.from === entry.conversationId;
 
 export type BotPost = {
   readonly from: number;

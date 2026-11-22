@@ -129,6 +129,11 @@ async function openWorkspace() {
       const last = transcript.messages.at(-1);
       if (last?.role === "toolResult") return fauxAssistantMessage([fauxText("Reacted.")]);
       const said = last === undefined ? "" : textOf(last);
+      if (said.includes("status please"))
+        return fauxAssistantMessage(
+          [fauxText("Checking my notes."), fauxToolCall("reply", { message: "All green." })],
+          { stopReason: "toolUse" },
+        );
       if (said.includes("react please"))
         return fauxAssistantMessage(
           [
@@ -519,6 +524,16 @@ describe("a bot in Slack", () => {
     await drain(world.harness);
     // The connector's token went to chat.postMessage alone: the model's call to reactions.add reached no host.
     expect(world.posted.map(({ url }) => url)).toEqual(["https://slack.com/api/chat.postMessage"]);
+    await world.harness.close(context);
+  });
+
+  it("posts the bot's reply into the thread, not its notes or the words it ends the turn with", async () => {
+    const world = await openWorkspace();
+    await world.receive(await signed(mention("Ev35", "1800000070.000100", "status please")));
+    await drain(world.harness);
+    expect(world.posted.map(({ body }) => body)).toEqual([
+      { channel: "C0GENERAL", thread_ts: "1800000070.000100", markdown_text: "All green." },
+    ]);
     await world.harness.close(context);
   });
 

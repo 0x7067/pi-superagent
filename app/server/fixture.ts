@@ -1533,6 +1533,38 @@ const view = (socket: Socket, conversationId: number): unknown => {
       resulting(7, { id: "two", name: "read" }, "two is fine"),
     ];
   }
+  // A turn that replied (src/reply.ts): the person reads the reply, while the bot's notes and the words it ended the
+  // turn with fold away, and its steps stay as the turn's work.
+  if (socket.data.id === "s-reply" && conversationId === 1) {
+    entries = [
+      user(2, 1, "Check the build"),
+      requesting(3, "Let me look at the log first.", [
+        { id: "log", name: "read", arguments: { path: "build.log" } },
+      ]),
+      resulting(4, { id: "log", name: "read" }, "Build passed.\n\nAll 12 suites green."),
+      requesting(5, "The log says green; telling them.", [
+        {
+          id: "say",
+          name: "reply",
+          arguments: { message: "The build is green: all 12 suites pass." },
+        },
+      ]),
+      {
+        id: 6,
+        conversationId,
+        kind: "app.bot-post",
+        data: {
+          from: 1,
+          name: "Main",
+          picture: "🤖",
+          text: "The build is green: all 12 suites pass.",
+          at: stamp(6),
+        },
+      },
+      resulting(7, { id: "say", name: "reply" }, "Sent."),
+      assistant(8, 1, "Replied with the result."),
+    ];
+  }
   if (socket.data.id === "s-turn" && conversationId === 1) {
     // One turn, two replies, and a reply that cost something: the price belongs to the whole turn and waits folded
     // behind its footer, while the line above says only how long the turn took.

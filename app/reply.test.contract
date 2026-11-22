@@ -1,0 +1,23 @@
+// A bot speaks to a person through `reply` (src/reply.ts), as DeepSeek's agent does: the person reads the reply, and
+// the bot's working notes and the words it ends the turn with fold away under the turn's work.
+
+test "a turn that replied shows the reply as the bot's message and folds its notes away"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-reply"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  // The person's message, the turn's work, and the reply: nothing else.
+  expect state live.entries.length == 3
+  expect state live.entries.2.text == "The build is green: all 12 suites pass."
+  expect state live.entries.2.role == "assistant"
+  // A reply in the bot's own chat needs no name or picture: the chat is the bot's.
+  expect state live.entries.2.speakerName == ""
+  expect tree missing "text-3-0"
+  expect tree missing "message-5"
+  expect tree missing "message-8"
+  expect state live.entries.1.toolsLabel == "Read 1 file"
+  tap "fold-3"
+  expect text "tool-name-3-0" == "read"
