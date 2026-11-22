@@ -388,18 +388,28 @@ const gapBetween = (
   gaps: readonly { readonly after: number; readonly upTo: number }[],
 ): boolean => gaps.some((gap) => gap.after >= before && gap.upTo <= after);
 
+/** Tools whose successful call the product draws as a line of its own ("Messaged worker: …"), not as a step. */
+export const RELAY_TOOLS: ReadonlySet<string> = new Set(["work_item_message", "subagent_message"]);
+
 /**
- * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes, or an
- * answer with words or images in it. A row that is nothing but work folds with the work.
+ * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes, an answer
+ * with words or images in it, or a successful relay, which is a line of the product's own rather than a step.
  */
 export const carriesWords = (row: TranscriptRow): boolean =>
-  row.role === "user" || row.role === "failure" || row.text !== "" || row.images.length > 0;
+  row.role === "user" ||
+  row.role === "failure" ||
+  row.text !== "" ||
+  row.images.length > 0 ||
+  row.executions.some(
+    (execution) => RELAY_TOOLS.has(execution.name) && execution.status !== "failed",
+  );
 
 /**
  * The rows with their turns marked: the row that opens each turn, and the tally on the row that ends it. Every
- * person's input opens a turn; rows before the first input belong to the turn a page of history begins inside.
- * A turn's time is wall clock from its first entry to its last, kept only when both ends are loaded and no gap
- * falls between them, so a half-loaded turn never claims a duration it cannot know.
+ * input to the agent opens a turn, a person's message or a scheduled check alike; rows before the first input
+ * belong to the turn a page of history begins inside. A turn's time is wall clock from its first entry to its
+ * last, kept only when the turn's own input and its last entry are loaded and no gap falls between them, so a
+ * turn the page begins inside never claims a duration it cannot know.
  */
 function withTurns(
   rows: readonly TranscriptRow[],
@@ -408,7 +418,9 @@ function withTurns(
   runActive: boolean,
 ): TranscriptRow[] {
   const marked = rows.map((row) => ({ ...row }));
-  const opens = (index: number): boolean => index === 0 || marked[index]?.role === "user";
+  // An input to the agent opens a turn: a person's message, or a scheduled check the product sent in their place.
+  const opens = (index: number): boolean =>
+    index === 0 || marked[index]?.role === "user" || marked[index]?.role === "scheduled";
   let number = 0;
   let from = 0;
   for (let index = 1; index <= marked.length; index += 1) {
@@ -418,15 +430,6 @@ function withTurns(
     if (first === undefined || last === undefined) break;
     number += 1;
     first.turnStart = true;
-    // The tally sits on the last row that stays readable when the turn folds: a row that is nothing but work
-    // would take its footer into the fold with it.
-    const anchor = (() => {
-      for (let each = index - 1; each >= from; each -= 1) {
-        const row = marked[each];
-        if (row !== undefined && carriesWords(row)) return each;
-      }
-      return index - 1;
-    })();
     // A live run answers the last turn until it stops: that turn has no end to time or fold, and every one of
     // its rows stays open as it arrives.
     const running = runActive && index === marked.length;
@@ -454,15 +457,19 @@ function withTurns(
         endedAt = endedAt === undefined ? at : Math.max(endedAt, at);
       }
     }
+    // A first turn whose opening input is not loaded began before this page: its start, and so its length, is unknown.
+    const began = first.role === "user" || first.role === "scheduled";
     const durationMs =
       startedAt === undefined ||
       endedAt === undefined ||
       running ||
+      !began ||
       gapBetween(first.id, last.id, gaps)
         ? undefined
         : Math.max(0, endedAt - startedAt);
-    const ends = marked[anchor] ?? last;
-    ends.turn = {
+    // The tally sits on the turn's last row, whose place is below the work it sums. That row never folds with the
+    // work (a row with a turn stays readable), so its capsule speaks for a turn that is nothing but work.
+    last.turn = {
       number,
       ...(durationMs === undefined ? {} : { durationMs }),
       tokens,

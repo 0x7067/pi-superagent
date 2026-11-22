@@ -734,6 +734,35 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(8, 1, "Nothing to report."),
     ];
   }
+  if (socket.data.id === "s-toolonly" && conversationId === 1) {
+    // A page of history that begins inside a turn of nothing but work, then a person's question, one step of work,
+    // and a relay the product draws as a line of its own rather than as a step.
+    const read = { id: "read", name: "read_file", arguments: { path: "src/app.ts" } };
+    const sent = { id: "sent", name: "work_item_message", arguments: { id: "12" } };
+    entries = [
+      requesting(2, "", [read]),
+      resulting(3, read, "export const x = 1;"),
+      user(4, 1, "Anything else?"),
+      requesting(5, "", [sent]),
+      resulting(6, sent, "Message sent."),
+      assistant(7, 1, "Sent it to the worker."),
+    ];
+  }
+  if (socket.data.id === "s-check" && conversationId === 1) {
+    // A scheduled check that lands after an exchange: a turn of its own, timed on its own, rather than the tail of
+    // the turn before it. The exchange before it spent money without calling a tool.
+    const look = { id: "look", name: "work_items", arguments: {} };
+    const touch = { id: "touch", name: "work_items", arguments: {} };
+    entries = [
+      user(2, 1, "Morning."),
+      assistant(3, 1, "Morning.", spent),
+      user(4, 1, "Scheduled instruction due now: Check whether item c1 finished or failed"),
+      requesting(5, "", [look]),
+      resulting(6, look, "c1 is running its checks."),
+      requesting(7, "", [touch]),
+      resulting(8, touch, "The check is on the record."),
+    ];
+  }
   if (socket.data.id === "s-history" && conversationId === 1) {
     entries = range(20, 21);
     before = 19;

@@ -13,7 +13,12 @@ import {
   type SessionAction,
   type SessionState,
 } from "./shared/client/session-state.ts";
-import { carriesWords, splitParagraphs, transcriptRows } from "./shared/client/transcript-rows.ts";
+import {
+  RELAY_TOOLS,
+  carriesWords,
+  splitParagraphs,
+  transcriptRows,
+} from "./shared/client/transcript-rows.ts";
 import {
   TranscriptWindow,
   type EntryRequest,
@@ -693,8 +698,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   pulseLabel: "",
 });
 
-const RELAY_TOOLS: ReadonlySet<string> = new Set(["work_item_message", "subagent_message"]);
-
 const recordOf = (json: string): Record<string, unknown> => {
   try {
     const value: unknown = JSON.parse(json);
@@ -1017,7 +1020,10 @@ const messagesOf = (
   const turnWork = new Map<number, CapsuleToolInput[]>();
   const turnDrawn = new Set<number>();
   // A failure the run reported belongs to the turn it stopped: the last one, whose footer carries it.
-  const failingTurn = failure === undefined ? 0 : (rows.at(-1)?.turn?.number ?? 0);
+  // The tally sits on the row that carries it, which is the last row that stays readable rather than the last row:
+  // a run that fails after a tool-only tail still fails in its own turn.
+  const failingTurn =
+    failure === undefined ? 0 : (rows.findLast((row) => row.turn !== undefined)?.turn?.number ?? 0);
   for (const row of rows) {
     if (
       row.role === "system" &&
@@ -1099,8 +1105,9 @@ const messagesOf = (
       });
     }
     turnWork.set(turnId, [...(turnWork.get(turnId) ?? []), ...capsuleInputs]);
-    // A row that stays readable and draws a capsule already tells the turn's work: the footer would repeat it.
-    if (capsuleInputs.length > 0 && carriesWords(row)) turnDrawn.add(turnId);
+    // A row that stays readable and draws a capsule already tells the turn's work: the footer would repeat it. A
+    // turn with no readable row keeps the row that carries its tally, so that row's capsule speaks for the turn too.
+    if (capsuleInputs.length > 0 && (carriesWords(row) || row.turn !== undefined)) turnDrawn.add(turnId);
     const turn = row.turn;
     const turnFailure = turn !== undefined && turn.number === failingTurn ? failure : undefined;
     const toolsRunning = tools.some(({ status }) => status === "running" || status === "waiting");
@@ -1147,9 +1154,11 @@ const messagesOf = (
         turn === undefined || turn.tokens === 0
           ? ""
           : `${tokensFormatter.format(turn.tokens)} tokens`,
-      // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it.
-      workOnly: !carriesWords(row),
+      // Every reply stays readable when the turn folds; only a row that is nothing but work goes with it, and the
+      // row that carries the turn's tally always stays, so a turn of nothing but work is still reachable.
+      workOnly: !carriesWords(row) && row.turn === undefined,
       turnLabel: "",
+      turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
       turnFailed: (turn?.failed ?? false) || turnFailure !== undefined,
       turnFailure: turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
@@ -1165,12 +1174,23 @@ const messagesOf = (
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
-  // once every row has been read.
+  // once every row has been read. So does whether the turn has anything to fold: work it hid, the model's own words
+  // on a failure, or what it spent.
+  const foldable = new Set<number>();
   for (const message of messages) {
+    if (message.turnId === 0) continue;
+    if (
+      message.workOnly ||
+      message.turnFailureRaw !== "" ||
+      message.turnCost !== "" ||
+      message.turnTokens !== ""
+    )
+      foldable.add(message.turnId);
     if (!message.turnEnd) continue;
     const inputs = turnWork.get(message.turnId);
     message.turnLabel = inputs === undefined ? "" : summarizeWorkCapsule(inputs);
   }
+  for (const message of messages) message.turnFolds = foldable.has(message.turnId);
   return { messages, gapEnd: gaps[next]?.after ?? 0 };
 };
 

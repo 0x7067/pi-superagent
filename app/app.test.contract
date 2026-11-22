@@ -126,6 +126,49 @@ test "a completed turn ends in one quiet line: how long it took, its cost one ta
   expect text "turn-cost-5" == "$0.0108"
   expect text "turn-tokens-5" == "19,880 tokens"
 
+test "a turn of nothing but work keeps its capsule and footer, and claims no time the page cannot know"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolonly"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The page begins inside this turn: its input and its start are not loaded, so the line says what the turn used and
+  // that it ended, and never how long it took.
+  expect tree has "turn-2"
+  expect tree missing "turn-time-2"
+  // The row that carries the tally stays readable and draws the turn's work, so a turn of nothing but work keeps its
+  // one tap to the steps. Nothing is hidden behind the footer line itself, so it offers no toggle of its own.
+  expect tree has "fold-2"
+  expect tree missing "turn-toggle-2"
+
+test "a relay the product draws as a line of its own is reading, not work"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-toolonly"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // Messaging the worker is not a step to fold away: the line sits in the reading line with the words that sent it,
+  // and neither its turn nor anything it shares one with gains a fold or a toggle from it.
+  expect text "relay-text-5-0" == "worker"
+  expect tree missing "fold-5"
+  expect tree missing "turn-toggle-5"
+
+test "a scheduled check after an exchange is its own turn, and a turn without tools still shows what it used"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-check"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // The check opens a turn of its own, so neither the exchange before it nor the idle time between them counts in it.
+  expect text "turn-time-3" == "Completed in 1m 0s"
+  expect text "turn-time-5" == "Completed in 4m 0s"
+  // A turn that called nothing still spent something: its price is one tap inside the same line, never in the line.
+  expect tree missing "turn-cost-3"
+  expect tree has "turn-toggle-3"
+  tap "turn-toggle-3"
+  expect text "turn-cost-3" == "$0.0054"
+  expect text "turn-tokens-3" == "9,940 tokens"
+
 test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
   at "/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
@@ -1082,11 +1125,11 @@ test "a scheduled check that held its silence leaves its run and no message; the
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Check whether item c1 finished or failed"
   expect tree has "role-2"
-  // The turn is done, so its work folds: the quiet check leaves the user's question and one summary line.
-  expect text "turn-label-2" == "Checked work items, completed quiet check"
-  expect tree missing "fold-3"
-  tap "turn-toggle-2"
-  expect tree has "fold-3"
+  // The turn is done: the quiet check leaves the user's question and one work row whose capsule is the summary
+  // line, in reach without unfolding anything.
+  expect tree missing "turn-label-2"
+  expect text "fold-3" == "Checked work items, completed quiet check"
+  expect tree missing "turn-toggle-2"
   tap "fold-3"
   expect text "tool-name-3-0" == "work_items"
   expect text "tool-name-3-1" == "nothing_to_report"
@@ -1100,11 +1143,10 @@ test "a scheduled check that held its silence leaves its run and no message; the
   clock settle
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Check whether item c1 finished or failed"
-  // A reload settles the transcript back to its reading state: turns folded, the same words underneath.
-  expect text "turn-label-2" == "Checked work items, completed quiet check"
+  // A reload settles the transcript back to its reading state: the work row's capsule still the summary line.
+  expect text "fold-3" == "Checked work items, completed quiet check"
   expect tree missing "text-5-0"
   expect text "text-8-0" == "Nothing to report."
-  tap "turn-toggle-2"
   tap "fold-3"
   expect text "tool-name-3-1" == "nothing_to_report"
 

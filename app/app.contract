@@ -136,6 +136,7 @@ shape Message
   turnCost: string
   turnTokens: string
   turnLabel: string
+  turnFolds: bool
   turnWorkShown: bool
   turnFailed: bool
   turnFailure: string
@@ -1527,7 +1528,7 @@ component App
                           row gap=6 align-items="center" flex-wrap="wrap" padding="0 14px" color="text.secondary" font-size=13 testId=`relay-${m.id}-${r.idx}`
                             Icon(kind="arrow", size=12)
                             text "Messaged"
-                            text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
+                            text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1 testId=`relay-text-${m.id}-${r.idx}`
                         // The row a message's own tap reveals: its exact time, and the fork it offers.
                         if revealed == m.id
                           row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" padding="0 14px" animation="fadein 175ms ease both" testId=`message-more-${m.id}`
@@ -1565,8 +1566,10 @@ component App
                               // already says what it did, so the line would say it twice.
                               if m.turnLabel != "" and not m.turnWorkShown and not foldsOpen.includes(`|t${m.turnId}|`)
                                 text m.turnLabel font-size=12 color="text.secondary" line-clamp=1 min-width=0 testId=`turn-label-${m.id}`
-                              if (m.turnLabel != "" or m.turnFailureRaw != "") and not m.turnRunning
-                                button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-height=(phone ? 44 : 24) min-width=(phone ? 34 : 24) padding="0 6px" border-radius="radius.row" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
+                              // The toggle exists only when something is behind it: the work the turn hid, the model's
+                              // own words on a failure, or the price a turn without tools spent.
+                              if m.turnFolds and not m.turnRunning
+                                button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-height=(phone ? 44 : 24) min-width=(phone ? 34 : 24) padding="0 6px" border-radius="radius.row" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide this turn's details" : "Show this turn's details") testId=`turn-toggle-${m.id}`
                                   :hover
                                     background-color="surface.well"
                                     color="text.primary"
