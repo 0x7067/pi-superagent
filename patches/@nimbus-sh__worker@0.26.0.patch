@@ -1,0 +1,81 @@
+diff --git a/dist/runtime/runtime-catalog.js b/dist/runtime/runtime-catalog.js
+--- a/dist/runtime/runtime-catalog.js
++++ b/dist/runtime/runtime-catalog.js
+@@ -114,6 +114,23 @@
+ export const CATALOG_PIN_MISSING = 'NIMBUS_RUNTIME_CATALOG_SHA256 is not set on this Worker. It is the SHA-256 of the runtime ' +
+     'catalog in the NIMBUS_RUNTIME_CACHE bucket: `nimbus runtime sync` prints it after filling the ' +
+     'bucket; set it under "vars" in wrangler.jsonc and redeploy.';
++// Deployments can ship an independently pinned emergency runtime catalog as Worker assets.
++async function fallbackAsset(env, key) {
++    const response = await env.ASSETS?.fetch(new Request('https://nimbus-internal.invalid/_assets/runtime-fallback/' + key));
++    return response?.ok ? response : null;
++}
++async function runtimeObject(env, r2, key) {
++    try {
++        return await r2.get(key);
++    } catch (error) {
++        if (env.NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256) {
++            const asset = await fallbackAsset(env, key);
++            if (asset)
++                return asset;
++        }
++        throw error;
++    }
++}
+ /**
+  * Fetch the catalog the deployment names (NIMBUS_RUNTIME_CATALOG_SHA256),
+  * by its digest, and only if its bytes hash to it.
+@@ -133,7 +150,21 @@
+         throw new Error('NIMBUS_RUNTIME_CACHE binding missing — catalog cannot be fetched');
+     }
+     const key = catalogKey(address.sha256);
+-    const obj = await r2.get(key);
++    let obj;
++    try {
++        obj = await r2.get(key);
++    } catch (error) {
++        const fallback = l2Address('catalog', env.NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256);
++        if (!fallback)
++            throw error;
++        const asset = await fallbackAsset(env, catalogKey(fallback.sha256));
++        if (!asset)
++            throw error;
++        const fallbackBytes = new Uint8Array(await asset.arrayBuffer());
++        if (!await verifyBytes(fallback, fallbackBytes))
++            throw new Error('Refusing an unverified fallback runtime catalog', { cause: error });
++        return parseRuntimeCatalog(parseJsonBytes(fallbackBytes));
++    }
+     if (!obj) {
+         throw new Error(`${key} is not in NIMBUS_RUNTIME_CACHE: NIMBUS_RUNTIME_CATALOG_SHA256 names a catalog this bucket does not hold`);
+     }
+@@ -164,7 +195,7 @@
+     if (!r2) {
+         throw new Error('NIMBUS_RUNTIME_CACHE binding missing — manifest cannot be fetched');
+     }
+-    const obj = await r2.get(entry.manifest);
++    const obj = address ? await runtimeObject(env, r2, entry.manifest) : await r2.get(entry.manifest);
+     if (!obj) {
+         throw new Error(`manifest ${entry.manifest} not in R2 — catalog references a missing manifest`);
+     }
+@@ -212,7 +243,7 @@
+     if (!r2) {
+         throw new Error('NIMBUS_RUNTIME_CACHE binding missing — blob cannot be fetched');
+     }
+-    const obj = await r2.get(file.content);
++    const obj = await runtimeObject(env, r2, file.content);
+     if (!obj) {
+         throw new Error(`blob ${file.content} not in R2 — manifest references a missing blob`);
+     }
+diff --git a/dist/runtime/runtime-catalog.d.ts b/dist/runtime/runtime-catalog.d.ts
+--- a/dist/runtime/runtime-catalog.d.ts
++++ b/dist/runtime/runtime-catalog.d.ts
+@@ -73,6 +73,9 @@
+      * bucket it fills; Nimbus's own configs are written by bundle-runtime.mjs.
+      */
+     NIMBUS_RUNTIME_CATALOG_SHA256?: string;
++    /** Independently pinned fallback catalog packaged under /_assets/runtime-fallback. */
++    NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256?: string;
++    ASSETS?: { fetch(request: Request): Promise<Response> };
+ }
+ declare const CatalogVersionEntrySchema: z.ZodObject<{
+     manifest: z.ZodString;

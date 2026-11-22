@@ -1720,6 +1720,44 @@ function replyBlocks(
     if (text !== source) rich = true;
     return text;
   };
+  const addMedia = (media: Tokens.Image | Tokens.Link): boolean => {
+    const src = footnotes.has(media.raw) ? undefined : mediaSource(media.href);
+    if (!src) return false;
+    const { url, relative, sameSite } = src;
+    const path = url.pathname.toLowerCase();
+    const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
+    let kind = "link";
+    if (
+      media.type === "image" ||
+      (sameSite && /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension))
+    ) {
+      kind = sameSite ? "image" : "external-image";
+    } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
+      kind = "video";
+    } else if (/^(mp3|m4a|aac|wav|ogg|opus|flac)$/u.test(extension)) {
+      kind = "audio";
+    } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
+      kind = "file";
+    }
+    const href = relative ? `${url.pathname}${url.search}${url.hash}` : url.href;
+    const title =
+      media.text !== "" && media.text !== media.href
+        ? media.text
+        : kind === "link"
+          ? sameSite
+            ? url.pathname
+            : url.hostname
+          : (url.pathname.split("/").at(-1) ?? "");
+    const detail =
+      kind === "file"
+        ? [extension.toUpperCase(), sameSite ? "" : url.hostname].filter(Boolean).join(" · ")
+        : sameSite
+          ? ""
+          : url.hostname;
+    add(kind, title, href, [], detail);
+    rich = true;
+    return true;
+  };
   for (const token of markdown) {
     if (token.type === "space" || token.type === "def") continue;
     if (token.type === "table") {
@@ -1738,43 +1776,31 @@ function replyBlocks(
         part?.type === "image" || part?.type === "link"
           ? (part as Tokens.Image | Tokens.Link)
           : undefined;
-      const src =
-        media === undefined || footnotes.has(media.raw) ? undefined : mediaSource(media.href);
-      if (src && media) {
-        const { url, relative, sameSite } = src;
-        const path = url.pathname.toLowerCase();
-        const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
-        let kind = "link";
-        if (
-          media.type === "image" ||
-          (sameSite && /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension))
-        ) {
-          kind = sameSite ? "image" : "external-image";
-        } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
-          kind = "video";
-        } else if (/^(mp3|m4a|aac|wav|ogg|opus|flac)$/u.test(extension)) {
-          kind = "audio";
-        } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
-          kind = "file";
+      if (media && addMedia(media)) continue;
+      if (token.type === "paragraph" && token.tokens?.some((part) => part.type === "image")) {
+        let pending: Token[] = [];
+        let split = false;
+        const flush = () => {
+          const raw = pending
+            .map((part) => part.raw)
+            .join("")
+            .trimEnd();
+          if (raw.trim()) add("prose", prose(raw, pending).trimStart());
+          pending = [];
+        };
+        for (const part of token.tokens) {
+          if (part.type === "image" && mediaSource((part as Tokens.Image).href)) {
+            flush();
+            addMedia(part as Tokens.Image);
+            split = true;
+          } else {
+            pending.push(part);
+          }
         }
-        const href = relative ? `${url.pathname}${url.search}${url.hash}` : url.href;
-        const title =
-          media.text !== "" && media.text !== media.href
-            ? media.text
-            : kind === "link"
-              ? sameSite
-                ? url.pathname
-                : url.hostname
-              : (url.pathname.split("/").at(-1) ?? "");
-        const detail =
-          kind === "file"
-            ? [extension.toUpperCase(), sameSite ? "" : url.hostname].filter(Boolean).join(" · ")
-            : sameSite
-              ? ""
-              : url.hostname;
-        add(kind, title, href, [], detail);
-        rich = true;
-        continue;
+        if (split) {
+          flush();
+          continue;
+        }
       }
       add("prose", prose(token.raw, [token]));
     }

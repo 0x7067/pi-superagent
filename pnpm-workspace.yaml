@@ -21,3 +21,4 @@ minimumReleaseAgeExclude:
 patchedDependencies:
   "@cloudflare/vite-plugin@1.68.0": patches/@cloudflare__vite-plugin@1.68.0.patch
   "@earendil-works/pi-durable@1.6.0": patches/@earendil-works__pi-durable@1.6.0.patch
+  "@nimbus-sh/worker@0.26.0": patches/@nimbus-sh__worker@0.26.0.patch
