@@ -1,10 +1,12 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
+import { Lexer, type Token, type Tokens, walkTokens } from "marked";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
+import { frameSource } from "./shared/client/page-frame.ts";
 import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
@@ -27,6 +29,7 @@ import {
   summarizeWorkCapsule,
   toolTarget,
 } from "./shared/client/work-capsules.ts";
+import { readMarkdown } from "./shared/said.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
   completeImageBytes,
@@ -42,11 +45,13 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
   MAX_MESSAGE_IMAGE_BYTES,
+  MAX_PAGE_MESSAGE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
   DEVICE_SIGNED_OUT,
+  REPOSITORY_RESET_CLOSE,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
   daysLabel,
@@ -69,6 +74,7 @@ import {
   type ScheduledRun,
   type ScheduledSummary,
   type SearchMatch,
+  type SecureFormSummary,
 } from "./shared/protocol.ts";
 import type {
   Answer,
@@ -105,7 +111,7 @@ const endFor = (runtime: Runtime, message: string): void => {
 };
 
 type Runtime = {
-  readonly instanceId: string;
+  readonly scope: string;
   state: SessionState;
   views: Map<number, ConversationView>;
   windows: Map<number, TranscriptRanges>;
@@ -120,6 +126,19 @@ type Runtime = {
   /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
   rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
+  /**
+   * The grants embedded pages are framed from, by `<item>@<version>`, oldest first, as the session answered
+   * `library.grant` on its socket. A frame draws only from one of these, never from `/api/pages/<id>`: a native app has
+   * no Access cookie for that path, and a frame carries no device token. The last one is what a frame drawn now takes. A
+   * frame already open keeps its own grant until that one runs low, then steps to the grant minted at the first
+   * reconnect after that, so each frame renews on its own grant's clock and later reconnects leave it loaded (EmbedFrame
+   * in app.contract, `frameSource` in src/client/page-frame.ts).
+   */
+  frames: Map<string, FrameGrants>;
+  /** The `library.grant` requests the open socket has not answered, by request id: the frame each one is for. */
+  framing: Map<string, string>;
+  /** The frames whose grant the open socket was asked for: each connection asks once more, so a grant stays fresh. */
+  framed: Set<string>;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
   probes: Set<string>;
@@ -134,6 +153,8 @@ type Runtime = {
   username: string;
   /** Each distinct draft the session reports for this person arrives once; the composer takes it once. */
   draftSeq: number;
+  workspaceResetId: string | null;
+  workspaceResetSeq: number;
   /** That draft as last seen, so a snapshot repeating it is not a new arrival. */
   draftSeen: string;
 };
@@ -162,16 +183,14 @@ const redirected = (response: Response): boolean =>
 type ListState = "ok" | "none" | "token" | "signin" | "error";
 
 /**
- * The API of a scope: "" is the repository's workspace, `ws:<uuid>` a workspace a person created, and any other value a
- * shared instance's id. A workspace answers the same calls under its own path as an instance does under its own.
+ * The API of a scope: "" is the repository's workspace and `ws:<uuid>` a workspace a person created, which answers the
+ * same calls under its own path.
  */
 const WORKSPACE_SCOPE = "ws:";
-const instanceApi = (instance: string): string =>
-  instance === ""
-    ? "/api"
-    : instance.startsWith(WORKSPACE_SCOPE)
-      ? `/api/workspaces/${encodeURIComponent(instance.slice(WORKSPACE_SCOPE.length))}`
-      : `/api/instances/${encodeURIComponent(instance)}`;
+const scopeApi = (scope: string): string =>
+  scope.startsWith(WORKSPACE_SCOPE)
+    ? `/api/workspaces/${encodeURIComponent(scope.slice(WORKSPACE_SCOPE.length))}`
+    : "/api";
 
 /** The workspaces a person created, and the repository's workspace when the deployment serves one. */
 const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> => {
@@ -211,11 +230,54 @@ const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> 
                 "title" in value && typeof value.title === "string" && value.title !== ""
                   ? value.title
                   : "New workspace",
+              // What waits for the person there, as its session last counted: absent while nothing does.
+              pending:
+                "pending" in value && typeof value.pending === "number" && value.pending > 0
+                  ? value.pending
+                  : 0,
             },
           ]
         : [],
     ),
   };
+};
+
+/** Resolve the default only when opening a workspace. Explicit chat URLs keep their conversation ids. */
+const workspacePrimary = async (token: string, id: string): Promise<Result<"workspacePrimary">> => {
+  let conversationId: number = ROOT_CONVERSATION_ID;
+  try {
+    const response = await fetch(`${origin}${scopeApi(`ws:${id}`)}/primary-bot`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const choice = response.ok ? recordOf(await response.text()).conversationId : undefined;
+    if (typeof choice === "number" && Number.isSafeInteger(choice) && choice > 0)
+      conversationId = choice;
+  } catch {
+    // Opening Main still gives the person a workspace if the preference could not be read.
+  }
+  return { id, conversationId };
+};
+
+const changePrimaryBot = async (
+  token: string,
+  scope: string,
+  conversationId: number,
+): Promise<Result<"changePrimaryBot">> => {
+  const fallback = "Could not change the primary bot.";
+  try {
+    const response = await fetch(`${origin}${scopeApi(scope)}/primary-bot`, {
+      method: "PUT",
+      headers: { ...authorized(token), "content-type": "application/json" },
+      body: JSON.stringify({ conversationId }),
+      redirect: "error",
+    });
+    if (response.ok) return { ok: true, error: "" };
+    const stated = recordOf(await response.text().catch(() => "")).error;
+    return { ok: false, error: typeof stated === "string" ? stated : fallback };
+  } catch {
+    return { ok: false, error: fallback };
+  }
 };
 
 /** Creates a workspace that serves no repository. The client names it, so a repeated request makes one. */
@@ -261,7 +323,7 @@ const deleteWorkspace = async (
   const generic = "Could not delete this workspace.";
   if (!scope.startsWith(WORKSPACE_SCOPE)) return { ok: false, error: generic };
   try {
-    const response = await fetch(`${origin}${instanceApi(scope)}`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}`, {
       method: "DELETE",
       headers: authorized(token),
       redirect: "error",
@@ -276,14 +338,14 @@ const deleteWorkspace = async (
   }
 };
 
-const listSessions = async (token: string, instance: string): Promise<Result<"listSessions">> => {
+const listSessions = async (token: string, scope: string): Promise<Result<"listSessions">> => {
   const failure = (state: Exclude<ListState, "ok">): Result<"listSessions"> => ({
     state,
     sessions: [],
   });
   let response: Response;
   try {
-    response = await fetch(`${origin}${instanceApi(instance)}/sessions`, {
+    response = await fetch(`${origin}${scopeApi(scope)}/sessions`, {
       headers: authorized(token),
       redirect: "manual",
     });
@@ -371,9 +433,9 @@ const configOf = (body: unknown): ConfigView => {
 };
 
 /** The override in force, and the file's keys it may name. */
-const readConfig = async (token: string, instance: string): Promise<ConfigView> => {
+const readConfig = async (token: string, scope: string): Promise<ConfigView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/config`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -387,12 +449,12 @@ const readConfig = async (token: string, instance: string): Promise<ConfigView> 
 /** Writes the override, or clears it: the Worker refuses one a decision could not read. */
 const writeConfig = async (
   token: string,
-  instance: string,
+  scope: string,
   method: "PUT" | "DELETE",
   text: string,
 ): Promise<ConfigView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/config`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/config`, {
       method,
       headers: {
         ...authorized(token),
@@ -419,11 +481,11 @@ type SpendWrite = { ok: boolean; error: string };
 /** Sets the workspace's weekly pool, or clears it with `undefined`: the Worker refuses one out of its range. */
 const writeSpend = async (
   token: string,
-  instance: string,
+  scope: string,
   usd: number | undefined,
 ): Promise<SpendWrite> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/spend`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/spend`, {
       method: usd === undefined ? "DELETE" : "PUT",
       headers: {
         ...authorized(token),
@@ -500,9 +562,9 @@ const machineOf = (body: unknown, notice = ""): MachineView => {
 };
 
 /** The computer's disk and the action under way. */
-const readMachine = async (token: string, instance: string): Promise<MachineView> => {
+const readMachine = async (token: string, scope: string): Promise<MachineView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/machine`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/machine`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -520,12 +582,12 @@ const readMachine = async (token: string, instance: string): Promise<MachineView
 /** Recovers or resets the computer, then reads it again: the sheet shows what the action did and the disk after it. */
 const controlMachine = async (
   token: string,
-  instance: string,
+  scope: string,
   action: string,
 ): Promise<MachineView> => {
   if (action !== "recover" && action !== "reset") return emptyMachine("Choose Recover or Reset.");
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/machine/${action}`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/machine/${action}`, {
       method: "POST",
       headers: authorized(token),
       redirect: "error",
@@ -548,7 +610,7 @@ const controlMachine = async (
           ? "Reset: the computer was erased, its saved skills written back."
           : "Reset: the computer was erased."
         : `Recovered: ${ended === 1 ? "1 command, shell or server" : `${ended} commands, shells and servers`} ended, and the files stayed.`;
-    const after = await readMachine(token, instance);
+    const after = await readMachine(token, scope);
     return {
       ...after,
       notice,
@@ -560,16 +622,212 @@ const controlMachine = async (
   }
 };
 
-/** The workspace's apps as the Settings sheet lists them (src/workspace-apps.ts): names and hosts, never a credential. */
+/** The workspace's webhook routines as a bot's details list them (src/trigger-routes.ts): never a key. */
+type HooksView = Result<"readHooks">;
+
+const hooksOf = (body: unknown): HooksView["hooks"] => {
+  const listed = (body as { triggers?: unknown } | undefined)?.triggers;
+  if (!Array.isArray(listed)) return [];
+  return listed.flatMap((each: unknown) => {
+    const hook = typeof each === "object" && each !== null ? (each as Record<string, unknown>) : {};
+    return typeof hook.id === "string" &&
+      typeof hook.conversationId === "number" &&
+      typeof hook.instruction === "string" &&
+      typeof hook.url === "string"
+      ? [
+          {
+            id: hook.id,
+            conversation: hook.conversationId,
+            instruction: hook.instruction,
+            url: hook.url,
+            at: typeof hook.createdAt === "number" ? hook.createdAt : 0,
+          },
+        ]
+      : [];
+  });
+};
+
+/** The workspace's webhook routines; `id` deletes that one first, and the list answers as it is after. */
+const hooksCall = async (token: string, scope: string, id?: string): Promise<HooksView> => {
+  const failed = (error: string): HooksView => ({ ok: false, error, hooks: [] });
+  try {
+    if (id !== undefined) {
+      const deleted = await fetch(
+        `${origin}${scopeApi(scope)}/triggers/${encodeURIComponent(id)}`,
+        { method: "DELETE", headers: authorized(token), redirect: "error" },
+      );
+      const body: unknown = await deleted.json().catch(() => undefined);
+      if (!deleted.ok && deleted.status !== 404)
+        return failed(
+          textOf((body as { error?: unknown })?.error) || "The routine was not deleted.",
+        );
+    }
+    const response = await fetch(`${origin}${scopeApi(scope)}/triggers`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const body: unknown = await response.json().catch(() => undefined);
+    if (!response.ok)
+      return failed(textOf((body as { error?: unknown })?.error) || "Could not read the routines.");
+    return { ok: true, error: "", hooks: hooksOf(body) };
+  } catch {
+    return failed("Could not reach the session.");
+  }
+};
+
+/** Bytes as base64, a chunk at a time so a large picture does not overflow the call stack. */
+const base64Of = (bytes: Uint8Array): string => {
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  return btoa(binary);
+};
+
+/**
+ * A still of the bot's screen for its details panel, as a picture the app shows inline: read with the person's own
+ * sign-in, so a device token reaches it as a cookie does. The Worker answers 204 while the screen shows nothing, and
+ * the read never starts the browser (src/browser.ts).
+ */
+const readStill = async (
+  token: string,
+  scope: string,
+  chat: number,
+): Promise<Result<"readStill">> => {
+  try {
+    const response = await fetch(`${computerBase(scope)}still?chat=${chat}`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    if (response.status === 204 || !response.ok) return { ok: response.ok, src: "" };
+    const type = response.headers.get("Content-Type") ?? "image/jpeg";
+    return {
+      ok: true,
+      src: `data:${type};base64,${base64Of(new Uint8Array(await response.arrayBuffer()))}`,
+    };
+  } catch {
+    return { ok: false, src: "" };
+  }
+};
+
+/** A POST to the workspace's browser, with the person's sign-in: its JSON answer, or why it failed. */
+const browserPost = async (
+  token: string,
+  scope: string,
+  path: string,
+  body: unknown,
+): Promise<{ readonly ok: boolean; readonly body: Record<string, unknown> }> => {
+  const response = await fetch(`${computerBase(scope)}${path}`, {
+    method: "POST",
+    headers: { ...authorized(token), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    redirect: "error",
+  });
+  const answer: unknown = await response.json().catch(() => undefined);
+  return {
+    ok: response.ok,
+    body: typeof answer === "object" && answer !== null ? (answer as Record<string, unknown>) : {},
+  };
+};
+
+/**
+ * The live screen as it opens on a bot: its screen put in front, so the person never acts on another bot's page, and
+ * a demonstration under way read back, so Teach a task picks up where it is.
+ */
+const openScreen = async (
+  token: string,
+  scope: string,
+  chat: number,
+): Promise<Result<"openScreen">> => {
+  const failed = (error: string): Result<"openScreen"> => ({
+    ok: false,
+    error,
+    recordingAt: 0,
+    recordingBot: 0,
+  });
+  try {
+    const shown = await browserPost(token, scope, "show", { chat });
+    if (!shown.ok) return failed(textOf(shown.body.error) || "The screen did not open.");
+    const status = await fetch(`${computerBase(scope)}status`, {
+      headers: authorized(token),
+      redirect: "error",
+    });
+    const recording = (
+      (await status.json().catch(() => undefined)) as {
+        recording?: { startedAt?: unknown; bot?: unknown };
+      }
+    )?.recording;
+    return {
+      ok: true,
+      error: "",
+      recordingAt: typeof recording?.startedAt === "number" ? recording.startedAt : 0,
+      recordingBot: typeof recording?.bot === "number" ? recording.bot : 0,
+    };
+  } catch {
+    return failed("Could not reach the computer.");
+  }
+};
+
+/**
+ * Teach a task on a bot's screen (src/teach.ts): `start` records, `stop` hands the recording to the bot with what the
+ * person said it shows, and `cancel` drops it unhanded.
+ */
+const teachTask = async (
+  token: string,
+  scope: string,
+  chat: number,
+  what: string,
+  description: string,
+  startedAt: number,
+): Promise<Result<"teach">> => {
+  const answer = (fields: Partial<Result<"teach">>): Result<"teach"> => ({
+    ok: true,
+    error: "",
+    startedAt: 0,
+    steps: 0,
+    ...fields,
+  });
+  const path =
+    what === "start"
+      ? "record"
+      : what === "stop"
+        ? "record/stop"
+        : what === "cancel"
+          ? "record/cancel"
+          : "";
+  if (path === "") return answer({ ok: false, error: "Start, stop or cancel a recording." });
+  try {
+    const sent = await browserPost(
+      token,
+      scope,
+      path,
+      what === "start" ? { chat } : { chat, description, startedAt },
+    );
+    if (!sent.ok)
+      return answer({
+        ok: false,
+        error: textOf(sent.body.error) || "That did not work. Try again.",
+      });
+    return answer({
+      startedAt: typeof sent.body.startedAt === "number" ? sent.body.startedAt : 0,
+      steps: typeof sent.body.steps === "number" ? sent.body.steps : 0,
+    });
+  } catch {
+    return answer({ ok: false, error: "Could not reach the computer." });
+  }
+};
+
+/** The workspace's apps as Connect apps lists them (src/workspace-apps.ts): names and statuses, never a credential. */
 type AppsView = Result<"readApps">;
 
-const emptyApps = (error = ""): AppsView => ({
+const emptyApps = (scope: string, error: string): AppsView => ({
+  scope,
   ok: false,
   error,
   ready: true,
-  connectors: [],
-  servers: [],
+  installed: [],
+  catalog: [],
   logins: [],
+  signInUrl: "",
   slackUrl: "",
   slackConfigured: false,
   slackReplies: false,
@@ -584,34 +842,59 @@ const recordsOf = (value: unknown): Record<string, unknown>[] =>
       )
     : [];
 
-const appsOf = (body: unknown): AppsView => {
-  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-  const slack =
-    typeof record.slack === "object" && record.slack !== null
-      ? (record.slack as Record<string, unknown>)
-      : {};
+const objectOf = (value: unknown): Record<string, unknown> =>
+  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+
+const appsOf = (scope: string, body: unknown): AppsView => {
+  const record = objectOf(body);
+  const slack = objectOf(record.slack);
   return {
+    scope,
     ok: true,
     error: "",
     ready: record.ready !== false,
-    connectors: recordsOf(record.connectors).map((each) => ({
+    installed: recordsOf(record.apps).map((each) => ({
       id: textOf(each.id),
-      title: textOf(each.label),
-      detail: listOf(each.hosts),
+      name: textOf(each.name),
+      title: textOf(each.title),
+      catalog: textOf(each.catalog),
+      type: textOf(each.type),
+      line: textOf(each.line),
+      site: textOf(each.site),
+      status: textOf(each.status),
+      signIn: textOf(each.signIn),
+      many: each.many === true,
+      tokenHint: textOf(each.tokenHint),
+      url: textOf(each.url),
+      command: textOf(each.command),
+      accounts: recordsOf(each.accounts).map((account) => ({
+        id: textOf(account.id),
+        label: textOf(account.label),
+        who: textOf(account.who),
+        status: textOf(account.status),
+      })),
+      tools: recordsOf(each.tools).map((tool) => ({
+        name: textOf(tool.name),
+        description: textOf(tool.description),
+        on: tool.on !== false,
+      })),
     })),
-    servers: recordsOf(record.mcp).map((each) => {
-      const tools = Array.isArray(each.tools) ? each.tools.length : 0;
-      return {
-        id: textOf(each.id),
-        title: textOf(each.name),
-        detail: `${textOf(each.url)} · ${tools === 1 ? "1 tool" : `${tools} tools`}`,
-      };
-    }),
+    catalog: recordsOf(record.catalog).map((each) => ({
+      id: textOf(each.id),
+      title: textOf(each.title),
+      line: textOf(each.line),
+      category: textOf(each.category),
+      featured: each.featured === true,
+      many: each.many === true,
+      signIn: textOf(each.signIn),
+      added: textOf(each.added),
+    })),
     logins: recordsOf(record.logins).map((each) => ({
       id: textOf(each.id),
       title: textOf(each.site),
       detail: `${textOf(each.username)}${each.totp === true ? " · one-time code" : ""}`,
     })),
+    signInUrl: textOf(objectOf(record.signIn).url),
     // Slack (src/slack.ts): the events URL, whether it is set up, and the bot that answers, by id as text.
     slackUrl: textOf(slack.url),
     slackConfigured: slack.configured === true,
@@ -625,18 +908,20 @@ const appsOf = (body: unknown): AppsView => {
   };
 };
 
+type AppsBody = Record<
+  string,
+  string | number | boolean | undefined | readonly string[] | readonly Record<string, string>[]
+>;
+
 /** One call of the apps API, answered with the sheet's new state or the Worker's refusal in its own words. */
 const appsCall = async (
   token: string,
-  instance: string,
+  scope: string,
   path: string,
-  init: {
-    method: "GET" | "POST" | "DELETE";
-    body?: Record<string, string | number | boolean | undefined>;
-  },
+  init: { method: "GET" | "POST" | "DELETE"; body?: AppsBody },
 ): Promise<AppsView> => {
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/apps${path}`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/apps${path}`, {
       method: init.method,
       headers: {
         ...authorized(token),
@@ -647,100 +932,162 @@ const appsCall = async (
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
-      const error =
-        typeof body === "object" && body !== null
-          ? textOf((body as { error?: unknown }).error)
-          : "";
-      return emptyApps(error || "The Worker refused that.");
+      const error = textOf(objectOf(body).error);
+      return emptyApps(scope, error || "The Worker refused that.");
     }
-    return appsOf(body);
+    return appsOf(scope, body);
   } catch {
-    return emptyApps("Could not reach the session.");
+    return emptyApps(scope, "Could not reach the session.");
   }
 };
 
 const blankless = (value: string): string | undefined => (value.trim() === "" ? undefined : value);
 
 /**
- * A change the sheet asks for: `what` is the kind being added (github, slack, http, mcp, login), or a removal or a
- * refresh with the item's id in `first`; for Slack, its signing secret in `secret` or the answering bot's id in `first`.
+ * A sign-in opens the provider's page in a new tab. The tab opens while the press is still the browser's user
+ * activation, before the Worker answers, and goes to the provider's page once it does; a host that opens no tab (or a
+ * blocker) leaves the sheet's **Reopen** link.
+ */
+const signInTab = (): { go(url: string): void; close(): void } => {
+  type Tab = { location: { href: string }; opener: unknown; close(): void };
+  const open = (globalThis as { open?: (url: string, target: string) => Tab | null }).open;
+  const tab = typeof open === "function" ? open.call(globalThis, "about:blank", "_blank") : null;
+  if (tab !== null) tab.opener = null;
+  return {
+    go: (url) => {
+      if (tab !== null) tab.location.href = url;
+    },
+    close: () => tab?.close(),
+  };
+};
+
+const signIn = async (
+  token: string,
+  scope: string,
+  app: string,
+  account: string,
+  label: string,
+): Promise<AppsView> => {
+  const tab = signInTab();
+  const answer = await appsCall(token, scope, `/${encodeURIComponent(app)}/accounts`, {
+    method: "POST",
+    body: { account: blankless(account), label: blankless(label) },
+  });
+  if (answer.ok && answer.signInUrl !== "") tab.go(answer.signInUrl);
+  else tab.close();
+  return answer;
+};
+
+/**
+ * A change the sheet asks for: `what` names it, `first` the app (or a catalog entry, a login's site, a Slack bot) and
+ * `second` an account; `secret` carries a token, a password or Slack's signing secret, and `extra` a label, a
+ * one-time code seed or the tools left off, one per line.
  */
 const changeApps = (
   token: string,
-  instance: string,
+  scope: string,
   what: string,
   first: string,
   second: string,
   secret: string,
   extra: string,
 ): Promise<AppsView> => {
+  const app = `/${encodeURIComponent(first)}`;
   switch (what) {
-    case "github":
-    case "slack":
-      return appsCall(token, instance, "/connectors", {
+    case "install":
+      return appsCall(token, scope, `/catalog/${encodeURIComponent(first)}`, {
         method: "POST",
-        body: { kind: what, credential: secret },
       });
-    case "http":
-      return appsCall(token, instance, "/connectors", {
+    case "sign-in":
+      return signIn(token, scope, first, second, extra);
+    case "save-token":
+      return appsCall(token, scope, `${app}/accounts`, {
         method: "POST",
-        body: {
-          kind: "http",
-          label: first,
-          host: second,
-          credential: secret,
-          header: blankless(extra),
-        },
+        body: { token: secret, account: blankless(second), label: blankless(extra) },
       });
-    case "mcp":
-      return appsCall(token, instance, "/mcp", {
+    case "remove-account":
+      return appsCall(token, scope, `${app}/accounts/${encodeURIComponent(second)}`, {
+        method: "DELETE",
+      });
+    case "remove-app":
+      return appsCall(token, scope, app, { method: "DELETE" });
+    case "refresh-app":
+      return appsCall(token, scope, `${app}/refresh`, { method: "POST" });
+    case "set-tools":
+      return appsCall(token, scope, `${app}/tools`, {
         method: "POST",
-        body: { name: first, url: second, token: blankless(secret) },
+        body: { off: extra.split("\n").filter((name) => name !== "") },
       });
     case "login":
-      return appsCall(token, instance, "/logins", {
+      return appsCall(token, scope, "/logins", {
         method: "POST",
         body: { site: first, username: second, password: secret, totp: blankless(extra) },
       });
     case "slack-secret":
-      return appsCall(token, instance, "/slack", {
+      return appsCall(token, scope, "/slack", {
         method: "POST",
         body: { signingSecret: secret },
       });
     case "slack-bot":
-      return appsCall(token, instance, "/slack", { method: "POST", body: { bot: Number(first) } });
+      return appsCall(token, scope, "/slack", { method: "POST", body: { bot: Number(first) } });
     case "remove-slack":
-      return appsCall(token, instance, "/slack", { method: "DELETE" });
-    case "remove-connector":
-      return appsCall(token, instance, `/connectors/${encodeURIComponent(first)}`, {
-        method: "DELETE",
-      });
-    case "remove-mcp":
-      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}`, { method: "DELETE" });
+      return appsCall(token, scope, "/slack", { method: "DELETE" });
     case "remove-login":
-      return appsCall(token, instance, `/logins/${encodeURIComponent(first)}`, {
+      return appsCall(token, scope, `/logins/${encodeURIComponent(first)}`, {
         method: "DELETE",
-      });
-    case "refresh-mcp":
-      return appsCall(token, instance, `/mcp/${encodeURIComponent(first)}/refresh`, {
-        method: "POST",
       });
     default:
-      return Promise.resolve(emptyApps(`Nothing to add as ${what}.`));
+      return Promise.resolve(emptyApps(scope, `Nothing to do as ${what}.`));
   }
 };
+
+/** Splits a command's arguments as a shell would for plain words and quoted strings. */
+const argumentsOf = (line: string): string[] =>
+  [...line.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/gu)].map(
+    (match) => match[1] ?? match[2] ?? match[3] ?? "",
+  );
+
+/** **Add a custom connector**: a Remote HTTPS server (with one optional header and OAuth client) or a command. */
+const addCustom = (
+  token: string,
+  scope: string,
+  name: string,
+  type: string,
+  url: string,
+  headerName: string,
+  headerValue: string,
+  clientId: string,
+  clientSecret: string,
+  command: string,
+  args: string,
+): Promise<AppsView> =>
+  appsCall(token, scope, "/custom", {
+    method: "POST",
+    body:
+      type === "command"
+        ? { name: name.trim(), type, command: command.trim(), arguments: argumentsOf(args) }
+        : {
+            name: name.trim(),
+            type: "remote",
+            url: url.trim(),
+            headers:
+              headerName.trim() === "" ? [] : [{ name: headerName.trim(), value: headerValue }],
+            clientId: blankless(clientId),
+            clientSecret: blankless(clientSecret),
+          },
+  });
 
 /** A Secure Form's answer: a login's fields, a key, or a refusal. It goes over HTTPS, never into the chat. */
 const answerForm = (
   token: string,
-  instance: string,
+  scope: string,
   id: string,
   kind: string,
   first: string,
   second: string,
   third: string,
 ): Promise<AppsView> =>
-  appsCall(token, instance, `/forms/${encodeURIComponent(id)}`, {
+  appsCall(token, scope, `/forms/${encodeURIComponent(id)}`, {
     method: "POST",
     body:
       kind === "decline"
@@ -833,12 +1180,12 @@ const devicesCall = async (
 
 const loadIdentity = async (
   token: string,
-  instance: string,
+  scope: string,
   stored: string,
 ): Promise<Result<"loadIdentity">> => {
   if (stored !== "") return { name: "" };
   try {
-    const response = await fetch(`${origin}${instanceApi(instance)}/identity`, {
+    const response = await fetch(`${origin}${scopeApi(scope)}/identity`, {
       headers: authorized(token),
       redirect: "error",
     });
@@ -864,8 +1211,8 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string, instanceId: string): Runtime => ({
-  instanceId,
+const newRuntime = (conversation: number, username: string, scope: string): Runtime => ({
+  scope,
   state: initialSessionState,
   views: new Map(),
   windows: new Map(),
@@ -875,6 +1222,9 @@ const newRuntime = (conversation: number, username: string, instanceId: string):
   manages: new Map(),
   rules: new Map(),
   forks: new Map(),
+  frames: new Map(),
+  framing: new Map(),
+  framed: new Set(),
   outbox: new CommandOutbox(),
   probes: new Set(),
   connection: { kind: "connecting" },
@@ -887,6 +1237,8 @@ const newRuntime = (conversation: number, username: string, instanceId: string):
   username,
   draftSeq: 0,
   draftSeen: "null",
+  workspaceResetId: null,
+  workspaceResetSeq: 0,
 });
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptRanges => {
@@ -1021,6 +1373,63 @@ const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptR
   return sent;
 };
 
+/** A revision's grants, oldest first, and where a frame drawn from each draws from now, worked out as each one comes. */
+type FrameGrants = {
+  readonly grants: readonly string[];
+  readonly steps: { readonly drawn: string; readonly src: string }[];
+};
+
+const frameGrants = (grants: readonly string[]): FrameGrants => ({
+  grants,
+  steps: grants.map((drawn) => ({
+    drawn: `${origin}${drawn}`,
+    src: `${origin}${frameSource(grants, drawn)}`,
+  })),
+});
+
+const frameKey = (item: { readonly id: string; readonly version: number }): string =>
+  `${item.id}@${item.version}`;
+
+/**
+ * Where a frame of an embedded page draws from: a frame drawn now from its revision's newest grant on the backend, or ""
+ * until the session answers; an open frame drawn from an earlier grant from the `src` of its step (src/client/page-frame.ts).
+ */
+const frameOf = (
+  runtime: Runtime,
+  item: SessionState["library"][number],
+): {
+  readonly frame: string;
+  readonly frameSteps: { readonly drawn: string; readonly src: string }[];
+} => {
+  const held =
+    item.kind === "page" && item.embed === true ? runtime.frames.get(frameKey(item)) : undefined;
+  const newest = held?.grants.at(-1);
+  if (held === undefined || newest === undefined) return { frame: "", frameSteps: [] };
+  return { frame: `${origin}${newest}`, frameSteps: held.steps };
+};
+
+/**
+ * Asks the session, on its socket, for the grant of each embedded page's revision this connection has not asked for. A
+ * republished page is a new revision, so its frames draw the new snapshot; a revision the Library no longer lists is
+ * forgotten. A grant opens its page for 12 hours (src/pages.ts, `GRANT_TTL_MS`), so each connection asks again, and a
+ * frame drawn after a reconnect opens.
+ */
+const askFrames = (runtime: Runtime, socket: StreamSocket): void => {
+  const wanted = new Set<string>();
+  for (const item of runtime.state.library) {
+    if (item.kind !== "page" || item.embed !== true) continue;
+    const key = frameKey(item);
+    wanted.add(key);
+    if (runtime.framed.has(key)) continue;
+    const requestId = crypto.randomUUID();
+    const command: ClientCommand = { type: "library.grant", requestId, itemId: item.id };
+    runtime.framing.set(requestId, key);
+    runtime.framed.add(key);
+    socket.send(JSON.stringify(command));
+  }
+  for (const key of runtime.frames.keys()) if (!wanted.has(key)) runtime.frames.delete(key);
+};
+
 const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void => {
   if (typeof data !== "string") {
     endFor(runtime, "Server sent a binary protocol frame.");
@@ -1071,7 +1480,9 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   }
   if (
     parsed.type === "command.result" &&
-    (parsed.command === "conversation.manage" || parsed.command === "approval.decide")
+    (parsed.command === "conversation.manage" ||
+      parsed.command === "approval.decide" ||
+      parsed.command === "schedule.test")
   ) {
     const pending = runtime.manages.get(parsed.requestId);
     runtime.manages.delete(parsed.requestId);
@@ -1093,6 +1504,17 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
             confirm: parsed.error.code === "confirm",
           },
     );
+    return;
+  }
+  if (parsed.type === "command.result" && parsed.command === "library.grant") {
+    const key = runtime.framing.get(parsed.requestId);
+    runtime.framing.delete(parsed.requestId);
+    // A page the Library no longer holds has no grant, and its frame is not drawn.
+    if (key !== undefined && parsed.ok) {
+      const grants = runtime.frames.get(key)?.grants ?? [];
+      if (!grants.includes(parsed.grant))
+        runtime.frames.set(key, frameGrants([...grants, parsed.grant]));
+    }
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "fork.submit") {
@@ -1133,6 +1555,15 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   // A draft the session reports counts as one arrival when it differs from the one before it: the composer takes what
   // arrives once, and the snapshots that repeat it while the person types leave their sentence alone.
   if (parsed.type === "session.snapshot") {
+    const resetId = parsed.session.resetId ?? "";
+    if (runtime.workspaceResetId !== null && runtime.workspaceResetId !== resetId) {
+      runtime.views.clear();
+      runtime.windows.clear();
+      runtime.state = initialSessionState;
+      runtime.outbox.clear();
+      runtime.workspaceResetSeq += 1;
+    }
+    runtime.workspaceResetId = resetId;
     const seen = JSON.stringify(parsed.session.draft ?? null);
     if (seen !== runtime.draftSeen) {
       runtime.draftSeen = seen;
@@ -1140,6 +1571,8 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     }
   }
   dispatch(runtime, { type: "event", event: parsed });
+  if (parsed.type === "session.snapshot" || parsed.type === "session.library")
+    askFrames(runtime, socket);
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
     const desired = runtime.selectedConversation;
@@ -1196,14 +1629,12 @@ const emptyLive = (status: string): Result<"follow"> => ({
   retryMs: 0,
   error: "",
   active: 0,
+  primaryBot: ROOT_CONVERSATION_ID,
   activeTitle: "",
   activeLabel: "Conversation",
   chat: false,
   loaded: false,
-  model: "",
-  thinking: "",
-  tokens: "",
-  cost: "",
+  computerBase: "",
   entries: [],
   newest: 0,
   earlier: false,
@@ -1214,6 +1645,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   runningTurn: 0,
   runningVerb: "",
   liveText: "",
+  liveBlocks: [],
   liveSteps: 0,
   retrying: "",
   compacting: "",
@@ -1231,6 +1663,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   draftConversation: 0,
   draftImages: [],
   draftSeq: 0,
+  workspaceResetSeq: 0,
   configKeys: "",
   configBy: "",
   configSince: 0,
@@ -1267,6 +1700,284 @@ const initialChar = (name: string): string => {
 
 const linesOf = (prefix: string, paragraphs: readonly string[]) =>
   paragraphs.map((text, idx) => ({ key: `${prefix}-${idx}`, idx, text }));
+
+/** The browser can show these sources directly, with ordinary links as the fallback for other destinations. */
+function mediaSource(href: string): { url: URL; relative: boolean; sameSite: boolean } | undefined {
+  try {
+    const relative = /^\/(?![\/\\])/u.test(href);
+    if (!relative && !/^https?:\/\//iu.test(href)) return undefined;
+    const url = new URL(href, "https://local.invalid");
+    const fixture = url.origin === origin && url.hostname === "127.0.0.1";
+    if ((!fixture && url.protocol !== "https:") || url.username || url.password) return undefined;
+    if (relative && (url.origin !== "https://local.invalid" || url.pathname.startsWith("//")))
+      return undefined;
+    return { url, relative, sameSite: relative || fixture };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Find label boundaries in the original Markdown, including escapes and code spans. */
+function rawLinkLabel(raw: string): { start: number; end: number } | undefined {
+  const opening = raw.startsWith("![") ? 1 : raw.startsWith("[") ? 0 : -1;
+  if (opening < 0) return undefined;
+  let nesting = 1;
+  const syntax = /\\.|(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|[\[\]]/gu;
+  for (const part of raw.slice(opening + 1).matchAll(syntax)) {
+    if (part[0] === "[") nesting++;
+    if (part[0] === "]" && --nesting === 0) {
+      return { start: opening + 1, end: opening + part.index + 1 };
+    }
+  }
+  return undefined;
+}
+
+/** Keep the label's escapes and code spans while passing the lexer’s destination to Exact. */
+function linkMarkdown(
+  { raw, href }: Tokens.Link | Tokens.Image,
+  citation: (raw: string) => string | undefined,
+): string {
+  const marker = citation(raw);
+  if (marker !== undefined) return marker;
+  const label = rawLinkLabel(raw);
+  if (!label) return raw;
+  return `${raw.slice(0, label.end + 1)}(<${href.replace(/[<>\s\\]/gu, encodeURIComponent)}>)`;
+}
+
+/** Resolve links from parsed tokens and keep code, escaped text and raw HTML as source. */
+function resolveReplyLinks(
+  source: string,
+  tokens: Token[],
+  citation: (raw: string) => string | undefined,
+): string {
+  let cursor = 0;
+  let result = "";
+  const write = (parts: Token[]) => {
+    for (const token of parts) {
+      const guarded = ["link", "image", "code", "codespan", "escape", "html"].includes(token.type);
+      if (!guarded) {
+        if (token.type === "list") {
+          for (const item of (token as Tokens.List).items) write(item.tokens);
+        } else if ("tokens" in token && Array.isArray(token.tokens)) {
+          write(token.tokens);
+        }
+        continue;
+      }
+      const start = source.indexOf(token.raw, cursor);
+      if (start < 0) continue;
+      result += source.slice(cursor, start);
+      cursor = start + token.raw.length;
+      result +=
+        token.type === "link" || token.type === "image"
+          ? linkMarkdown(token as Tokens.Link | Tokens.Image, citation)
+          : token.raw;
+    }
+  };
+  write(tokens);
+  return result + source.slice(cursor);
+}
+
+/** Preserve a paragraph fragment through Exact’s block scanner without rewriting literal code. */
+function paragraphFragment(text: string): string {
+  const source = text.trimStart();
+  type Span = { start: number; end: number };
+  const codeSpans: Span[] = [];
+  const links: Span[] = [];
+  const locateInline = (tokens: Token[], input: string, offset: number) => {
+    let cursor = 0;
+    for (const token of tokens) {
+      const start = input.indexOf(token.raw, cursor);
+      if (start < 0) continue;
+      cursor = start + token.raw.length;
+      const span = { start: offset + start, end: offset + cursor };
+      if (token.type === "codespan") codeSpans.push(span);
+      if (token.type === "link" || token.type === "image") {
+        if (token.type === "link") links.push(span);
+        const label = rawLinkLabel(token.raw);
+        if (label) {
+          // Marked unescapes brackets before lexing link children, so their offsets
+          // may not match the raw label. Lex the source label for literal code spans.
+          const raw = token.raw.slice(label.start, label.end);
+          const lexer = new Lexer();
+          lexer.state.inLink = true;
+          locateInline(lexer.inlineTokens(raw), raw, span.start + label.start);
+        }
+      } else if ("tokens" in token && Array.isArray(token.tokens)) {
+        locateInline(token.tokens, token.raw, span.start);
+      }
+    }
+  };
+  locateInline(Lexer.lexInline(source), source, 0);
+  const contains = (spans: Span[], position: number) =>
+    spans.some(({ start, end }) => start <= position && position < end);
+
+  return source.replace(
+    /\n|^([ \t]{0,3})([>#]|[+*-](?=[ \t]|$)|(\d{1,9})([.)])(?=[ \t]|$))/gmu,
+    (
+      match,
+      indent: string | undefined,
+      marker: string | undefined,
+      number: string | undefined,
+      punctuation: string | undefined,
+      start: number,
+    ) => {
+      const position = start + (indent?.length ?? 0);
+      if (contains(codeSpans, position)) return match;
+      if (contains(links, position)) return match === "\n" ? " " : match;
+      if (indent === undefined) return match;
+      return punctuation ? indent + number + "\\" + punctuation : indent + "\\" + marker;
+    },
+  );
+}
+
+function replyBlocks(
+  source: string,
+  paragraphs: readonly string[],
+): Result<"follow">["liveBlocks"] {
+  const blocks: Result<"follow">["liveBlocks"] = [];
+  const add = (kind: string, text: string, url = "", rows: string[][] = [], detail = "") => {
+    blocks.push({
+      idx: blocks.length,
+      kind,
+      text,
+      url,
+      detail,
+      rows: rows.map((cells, idx) => ({
+        idx,
+        cells: cells.map((text, column) => ({ column, text })),
+      })),
+    });
+  };
+  // Read the full turn so a blank line inside a fenced block stays part of its code.
+  const markdown = readMarkdown(source);
+  const hasDefinitions = Object.keys(markdown.links).length > 0;
+  const footnotes = new Map<string, string>();
+  for (const { type, raw } of markdown) {
+    const prefix = type === "def" ? /^ {0,3}(\[\^[^\]\s]+\]):[ \t]*/u.exec(raw) : null;
+    const marker = prefix?.[1];
+    if (prefix && marker !== undefined && !footnotes.has(marker)) {
+      footnotes.set(marker, raw.slice(prefix[0].length).trim());
+    }
+  }
+  const cited = new Map<string, number>();
+  const citation = (raw: string): string | undefined => {
+    if (!footnotes.has(raw)) return undefined;
+    const number = cited.get(raw) ?? cited.size + 1;
+    cited.set(raw, number);
+    return `[${number}]`;
+  };
+  let rich = false;
+  const prose = (raw: string, tokens: Token[]): string => {
+    const source = raw.trimEnd();
+    const text = hasDefinitions ? resolveReplyLinks(source, tokens, citation) : source;
+    if (text !== source) rich = true;
+    return text;
+  };
+  const addMedia = (media: Tokens.Image | Tokens.Link): boolean => {
+    const src = footnotes.has(media.raw) ? undefined : mediaSource(media.href);
+    if (!src) return false;
+    const { url, relative, sameSite } = src;
+    const path = url.pathname.toLowerCase();
+    const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
+    let kind = "link";
+    if (
+      media.type === "image" ||
+      (sameSite && /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension))
+    ) {
+      kind = sameSite ? "image" : "external-image";
+    } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
+      kind = "video";
+    } else if (/^(mp3|m4a|aac|wav|ogg|opus|flac)$/u.test(extension)) {
+      kind = "audio";
+    } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
+      kind = "file";
+    }
+    const href = relative ? `${url.pathname}${url.search}${url.hash}` : url.href;
+    const title =
+      media.text !== "" && media.text !== media.href
+        ? media.text
+        : kind === "link"
+          ? sameSite
+            ? url.pathname
+            : url.hostname
+          : (url.pathname.split("/").at(-1) ?? "");
+    const detail =
+      kind === "file"
+        ? [extension.toUpperCase(), sameSite ? "" : url.hostname].filter(Boolean).join(" · ")
+        : sameSite
+          ? ""
+          : url.hostname;
+    add(kind, title, href, [], detail);
+    rich = true;
+    return true;
+  };
+  for (const token of markdown) {
+    if (token.type === "space" || token.type === "def") continue;
+    if (token.type === "table") {
+      const { header, rows } = token as Tokens.Table;
+      const cells = (row: Tokens.TableCell[]) => row.map((cell) => prose(cell.text, cell.tokens));
+      add("table", "", "", [cells(header), ...rows.map(cells)]);
+      rich = true;
+    } else if (token.type === "code") {
+      const code = token as Tokens.Code;
+      add("code", code.text, "", [], code.lang?.trim().split(/\s+/u, 1)[0]?.slice(0, 32) ?? "");
+      rich = true;
+    } else {
+      const part =
+        token.type === "paragraph" && token.tokens?.length === 1 ? token.tokens[0] : undefined;
+      const media =
+        part?.type === "image" || part?.type === "link"
+          ? (part as Tokens.Image | Tokens.Link)
+          : undefined;
+      if (media && addMedia(media)) continue;
+      if (token.type === "paragraph" && token.tokens?.some((part) => part.type === "image")) {
+        let pending: Token[] = [];
+        let split = false;
+        const flush = () => {
+          const raw = pending
+            .map((part) => part.raw)
+            .join("")
+            .trimEnd();
+          if (raw.trim()) add("prose", paragraphFragment(prose(raw, pending)));
+          pending = [];
+        };
+        for (const part of token.tokens) {
+          if (part.type === "image" && mediaSource((part as Tokens.Image).href)) {
+            flush();
+            addMedia(part as Tokens.Image);
+            split = true;
+          } else {
+            pending.push(part);
+          }
+        }
+        if (split) {
+          flush();
+          continue;
+        }
+      }
+      add("prose", prose(token.raw, [token]));
+      if (token.type === "list") {
+        // Preserve list numbering and indentation, with the images just beneath the list.
+        walkTokens([token], (part) => {
+          if (part.type === "image") addMedia(part as Tokens.Image);
+        });
+      }
+    }
+  }
+  if (rich) {
+    if (cited.size > 0) {
+      add(
+        "prose",
+        [...cited].map(([marker, number]) => `${number}. ${footnotes.get(marker)}`).join("\n"),
+      );
+    }
+    return blocks;
+  }
+  // Ordinary replies keep their paragraph boundaries, selection indices and normal Markdown formatting.
+  blocks.length = 0;
+  for (const paragraph of paragraphs) add("prose", paragraph);
+  return blocks;
+}
 
 const clipped = (words: string, limit = 120): string => {
   const line = words.replace(/\s+/g, " ").trim();
@@ -1616,6 +2327,9 @@ const messagesOf = (
     // The triggers the bot made: each one's URL, and the key and email address its result's details carry for the person
     // alone.
     const triggers: Result<"follow">["entries"][number]["triggers"] = [];
+    const connectCards: Result<"follow">["entries"][number]["connectCards"] = [];
+    // The pages the bot published to show here: each draws inside the row, from the Library, while it is still embedded.
+    const embeds: Result<"follow">["entries"][number]["embeds"] = [];
     const capsuleInputs: Array<{
       name: string;
       status: (typeof row.executions)[number]["status"];
@@ -1625,7 +2339,13 @@ const messagesOf = (
     if (row.turnStart === true) turnId = row.id;
     const tools: Result<"follow">["entries"][number]["tools"] = [];
     for (const execution of row.executions) {
-      const { time: _time, paragraphs: outParagraphs, diagnostics: execDiags, ...rest } = execution;
+      const {
+        time: _time,
+        paragraphs: outParagraphs,
+        diagnostics: execDiags,
+        images: shown,
+        ...rest
+      } = execution;
       const args = recordOf(execution.args);
       if (isRelay(execution)) {
         relayStrings.push(execution.name === "work_item_message" ? "worker" : "subagent");
@@ -1643,6 +2363,30 @@ const messagesOf = (
             email: typeof made.email === "string" ? made.email : "",
           });
       }
+      if (execution.name === PUBLISH_PAGE_TOOL && execution.status === "completed") {
+        const published = recordOf(execution.details);
+        if (
+          published.embed === true &&
+          typeof published.id === "string" &&
+          !embeds.some(({ item }) => item === published.id)
+        )
+          embeds.push({ card: `${row.id}-${embeds.length}`, item: published.id });
+      }
+      if (execution.name === "request_app" && execution.status === "completed") {
+        const requested = recordOf(execution.details);
+        if (
+          typeof requested.app === "string" &&
+          /^[a-z][a-z0-9_-]{0,19}$/u.test(requested.app) &&
+          typeof requested.title === "string" &&
+          typeof requested.line === "string"
+        ) {
+          if (!connectCards.some(({ app }) => app === requested.app)) {
+            connectCards.push({ app: requested.app, title: requested.title, line: requested.line });
+          }
+          // The card itself is this tool's visible result.
+          continue;
+        }
+      }
       const idx = tools.length;
       const summary = toolTarget(args);
       const reason = firstLine(outParagraphs[0] ?? execDiags[0]?.message ?? "");
@@ -1653,6 +2397,7 @@ const messagesOf = (
         idx,
         verb: stepVerb(execution.name, execution.status, summary),
         lines: linesOf(`t-${row.id}-${idx}`, outParagraphs),
+        photos: photosOf(`t-${row.id}-${idx}`, shown),
         diagnostics: execDiags.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
         summary,
         reason: execution.status === "failed" ? reason : "",
@@ -1685,8 +2430,10 @@ const messagesOf = (
       quoteAuthor,
       quoteText,
       lines: linesOf(`m-${row.id}`, paragraphs),
+      blocks: role === "assistant" ? replyBlocks(row.text, paragraphs) : [],
       photos: photosOf(`m-${row.id}`, row.images),
       voice: row.voice === undefined ? "" : voiceLength(row.voice.seconds),
+      fromPage: row.page?.title ?? "",
       author,
       speakerName: row.speaker?.name ?? "",
       speakerPicture: row.speaker?.picture ?? "",
@@ -1717,7 +2464,9 @@ const messagesOf = (
         !carriesWords(row) &&
         row.turn === undefined &&
         takeOver === undefined &&
-        triggers.length === 0,
+        triggers.length === 0 &&
+        connectCards.length === 0 &&
+        embeds.length === 0,
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
@@ -1735,6 +2484,8 @@ const messagesOf = (
       takeOver: takeOver !== undefined,
       takeOverReason: takeOver ?? "",
       triggers,
+      connectCards,
+      embeds,
     });
   }
   // A turn's label is its whole work, and a turn's last readable row can come before its tools: the label settles
@@ -1767,14 +2518,18 @@ const messagesOf = (
 const TAKE_OVER_TOOL = "browser_take_over";
 /** The trigger tool whose result's details hand the person a new trigger's key (src/triggers.ts). */
 const CREATE_TRIGGER_TOOL = "create_trigger";
+/** The tool whose result's details name a page the bot shows inside its message (src/pages.ts). */
+const PUBLISH_PAGE_TOOL = "publish_page";
 
 /**
  * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind
  * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot. It
  * opens on the screen of the chat open in the app, as each bot browses in a window of its own.
  */
-const computerUrl = (instance: string, chat: number): string =>
-  `${origin}${instanceApi(instance)}/computer/?chat=${chat}`;
+const computerUrl = (scope: string, chat: number): string => `${computerBase(scope)}?chat=${chat}`;
+
+/** The workspace's browser on the Worker: its take-over page, and beside it the screen, its stills and Teach a task. */
+const computerBase = (scope: string): string => `${origin}${scopeApi(scope)}/computer/`;
 
 const costFormatter = new Intl.NumberFormat(undefined, {
   style: "currency",
@@ -1817,30 +2572,6 @@ const pulseOf = (units: readonly ActivityUnit[]): string => {
   if (background.length === 1)
     return first.label === "" ? "Subagent working…" : `Subagent: ${first.label}`;
   return `${background.length} background tasks active`;
-};
-
-const detailsOf = (
-  active: ConversationSnapshot | undefined,
-): Pick<Result<"follow">, "model" | "thinking" | "tokens" | "cost"> => {
-  if (active === undefined) return { model: "", thinking: "", tokens: "", cost: "" };
-  const agent = active.agent;
-  let tokens = 0;
-  let cost = 0;
-  for (const bucket of [active.usage?.models ?? {}, active.usage?.tools ?? {}]) {
-    for (const value of Object.values(bucket)) {
-      tokens += value.totalTokens;
-      cost += value.cost.total;
-    }
-  }
-  return {
-    model:
-      agent?.model === undefined
-        ? "Provider default"
-        : `${agent.model.provider}/${agent.model.modelId}`,
-    thinking: agent?.thinkingLevel ?? "off",
-    tokens: tokens.toLocaleString(),
-    cost: costFormatter.format(cost),
-  };
 };
 
 type Row = Result<"follow">["rows"][number];
@@ -1900,6 +2631,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       archived: false,
       picture: MAIN_BOT_PICTURE,
       group: false,
+      label: "",
     });
   }
   // A chat a person started is a bot of their own: it keeps its own row under Main, wearing its picture, named by the
@@ -1924,7 +2656,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       kind: "chat",
       title,
       phrase,
-      searchText: `${title} ${phrase} chat bot`.toLowerCase(),
+      searchText: `${title} ${chat.label ?? ""} ${phrase} chat bot`.toLowerCase(),
       // The four things a person may do to a chat of their own reach this row and no other: the main chat and a fork
       // belong to the session and the task that owns them.
       manageable: true,
@@ -1932,6 +2664,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       archived: chat.archived === true,
       picture: group ? GROUP_PICTURE : (chat.picture ?? defaultBotPicture(chat.id)),
       group,
+      label: chat.label ?? "",
     };
     (row.archived ? archived : rows).push(row);
   }
@@ -1952,6 +2685,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       archived: false,
       picture: "",
       group: false,
+      label: "",
     });
   }
   return { rows, forks, archivedRows: archived };
@@ -1979,23 +2713,46 @@ const parkedCalls = (activity: ActivityGraph | undefined): ParkedCall[] =>
     )
     .toSorted((a, b) => a.taskId - b.taskId);
 
-/** What a card's heading says: a message is a draft that waits to be sent, anything else an action that waits. */
+/**
+ * What a card's heading says: a message is a draft that waits to be sent, a question waits for an answer, anything else
+ * an action that waits.
+ */
 const approvalHeading = (card: ApprovalCard): string =>
   card.kind === "message"
     ? "Needs approval · Draft"
-    : card.kind === "settings"
-      ? "Change Auto Review"
-      : "Needs approval";
+    : card.kind === "question"
+      ? "Question"
+      : card.kind === "settings"
+        ? "Change Auto Review"
+        : "Needs approval";
 
-/** What waits on a person's OK: the work behind each is stopped until they answer. */
-const needsOf = (parked: readonly ParkedCall[]): Result<"follow">["needs"] =>
-  parked.map(({ taskId, conversationId, card }) => ({
+/** What a Secure Form asks for, as its card and Needs you name it. */
+const formTitle = (form: SecureFormSummary): string =>
+  form.kind === "login" ? `Sign-in for ${form.host}` : form.label;
+
+/**
+ * What waits for the person: the calls parked on their answer, then the Secure Forms a bot waits on. The work behind
+ * each is stopped until they answer.
+ */
+const needsOf = (
+  parked: readonly ParkedCall[],
+  forms: readonly SecureFormSummary[],
+): Result<"follow">["needs"] => [
+  ...parked.map(({ taskId, conversationId, card }) => ({
     key: `a-${taskId}`,
     sentence: card.title,
     sub: approvalHeading(card),
     conversationId,
     searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
-  }));
+  })),
+  ...forms.map((form) => ({
+    key: `f-${form.id}`,
+    sentence: formTitle(form),
+    sub: "Secure form",
+    conversationId: form.conversationId,
+    searchText: `${formTitle(form)} ${form.host} secure form`.toLowerCase(),
+  })),
+];
 
 /** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
 const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
@@ -2012,9 +2769,15 @@ const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decis
   bodyLabel: card.body?.label ?? "",
   body: card.body?.text ?? "",
   editable: card.body !== undefined,
+  question: card.kind === "question",
   offerAlways: card.offerAlways,
-  allowLabel: card.kind === "message" ? "Send" : card.offerAlways ? "Allow once" : "Allow",
-  denyLabel: card.kind === "message" ? "Discard" : "Deny",
+  allowLabel:
+    card.kind === "message" || card.kind === "question"
+      ? "Send"
+      : card.offerAlways
+        ? "Allow once"
+        : "Allow",
+  denyLabel: card.kind === "message" ? "Discard" : card.kind === "question" ? "Skip" : "Deny",
   expiresAt: card.expiresAt ?? 0,
 });
 
@@ -2097,12 +2860,13 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       activeSummary !== undefined &&
       activeId !== ROOT_CONVERSATION_ID &&
       activeSummary.owner === undefined,
-    ...detailsOf(active),
-    computerUrl: computerUrl(runtime.instanceId, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
+    computerUrl: computerUrl(runtime.scope, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
+    computerBase: computerBase(runtime.scope),
     status: connectionOf(runtime),
     retryMs: retryDelay(runtime.failures),
     error: state.error ?? "",
     active: activeId,
+    primaryBot: state.primaryBot,
     loaded: active !== undefined,
     entries: messages,
     newest: messages.at(-1)?.id ?? 0,
@@ -2114,6 +2878,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     runningTurn,
     runningVerb,
     liveText: active?.live?.text ?? "",
+    liveBlocks: active?.live?.text ? replyBlocks(active.live.text, [active.live.text]) : [],
     liveSteps: Math.floor((active?.live?.text.length ?? 0) / 40),
     retrying: active?.live?.retry?.error ?? "",
     compacting: compactionLabel(active?.compactions ?? []),
@@ -2125,7 +2890,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         ? `${active.failure.kind} failed: ${active.failure.message}`
         : "",
     typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(parked),
+    needs: needsOf(parked, state.forms),
     rows,
     archivedRows,
     archivedCount: archivedRows.length,
@@ -2142,6 +2907,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       bytes: image.bytes,
     })),
     draftSeq: runtime.draftSeq,
+    workspaceResetSeq: runtime.workspaceResetSeq,
     configKeys: state.config?.keys.join(", ") ?? "",
     configBy: state.config?.by ?? "",
     configSince: state.config?.at ?? 0,
@@ -2161,6 +2927,8 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       zone: zoneOf(each.timezone === undefined ? undefined : canonicalZone(each.timezone)),
       paused: each.paused === true,
       routine: each.routine,
+      conversation: each.conversationId ?? 0,
+      instruction: each.instruction ?? each.title,
       runs: (each.runs ?? []).map((run) => ({
         id: run.id,
         at: run.at,
@@ -2178,6 +2946,9 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       at: item.updatedAt,
       open: `${origin}${item.open}`,
       shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
+      embed: item.embed === true,
+      version: item.version,
+      ...frameOf(runtime, item),
     })),
     forms: state.forms.map((form) => ({
       id: form.id,
@@ -2362,10 +3133,10 @@ const follow = (
   deepLink: string,
 ): Promise<Result<"follow">> => {
   const linked = conversationFromLink(deepLink === "" ? null : deepLink);
-  const instance = id === "repo" ? "" : id;
+  const scope = id === "repo" ? "" : id;
   let runtime = runtimes.get(id);
   if (runtime === undefined) {
-    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, instance);
+    runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, scope);
     runtimes.set(id, runtime);
   }
   const current = runtime;
@@ -2374,10 +3145,13 @@ const follow = (
   if (token !== "") query.set("token", token);
   const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
   if (from !== undefined) query.set("fromEntryId", String(from));
-  return fetch(`${socketOrigin}${instanceApi(instance)}/sessions/repo?${query.toString()}`, {
+  if (scope === "") query.set("resetId", current.workspaceResetId ?? "");
+  return fetch(`${socketOrigin}${scopeApi(scope)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.pages.clear();
+        current.framing.clear();
+        current.framed.clear();
         current.generation = attempt;
         current.heard = false;
         current.connection = { kind: "open", socket };
@@ -2397,6 +3171,8 @@ const follow = (
       if (event.type === "close" || event.type === "error") {
         const was = current.connection;
         current.pages.clear();
+        current.framing.clear();
+        current.framed.clear();
         current.probes.clear();
         failSearches(current);
         failChats(current);
@@ -2406,6 +3182,7 @@ const follow = (
           was.kind === "open" && was.ending !== undefined
             ? was.ending
             : event.type === "close" &&
+                reason !== REPOSITORY_RESET_CLOSE &&
                 (terminalProtocolClose(event.code ?? 0) || signedOutClose(event.code ?? 0, reason))
               ? reason || DEFAULT_FAILURE
               : was.kind === "failed"
@@ -2433,6 +3210,9 @@ const sources: Sources = {
   listSessions: ([token, scope]) => listSessions(token, scope),
   listWorkspaces: ([token]) => listWorkspaces(token),
   createWorkspace: ([token]) => createWorkspace(token),
+  workspacePrimary: ([token, id]) => workspacePrimary(token, id),
+  changePrimaryBot: ([token, scope, conversationId]) =>
+    changePrimaryBot(token, scope, conversationId),
   deleteWorkspace: ([token, scope]) => deleteWorkspace(token, scope),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   readConfig: ([token, scope]) => readConfig(token, scope),
@@ -2446,10 +3226,42 @@ const sources: Sources = {
   },
   clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
   readMachine: ([token, scope]) => readMachine(token, scope),
+  readHooks: ([token, scope]) => hooksCall(token, scope),
+  deleteHook: ([token, scope, id]) => hooksCall(token, scope, id),
+  readStill: ([token, scope, chat]) => readStill(token, scope, chat),
+  openScreen: ([token, scope, chat]) => openScreen(token, scope, chat),
+  teach: ([token, scope, chat, what, description, startedAt]) =>
+    teachTask(token, scope, chat, what, description, startedAt),
   controlMachine: ([token, scope, action]) => controlMachine(token, scope, action),
   readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
   changeApps: ([token, scope, what, first, second, secret, extra]) =>
     changeApps(token, scope, what, first, second, secret, extra),
+  addCustom: ([
+    token,
+    scope,
+    name,
+    type,
+    url,
+    headerName,
+    headerValue,
+    clientId,
+    clientSecret,
+    command,
+    args,
+  ]) =>
+    addCustom(
+      token,
+      scope,
+      name,
+      type,
+      url,
+      headerName,
+      headerValue,
+      clientId,
+      clientSecret,
+      command,
+      args,
+    ),
   answerForm: ([token, scope, id, kind, first, second, third]) =>
     answerForm(token, scope, id, kind, first, second, third),
   retryList: () => ack(true),
@@ -2566,7 +3378,7 @@ const sources: Sources = {
   sendVoiceNote: async ([
     ,
     token,
-    instance,
+    scope,
     conversationId,
     username,
     path,
@@ -2585,15 +3397,12 @@ const sources: Sources = {
       username,
     });
     try {
-      const response = await fetch(
-        `${origin}${instanceApi(instance)}/voice-notes?${query.toString()}`,
-        {
-          method: "POST",
-          headers: { ...authorized(token), "Content-Type": type },
-          redirect: "error",
-          exactBodyFrom: path,
-        } as RequestInit,
-      );
+      const response = await fetch(`${origin}${scopeApi(scope)}/voice-notes?${query.toString()}`, {
+        method: "POST",
+        headers: { ...authorized(token), "Content-Type": type },
+        redirect: "error",
+        exactBodyFrom: path,
+      } as RequestInit);
       const body: unknown = await response.json().catch(() => null);
       const error =
         typeof body === "object" &&
@@ -2665,10 +3474,14 @@ const sources: Sources = {
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
-  clearDraft: ([id]) => {
+  clearDraft: ([id, conversationId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, { type: "draft.clear", requestId: crypto.randomUUID() });
+    const sent = sendFrame(runtime, {
+      type: "draft.clear",
+      requestId: crypto.randomUUID(),
+      conversationId,
+    });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   /**
@@ -2717,6 +3530,18 @@ const sources: Sources = {
       runtime.manages.set(requestId, { settle: resolve });
     });
   },
+  testSchedule: ([id, scheduleId]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      if (!sendFrame(runtime, { type: "schedule.test", requestId, scheduleId })) {
+        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
+        return;
+      }
+      runtime.manages.set(requestId, { settle: resolve });
+    });
+  },
   cancelSchedule: ([id, scheduleId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
@@ -2738,6 +3563,31 @@ const sources: Sources = {
       scheduleId,
     });
     return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  },
+  /**
+   * The person sends what an embedded page proposed, with their own press in the app: the session gives it to the bot
+   * that made the page, marked as from the page (src/pages.ts, `admitPageMessage`).
+   */
+  sendPageMessage: ([id, conversationId, item, text]) => {
+    const runtime = runtimes.get(id);
+    if (runtime === undefined) return ack(false, "The session is not connected");
+    if (text.trim() === "" || text.length > MAX_PAGE_MESSAGE_CHARACTERS)
+      return ack(false, "The page's message is empty or too long to send.");
+    return new Promise((resolve) => {
+      const accepted = (ok: boolean): void =>
+        resolve(ack(ok, ok ? "" : (runtime.state.error ?? "")));
+      sendRetriable(
+        runtime,
+        {
+          type: "prompt.submit",
+          requestId: crypto.randomUUID(),
+          conversationId,
+          content: text,
+          page: item,
+        },
+        accepted,
+      );
+    });
   },
   // A person shares a Library item, stops sharing it or removes it: the session sends the Library after the change.
   manageLibrary: ([id, itemId, action]) => {
@@ -2782,6 +3632,9 @@ const sources: Sources = {
     manage(runtimes.get(id), conversationId, { kind: "archive", archived }),
   pinChat: ([id, conversationId, pinned]) =>
     manage(runtimes.get(id), conversationId, { kind: "pin", pinned }),
+  // A bot's label: its role in a few words; empty words take it away.
+  labelChat: ([id, conversationId, label]) =>
+    manage(runtimes.get(id), conversationId, { kind: "label", label }),
   // A bot's picture is one of the set the Worker accepts; the menu offers no other.
   pictureChat: ([id, conversationId, picture]) =>
     isBotPicture(picture)

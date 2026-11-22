@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { HANDOFF_PREFIX, listBots, MAX_HOPS } from "../src/handoff.ts";
+import { HANDOFF_PREFIX, listBots, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { BOT_PICTURES } from "../src/protocol.ts";
 import { crashable } from "./crash.ts";
@@ -162,6 +162,30 @@ describe("a handoff between bots", () => {
       "Not sent: no bot has id 99. bots lists the ones there are.",
       "Not sent: that is you.",
     ]);
+    await world.harness.close(context);
+  });
+
+  it(`sends at most ${MAX_MESSAGES_PER_RUN} messages in one turn, however many tool rounds it takes`, async () => {
+    let chatId = 0;
+    const results: string[] = [];
+    const world = await openWorkspace(({ role, text }) => {
+      if (role === "user" && text.includes("Keep asking")) return send(chatId, "Anything?");
+      if (role === "toolResult" && text.startsWith("Sent to")) {
+        results.push(text);
+        return send(chatId, "Anything?");
+      }
+      if (role === "toolResult") results.push(text);
+      return answer("Done.");
+    });
+    chatId = world.chat!.id;
+    await say(world.root, "Keep asking Research.");
+    expect(results.filter((each) => each.startsWith("Sent to"))).toHaveLength(MAX_MESSAGES_PER_RUN);
+    expect(results.at(-1)).toMatch(/^Not sent: /u);
+    // A new turn starts the count over.
+    await say(world.root, "Keep asking Research again.");
+    expect(results.filter((each) => each.startsWith("Sent to"))).toHaveLength(
+      2 * MAX_MESSAGES_PER_RUN,
+    );
     await world.harness.close(context);
   });
 });

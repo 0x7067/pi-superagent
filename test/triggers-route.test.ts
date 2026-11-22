@@ -1,7 +1,8 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { MAX_TRIGGER_PAYLOAD_BYTES } from "../src/triggers.ts";
+import { type HookEnv, triggerCall } from "../src/trigger-routes.ts";
+import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "../src/triggers.ts";
 import { uniqueName } from "./names.ts";
 
 type Made = {
@@ -37,11 +38,11 @@ describe("trigger routes", () => {
   });
 
   /** A served workspace with one trigger a person made, and a sender's POST to it. */
-  const withTrigger = async () => {
+  const withTrigger = async (limits: Record<string, unknown> = {}) => {
     const { call } = serve();
     const created = await call("/api/triggers", {
       method: "POST",
-      body: JSON.stringify({ instruction: "Triage the new Linear issue" }),
+      body: JSON.stringify({ instruction: "Triage the new Linear issue", ...limits }),
     });
     expect(created.status).toBe(200);
     expect(created.headers.get("Cache-Control")).toBe("no-store");
@@ -112,6 +113,74 @@ describe("trigger routes", () => {
     ).toBe(404);
   });
 
+  it("answers a call its trigger's match turns away as received and ignored, and refuses limits it cannot keep", async () => {
+    const { call, made, post } = await withTrigger({
+      match: { path: "$.data.priority", equals: "1" },
+      until: "2099-01-01T00:00:00Z",
+    });
+    const auth = { Authorization: `Bearer ${made.key}` };
+    const low = await post(
+      { ...auth, "Linear-Delivery": "d-1" },
+      JSON.stringify({ data: { priority: 3 } }),
+    );
+    expect(low.status).toBe(200);
+    expect(await low.json()).toEqual({ result: "ignored" });
+    const urgent = await post(
+      { ...auth, "Linear-Delivery": "d-2" },
+      JSON.stringify({ data: { priority: 1 } }),
+    );
+    expect(await urgent.json()).toEqual({ result: "accepted" });
+
+    for (const limits of [
+      { match: { path: "data.priority", equals: "1" } },
+      { match: {} },
+      { until: "2020-01-01T00:00:00Z" },
+      { until: "tomorrow" },
+      { batchMinutes: 0 },
+      { batchMinutes: "60" },
+    ])
+      expect(
+        (
+          await call("/api/triggers", {
+            method: "POST",
+            body: JSON.stringify({ instruction: "Anything", ...limits }),
+          })
+        ).status,
+      ).toBe(400);
+  });
+
+  it("makes a trigger with the workflow a person names, and refuses one that names no skill", async () => {
+    const { call, made } = await withTrigger({ workflow: "triage" });
+    const listed = (await (await call("/api/triggers")).json()) as {
+      readonly triggers: readonly { readonly id: string; readonly workflow?: string }[];
+    };
+    expect(listed.triggers.find(({ id }) => id === made.trigger.id)?.workflow).toBe("triage");
+    for (const workflow of [5, "../triage", ""])
+      expect(
+        (
+          await call("/api/triggers", {
+            method: "POST",
+            body: JSON.stringify({ instruction: "Anything", workflow }),
+          })
+        ).status,
+      ).toBe(400);
+  });
+
+  it("answers 429 with Retry-After while the trigger's bot holds all the events it may, so the sender retries", async () => {
+    const session = { hook: async () => ({ kind: "busy" }) };
+    const answered = await triggerCall(
+      new Request("https://agent.example/api/hooks/1-0123456789abcdef0123456789abcdef", {
+        method: "POST",
+        headers: { Authorization: "Bearer pst_any" },
+        body: "{}",
+      }),
+      { GITHUB_REPO: "acme/busy", SESSIONS: { getByName: () => session } } as unknown as HookEnv,
+      "1-0123456789abcdef0123456789abcdef",
+    );
+    expect(answered.status).toBe(429);
+    expect(answered.headers.get("Retry-After")).toBe(String(BACKLOG_RETRY_SECONDS));
+  });
+
   it("refuses a trigger on a conversation that is not a bot, and a call for a workspace that is not served", async () => {
     const { call } = serve();
     const refused = await call("/api/triggers", {
@@ -128,13 +197,13 @@ describe("trigger routes", () => {
       { ...env, GITHUB_REPO: "" },
     );
     expect(unserved.status).toBe(404);
-    const strangerInstance = await worker.fetch(
+    const strangerWorkspace = await worker.fetch(
       new Request(
-        "https://agent.example/api/hooks/1-0123456789abcdef0123456789abcdef?instance=00000000-0000-4000-8000-000000000000",
+        "https://agent.example/api/hooks/1-0123456789abcdef0123456789abcdef?workspace=00000000-0000-4000-8000-000000000000",
         { method: "POST", headers: { Authorization: "Bearer pst_any" }, body: "{}" },
       ),
       env,
     );
-    expect(strangerInstance.status).toBe(404);
+    expect(strangerWorkspace.status).toBe(404);
   });
 });

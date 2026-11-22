@@ -5,7 +5,7 @@
 test "Devices lists each device and its use, and Connect another device mints a token that joins the list"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -55,7 +55,7 @@ test "Devices lists each device and its use, and Connect another device mints a 
 test "revoking a device asks first, then signs out that device alone, and the older devices all at once"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -98,7 +98,7 @@ test "revoking a device asks first, then signs out that device alone, and the ol
 test "revoking the device the app signed in with forgets its token and asks for another"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-alpha"}
   reload
@@ -127,7 +127,7 @@ test "revoking the device the app signed in with forgets its token and asks for 
   request POST "/test/mode" {"auth": false}
 
 test "the Devices sheet says why it could not read the devices or mint a token"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha", "devices": "broken", "tokens": "forbidden"}
   reload
@@ -162,7 +162,7 @@ test "a reload on the Devices address lists the devices again"
   expect tree missing "devices-empty"
 
 test "a device revoked from elsewhere signs out at once: the app forgets its token and asks for another"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-alpha"}
   reload

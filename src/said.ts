@@ -35,16 +35,24 @@ export function entrySaid(entry: {
 
 /**
  * The last thing a bot said in its own chat, among entries oldest first, or "" when nothing was. A turn a group's
- * message opened is the group's (`turnOpener`): what the bot said in it is not its chat's.
+ * message opened is the group's (`turnOpener`): what the bot said in it is not its chat's. In a turn that sent a reply
+ * (src/reply.ts), the reply is what the bot said, and its working notes are not.
  */
 export const lastSaid = (entries: readonly Parameters<typeof entrySaid>[0][]): string => {
   let said = "";
   let group = false;
+  let replied = false;
   for (const entry of entries) {
     const opens = turnOpener(entry);
-    if (opens !== undefined) group = opens === "group";
+    if (opens !== undefined) {
+      group = opens === "group";
+      replied = false;
+    }
     const line = group ? undefined : entrySaid(entry);
-    if (line !== undefined) said = line;
+    if (line === undefined) continue;
+    const reply = botPost(entry) !== undefined;
+    if (reply || !replied) said = line;
+    if (reply) replied = true;
   }
   return said;
 };
@@ -56,14 +64,21 @@ export const lastSaid = (entries: readonly Parameters<typeof entrySaid>[0][]): s
 export async function lastSaidBack(
   next: () => Promise<Parameters<typeof entrySaid>[0] | undefined>,
 ): Promise<string> {
-  let candidate: string | undefined;
+  let reply: string | undefined;
+  let words: string | undefined;
   for (let entry = await next(); entry !== undefined; entry = await next()) {
-    candidate ??= entrySaid(entry);
+    const line = entrySaid(entry);
+    if (line !== undefined) {
+      if (botPost(entry) !== undefined) reply ??= line;
+      else words ??= line;
+    }
     const opens = turnOpener(entry);
-    if (opens === "group") candidate = undefined;
-    else if (opens === "chat" && candidate !== undefined) return candidate;
+    if (opens === "group") {
+      reply = undefined;
+      words = undefined;
+    } else if (opens === "chat" && (reply ?? words) !== undefined) return reply ?? words ?? "";
   }
-  return candidate ?? "";
+  return reply ?? words ?? "";
 }
 
 /** Markdown as one line of plain text, cut at `SAID_CHARACTERS` with an ellipsis. */
@@ -79,7 +94,7 @@ export function saidLine(markdown: string): string {
  * strikes through only between double tildes, so the line does too.
  */
 export function plainText(markdown: string): string {
-  return words(reader.lexer(markdown)).replace(/\s+/gu, " ").trim();
+  return words(readMarkdown(markdown)).replace(/\s+/gu, " ").trim();
 }
 
 /** GFM, whose tables the chat draws, with strikethrough between double tildes alone, as the chat draws it. */
@@ -90,6 +105,8 @@ const reader = new Marked({
     del: (source: string) => (source.startsWith("~~") ? false : undefined),
   },
 });
+
+export const readMarkdown = (source: string) => reader.lexer(source);
 
 /** The words of a run of Markdown tokens: inline ones run on, and a block stands apart from its neighbours. */
 const words = (tokens: readonly Token[]): string => tokens.map(word).join("");

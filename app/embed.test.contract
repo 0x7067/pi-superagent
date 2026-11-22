@@ -1,0 +1,306 @@
+// A page a bot published with embed: its message shows the page, and what the page posts waits under it until the
+// person sends it, as a message to the bot that made the page, marked as from the page.
+test "an embedded page's post proposes one message, which goes to its bot marked as from the page only on Send"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "embed-3-0"
+  expect text "embed-title-3-0" == "Launch checklist"
+  // No other row draws the page.
+  expect tree missing "embed-5-0"
+  // The page posts its message twice as it loads, with nobody's press: one proposal shows, and nothing is sent.
+  clock until state proposalText == "Mark step 2 done" within 15000
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+  request GET "/test/received/prompt.submit/0"
+  // Discarded, it sends nothing.
+  tap "embed-discard-3-0"
+  expect tree missing "embed-proposal-3-0"
+  request GET "/test/received/prompt.submit/0"
+  // Posted again by a fresh load, and sent with the person's press: one message, to Main, marked as from the page.
+  reload
+  clock settle
+  clock until state proposalText == "Mark step 2 done" within 15000
+  tap "embed-send-3-0"
+  clock until state proposalText == "" within 15000
+  clock settle
+  expect tree missing "embed-proposal-3-0"
+  request GET "/test/prompt/1%2Fpage%20p50%2FMark%20step%202%20done"
+  request GET "/test/received/prompt.submit/1"
+  expect text "from-page-label-101" == "From the page · Launch checklist"
+
+// A native app has no Cloudflare Access cookie and a frame carries no device token: the page still draws, from a grant
+// the app asks for over its own signed-in connection.
+test "on a native app signed in with a device token, an embedded page draws and proposes its message"
+  at "/repo/chat/1"
+  size 390x844
+  request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-embed"}
+  reload
+  clock settle
+  clock data
+  type "token-input" "pst_fixture"
+  tap "token-save"
+  clock data
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  expect tree has "embed-3-0"
+  clock until state proposalText == "Mark step 2 done" within 15000
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+  request GET "/test/received/prompt.submit/0"
+
+// A native app frames the page from Exact's wrapper at exact.invalid, not from the Worker's origin: served with the
+// Worker's frame-ancestors (src/pages.ts, `pageHeaders`), the page still draws there and proposes its message. The web
+// app's origin is not the fixture's here, so only the native hosts run it.
+test "on a native app, a page served with the Worker's frame-ancestors draws and proposes its message" on ios, macos
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed", "frameAncestors": "'self' exact.invalid"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "embed-3-0"
+  clock until state proposalText == "Mark step 2 done" within 15000
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+  request GET "/test/received/prompt.submit/0"
+
+// Published again, an open message draws the new revision, and what the old one proposed goes with it.
+test "a page published again draws its new revision in an open message, and the old revision's proposal goes"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  request POST "/test/publish" {"id": "p50", "post": "Mark step 3 done"}
+  clock until state proposalText == "Mark step 3 done" within 15000
+  clock settle
+  expect text "embed-proposal-text-3-0" == "Mark step 3 done"
+  expect state live.library.0.version == 2
+  tap "embed-send-3-0"
+  clock until state proposalText == "" within 15000
+  request GET "/test/prompt/1%2Fpage%20p50%2FMark%20step%203%20done"
+  request GET "/test/received/prompt.submit/1"
+
+// A proposal waits only while its page is drawn: removed from the Library, the page takes it along, and another
+// page's post shows in its place.
+test "a page removed from the Library takes its waiting proposal along, and another page then proposes"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  tap "workspace-menu-button"
+  clock settle
+  tap "menu-library"
+  clock settle
+  tap "library-p50" contextmenu
+  clock settle
+  tap "library-menu-remove"
+  clock settle
+  request GET "/test/library/p50/remove"
+  clock until state live.library.length == 3 within 15000
+  tap "library-close"
+  clock settle
+  expect tree missing "embed-3-0"
+  request POST "/test/publish" {"id": "p51"}
+  clock until state proposalText == "Approve the notes" within 15000
+  clock settle
+  expect tree has "embed-frame-7-0"
+  expect text "embed-proposal-text-7-0" == "Approve the notes"
+  request GET "/test/received/prompt.submit/0"
+
+// A page may send a click's worth of words: a longer post stays under the page with the reason, and nothing goes.
+test "a page's post too long to send shows why under the page and sends nothing"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  request POST "/test/publish" {"id": "p50", "post": "a", "repeat": 4001}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalItem == "p50" within 15000
+  clock settle
+  expect text "embed-proposal-error-3-0" == "Too long to send: a page may send at most 4,000 characters."
+  expect tree missing "embed-send-3-0"
+  request GET "/test/received/prompt.submit/0"
+  tap "embed-discard-3-0"
+  expect tree missing "embed-proposal-3-0"
+  request GET "/test/received/prompt.submit/0"
+
+// A reconnect asks for a fresh grant, but an open page keeps the frame it was drawn in: it does not load again, so
+// what the person typed into it stays, and its proposal still waits.
+test "a reconnect leaves an open embedded page loaded, with its proposal waiting"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  clock settle
+  request GET "/test/received/library.grant/1"
+  request GET "/test/received/page.p50/1"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  // The new connection asked for a fresh grant, and the page did not load again.
+  request GET "/test/received/library.grant/2"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+
+// A frame's grant lasts twelve hours: a reconnect after it has expired draws the page again from the fresh grant, so its
+// files load, rather than keeping a frame whose grant the Worker refuses.
+test "a reconnect after an open page's grant has expired draws the page again from a fresh grant"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  tap "embed-discard-3-0"
+  clock settle
+  request GET "/test/received/page.p50/1"
+  // Thirteen hours on: the grant the frame was drawn from has expired.
+  request POST "/test/grant-clock" {"advance": 46800000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/2"
+  // Drawn again from the fresh grant, the page loads and posts its message once more.
+  clock until state proposalText == "Mark step 2 done" within 15000
+  request GET "/test/received/page.p50/2"
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+  // An hour on, the grant it was drawn again from is still fresh: another reconnect leaves the page loaded.
+  request POST "/test/grant-clock" {"advance": 3600000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/3"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/2"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+
+// Each open frame keeps the grant it was drawn from. A page drawn after a reconnect took that connection's grant, so a
+// later reconnect leaves it loaded although the grant the app was first given, before the page was on screen, has run
+// low.
+test "a page opened after a reconnect keeps its frame when the grant the app was first given runs low"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  // The chat list is on screen: the app holds the page's first grant, and no frame is drawn from it.
+  request GET "/test/received/library.grant/1"
+  expect tree missing "embed-frame-3-0"
+  // Five hours on, a reconnect gives a fresh grant.
+  request POST "/test/grant-clock" {"advance": 18000000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/2"
+  // The chat opens and draws the page from that fresh grant.
+  tap "row-title-1"
+  clock settle
+  clock until state proposalText == "Mark step 2 done" within 15000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  // Two hours more: the first grant has run low, the frame's own has not, and the page stays loaded.
+  request POST "/test/grant-clock" {"advance": 7200000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/3"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+
+// Each open frame renews on its own grant's clock. Drawn at hour 5, it keeps its grant through a reconnect at hour 8;
+// at hour 11.5 that grant has run low and it is drawn again from the grant minted then, not from the one of hour 8, so a
+// reconnect at hour 14.5 leaves it loaded.
+test "an open page drawn again after its grant ran low keeps the grant minted then through the next reconnect"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  request GET "/test/received/library.grant/1"
+  // Hour 5: a reconnect gives a fresh grant, and the chat opens and draws the page from it.
+  request POST "/test/grant-clock" {"advance": 18000000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/2"
+  tap "row-title-1"
+  clock settle
+  clock until state proposalText == "Mark step 2 done" within 15000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  // Hour 8: the frame's own grant has half its life left, and the page stays loaded.
+  request POST "/test/grant-clock" {"advance": 10800000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/3"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  // Hour 11.5: the frame's grant has run low, and the page is drawn again.
+  request POST "/test/grant-clock" {"advance": 12600000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/4"
+  clock until state proposalText == "Mark step 2 done" within 15000
+  clock settle
+  request GET "/test/received/page.p50/2"
+  // Hour 14.5: the grant it was drawn again from, minted at 11.5, is still fresh, and the page stays loaded.
+  request POST "/test/grant-clock" {"advance": 10800000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/5"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/2"
+  expect tree has "embed-frame-3-0"

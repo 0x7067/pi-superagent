@@ -1120,6 +1120,141 @@ describe("teaching a task by demonstration", () => {
     expect(container.alarm).toBe(container.now + BROWSER_IDLE_STOP_MS);
   });
 
+  it("cancels a demonstration: the bot is handed nothing, and nothing is left to stop", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (chat: number | undefined) => {
+          handed.push(chat ?? 0);
+          return { ok: true as const, conversationId: chat ?? 1, steps: 1 };
+        },
+      },
+    };
+    const route = (rest: string, body: unknown = {}) =>
+      browserRoute(
+        new Request(`https://bots.example/api/computer/${rest}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+        namespace,
+        "test",
+        rest,
+        teacher,
+      );
+    const { startedAt } = (await (await route("record", { chat: 3 })).json()) as {
+      startedAt: number;
+    };
+    await settle();
+    container.devtools[0]!.act(container.screenOf(3).id, {
+      kind: "click",
+      target: { tag: "button", label: "Pay" },
+    });
+    await settle();
+    const cancelled = await route("record/cancel", { startedAt });
+    expect(cancelled.status).toBe(200);
+    expect(await cancelled.json()).toEqual({ ok: true });
+    // Nothing reached the bot, the browser records no more, and a stop finds nothing to hand over.
+    expect(handed).toEqual([]);
+    expect(core.status().recording).toBeUndefined();
+    expect((await route("record/stop", { description: "Pay", chat: 3 })).status).toBe(404);
+    expect(handed).toEqual([]);
+    // Cancelling again, with nothing recording, is the same answer: the person's Cancel never fails.
+    expect((await route("record/cancel", { startedAt })).status).toBe(200);
+    // A Cancel names its demonstration.
+    expect((await route("record/cancel")).status).toBe(400);
+  });
+
+  it("cancels and saves only the demonstration a page names: one started since on another page records on, and saves", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (
+          _chat: number | undefined,
+          input: { readonly demonstration: { readonly startedAt: number } },
+        ) => {
+          handed.push(input.demonstration.startedAt);
+          return { ok: true as const, conversationId: 1, steps: 1 };
+        },
+      },
+    };
+    const route = (rest: string, body: unknown = {}) =>
+      browserRoute(
+        new Request(`https://bots.example/api/computer/${rest}`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        }),
+        namespace,
+        "test",
+        rest,
+        teacher,
+      );
+    const started = async () =>
+      ((await (await route("record", { chat: 1 })).json()) as { startedAt: number }).startedAt;
+    // Page A shows the first demonstration; page B saves it and starts a second one.
+    const first = await started();
+    await settle();
+    expect((await route("record/stop", { description: "First" })).status).toBe(200);
+    container.now += 1_000;
+    const second = await started();
+    await settle();
+    // Page A's stale Cancel names the first: the second records on, and page B saves it.
+    expect((await route("record/cancel", { startedAt: first })).status).toBe(200);
+    expect(core.status().recording?.startedAt).toBe(second);
+    // Page A's stale Stop & save names the first too: it saves nothing, and the second records on.
+    expect((await route("record/stop", { description: "First", startedAt: first })).status).toBe(
+      404,
+    );
+    expect(core.status().recording?.startedAt).toBe(second);
+    expect((await route("record/stop", { description: "Second", startedAt: second })).status).toBe(
+      200,
+    );
+    expect(handed).toEqual([first, second]);
+  });
+
+  it("tells a page a demonstration that was stopped but not handed over, which its Cancel drops", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const { startedAt } = await core.record(2);
+    await settle();
+    await core.stopRecording();
+    expect(core.status().recording).toBeUndefined();
+    expect(core.status().unsaved).toEqual({ startedAt, steps: 0, bot: 2 });
+    expect(await core.cancelRecording(startedAt + 1)).toBe(false);
+    expect(await core.cancelRecording(startedAt)).toBe(true);
+    expect(core.status().unsaved).toBeUndefined();
+    expect(await core.stopRecording()).toBeUndefined();
+  });
+
+  it("drops a demonstration of a chat's screen as that chat closes, and keeps another chat's", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const { startedAt } = await core.record(2);
+    await settle();
+    await core.stopRecording();
+    await core.close(3);
+    expect(core.status().unsaved).toEqual({ startedAt, steps: 0, bot: 2 });
+    await core.close(2);
+    expect(core.status().unsaved).toBeUndefined();
+    // One under way goes the same way.
+    await core.record(4);
+    await settle();
+    await core.close(4);
+    expect(core.status().recording).toBeUndefined();
+    expect((await core.screens()).map((screen) => screen.bot)).not.toContain(4);
+  });
+
   it("keeps a demonstration whose hand-off to the bot failed, records nothing more into it, and hands it over once on the next stop", async () => {
     const container = new FakeContainer();
     const core = new BrowserCore(container.host);
@@ -1243,16 +1378,17 @@ async function openWorkspace(
   const models = createModels();
   models.setProvider(faux.provider);
   const browser = new MemoryBrowser();
+  const sandboxes = new MemorySandboxes();
   const agent = createAgent({
     mainModel: model,
     workerModel: model,
     sessionKey: "test",
-    sandboxes: new MemorySandboxes().provider,
+    sandboxes: sandboxes.provider,
     browser: { browser, takeOverUrl },
     ...options,
   });
   const harness = await Harness.open(new MemoryStorage(), { ...agent.options, models }, context);
-  return { harness, browser, agent, root: await harness.root(context) };
+  return { harness, browser, agent, sandboxes, root: await harness.root(context) };
 }
 
 async function say(conversation: Conversation, content: string): Promise<void> {
@@ -1377,6 +1513,15 @@ describe("the bots' browser tools", () => {
       await say(world.root, "Look at the page in a script.");
       expect(returned).toContain(`"type":"image","mimeType":"image/png","length":${PIXEL.length}`);
       expect(shown).toEqual({ type: "image", data: PIXEL, mimeType: "image/png" });
+      // image() saved it on the computer and named where, so the bot can hand the file on.
+      const saved =
+        /\[Image saved to (\/tmp\/pi-codemode-[^ ]+\/image-1\.png) \(image\/png, \d+ bytes\)\]/u.exec(
+          returned,
+        )?.[1];
+      expect(returned).not.toContain("could not be saved");
+      expect(saved).toBeDefined();
+      const computer = [...world.sandboxes.files.values()].find((files) => files.has(saved!));
+      expect(computer?.get(saved!)).toEqual(Uint8Array.from(atob(PIXEL), (c) => c.charCodeAt(0)));
     } finally {
       await world.harness.close(context);
       await codemodeSandbox.close();
@@ -1514,6 +1659,25 @@ describe("each bot's screen on the shared browser", () => {
     // A sign-in one bot makes is the other's too: one Chrome, one profile.
     await browser.run(1, ["set-cookie", "session=ada"]);
     expect((await browser.run(2, ["cookies"])).output).toBe("session=ada");
+  });
+
+  it("gives a still of a bot's screen without starting the browser, opening a screen or counting as use", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    // Nothing runs: a glance has nothing to show, and starts nothing.
+    expect(await browser.still(1)).toBeUndefined();
+    expect(container.starts).toBe(0);
+
+    await browser.run(2, ["open", "https://b.example/"]);
+    const alarm = container.alarm;
+    const tabs = container.tabs.size;
+    // The bot's own page, as a person sees it.
+    expect(decoder.decode(await browser.still(2))).toBe("https://b.example/");
+    // A bot that never browsed has no screen, and a glance does not open one.
+    expect(await browser.still(3)).toBeUndefined();
+    expect(container.tabs.size).toBe(tabs);
+    // Looking is not use: the idle stop keeps its time.
+    expect(container.alarm).toBe(alarm);
   });
 
   it("runs one bot's calls one at a time, beside another bot's", async () => {
@@ -1836,6 +2000,50 @@ describe("teaching a task on a bot's screen", () => {
       url: "https://invoice.example/",
     });
     expect(demonstration?.steps[0]).toMatchObject({ kind: "page", url: "https://teach.example/" });
+  });
+
+  it("drops a demonstration the person cancels, handing it to no bot, and shows a still of a bot's screen", async () => {
+    const container = new FakeContainer();
+    const core = new BrowserCore(container.host);
+    const namespace = {
+      getByName: () => core,
+    } as unknown as DurableObjectNamespace<BrowserComputer>;
+    const handed: number[] = [];
+    const teacher = {
+      author: "ada",
+      session: {
+        demonstrated: async (chat: number | undefined) => {
+          handed.push(chat ?? 0);
+          return { ok: true as const, conversationId: chat ?? 1, steps: 1 };
+        },
+      },
+    };
+    const route = (rest: string, init?: RequestInit) =>
+      browserRoute(
+        new Request(`https://bots.example/api/computer/${rest}`, init),
+        namespace,
+        "test",
+        rest.split("?")[0]!,
+        teacher,
+      );
+    const recorded = await route("record", { method: "POST", body: JSON.stringify({ chat: 3 }) });
+    const { startedAt } = (await recorded.json()) as { startedAt: number };
+    await settle();
+    const cancelled = await route("record/cancel", {
+      method: "POST",
+      body: JSON.stringify({ startedAt }),
+    });
+    expect(await cancelled.json()).toEqual({ ok: true });
+    expect(core.status().recording).toBeUndefined();
+    // Gone for good: a stop after it has nothing to hand over, and no bot was given it.
+    expect((await route("record/stop", { method: "POST", body: "{}" })).status).toBe(404);
+    expect(handed).toEqual([]);
+
+    // Bot 3's screen, which the recording opened: a picture of it. A bot with none answers no content.
+    const still = await route("still?chat=3");
+    expect(still.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(new TextDecoder().decode(await still.arrayBuffer())).toBe(container.screenOf(3).url);
+    expect((await route("still?chat=9")).status).toBe(204);
   });
 
   it("hands the demonstration to the bot it was recorded for, whichever screen the page shows when it stops", async () => {

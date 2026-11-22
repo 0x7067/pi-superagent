@@ -21,8 +21,8 @@ AGENT_URL=http://localhost:5190 node scripts/conversations-check.mjs seed quokka
 ```
 
 It prints `main entry <e> holds walrusfig`, `created <A> holds quokkaplum` and `forked <F> from entry <e>`. Stop that
-Worker (two cannot run at once: both take the inspector port 9229), start this checkout on a copy of its state (it
-replaces the checkout's own local session), and run the doctor:
+Worker before copying its state. Start this checkout with that copy, which replaces its own local session, then run
+the doctor:
 
 ```sh
 rm -rf .wrangler/state && mkdir -p .wrangler && cp -a ../old/.wrangler/state .wrangler/state
@@ -108,7 +108,7 @@ seed it, run `TIMEOUT_MS=900000 node scripts/conversations-check.mjs watch <A>` 
 for the object to hibernate, deploy this checkout to the copy, then run `node scripts/conversations-check.mjs snapshot`.
 Pass: `snapshot` prints the session's conversations without `<A>`, and `watch` prints `closed 1012 The conversation is
 no longer part of this session`. This step has not been driven on a copy yet; the workerd test is the proof until
-it is. Keep permanent Ravn staging in shared mode for this legacy scenario.
+it is. Use the separately deployed copy for this legacy repository scenario.
 
 ## Activity opens a task's conversation
 

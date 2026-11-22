@@ -1,0 +1,269 @@
+// `/` puts a person's own bots first, as Grok Bot does (https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot):
+// it opens the workspace they had open last, else their newest, else makes their first one and opens its Main, which
+// greets them. The repository's workspace is one more in their list, under `/repo`.
+
+test "the root makes a person's first workspace and opens its Main, which greets them and offers first tasks"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-new"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  expect state atEntry == false
+  expect state spaceList.length == 1
+  expect state live.active == 1
+  expect tree has "welcome"
+  expect tree missing "empty"
+  expect tree has "starter-0"
+  expect tree has "starter-1"
+  expect tree has "starter-2"
+  expect tree has "starter-own"
+  // A first task goes into the composer, for the person to change and send.
+  tap "starter-2"
+  expect state sendable == true
+  expect state live.entries.length == 0
+  type "composer" "A first task I edited"
+  expect state message == "A first task I edited"
+  // With words in the composer, no first task is offered to replace them.
+  expect tree missing "starter-0"
+  // Once Main has a conversation, the greeting gives way to it.
+  tap "send"
+  clock until state live.entries.length == 1 within 15000
+  expect tree missing "welcome"
+
+test "the root opens a workspace even when the deployment serves no repository"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-new", "served": false}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state atEntry == false
+  expect state spaceList.length == 1
+  expect tree has "welcome"
+
+test "the root opens the newest workspace, remembers the one a person opens, and lists the rest when the open one is deleted"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  request POST "/api/workspaces" {"id": "ws-b"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  // With nothing remembered, the newest.
+  expect state scopeId == "ws:ws-b"
+  expect state lastSpace == "ws-b"
+  // The workspace's own list, and its menu, reach the other one and the repository's.
+  back
+  clock settle
+  tap "workspace-menu-button"
+  expect tree has "workspace-repo"
+  tap "menu-workspace-ws-a"
+  clock settle
+  clock until state scopeId == "ws:ws-a" within 15000
+  clock until state live.status == "live" within 15000
+  expect state lastSpace == "ws-a"
+  // The Delete button is reachable on a short phone; the root lists the remaining workspaces after deletion.
+  resize 390x660
+  back
+  clock settle
+  tap "workspace-menu-button"
+  tap "menu-config"
+  clock settle
+  tap "workspace-delete"
+  type "workspace-delete-input" "New workspace"
+  tap "workspace-delete-confirm"
+  clock settle
+  clock data
+  expect state atEntry == true
+  expect tree has "no-repo-screen"
+  expect tree missing "workspace-ws-a"
+  expect tree has "workspace-ws-b"
+  expect text "workspace-repo-entry" == "acme/web"
+  // Opened afresh, the root finds the one it remembered gone, and opens the newest left.
+  reload
+  clock until state spaces.state == "ok" within 15000
+  clock +5
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-b"
+
+test "a reload of Connect another device opens it again over the person's workspace"
+  at "/device"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect state scopeId == "ws:ws-a"
+  expect tree has "device-screen"
+
+test "a reload of Connect another device before any workspace opens it again over the first one"
+  at "/device"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-new"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect state spaceList.length == 1
+  expect state atEntry == false
+  expect tree has "device-screen"
+
+test "the repository's workspace lives under /repo, and an old link to one of its chats opens there"
+  at "/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state atEntry == false
+  expect state scopeId == ""
+  expect state routed == "1"
+  expect text "repo-name" == "acme/web"
+  expect state spaceList.length == 0
+
+test "a repository reset discards the old conversation and a prompt the app had not sent yet"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.entries.2.text == "Streamed reply." within 15000
+  request POST "/test/mode" {"deaf": true}
+  type "composer" "Old request"
+  tap "send"
+  clock until state sendable == false within 15000
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"resetId": "reset-one", "scenario": "s-new", "offline": false}
+  clock +2000
+  clock until state live.loaded == true within 15000
+  clock until state live.workspaceResetSeq == 1 within 15000
+  clock settle
+  expect state live.entries.length == 0
+  expect text "composer" == ""
+  request GET "/test/received/prompt.submit/0"
+  type "composer" "New request"
+  tap "send"
+  clock until state live.entries.0.text == "New request" within 15000
+  request GET "/test/received/prompt.submit/1"
+
+test "first run can create a focused bot and give it an editable job without setting up a repository"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-new", "served": false}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  tap "starter-bot"
+  clock settle
+  expect tree missing "picker-group"
+  expect tree missing "picker-import"
+  type "new-bot-input" "Daily notes"
+  tap "new-bot-create"
+  clock until state live.active == 40 within 15000
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect state activeOwn == true
+  expect state live.activeTitle == "Daily notes"
+  expect tree has "welcome"
+  expect tree has "starter-3"
+  expect tree missing "starter-bot"
+  tap "starter-3"
+  expect state sendable == true
+  expect state live.entries.length == 0
+  type "composer" "Help me prepare a short project summary."
+  expect tree missing "starter-3"
+  tap "send"
+  clock until state live.entries.length == 1 within 15000
+  expect tree missing "welcome"
+  request GET "/test/prompt/40/Help%20me%20prepare%20a%20short%20project%20summary."
+
+test "a refused bot creation explains the failure and leaves the original chat open"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "new-bot"
+  clock settle
+  tap "new-bot-create"
+  clock settle
+  clock until state chatError == "This scenario holds no chat to start" within 15000
+  expect tree has "chat-error-message"
+  expect state live.active == 1
+  tap "chat-error-close"
+  clock settle
+  expect state chatError == ""
+
+test "replacing the primary bot changes the workspace's default and keeps explicit Main links"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-new", "served": false}
+  request POST "/api/workspaces" {"id": "ws-primary"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-primary" within 15000
+  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  tap "starter-bot"
+  clock settle
+  type "new-bot-input" "Daily notes"
+  tap "new-bot-create"
+  clock until state live.active == 40 within 15000
+  clock settle
+  back
+  clock settle
+  tap "workspace-menu-button"
+  tap "menu-primary-bot"
+  clock settle
+  expect layout "primary-picker" width <= 390
+  tap "primary-choice-40"
+  tap "primary-confirm"
+  clock until state live.primaryBot == 40 within 15000
+  clock settle
+  expect tree has "row-primary"
+  tap "workspace-menu-button"
+  tap "menu-new-workspace"
+  clock settle
+  clock until state spaceList.length == 2 within 15000
+  clock until state live.status == "live" within 15000
+  back
+  clock settle
+  tap "workspace-menu-button"
+  tap "menu-workspace-ws-primary"
+  clock settle
+  clock until state scopeId == "ws:ws-primary" within 15000
+  expect state routed == "40"
+  clock until state live.status == "live" within 15000
+  clock settle
+  clock until state live.active == 40 within 15000
+  back
+  clock settle
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state live.primaryBot == 40
+  expect state live.active == 1
+
+
+test "a directory link opens the selected primary bot on a phone"
+  at "/ws/ws-primary?open=primary"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-details", "served": false}
+  request POST "/api/workspaces" {"id": "ws-primary"}
+  request PUT "/api/workspaces/ws-primary/primary-bot" {"conversationId": 40}
+  reload
+  clock settle
+  clock until state live.primaryBot == 40 within 15000
+  clock until state live.active == 40 within 15000
+  expect state routed == "40"

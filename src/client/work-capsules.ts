@@ -125,6 +125,7 @@ const INTERNAL_TOOL_PHRASE: Readonly<
     active: "Stopping subagent",
     summary: "stopped subagent",
   },
+  reply: { past: "Replied", active: "Replying", summary: "replied" },
   nothing_to_report: {
     past: "Quiet check",
     active: "Completing check",

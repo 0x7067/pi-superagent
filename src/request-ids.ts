@@ -21,4 +21,9 @@ export const HOST_REQUEST_PREFIX = {
   email: "email:",
   /** A Slack message to a bot: `slack:<event_id>`, which Slack's retries repeat, so it lands once. */
   slack: "slack:",
+  /**
+   * A message an embedded page proposed and the person sent: `page:<item>:<the app's request id>`. It is the page's,
+   * never the person's word (src/pages.ts, `admitPageMessage`).
+   */
+  page: "page:",
 } as const;

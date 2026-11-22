@@ -1,8 +1,7 @@
-import { isInstanceId } from "./instances.ts";
 import { isWorkspaceId, repoSessionName, workspaceSessionName } from "./workspaces.ts";
-import { sessionIndex, workspaceDirectory } from "./session-index.ts";
+import { workspaceDirectory } from "./session-index.ts";
 import type { Session } from "./session.ts";
-import { MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
+import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
 import { SLACK_EVENTS_HOOK, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
 
 /**
@@ -14,8 +13,8 @@ const reply = (body: unknown, status: number, headers?: HeadersInit): Response =
   Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 /**
- * The public path a trigger's calls take: `/api/hooks/<id>`, with `?instance=<uuid>` for a shared instance and
- * `?workspace=<uuid>` for a workspace a person created.
+ * The public path a trigger's calls take: `/api/hooks/<id>`, with `?workspace=<uuid>` for a workspace a person
+ * created.
  */
 export const hookRoute = /^\/api\/hooks\/([^/]+)\/?$/u;
 
@@ -72,29 +71,30 @@ async function boundedText(request: Request, limit: number): Promise<string | un
   return new TextDecoder().decode(bytes);
 }
 
-type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
+export type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
 
 /**
- * The workspace a trigger call names: a workspace a person created (`?workspace=`), a shared instance that finished
- * its setup (`?instance=`), or the served repository's.
+ * The workspace a trigger call names: a workspace a person created (`?workspace=`), or the served repository's.
  */
 async function workspace(env: HookEnv, url: URL) {
   const created = url.searchParams.get("workspace");
+  return workspaceSession(
+    env,
+    created !== null ? { kind: "workspace", id: created } : { kind: "repo" },
+  );
+}
+
+/** The Session of the workspace a selector names, once it exists; undefined for one nobody made. */
+export async function workspaceSession(
+  env: HookEnv,
+  selector: { readonly kind: "repo" } | { readonly kind: "workspace"; readonly id: string },
+) {
+  const created = selector.kind === "workspace" ? selector.id : null;
   if (created !== null) {
     // A workspace exists once the directory holds it; an id nobody created opens no session.
     if (!isWorkspaceId(created) || !(await workspaceDirectory(env).hasWorkspace(created)))
       return undefined;
     return env.SESSIONS.getByName(workspaceSessionName(created));
-  }
-  const instance = url.searchParams.get("instance");
-  if (instance !== null) {
-    if (!isInstanceId(instance)) return undefined;
-    // An instance's session opens only after its setup; a call for one that never finished it opens nothing.
-    const store = sessionIndex(env, instance);
-    const [setup, github] = await Promise.all([store.setupResult(), store.instanceGitHub()]);
-    return setup === undefined || github === undefined
-      ? undefined
-      : env.SESSIONS.getByName(`instance:${instance}`);
   }
   return env.GITHUB_REPO === ""
     ? undefined
@@ -103,8 +103,10 @@ async function workspace(env: HookEnv, url: URL) {
 
 /**
  * A sender's call to a trigger. 200 means the event was admitted to the bot's conversation (the run is not awaited);
- * 401 a missing or wrong key; 404 no such trigger; 413 a body over the bound; 503 with `Retry-After` while the
- * workspace may not spend (nothing admitted). A failure before admission answers 500,
+ * `{"result": "ignored"}` with 200 an event the trigger's match turned away; 401 a missing or wrong key; 404 no such
+ * trigger; 410 a trigger whose until has passed; 413 a body over the bound; 429 with `Retry-After` while the bot holds
+ * as many events as it may until its workflows have run, and 503 with `Retry-After` while the workspace may not spend
+ * (nothing admitted in either). A failure before admission answers 500,
  * so the sender retries, and the request id makes the retry land once.
  */
 export async function triggerCall(
@@ -139,6 +141,12 @@ export async function triggerCall(
     });
     if (outcome.kind === "unknown") return reply({ error: "No such trigger" }, 404);
     if (outcome.kind === "unauthorized") return reply({ error: "Invalid key" }, 401);
+    // An expired trigger is gone for good, so the sender may stop calling; an event its match turns away was received
+    // and needs no retry.
+    if (outcome.kind === "ignored")
+      return outcome.reason === "expired"
+        ? reply({ error: "The trigger has expired" }, 410)
+        : reply({ result: "ignored" }, 200);
     if (outcome.kind === "paused") {
       // Nothing was admitted: the sender retries once the pause ends, and the request id keeps that retry to one event.
       const seconds = Math.max(1, Math.ceil((outcome.until - Date.now()) / 1000));
@@ -151,6 +159,13 @@ export async function triggerCall(
         { "Retry-After": String(seconds) },
       );
     }
+    if (outcome.kind === "busy")
+      // Nothing was admitted: the bot's workflows have yet to run over what it holds, and a retry finds room after.
+      return reply(
+        { error: "The trigger's bot holds as many events as it can until its workflows have run" },
+        429,
+        { "Retry-After": String(BACKLOG_RETRY_SECONDS) },
+      );
     return reply({ result: outcome.duplicate ? "duplicate" : "accepted" }, 200);
   } catch (error) {
     console.error(
@@ -225,8 +240,9 @@ type TriggerSession = Pick<
 >;
 
 /**
- * A signed-in person managing a workspace's triggers: `GET` lists them, `POST {instruction, conversationId?}` makes one
- * and answers its key once, and `DELETE <id>` removes one. `id` is the path segment after `triggers/`, if any.
+ * A signed-in person managing a workspace's triggers: `GET` lists them, `POST {instruction, conversationId?, until?,
+ * match?, batchMinutes?, workflow?}` makes one and answers its key once, and `DELETE <id>` removes one. `id` is the
+ * path segment after `triggers/`, if any.
  */
 export async function triggerApi(
   request: Request,
@@ -241,7 +257,10 @@ export async function triggerApi(
       return reply({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
     const input: unknown = await request.json().catch(() => null);
     if (typeof input !== "object" || input === null) return reply({ error: "invalid JSON" }, 400);
-    const { instruction, conversationId } = input as Record<string, unknown>;
+    const { instruction, conversationId, until, match, batchMinutes, workflow } = input as Record<
+      string,
+      unknown
+    >;
     if (typeof instruction !== "string")
       return reply({ error: "A trigger needs an instruction" }, 400);
     if (
@@ -249,11 +268,16 @@ export async function triggerApi(
       (typeof conversationId !== "number" || !Number.isSafeInteger(conversationId))
     )
       return reply({ error: "conversationId must name a conversation" }, 400);
+    // The Session checks the attributes, as it does for the bot's own tools.
     const made = await session.createTrigger({
       origin,
       instruction,
       by,
       ...(conversationId === undefined ? {} : { conversationId }),
+      ...(until === undefined ? {} : { until }),
+      ...(match === undefined ? {} : { match }),
+      ...(batchMinutes === undefined ? {} : { batchMinutes }),
+      ...(workflow === undefined ? {} : { workflow }),
     });
     return made.ok ? reply(made.made, 200) : reply({ error: made.error }, 400);
   }

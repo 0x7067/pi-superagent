@@ -1,8 +1,6 @@
-import { isInstanceRoute, sharedInstances } from "./instances.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
-import { REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
-import { sessionIndex } from "./session-index.ts";
-import { templateStore } from "./session-index.ts";
+import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
+import { instanceDirectory, sessionIndex, templateStore } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
 import { normalizeUsername } from "./identity.ts";
 import { spendRoute } from "./spend-route.ts";
@@ -16,8 +14,10 @@ import { routeEmail } from "./email-route.ts";
 import { linuxSandboxReport } from "./linux-erasure.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi, appsRoute } from "./workspace-apps.ts";
+import { oauthCall, oauthRoute } from "./oauth-routes.ts";
 import { workspaceApi, workspaceRoute } from "./workspace-routes.ts";
 import { devicesApi, devicesRoute } from "./device-routes.ts";
+import { conversationFromLink } from "./client/conversation-link.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
@@ -33,6 +33,9 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
 const appPath = (pathname: string): string =>
   `/${pathname.replace(/^\/+/u, "").replace(/\/+$/u, "")}`;
 
+const legacyChatPath = /^\/chat\/([^/]+)$/u;
+const legacySessionPath = /^\/sessions\/[^/]+$/u;
+
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
 const triggersRoute = /^\/api\/triggers(?:\/([^/]+))?\/?$/;
 /** The served repository's workspace browser: its take-over page, screen and recovery (src/browser.ts). */
@@ -43,28 +46,32 @@ export default {
     const url = new URL(request.url);
 
     // A trigger's caller presents its bearer key, never an Access sign-in: Access must let this path through, as it
-    // does the webhooks below. It serves the repository's workspace and, with `?instance=`, a shared instance's.
+    // does the webhooks below. It serves the repository's workspace and, with `?workspace=`, a person's.
     // Slack's Events API signs its calls with the Slack app's signing secret, which the workspace checks (src/slack.ts).
     if (slackHookRoute.test(url.pathname)) return slackCall(request, env);
+    // An app's sign-in (src/oauth-routes.ts): the client document, the start link and the provider's callback. Their
+    // credentials are a one-time state and a cookie in the browser that started the sign-in, never Access.
+    const oauth = oauthRoute.exec(url.pathname);
+    if (oauth !== null) return oauthCall(request, env, oauth);
     const hook = hookRoute.exec(url.pathname);
     if (hook !== null) return triggerCall(request, env, hook[1]!);
     // A published page's link opens it by itself: a share token or a grant, never the app's sign-in.
     const page = PAGE_ROUTE.exec(url.pathname);
     if (page !== null) return servePage(request, env, page);
 
-    // A shared deployment hosts Ravn instances beside everything else: the instance router takes its own paths, and the
-    // rest of the API, a person's workspaces among it, answers as on any deployment, with or without a repository.
-    if (env.SHARED_INSTANCES === "true") {
-      if (url.pathname === "/" && request.method === "GET")
-        return new Response(null, { status: 303, headers: { Location: "/setup" } });
-      if (isInstanceRoute(url)) return sharedInstances(request, env);
-    }
     if (!url.pathname.startsWith("/api/")) {
       // The app's router matches a path only as written, and none of its routes ends in "/": `/ws/<id>/` would open
       // no workspace. Such a path is the same page without its slash (wrangler.jsonc sends it here before the shell).
       const page = appPath(url.pathname);
-      if (page !== url.pathname)
-        return new Response(null, { status: 308, headers: { Location: page + url.search } });
+      const chat = legacyChatPath.exec(page);
+      // Old bookmarks get their canonical address before the app starts. Reloading or resizing cannot restore
+      // the legacy route while the app is still opening the conversation.
+      const legacy = chat !== null || legacySessionPath.test(page);
+      const destination = legacy
+        ? `/repo/chat/${conversationFromLink(chat?.[1] ?? url.searchParams.get("conversation")) ?? ROOT_CONVERSATION_ID}`
+        : page;
+      if (destination !== url.pathname)
+        return new Response(null, { status: 308, headers: { Location: destination + url.search } });
       return env.ASSETS.fetch(request);
     }
 
@@ -103,12 +110,50 @@ export default {
             ...session,
             title: session.title ?? env.GITHUB_REPO,
             repo: env.GITHUB_REPO,
-            url: `/chat/${ROOT_CONVERSATION_ID}`,
+            url: `/repo/chat/${ROOT_CONVERSATION_ID}`,
           })),
           version,
         },
         200,
       );
+    }
+
+    const legacy = /^\/api\/sessions\/retired-instances(?:\/([^/]+))?$/u.exec(url.pathname);
+    if (legacy !== null) {
+      if (authorization.via !== "token" || !request.headers.has("Authorization"))
+        return json({ error: "Only the admin token manages retired instances" }, 403);
+      const id = legacy[1];
+      const directory = instanceDirectory(env);
+      if (id === undefined && request.method === "GET")
+        return json({ instances: await directory.instanceIds() }, 200, {
+          "Cache-Control": "no-store",
+        });
+      if (!isWorkspaceId(id)) return json({ error: "No such retired instance" }, 404);
+      if (request.method !== "DELETE")
+        return json({ error: "Method not allowed" }, 405, { Allow: "DELETE" });
+      const queued = await directory.retireInstances([id]);
+      return queued === 1
+        ? json({ queued: true }, 202, { "Cache-Control": "no-store" })
+        : json({ error: "No such retired instance" }, 404);
+    }
+
+    if (url.pathname === "/api/sessions/repo/reset") {
+      if (request.method !== "POST")
+        return json({ error: "Method not allowed" }, 405, { Allow: "POST" });
+      if (authorization.via !== "token" || !request.headers.has("Authorization"))
+        return json({ error: "Only the admin token resets the repository workspace" }, 403);
+      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
+      const input = (await verified.json().catch(() => null)) as {
+        repository?: unknown;
+        requestId?: unknown;
+      } | null;
+      if (input?.repository !== env.GITHUB_REPO || !isWorkspaceId(input.requestId))
+        return json({ error: "Confirm the exact repository and supply a UUID request ID" }, 400);
+      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
+      const reset = await session.resetRepository(env.GITHUB_REPO, input.requestId);
+      return reset
+        ? json({ reset: true }, 200, { "Cache-Control": "no-store" })
+        : json({ error: "Another repository reset is in progress" }, 409);
     }
 
     // How many records still name a retired Linux sandbox, in every session (src/linux-erasure.ts): the check before the

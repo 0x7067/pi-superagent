@@ -337,6 +337,10 @@ export class BrowserComputer extends DurableObject<Env> {
   screenshot(bot = MAIN_BOT): Promise<Uint8Array> {
     return this.#core.screenshot(bot);
   }
+  /** A still of the bot's screen, without starting the browser or opening a screen: `undefined` when there is none. */
+  still(bot = MAIN_BOT): Promise<Uint8Array | undefined> {
+    return this.#core.still(bot);
+  }
   /** The bot's tab, and one DevTools command on it: how the vault fills a login (src/vault.ts). */
   page(bot = MAIN_BOT): Promise<string> {
     return this.#core.page(bot);
@@ -363,8 +367,14 @@ export class BrowserComputer extends DurableObject<Env> {
     return this.#core.record(bot);
   }
   /** Stops it and hands it over; `undefined` when nothing was recorded. It is kept until `forgetRecording`. */
-  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
-    return this.#core.stopRecording();
+  stopRecording(
+    startedAt?: number,
+  ): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
+    return this.#core.stopRecording(startedAt);
+  }
+  /** Drops the demonstration that started at `startedAt` without handing it over; true when it was dropped. */
+  cancelRecording(startedAt: number): Promise<boolean> {
+    return this.#core.cancelRecording(startedAt);
   }
   /** Forgets the demonstration that started at `startedAt`, once the bot has it. */
   forgetRecording(startedAt: number): Promise<void> {

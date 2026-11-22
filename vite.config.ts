@@ -8,6 +8,7 @@ export default defineConfig(({ command }) => {
   if (command === "serve") process.env.CLOUDFLARE_ENV ??= "verify";
   return {
     publicDir: "app/dist",
-    plugins: [cloudflare()],
+    // The Cloudflare plugin patch preserves the OS-assigned inspector port across Worker reloads.
+    plugins: [cloudflare({ inspectorPort: 0 })],
   };
 });

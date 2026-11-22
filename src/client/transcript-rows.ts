@@ -60,6 +60,11 @@ export interface ExecutionRow {
   /** The nested tool calls as pretty JSON, "" when there are none. */
   readonly nested: string;
   readonly diagnostics: readonly DiagnosticRow[];
+  /**
+   * The images the result carries: a screenshot, or what a script showed with `image()`. The model sees them in the
+   * result, so the person sees them in the step.
+   */
+  readonly images: readonly TranscriptImage[];
 }
 
 export interface TranscriptRow {
@@ -87,6 +92,8 @@ export interface TranscriptRow {
   readonly images: readonly TranscriptImage[];
   /** The voice note a person's message was, drawn as its label: "Voice note · 0:42". */
   readonly voice?: { readonly seconds: number };
+  /** The embedded page the message came from, drawn as its label: "From the page · Launch tracker". */
+  readonly page?: { readonly title: string };
   readonly diagnostics: readonly DiagnosticRow[];
   readonly executions: readonly ExecutionRow[];
   /** Who said it, when a bot spoke in a group chat: the row shows its picture and name above its words. */
@@ -270,6 +277,7 @@ function executionRow(
     details: details === undefined ? "" : pretty(details),
     nested: committed?.nestedCalls === undefined ? "" : pretty(committed.nestedCalls),
     diagnostics: diagnosticRows(result?.diagnostics ?? progress?.diagnostics),
+    images: result?.images ?? [],
   };
 }
 
@@ -381,6 +389,7 @@ export function transcriptRows(
       paragraphs: splitParagraphs(entry.text),
       images: entry.images ?? [],
       ...(entry.voice === undefined ? {} : { voice: { seconds: entry.voice.seconds } }),
+      ...(entry.page === undefined ? {} : { page: { title: entry.page.title } }),
       diagnostics: diagnosticRows(entry.diagnostics),
       executions: [],
     });

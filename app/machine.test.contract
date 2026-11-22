@@ -5,7 +5,7 @@
 test "Settings → Computer shows the disk, and Recover and Reset each ask first and say what they did"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   reload
   clock settle
@@ -52,7 +52,7 @@ test "Settings → Computer shows the disk, and Recover and Reset each ask first
 test "a computer that is almost full says so beside its disk"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-machine-full"}
   reload
@@ -68,7 +68,7 @@ test "a computer that is almost full says so beside its disk"
 test "a reset under way says so in place of the disk, holds both actions, and shows the disk once it is done"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-machine-busy"}
   reload
@@ -93,7 +93,7 @@ test "a reset under way says so in place of the disk, holds both actions, and sh
 test "a reload of the Computer settings address reads the computer"
   time-zone "UTC"
   locale "en-US"
-  at "/machine"
+  at "/repo/machine"
   size 1280x840
   reload
   clock settle
@@ -105,7 +105,7 @@ test "a reload of the Computer settings address reads the computer"
 test "a reset that could not put everything back names the skills and servers to fix"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-machine-partial"}
   reload
@@ -129,7 +129,7 @@ test "a reset that could not put everything back names the skills and servers to
 test "a reset's outcome stays with its sheet: opening the sheet again starts from that computer alone"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-machine-partial"}
   reload
