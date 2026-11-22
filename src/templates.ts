@@ -345,6 +345,7 @@ function setupTools(template: BotTemplate): string[] {
 function setupProblem(
   template: BotTemplate,
   tools: readonly string[] | undefined,
+  extensionOf: (tool: string) => string | undefined,
 ): string | undefined {
   if (tools === undefined) return undefined;
   const missing = setupTools(template).filter((name) => !tools.includes(name));
@@ -353,9 +354,15 @@ function setupProblem(
     scriptsOf(template).routines.length > 0
       ? "installs with write and arms with schedule"
       : "installs with write";
+  // A tool comes only with the extension that brings it, so naming the tool alone does not give it.
+  const from = missing.flatMap((name) => {
+    const extension = extensionOf(name);
+    return extension === undefined ? [] : [`${name} comes with the extension ${extension}`];
+  });
   return (
     `it carries a workflow script, which a bot made from it ${steps}, and a bot with its agent cannot use ` +
-    missing.join(" or ")
+    missing.join(" or ") +
+    (from.length === 0 ? "" : ` (${from.join(", ")})`)
   );
 }
 
@@ -476,6 +483,8 @@ export type TemplateAccess = {
   readonly check: (agent: BotAgent) => string | undefined;
   /** The tools a bot configured with `agent` can use: those its selected extensions bring that its tool list names. */
   readonly tools: (agent: BotAgent) => readonly string[];
+  /** The extension of the main agent that brings `tool`, or undefined. */
+  readonly extensionOf: (tool: string) => string | undefined;
 };
 
 /**
@@ -523,11 +532,18 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
             tools: opt(
               arr(str(), {
                 maxItems: MAX_AGENT_NAMES,
-                description: "Your tools it keeps; every copy also keeps reply and ask",
+                description:
+                  "Your tools it keeps, among those its extensions bring; omitted, all of them. Every copy also keeps " +
+                  "reply and ask",
               }),
             ),
             extensions: opt(
-              arr(str(), { maxItems: MAX_AGENT_NAMES, description: "Your extensions it keeps" }),
+              arr(str(), {
+                maxItems: MAX_AGENT_NAMES,
+                description:
+                  "Your extensions it keeps; a tool comes only with the extension that brings it (read, write, edit " +
+                  "and bash with coding). Omitted, all of yours",
+              }),
             ),
             model: opt(str({ description: "<provider>/<model id>" })),
             instructions: opt(str({ maxLength: MAX_AGENT_INSTRUCTIONS })),
@@ -614,7 +630,11 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         ...(agent === undefined ? {} : { agent }),
       };
       // A copy sets its scripts up itself, with the person: refused here rather than where it is imported.
-      const unset = setupProblem(template, agent === undefined ? undefined : access.tools(agent));
+      const unset = setupProblem(
+        template,
+        agent === undefined ? undefined : access.tools(agent),
+        access.extensionOf,
+      );
       if (unset !== undefined)
         return refused(
           `Not shared: ${unset}. Share it with an agent whose extensions and tools give a bot ` +
@@ -666,7 +686,11 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         // scripts' tools is checked here. Nothing is made until it holds.
         const problem =
           (template.agent === undefined ? undefined : access.check(template.agent)) ??
-          setupProblem(template, template.agent && access.tools(template.agent));
+          setupProblem(
+            template,
+            template.agent && access.tools(template.agent),
+            access.extensionOf,
+          );
         if (problem !== undefined) return refused(`Not imported: ${problem}.`);
         // Handing the new bot its scripts is a handoff, under a handoff's limits; a rerun claims the same send again.
         if (carried.any) {

@@ -337,6 +337,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     configure: (tx, id, agent) => configureBot(tx, id, agent),
     check: (agent) => checkBotAgent(agent),
     tools: (agent) => botTools(agent),
+    extensionOf: (tool) =>
+      mainAgent.extensions.find((each) => each.tools?.some(({ name }) => name === tool))?.name,
   });
   const email = createEmailExtension({
     harness: sessionHarness,

@@ -572,7 +572,7 @@ describe("a routine's workflow in a template", () => {
     expect(await share({ tools: ["remember", "schedule"] })).toMatch(/^Not shared: .*\bwrite\b/u);
     expect(
       await share({ extensions: ["memory"], tools: ["remember", "schedule", "write"] }),
-    ).toMatch(/^Not shared: .*\bwrite\b/u);
+    ).toMatch(/^Not shared: .*\bwrite\b.*\bcoding\b/u);
     expect(templates.bodies.size).toBe(0);
     expect(await share({ tools: ["remember", "write"] })).toMatch(/^Shared as template /u);
     // A routine that runs it is armed with schedule as well.
