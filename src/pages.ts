@@ -594,11 +594,22 @@ export function snapshotPath(rest: string, entry: string): string | undefined {
 }
 
 /**
+ * Where the native apps' frame of a page sits. Exact's iOS and macOS hosts draw a sandboxed remote `iframe` in a web
+ * view of its own, inside a wrapper document at `https://exact.invalid/frame/<id>/index.html`, `http:` for an `http:`
+ * page (`WebArm.serve`, Exact's host/apple/webarm/WebArm.swift), and WebKit checks `frame-ancestors` against that
+ * wrapper, which `'self'` does not match. Without a scheme the source takes the page's own scheme, as the wrapper does
+ * (CSP 3, §6.7.2.8). No web page has this origin: `.invalid` never resolves (RFC 6761, §6.4). The sources are in
+ * docs/research/native-embedding/README.md.
+ */
+export const NATIVE_FRAME_ANCESTOR = "exact.invalid";
+
+/**
  * The headers every served file carries. `sandbox` without `allow-same-origin` gives the page an opaque origin: it
  * reads no cookie or storage of the app's origin, and a request it makes to the app is cross-origin, which the app's
  * authorization refuses (src/auth.ts, `sameOrigin`). The link stays out of other sites' Referer, and nothing is cached,
- * so a link that stopped being shared stops working at once. Only the app frames a page, from the person's own grant:
- * a shared link is framed by nobody, so a page opened from it has no parent to propose a message to.
+ * so a link that stopped being shared stops working at once. Only the app frames a page, from the person's own grant,
+ * on the web and in the native apps: a shared link is framed by nobody, so a page opened from it has no parent to
+ * propose a message to.
  */
 export function pageHeaders(
   file: PageFile,
@@ -610,7 +621,7 @@ export function pageHeaders(
     "Content-Type": file.type,
     "Content-Security-Policy":
       "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads; " +
-      `frame-ancestors ${shared ? "'none'" : "'self'"}`,
+      `frame-ancestors ${shared ? "'none'" : `'self' ${NATIVE_FRAME_ANCESTOR}`}`,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "private, no-store",

@@ -25,8 +25,11 @@
 //                                    Revoking the iPhone refuses the fixture's token, as POST /test/revoke-phone does.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool,
-//                    "workspaceDelete": string, "devices": string}
+//                    "workspaceDelete": string, "devices": string, "frameAncestors": string}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
+//        frameAncestors: the `frame-ancestors` an embedded page's grant is served with ("" for none, and again at each
+//          scenario), for a native host, whose frame of the page is not under the web app's origin: the Worker's
+//          `'self' exact.invalid` (src/pages.ts, `pageHeaders`) there proves the app still draws it.
 //        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
 //        workspaceDelete: how DELETE /api/workspaces/<id> answers: "ok" (the workspace leaves the list) or "refused"
 //          (500 with the Worker's error).
@@ -142,7 +145,8 @@
 //                                           posts `post` repeated n times from then on; every socket gets the Library.
 //   GET  /api/pages/<id>                    303 to the page's grant, as src/pages-route.ts answers a signed-in open.
 //   GET  /api/p/repo/<grant>/               the page, under the Worker's sandbox CSP, with no sign-in in any mode. The
-//                                           fixture is not the app's origin here, so it leaves out `frame-ancestors`.
+//                                           fixture is not the web app's origin, so it leaves out `frame-ancestors`
+//                                           unless POST /test/mode {"frameAncestors"} names one.
 //                                           GET /test/received/page.<id>/<n> counts its loads; an expired grant is 404.
 //   POST /test/grant-clock {"advance": ms}  moves the session's clock on, so the grants minted before run low.
 // Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
@@ -371,6 +375,7 @@ const mode = {
   workspaceDelete: "ok",
   devices: "ok",
   computer: "ok",
+  frameAncestors: "",
 };
 /** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
 const EMPTY_ANSWER_NUDGE =
@@ -770,6 +775,7 @@ function selectScenario(scenario: string) {
   // half-open connection gives a person who presses Send.
   mode.deaf = scenario === "s-deaf";
   mode.scenario = scenario;
+  mode.frameAncestors = "";
   lastFork = undefined;
   forkedViews.clear();
   forkedConversations.clear();
@@ -2997,6 +3003,7 @@ const server = Bun.serve<Data>({
             signIn?: string;
             workspaceDelete?: string;
             devices?: string;
+            frameAncestors?: string;
           }) => {
             if (body.devices !== undefined) mode.devices = body.devices;
             if (body.voice !== undefined) mode.voice = body.voice;
@@ -3033,6 +3040,7 @@ const server = Bun.serve<Data>({
             // The provider's page answers the sign-in it holds.
             if (body.signIn === "finish" || body.signIn === "refuse") endSignIn(body.signIn);
             if (body.served !== undefined) mode.served = body.served;
+            if (body.frameAncestors !== undefined) mode.frameAncestors = body.frameAncestors;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;
             if (body.offline !== undefined) mode.offline = body.offline;
@@ -3211,8 +3219,8 @@ const server = Bun.serve<Data>({
       });
     }
     // A published page opens by its grant alone, before any sign-in, as the Worker's PAGE_ROUTE does, until the grant
-    // expires; a grant opens the page's current snapshot. The fixture is not the app's origin here, so it leaves out
-    // `frame-ancestors 'self'`.
+    // expires; a grant opens the page's current snapshot. The fixture is not the web app's origin, so it leaves out the
+    // Worker's `frame-ancestors` unless POST /test/mode {"frameAncestors"} names one.
     const granted = /^\/api\/p\/repo\/(p\d+)\.(\d+)\.v\d+\/$/.exec(url.pathname);
     if (granted !== null && request.method === "GET") {
       const item = library.find((each) => each.id === granted[1] && each.embed === true);
@@ -3224,7 +3232,8 @@ const server = Bun.serve<Data>({
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Content-Security-Policy":
-            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads",
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" +
+            (mode.frameAncestors === "" ? "" : `; frame-ancestors ${mode.frameAncestors}`),
           "Cache-Control": "private, no-store",
         },
       });
