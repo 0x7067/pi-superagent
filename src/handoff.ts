@@ -93,7 +93,7 @@ export type HarnessAccess = () => Harness | undefined;
  * Claims one send for the current call: how far the request that woke this run has come (its handoff's hop, or 0 for a
  * person's own) plus one, or the reason it may not go. A replayed call claims the same send again, not a second.
  */
-async function claimSend(
+export async function claimSend(
   api: ToolExecutionApi,
   context: Context,
 ): Promise<{ readonly hop: number } | string> {
@@ -102,7 +102,9 @@ async function claimSend(
     // Counted with the group relays that brought the request, so a group and a handoff cannot reset each other.
     const deepest = await runHop(tx, api.conversationId);
     const budget = await tx.doc(HandoffsSent, api.conversationId);
-    const runId = run?.taskId ?? 0;
+    // The run by its first input: its task is handed from one generation to the next, so every tool round would
+    // otherwise start the count over.
+    const runId = run?.inputs[0] ?? run?.taskId ?? 0;
     if (budget.run !== runId) {
       budget.run = runId;
       budget.calls = [];
@@ -280,6 +282,7 @@ export function createHandoffTools(harness: HarnessAccess): ToolRegistration[] {
 
 /** Which calls of a bot's current run sent a message, so a replayed call counts once and a new run starts over. */
 export const HandoffsSent = defineDoc<{
+  /** The current run, by its first input's submission id. */
   run?: number;
   calls: number[];
   /** The bot each `create_bot` call made, by the call's task id. */
