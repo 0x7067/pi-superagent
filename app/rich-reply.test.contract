@@ -39,7 +39,7 @@ test "rich replies show a table, preserve code spacing and open media on a narro
   expect text "text-3-12-detail" == "github.com"
   expect text "text-3-13" == "The **comparison chart** below shows the trade-offs."
   expect text "text-3-14-caption" == "Chart with an adjacent caption"
-  expect text "text-3-15" == "\\>50% of respondents chose Obsidian.\n_Use the chart to choose._ Use `color:\n#336699` for the original palette. See [the release notes for 2. March](<https://example.com/releases>). See [patterns for logs: **`\\[warn\\]\n\\[error\\]`**](<https://example.com/logs>)."
+  expect text "text-3-15" == "\\>50% of respondents chose Obsidian.\n_Use the chart to choose._ Use `color:\n#336699` for the original palette. See [the release notes for 2. March](<https://example.com/releases>). See [patterns for logs: **`\\[warn\\]\n\\[error\\]`**](<https://example.com/logs>). See [www.example.com`/api\n  /v2`](<https://example.com/api>)."
   expect text "text-3-16-caption" == "First view"
   expect text "text-3-17-title" == "Second view"
   expect text "text-3-18" == "Leave the code span `![literal](/qa/chart.png)` as text."

@@ -1704,7 +1704,9 @@ function paragraphFragment(text: string): string {
           // Marked unescapes brackets before lexing link children, so their offsets
           // may not match the raw label. Lex the source label for literal code spans.
           const raw = token.raw.slice(label.start, label.end);
-          locateInline(Lexer.lexInline(raw), raw, span.start + label.start);
+          const lexer = new Lexer();
+          lexer.state.inLink = true;
+          locateInline(lexer.inlineTokens(raw), raw, span.start + label.start);
         }
       } else if ("tokens" in token && Array.isArray(token.tokens)) {
         locateInline(token.tokens, token.raw, span.start);
