@@ -78,5 +78,9 @@ run creates. Keep the verification Workers and their Access rules for future run
 - [features/app-shot.md](features/app-shot.md): `pnpm app:shot` writes the screenshot a visual change needs.
 - [features/conversations.md](features/conversations.md): the session holds the main conversation and the ones tasks
   own; chats an older version made are not listed, opened, prompted or searched.
+- [features/drafts.md](features/drafts.md): a draft a person is writing survives a reload.
+- [features/turns.md](features/turns.md): a turn's work folds behind its footer.
+- [features/running.md](features/running.md): a running turn says what it is doing, and for how long.
+- [features/selection-quoting.md](features/selection-quoting.md): a person quotes part of a reply.
 
 Keep the evidence: the scripts print full transcripts; save the output with the PR.
