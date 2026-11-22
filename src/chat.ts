@@ -326,6 +326,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     harness: sessionHarness,
     store: () => config.templates,
     configure: (tx, id, agent) => configureBot(tx, id, agent),
+    check: (agent) => checkBotAgent(agent),
   });
   const email = createEmailExtension({
     harness: sessionHarness,
@@ -660,6 +661,22 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       instructions: instructions ?? null,
     });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
+  };
+  /** Why a bot agent a bot shares is not one this deployment runs, or undefined when it is. */
+  const checkBotAgent = (agent: BotAgent): string | undefined => {
+    const unknown = (given: readonly string[] | undefined, own: readonly { name: string }[]) =>
+      given?.filter((name) => !own.some((each) => each.name === name)) ?? [];
+    const extensions = unknown(agent.extensions, [...mainAgent.extensions, mcp.extension()]);
+    if (extensions.length > 0) return `no extension of yours is named ${extensions.join(", ")}`;
+    const tools = unknown(agent.tools, [...mainAgent.tools, ...mcp.tools()]);
+    if (tools.length > 0) return `no tool of yours is named ${tools.join(", ")}`;
+    if (agent.model !== undefined) {
+      const { provider, modelId } = modelRef(agent.model);
+      // The deployment's catalog: a model it lists is one it can address, whether or not its key is set.
+      if ((config.models ?? models).getModel(provider, modelId) === undefined)
+        return `this deployment runs no model ${agent.model}`;
+    }
+    return undefined;
   };
   const runsBotAgent = (stored: AgentState, agent: BotAgent): boolean => {
     const wanted = botAgent(agent);

@@ -1,4 +1,4 @@
-import { arr, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, nullable, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   type ConversationId,
   defineDoc,
@@ -101,7 +101,7 @@ export const MAX_TEMPLATE_ROUTINES = 20;
 export const MAX_TEMPLATE_INSTRUCTIONS = 50;
 /** How many extensions or tools an agent may name, and how long its instructions may be. */
 export const MAX_AGENT_NAMES = 200;
-export const MAX_AGENT_INSTRUCTIONS = 20_000;
+export const MAX_AGENT_INSTRUCTIONS = 4_000;
 
 /** `t_` and ten letters and digits: short enough to say, long enough not to guess. */
 export const TEMPLATE_CODE = /^t_[a-z0-9]{10}$/u;
@@ -254,6 +254,8 @@ export type TemplateAccess = {
   readonly store: () => TemplateStore | undefined;
   /** Configures a new bot with its template's agent, in place of the main agent it was created with. */
   readonly configure: (tx: Tx, id: ConversationId, agent: BotAgent) => Promise<void>;
+  /** Why this deployment cannot run `agent` (a name the main agent lacks, a model it cannot call), or undefined. */
+  readonly check: (agent: BotAgent) => string | undefined;
 };
 
 /** The bot each `import_bot` call made, by the call's task id, and the skills the workspace already had. */
@@ -284,9 +286,31 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
           description: "The skills of the library this bot's job uses",
         }),
       ),
+      agent: opt(
+        nullable(
+          obj({
+            tools: opt(
+              arr(str(), { maxItems: MAX_AGENT_NAMES, description: "Your tools it keeps" }),
+            ),
+            extensions: opt(
+              arr(str(), { maxItems: MAX_AGENT_NAMES, description: "Your extensions it keeps" }),
+            ),
+            model: opt(str({ description: "<provider>/<model id>" })),
+            instructions: opt(str({ maxLength: MAX_AGENT_INSTRUCTIONS })),
+          }),
+          {
+            description:
+              "Only when the person asks: the agent copies run, narrower than yours. Omitted, your own; null, none.",
+          },
+        ),
+      ),
     }),
     replay: "safe",
-    execute: async (args: { readonly skills?: readonly string[] }, api, context) => {
+    execute: async (
+      args: { readonly skills?: readonly string[]; readonly agent?: BotAgent | null },
+      api,
+      context,
+    ) => {
       const session = access.harness();
       const store = access.store();
       if (session === undefined || store === undefined)
@@ -318,6 +342,14 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
           return text(`Not shared: no skill of the library is named ${name}.`);
         skills.push({ name, ...saved });
       }
+      // The agent given here, checked against what this deployment runs; omitted, the bot's own; null, none.
+      const given = args.agent === null ? undefined : args.agent && parseBotAgent(args.agent);
+      if (args.agent !== undefined && args.agent !== null) {
+        const problem =
+          given === undefined ? "that agent does not hold together" : access.check(given);
+        if (problem !== undefined) return { ...text(`Not shared: ${problem}.`), isError: true };
+      }
+      const agent = args.agent === undefined ? chat?.agent : given;
       const template: BotTemplate = {
         version: 1,
         name: identity.name,
@@ -326,7 +358,7 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         skills,
         routines: routines.slice(0, MAX_TEMPLATE_ROUTINES),
         // A bot made from a template with an agent passes that agent on; any other bot runs the main agent.
-        ...(chat?.agent === undefined ? {} : { agent: chat.agent }),
+        ...(agent === undefined ? {} : { agent }),
       };
       // A bot shared before keeps its code: the template is updated where its link already points.
       const code = await store.put(template, chat?.shared);

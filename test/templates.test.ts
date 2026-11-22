@@ -98,6 +98,7 @@ async function openWorkspace(
     sessionKey: "test",
     sandboxes: sandboxes.provider,
     templates,
+    models,
     harness: () => harness,
   });
   harness = await Harness.open(
@@ -428,6 +429,83 @@ describe("a template's agent", () => {
     expect(agent?.extensions).toEqual(main?.extensions);
     expect(agent?.instructions).toBeUndefined();
     expect(await world.harness.snapshot(PersonChat, bot, context)).not.toHaveProperty("agent");
+    await world.harness.close(context);
+  });
+});
+
+describe("an agent a bot shares", () => {
+  /** A workspace whose bot shares itself with the arguments a message carries as JSON after "Share:". */
+  async function sharer(templates: MemoryTemplates) {
+    const results: { text: string; error: boolean }[] = [];
+    const world = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.startsWith("Share:"))
+        return call("share_bot", JSON.parse(text.slice("Share:".length)));
+      if (role === "toolResult") results.push({ text, error: !text.startsWith("Shared") });
+      return answer("Done.");
+    });
+    return { world, results, bot: await seedInvoicesBot(world) };
+  }
+  const codeOf = (text: string) => /t_[a-z0-9]{10}/u.exec(text)![0];
+
+  it("is stored on the template, shown to the person, and run by a bot imported from it", async () => {
+    const templates = new MemoryTemplates();
+    const { world, results, bot } = await sharer(templates);
+    await say(bot, `Share:${JSON.stringify({ agent: RESEARCHER })}`);
+    const shared = results.at(-1)!;
+    expect(shared.error).toBe(false);
+    // What the person reads names the tools, the model and the instructions.
+    for (const part of ["remember", "forget", "faux/faux-2", "Cite a source"])
+      expect(shared.text).toContain(part);
+    const code = codeOf(shared.text);
+    expect((await templates.get(code))?.agent).toEqual(RESEARCHER);
+    await world.harness.close(context);
+
+    const { world: other, bot: copy } = await importInto(templates, code);
+    const agent = (await other.harness.snapshot(AgentDoc, copy, context))!;
+    expect(agent.model).toEqual({ provider: "faux", modelId: "faux-2" });
+    expect(agent.instructions).toBe("Cite a source for every claim.");
+    expect(agent.tools).toEqual(expect.arrayContaining(["remember", "forget"]));
+    expect(agent.tools).not.toContain("bash");
+    const before = other.requests.length;
+    await say((await other.harness.conversation(copy, context))!, "What do tides follow?");
+    expect(other.requests[before]).toMatchObject({ model: "faux-2" });
+    expect(other.requests[before]!.system).toContain("Cite a source for every claim.");
+    await other.harness.close(context);
+  });
+
+  it("is refused when it names a tool, an extension or a model this deployment does not run", async () => {
+    const templates = new MemoryTemplates();
+    const { world, results, bot } = await sharer(templates);
+    for (const agent of [
+      { tools: ["remember", "launch_rocket"] },
+      { extensions: ["rockets"] },
+      { model: "faux/faux-9" },
+    ]) {
+      await say(bot, `Share:${JSON.stringify({ agent })}`);
+      expect(results.at(-1)).toMatchObject({ error: true });
+      expect(results.at(-1)!.text).toMatch(/launch_rocket|rockets|faux\/faux-9/u);
+    }
+    expect(templates.bodies.size).toBe(0);
+    await world.harness.close(context);
+  });
+
+  it("is cleared by null, and kept when a bot shares again without one", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({ ...OLD_TEMPLATE, agent: { tools: ["share_bot"] } });
+    const results: string[] = [];
+    const { world, bot } = await importInto(templates, code, ({ role, text }) => {
+      if (role === "user" && text.startsWith("Share:"))
+        return call("share_bot", JSON.parse(text.slice("Share:".length)));
+      if (role === "toolResult") results.push(text);
+      return answer("Done.");
+    });
+    const conversation = (await world.harness.conversation(bot, context))!;
+    await say(conversation, "Share:{}");
+    const shared = codeOf(results.at(-1)!);
+    expect((await templates.get(shared))?.agent).toEqual({ tools: ["share_bot"] });
+    await say(conversation, `Share:${JSON.stringify({ agent: null })}`);
+    expect(codeOf(results.at(-1)!)).toBe(shared);
+    expect(await templates.get(shared)).not.toHaveProperty("agent");
     await world.harness.close(context);
   });
 });
