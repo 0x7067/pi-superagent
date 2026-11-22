@@ -254,3 +254,16 @@ test "replacing the primary bot changes the workspace's default and keeps explic
   clock until state live.status == "live" within 15000
   expect state live.primaryBot == 40
   expect state live.active == 1
+
+
+test "a directory link opens the selected primary bot on a phone"
+  at "/ws/ws-primary?open=primary"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-details", "served": false}
+  request POST "/api/workspaces" {"id": "ws-primary"}
+  request PUT "/api/workspaces/ws-primary/primary-bot" {"conversationId": 40}
+  reload
+  clock settle
+  clock until state live.primaryBot == 40 within 15000
+  clock until state live.active == 40 within 15000
+  expect state routed == "40"

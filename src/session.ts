@@ -2709,9 +2709,7 @@ export class Session extends DurableObject<SessionEnv> {
   async #loadScheduled(): Promise<void> {
     const routines = new Map<string, ConversationId>();
     const note = (instruction: ScheduledInstruction): void => {
-      if (instruction.recurrence !== undefined) {
-        routines.set(routineOf(instruction), instruction.conversationId);
-      }
+      routines.set(routineOf(instruction), instruction.conversationId);
     };
     await this.#harness.commit(async (tx) => {
       const paused = await pausedInstructions(tx);

@@ -1193,6 +1193,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
           'Write `[^source]` to cite a note. See [`[` operator][^docs] and [`]` operator][^docs] plus [title](https://example.com/title "What does ( mean?"). Another source[^example]. Search [backslash](https://example.com/search?q=foo\\\\.bar).',
           "[Markdown formatting guide](https://example.com/markdown)",
           "[Remote recording](https://media.example.com/interview.mp3)",
+          "[Diagram on GitHub](https://github.com/acme/docs/blob/main/diagram.png)",
           "[^notion]: https://notion.so\n[^docs]: https://example.com/notes-guide\n[^example]: https://example.com/second-source\n[^example]: https://example.com/repeated",
         ].join("\n\n"),
       ),
@@ -1344,14 +1345,27 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "The plan ships the retry on Friday."),
     ];
   }
-  if (socket.data.id === "s-chat-connect" && conversationId === 1) {
+  if (["s-chat-connect", "s-chat-connect-token"].includes(socket.data.id) && conversationId === 1) {
+    const token = socket.data.id === "s-chat-connect-token";
+    const app = token ? "slack" : "linear";
+    const title = token ? "Slack" : "Linear";
     entries = [
-      user(2, 1, "Find the issue in Linear."),
-      requesting(3, "", [{ id: "app1", name: "request_app", arguments: { app: "linear" } }]),
-      resulting(4, { id: "app1", name: "request_app" }, "Offered Linear setup in chat.", {
-        details: { app: "linear", title: "Linear", line: "Manage issues and projects" },
+      user(2, 1, token ? "Find the update in Slack." : "Find the issue in Linear."),
+      requesting(3, "", [{ id: "app1", name: "request_app", arguments: { app } }]),
+      resulting(4, { id: "app1", name: "request_app" }, `Offered ${title} setup in chat.`, {
+        details: {
+          app,
+          title,
+          line: token ? "Read channels and post messages" : "Manage issues and projects",
+        },
       }),
-      assistant(5, 1, "Connect Linear so I can look for the issue."),
+      assistant(
+        5,
+        1,
+        token
+          ? "Connect Slack so I can look for the update."
+          : "Connect Linear so I can look for the issue.",
+      ),
     ];
   }
   if (socket.data.id === "s-trigger" && conversationId === 1) {
@@ -2936,10 +2950,12 @@ const server = Bun.serve<Data>({
             const id = typeof body.id === "string" ? body.id : `ws-${workspaces.length + 1}`;
             if (!workspaces.some((each) => each.id === id))
               workspaces.unshift({ id, title: "New workspace" });
-            return json({ workspace: { id, title: "New workspace", url: `/ws/${id}/chat/1` } });
+            return json({
+              workspace: { id, title: "New workspace", url: `/ws/${id}?open=primary` },
+            });
           });
       return json({
-        workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}/chat/1` })),
+        workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}?open=primary` })),
         ...(mode.served ? { repository: { name: "acme/web", url: "/repo/chat/1" } } : {}),
       });
     }

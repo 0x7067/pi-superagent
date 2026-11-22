@@ -60,7 +60,7 @@ describe("workspaces without a repository", () => {
     const made = await create(ana, { name: "  Trip   planning " });
     expect(made.id).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
     expect(made.title).toBe("Trip planning");
-    expect(made.url).toBe(`/ws/${made.id}/chat/1`);
+    expect(made.url).toBe(`/ws/${made.id}?open=primary`);
 
     const listed = (await (await ana("/api/workspaces")).json()) as { workspaces: Listed[] };
     expect(listed.workspaces.map(({ id }) => id)).toEqual([made.id]);

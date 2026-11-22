@@ -1608,7 +1608,7 @@ const linesOf = (prefix: string, paragraphs: readonly string[]) =>
   paragraphs.map((text, idx) => ({ key: `${prefix}-${idx}`, idx, text }));
 
 /** The browser can show these sources directly, with ordinary links as the fallback for other destinations. */
-function mediaSource(href: string): URL | undefined {
+function mediaSource(href: string): { url: URL; relative: boolean; sameSite: boolean } | undefined {
   try {
     const relative = /^\/(?![\/\\])/u.test(href);
     if (!relative && !/^https?:\/\//iu.test(href)) return undefined;
@@ -1617,7 +1617,7 @@ function mediaSource(href: string): URL | undefined {
     if ((!fixture && url.protocol !== "https:") || url.username || url.password) return undefined;
     if (relative && (url.origin !== "https://local.invalid" || url.pathname.startsWith("//")))
       return undefined;
-    return url;
+    return { url, relative, sameSite: relative || fixture };
   } catch {
     return undefined;
   }
@@ -1741,11 +1741,14 @@ function replyBlocks(
       const src =
         media === undefined || footnotes.has(media.raw) ? undefined : mediaSource(media.href);
       if (src && media) {
-        const path = src.pathname.toLowerCase();
-        const sameSite = src.origin === "https://local.invalid" || src.origin === origin;
+        const { url, relative, sameSite } = src;
+        const path = url.pathname.toLowerCase();
         const extension = /\.([a-z0-9]+)$/u.exec(path)?.[1] ?? "";
         let kind = "link";
-        if (media.type === "image" || /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension)) {
+        if (
+          media.type === "image" ||
+          (sameSite && /^(avif|gif|jpe?g|png|webp|svg|bmp|ico)$/u.test(extension))
+        ) {
           kind = sameSite ? "image" : "external-image";
         } else if (/^(mp4|webm|mov|m4v)$/u.test(extension)) {
           kind = "video";
@@ -1754,24 +1757,21 @@ function replyBlocks(
         } else if (/^(pdf|csv|tsv|docx?|xlsx?|pptx?|zip|json|txt|md)$/u.test(extension)) {
           kind = "file";
         }
-        const href =
-          src.origin === "https://local.invalid"
-            ? `${src.pathname}${src.search}${src.hash}`
-            : src.href;
+        const href = relative ? `${url.pathname}${url.search}${url.hash}` : url.href;
         const title =
           media.text !== "" && media.text !== media.href
             ? media.text
             : kind === "link"
               ? sameSite
-                ? src.pathname
-                : src.hostname
-              : (src.pathname.split("/").at(-1) ?? "");
+                ? url.pathname
+                : url.hostname
+              : (url.pathname.split("/").at(-1) ?? "");
         const detail =
           kind === "file"
-            ? [extension.toUpperCase(), sameSite ? "" : src.hostname].filter(Boolean).join(" · ")
+            ? [extension.toUpperCase(), sameSite ? "" : url.hostname].filter(Boolean).join(" · ")
             : sameSite
               ? ""
-              : src.hostname;
+              : url.hostname;
         add(kind, title, href, [], detail);
         rich = true;
         continue;

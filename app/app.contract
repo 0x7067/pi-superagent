@@ -1182,7 +1182,7 @@ component App
 
   task opening mount
     after(1, start)
-  task landing when started and not atEntry and not landed and wide and routed == "" and not blocked and not askName and (scopeId == "" or live.status == "live") key="landing"
+  task landing when started and not atEntry and not landed and (wide or searchParam(top(nav), "open") == "primary") and routed == "" and not blocked and not askName and (scopeId == "" or live.status == "live") key="landing"
     after(1, landOnMain)
   // `/` opens the person's own bots once per load: the workspace they had open last, else their newest, else a new one
   // with its first bot. Back at `/` afterwards, it lists their workspaces.

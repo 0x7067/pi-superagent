@@ -261,3 +261,24 @@ test "an in-chat Connect card opens its provider and returns to the same draft a
   clock data
   expect tree has "plugin-screen"
   expect text "plugin-status" == "Connected"
+
+
+test "the chat Connect card completes a catalog token connection in a personal workspace"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-chat-connect-token", "served": false}
+  request POST "/api/workspaces" {"id": "ws-connect-token"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  tap "connect-open-3-slack"
+  clock settle
+  clock data
+  tap "plugin-add-slack"
+  clock data
+  clock settle
+  expect text "plugin-status" == "Needs auth"
+  type "plugin-token-input" "xoxb-0123456789"
+  tap "plugin-token-save"
+  clock data
+  expect text "plugin-status" == "Connected"
