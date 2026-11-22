@@ -610,9 +610,16 @@ export const DeliverScheduledInstruction = defineTask<
                   source: task.input.id,
                   skill: task.input.workflow,
                   input: workflowInput(task.input, runtime.now()),
+                  resume: task.state.checkpoint,
                 },
                 context,
               );
+        // Another of the bot's workflows is running: the delivery waits for it, still recorded, and runs this phase
+        // again.
+        if (ran === "waiting") {
+          waiting = true;
+          return;
+        }
         if (ran?.kind === "silent") {
           ended = { outcome: "succeeded" };
         } else if (conversation !== undefined) {
