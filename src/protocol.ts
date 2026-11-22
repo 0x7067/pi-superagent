@@ -1388,12 +1388,17 @@ const APPROVAL_KINDS = new Set<string>([
   "question",
 ]);
 
-const approvalCard = (value: unknown): ApprovalCard => {
+/**
+ * A parked call's card. A card of a kind this client does not know, which a newer server added, reads as no card: the
+ * task still shows, and the rest of the snapshot is not refused for it.
+ */
+const approvalCard = (value: unknown): ApprovalCard | undefined => {
   const invalid = () => new Error("Activity task approval is invalid");
+  if (isRecord(value) && typeof value.kind === "string" && !APPROVAL_KINDS.has(value.kind))
+    return undefined;
   if (
     !isRecord(value) ||
     typeof value.kind !== "string" ||
-    !APPROVAL_KINDS.has(value.kind) ||
     typeof value.action !== "string" ||
     typeof value.title !== "string" ||
     typeof value.tool !== "string" ||
