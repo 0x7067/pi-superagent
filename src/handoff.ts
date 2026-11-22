@@ -122,8 +122,16 @@ async function claimSend(
   return { hop };
 }
 
-/** A handoff as the receiving bot reads it: who wrote and how far it has come, then the request. */
-const handoffInput = (from: string, api: ToolExecutionApi, hop: number, message: string) => ({
+/**
+ * A handoff as the receiving bot reads it: who wrote and how far it has come, then the request. Admitted once per
+ * sending call and hop, so a replayed call submits it again harmlessly.
+ */
+export const handoffInput = (
+  from: string,
+  api: ToolExecutionApi,
+  hop: number,
+  message: string,
+) => ({
   type: "input" as const,
   content: `${HANDOFF_PREFIX} ${from} · id ${api.conversationId} · hop ${hop}]\n${message}`,
   whenBusy: "followUp" as const,
