@@ -407,7 +407,8 @@ function chatEntries(items: TranscriptView["items"]): EntryRecord[] {
 
 /**
  * What of an entry in a turn that replied the person reads: an answer's tool calls but `reply`, without its text, and
- * every other entry but the reply call's result; `undefined` for what is left with nothing.
+ * every other entry but the reply call's result; `undefined` for that result. An answer left with no call stays as an
+ * empty one, so the turn's footer still counts its time and its cost.
  */
 function withoutNotes(entry: EntryRecord): EntryRecord | undefined {
   const first = entry.model?.[0];
@@ -416,9 +417,7 @@ function withoutNotes(entry: EntryRecord): EntryRecord | undefined {
   const calls = first.content.filter(
     (part) => part.type === "toolCall" && part.name !== REPLY_TOOL_NAME,
   );
-  return calls.length === 0
-    ? undefined
-    : { ...entry, model: [{ ...first, content: calls }, ...(entry.model?.slice(1) ?? [])] };
+  return { ...entry, model: [{ ...first, content: calls }, ...(entry.model?.slice(1) ?? [])] };
 }
 
 /**

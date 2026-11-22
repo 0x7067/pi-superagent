@@ -70,8 +70,10 @@ async function personView(harness: Harness): Promise<string[]> {
     entries: await entriesOf(harness),
     docs: {},
   } as unknown as ConversationView);
+  // An answer left with neither words nor calls reads as nothing: it stays only for the turn's time and cost.
   return conversationSnapshot(1, view).entries.flatMap((entry) =>
-    entry.role === "user" || entry.role === "assistant"
+    entry.role === "user" ||
+    (entry.role === "assistant" && (entry.text !== "" || entry.toolCalls !== undefined))
       ? [
           `${entry.role}${entry.speaker === undefined ? "" : ` ${entry.speaker.name}`}: ${entry.text}${
             entry.toolCalls === undefined

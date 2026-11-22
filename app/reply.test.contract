@@ -9,16 +9,20 @@ test "a turn that replied shows the reply as the bot's message and folds its not
   clock settle
   clock until state live.loaded == true within 15000
   clock settle
-  // The person's message, the turn's work, and the reply: nothing else.
-  expect state live.entries.length == 3
-  expect state live.entries.2.text == "The build is green: all 12 suites pass."
-  expect state live.entries.2.role == "assistant"
-  // A reply in the bot's own chat needs no name or picture: the chat is the bot's.
-  expect state live.entries.2.speakerName == ""
+  // The person reads the reply, and nothing of the bot's notes or the words it ended the turn with.
+  expect text "text-6-0" == "The build is green: all 12 suites pass."
+  expect tree has "copy-reply-6"
   expect tree missing "text-3-0"
-  expect tree missing "message-5"
-  expect tree missing "message-8"
+  expect tree missing "text-5-0"
+  expect tree missing "text-8-0"
+  expect tree missing "copy-reply-5"
+  expect tree missing "copy-reply-8"
+  // A reply in the bot's own chat needs no name or picture: the chat is the bot's.
+  expect state live.entries.3.id == 6
+  expect state live.entries.3.speakerName == ""
   expect state live.entries.1.toolsLabel == "Read 1 file"
+  // The turn lasts until its last words, folded or not: the footer counts them.
+  expect text "turn-time-6" == "Completed in 6m 0s"
   // The work is one tap behind the reply's turn footer, as for any answer whose steps carry no words.
   expect tree missing "fold-3"
   tap "turn-toggle-6"
