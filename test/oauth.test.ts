@@ -944,6 +944,21 @@ describe("a custom Remote HTTPS connector", () => {
     });
   });
 
+  it("is refused at a server another app reaches under another query or a trailing slash, which sign as one", async () => {
+    const world = await workspace();
+    await startDocs(world);
+    for (const url of [`${SERVER}?workspace=personal`, `${SERVER}/`]) {
+      const added = await appsOperation(world.host, {
+        op: "add-custom",
+        input: { type: "remote", name: "Personal docs", url, by: "ada" },
+      });
+      expect(added).toMatchObject({
+        ok: false,
+        error: `Docs already connects to ${SERVER}; add another account to it instead of a second connector`,
+      });
+    }
+  });
+
   it("that signs in with OAuth is refused by the old sheet's add, which has no Authenticate", async () => {
     const world = await workspace();
     const added = await appsOperation(world.host, {
