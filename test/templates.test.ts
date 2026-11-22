@@ -368,6 +368,117 @@ async function importInto(
   return { world, bot: imported as ConversationId };
 }
 
+describe("a routine's workflow in a template", () => {
+  const WORKFLOW = "return input.routine.id.length > 0 ? 'overdue: 2' : undefined;";
+  const fileOf = (world: Awaited<ReturnType<typeof openWorkspace>>, path: string) => {
+    const bytes = world.sandboxes.files.get(computerId("test"))?.get(`/home/user/${path}`);
+    return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
+  };
+  const putFile = (
+    world: Awaited<ReturnType<typeof openWorkspace>>,
+    path: string,
+    text: string,
+  ) => {
+    let files = world.sandboxes.files.get(computerId("test"));
+    if (files === undefined) world.sandboxes.files.set(computerId("test"), (files = new Map()));
+    files.set(`/home/user/${path}`, new TextEncoder().encode(text));
+  };
+  const ROUTINE = {
+    instruction: "Chase the overdue invoices.",
+    recurrence: { cadence: { unit: "week", interval: 1 }, timezone: "Europe/Madrid" },
+    anchor: Date.parse("2026-11-23T09:00:00.000Z"),
+    workflow: "chase-invoices",
+  } as const;
+  const SHARED_SKILL = {
+    name: "chase-invoices",
+    description: "Chase overdue invoices",
+    instructions: SKILL,
+  };
+
+  it("goes with its routine and its skill's workflow.js to the workspace that imports it", async () => {
+    const templates = new MemoryTemplates();
+    let shared = "";
+    const a = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Save the chase"))
+        return call("save_skill", { ...SHARED_SKILL });
+      // The skill is not named: the routine's workflow brings it.
+      if (role === "user" && text.includes("Share yourself")) return call("share_bot", {});
+      if (role === "toolResult" && text.startsWith("Shared as template"))
+        shared = /t_[a-z0-9]{10}/u.exec(text)![0];
+      return answer("Done.");
+    });
+    const bot = await seedInvoicesBot(a);
+    await say(bot, "Save the chase as a skill.");
+    putFile(a, "skills/chase-invoices/workflow.js", WORKFLOW);
+    await a.harness.commit(
+      (tx) =>
+        tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: "schedule:filtered",
+            conversationId: bot.id,
+            instruction: ROUTINE.instruction,
+            runAt: ROUTINE.anchor,
+            recurrence: ROUTINE.recurrence,
+            workflow: ROUTINE.workflow,
+          },
+          { ownership: { kind: "conversation" }, conversationId: bot.id, background: true },
+        ),
+      context,
+    );
+    await say(bot, "Share yourself as a template.");
+    const template = await templates.get(shared);
+    expect(template?.skills).toEqual([{ ...SHARED_SKILL, workflow: WORKFLOW }]);
+    expect(template?.routines).toContainEqual(ROUTINE);
+    await a.harness.close(context);
+
+    const { world: b, bot: copy } = await importInto(templates, shared);
+    expect(fileOf(b, "skills/chase-invoices/workflow.js")).toBe(WORKFLOW);
+    const routines = await b.harness.commit((tx) => liveDeliveries(tx, copy), context);
+    expect(routines.map(({ instruction }) => instruction.workflow)).toContain("chase-invoices");
+    await b.harness.close(context);
+  });
+
+  it("is refused, routine and all, where its workflow cannot be installed, and never runs unfiltered", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [ROUTINE, { ...ROUTINE, instruction: "Send the digest.", workflow: "digest" }],
+    });
+    const results: string[] = [];
+    // The workspace already keeps a skill of that name, with a workflow of its own, which the import does not replace.
+    const b = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Save the chase"))
+        return call("save_skill", { ...SHARED_SKILL, description: "Our own chase" });
+      if (role === "user" && text.includes("Import")) return call("import_bot", { code });
+      if (role === "toolResult") results.push(text);
+      return answer("Done.");
+    });
+    await say(b.root, "Save the chase as a skill.");
+    putFile(b, "skills/chase-invoices/workflow.js", "return 'ours';");
+    await say(b.root, `Import ${code}.`);
+    const imported = results.at(-1)!;
+    expect(imported).toMatch(/^Imported /u);
+    const copy = Number(/\(id (\d+)\)/u.exec(imported)![1]) as ConversationId;
+    // Both routines are named as not added, and neither runs: not without its workflow.
+    expect(imported).toContain("Chase the overdue invoices.");
+    expect(imported).toContain("Send the digest.");
+    expect(await b.harness.commit((tx) => liveDeliveries(tx, copy), context)).toEqual([]);
+    expect(fileOf(b, "skills/chase-invoices/workflow.js")).toBe("return 'ours';");
+    await b.harness.close(context);
+  });
+
+  it("is kept when the template is stored and read back", () => {
+    const template = {
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [ROUTINE],
+    };
+    expect(parseTemplate(JSON.parse(JSON.stringify(template)))).toEqual(template);
+  });
+});
+
 describe("a template's agent", () => {
   it("runs a bot imported from a template that names one: its tools, model and instructions", async () => {
     const templates = new MemoryTemplates();
