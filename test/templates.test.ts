@@ -556,7 +556,7 @@ describe("a routine's workflow in a template", () => {
       if (role === "user" && text.startsWith("Share:"))
         return call("share_bot", {
           skills: ["chase-invoices"],
-          agent: { tools: JSON.parse(text.slice("Share:".length)) },
+          agent: JSON.parse(text.slice("Share:".length)),
         });
       if (role === "toolResult") results.push(text);
       return answer("Done.");
@@ -564,16 +564,38 @@ describe("a routine's workflow in a template", () => {
     const bot = await seedInvoicesBot(a);
     await say(bot, "Save the chase as a skill.");
     putFile(a, "skills/chase-invoices/workflow.js", WORKFLOW);
-    for (const tools of [
-      ["remember", "write"],
-      ["remember", "schedule"],
-    ]) {
-      await say(bot, `Share:${JSON.stringify(tools)}`);
-      expect(results.at(-1)).toMatch(/^Not shared: .*\b(schedule|write)\b/u);
-    }
+    const share = async (agent: object) => {
+      await say(bot, `Share:${JSON.stringify(agent)}`);
+      return results.at(-1);
+    };
+    // A script no routine runs is only installed: write without the extension that brings it is no write.
+    expect(await share({ tools: ["remember", "schedule"] })).toMatch(/^Not shared: .*\bwrite\b/u);
+    expect(
+      await share({ extensions: ["memory"], tools: ["remember", "schedule", "write"] }),
+    ).toMatch(/^Not shared: .*\bwrite\b/u);
     expect(templates.bodies.size).toBe(0);
-    await say(bot, `Share:${JSON.stringify(["remember", "schedule", "write"])}`);
-    expect(results.at(-1)).toMatch(/^Shared as template /u);
+    expect(await share({ tools: ["remember", "write"] })).toMatch(/^Shared as template /u);
+    // A routine that runs it is armed with schedule as well.
+    await a.harness.commit(
+      (tx) =>
+        tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: "schedule:chase",
+            conversationId: bot.id,
+            instruction: ROUTINE.instruction,
+            runAt: ROUTINE.anchor,
+            recurrence: ROUTINE.recurrence,
+            workflow: ROUTINE.workflow,
+          },
+          { ownership: { kind: "conversation" }, conversationId: bot.id, background: true },
+        ),
+      context,
+    );
+    expect(await share({ tools: ["remember", "write"] })).toMatch(/^Not shared: .*\bschedule\b/u);
+    expect(await share({ tools: ["remember", "schedule", "write"] })).toMatch(
+      /^Shared as template /u,
+    );
     await a.harness.close(context);
   });
 
@@ -602,6 +624,41 @@ describe("a routine's workflow in a template", () => {
     expect(await listBots(world.harness, context)).toEqual(before);
     expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
     await world.harness.close(context);
+  });
+
+  it("refuses, making nothing, a stored template whose agent names write without its extension", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [],
+      agent: { extensions: ["memory"], tools: ["remember", "schedule", "write"] },
+    });
+    const { world, results, before } = await importer(templates, code);
+    await say(world.root, `Import ${code}.`);
+    expect(results.at(-1)).toMatch(/^Not imported: .*\bwrite\b/u);
+    expect(await listBots(world.harness, context)).toEqual(before);
+    expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
+    await world.harness.close(context);
+  });
+
+  it("imports a template carrying only a script no routine runs with an agent that can write but not schedule", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [{ ...SHARED_SKILL, workflow: WORKFLOW }],
+      routines: [],
+      agent: { tools: ["remember", "write"] },
+    });
+    const { world: b, bot: copy } = await importInto(templates, code);
+    await b.harness.waitForIdle(context);
+    const agent = await b.harness.snapshot(AgentDoc, copy, context);
+    expect(agent?.tools).toContain("write");
+    expect(agent?.tools).not.toContain("schedule");
+    const started = await inputs(b.harness, copy);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toContain(WORKFLOW);
+    await b.harness.close(context);
   });
 
   it("refuses, making nothing, an import whose request has passed through every bot it may", async () => {
