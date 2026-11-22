@@ -30,16 +30,40 @@ import {
   createTriggerExtension,
   deliverWebhook,
   formatWorkflowInput,
+  MAX_OPEN_BATCHES_BYTES,
   TriggerBatches,
   Triggers,
   triggerPath,
 } from "../src/triggers.ts";
 import { createWorkflows, workflowPath } from "../src/workflows.ts";
+import { TASK_KIND } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
 
 const context = BACKGROUND_CONTEXT;
 const NOW = Date.parse("2026-11-22T10:00:00.000Z");
 const open = () => undefined;
+
+/**
+ * Resolves once `check` holds, for what a test cannot drain while a call is held: it looks again after each stored
+ * commit and each call to `http_request`, and runs what is due before each look, as the host's alarm would.
+ */
+async function eventually(
+  bot: { readonly harness: Harness; called(): Promise<void> },
+  check: () => boolean | Promise<boolean>,
+): Promise<void> {
+  for (;;) {
+    let observation: { detach(): void } | undefined;
+    const next = new Promise<void>((resolve) => {
+      observation = bot.harness.observeCommits({ advance: () => resolve(), end: () => resolve() });
+    });
+    const called = bot.called();
+    bot.harness.resume();
+    const held = await check();
+    if (!held) await Promise.race([next, called]);
+    observation?.detach();
+    if (held) return;
+  }
+}
 
 /**
  * A bot on a computer whose files the test writes, with code mode's sandbox, the routine and trigger tasks, the skill
@@ -59,6 +83,23 @@ async function openBot() {
         : { ok: false, error: { code: "not_found", message: `${path}: no such file` } },
   } as unknown as ExecutionEnv;
   const reached: string[] = [];
+  // While held, a call to `http_request` waits until the test lets it go. Each call tells whoever waits for one.
+  let held: Promise<void> | undefined;
+  let onCall: (() => void)[] = [];
+  const called = () =>
+    new Promise<void>((resolve) => {
+      onCall.push(resolve);
+    });
+  const hold = (): (() => void) => {
+    let release!: () => void;
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    return () => {
+      held = undefined;
+      release();
+    };
+  };
   const httpTool = defineTool({
     name: "http_request",
     description: "Sends an HTTP request.",
@@ -66,6 +107,10 @@ async function openBot() {
     callers: ["model", "tools"],
     execute: async (args) => {
       reached.push(`http_request ${args.method} ${args.url}`);
+      const waiting = onCall;
+      onCall = [];
+      for (const resolve of waiting) resolve();
+      await held;
       return { output: [{ type: "text", text: "200 OK: 2 new issues" }] };
     },
   });
@@ -160,7 +205,20 @@ async function openBot() {
     await harness.close(context);
     await sandbox.close();
   };
-  return { faux, harness, root, files, reached, inputs, deliver, parked, advance, close };
+  return {
+    faux,
+    harness,
+    root,
+    files,
+    reached,
+    hold,
+    called,
+    inputs,
+    deliver,
+    parked,
+    advance,
+    close,
+  };
 }
 
 describe("skill workflows", () => {
@@ -385,6 +443,117 @@ describe("skill workflows", () => {
         formatWorkflowInput(trigger, 3, { kind: "said", text: "1+2+3" }),
       ]);
       expect(bot.faux.state.callCount).toBe(1);
+    } finally {
+      await bot.close();
+    }
+  });
+
+  /** A trigger on the bot that runs the skill `workflow`'s workflow over each event alone, and a call to it. */
+  const workflowTrigger = async (bot: Awaited<ReturnType<typeof openBot>>, workflow: string) => {
+    const { trigger, key } = await createTrigger(
+      bot.harness,
+      {
+        conversationId: bot.root.id,
+        instruction: "Act on it",
+        by: "kim",
+        attributes: { workflow },
+      },
+      async () => true,
+      context,
+    );
+    const call = (body: string, deliveryId: string) =>
+      deliverWebhook(
+        bot.harness,
+        { triggerId: trigger.id, key, event: { source: "webhook", deliveryId, body } },
+        open,
+        context,
+      );
+    return { trigger, call };
+  };
+
+  it("runs a trigger's workflows one at a time, in the order their events came, so no run loses what another stored", async () => {
+    const bot = await openBot();
+    bot.files[workflowPath("count")] = [
+      "const count = (load('count') ?? 0) + 1;",
+      "await tools.http_request({ method: 'GET', url: 'https://api.example/' + count });",
+      "store('count', count);",
+      "return `count ${count}`;",
+    ].join("\n");
+    bot.faux.setResponses([
+      fauxAssistantMessage([fauxText("First.")]),
+      fauxAssistantMessage([fauxText("Second.")]),
+    ]);
+    try {
+      const { trigger, call } = await workflowTrigger(bot, "count");
+      const release = bot.hold();
+      expect(await call("{}", "e1")).toMatchObject({ kind: "accepted", duplicate: false });
+      // The first run has read the store and waits on its request.
+      await eventually(bot, () => bot.reached.length === 1);
+      expect(await call("{}", "e2")).toMatchObject({ kind: "accepted", duplicate: false });
+      // The second either waits for the first, or has started and read the store before the first wrote it.
+      await eventually(
+        bot,
+        async () =>
+          bot.reached.length === 2 ||
+          (await bot.harness.commit((tx) => tx.scanTasks({}, 200), context)).items.some(
+            ({ kind, state }) => kind === TASK_KIND.triggerBatch && state.status === "waiting",
+          ),
+      );
+      release();
+      await drain(bot.harness);
+      expect(bot.reached).toEqual([
+        "http_request GET https://api.example/1",
+        "http_request GET https://api.example/2",
+      ]);
+      expect(await bot.inputs()).toEqual([
+        formatWorkflowInput(trigger, 1, { kind: "said", text: "count 1" }),
+        formatWorkflowInput(trigger, 1, { kind: "said", text: "count 2" }),
+      ]);
+    } finally {
+      await bot.close();
+    }
+  });
+
+  it("refuses an event while its bot holds all the bytes it may for workflows yet to run, and takes the retry once they ran", async () => {
+    const bot = await openBot();
+    bot.files[workflowPath("watch")] =
+      "await tools.http_request({ method: 'GET', url: 'https://api.example/' + input.events[0].body.length });";
+    try {
+      const { call } = await workflowTrigger(bot, "watch");
+      const release = bot.hold();
+      const body = (event: number) => `${event}-${"x".repeat(60 * 1024)}`;
+      const outcomes = [];
+      for (let event = 0; event < 24; event++) outcomes.push(await call(body(event), `e${event}`));
+      const busy = outcomes.flatMap((outcome, event) => (outcome.kind === "busy" ? [event] : []));
+      // Room for some 17 of 24 events of 60 KiB; past it, each is refused, so its sender retries.
+      expect(busy.length).toBeGreaterThan(0);
+      expect(busy.length).toBeLessThan(outcomes.length);
+      expect(outcomes.slice(0, busy[0])).toEqual(
+        Array.from({ length: busy[0]! }, () => expect.objectContaining({ kind: "accepted" })),
+      );
+      const held =
+        (await bot.harness.snapshot(TriggerBatches, bot.root.id as ConversationId, context))
+          ?.batches ?? [];
+      expect(
+        held
+          .flatMap(({ events }) => events)
+          .reduce((sum, event) => sum + new TextEncoder().encode(JSON.stringify(event)).length, 0),
+      ).toBeLessThanOrEqual(MAX_OPEN_BATCHES_BYTES);
+
+      release();
+      await drain(bot.harness);
+      for (const event of busy)
+        expect(await call(body(event), `e${event}`)).toMatchObject({
+          kind: "accepted",
+          duplicate: false,
+        });
+      await drain(bot.harness);
+      // Every event ran through the workflow once, and nothing is held.
+      expect(bot.reached).toHaveLength(outcomes.length);
+      expect(
+        (await bot.harness.snapshot(TriggerBatches, bot.root.id as ConversationId, context))
+          ?.batches ?? [],
+      ).toEqual([]);
     } finally {
       await bot.close();
     }

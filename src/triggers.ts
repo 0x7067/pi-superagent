@@ -3,11 +3,13 @@ import { int, nullable, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   type ConversationId,
   defineDoc,
+  defineDocFamily,
   defineExtension,
   defineTask,
   type Harness,
   type SubmissionDraft,
   type SubmissionId,
+  type TaskId,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
@@ -49,12 +51,13 @@ export const MAX_TRIGGER_BATCH_EVENTS = 20;
  */
 export const MAX_TRIGGER_BATCH_BYTES = 256 * 1024;
 /**
- * How many bytes of event bodies a bot's open batches hold together, as stored: an event that would cross it sends the
- * largest open batches first. Their document is written as one value, which a Durable Object refuses over 2 MB.
+ * How many bytes of events a bot's batches hold together, as stored, those gathering and those handed to a workflow
+ * alike: an event that would cross it sends the largest gathering batches first, and is refused when sending frees no
+ * room. Their document is written as one value, which a Durable Object refuses over 2 MB.
  */
 export const MAX_OPEN_BATCHES_BYTES = 1024 * 1024;
-/** How many request ids of sent batches a bot remembers, so a sender's retry of a batched event lands once. */
-const REMEMBERED_BATCHED_EVENTS = 200;
+/** How long a sender refused for a full backlog is asked to wait before it retries. */
+export const BACKLOG_RETRY_SECONDS = 60;
 /** The longest a match's sender, path or value may be. */
 const MAX_MATCH_CHARACTERS = 256;
 
@@ -570,7 +573,12 @@ export type EventOutcome =
   /** The trigger's `until` has passed, or the event does not meet its `match`: nothing was admitted, nor will be. */
   | { readonly kind: "ignored"; readonly reason: EventScreen }
   /** The workspace may not spend now (a ceiling, a provider's refusal, a mute): nothing was admitted. */
-  | { readonly kind: "paused"; readonly until: number };
+  | { readonly kind: "paused"; readonly until: number }
+  /**
+   * The bot's batches hold as many bytes as their document may, and sending one frees no room: workflows still run over
+   * them. Nothing was admitted, and the sender retries once they have run.
+   */
+  | { readonly kind: "busy" };
 
 /**
  * Whether the workspace may act now: the gate a work turn reads (a ceiling, a provider's refusal, a person's mute). An
@@ -652,30 +660,55 @@ type OpenBatch = {
   /** The task that sends it; only that task's wake sends it. */
   readonly taskId: string;
   readonly events: GatheredEvent[];
-  /** Handed to its trigger's workflow, which its task runs now: it takes no more events and is never sent as it is. */
+  /**
+   * Handed to its trigger's workflow, which its task runs: it takes no more events and is never sent as it is. Such
+   * batches stand in the order they were handed over, which is the order their workflows run in.
+   */
   readonly running?: true;
 };
 
 /**
- * A bot's batches being gathered, and the request ids of the events its sent batches carried, so a sender's retry of
- * one lands once. Conversation scope: deleting the bot deletes them, with the tasks that would send them.
+ * A bot's batches: those being gathered, and those handed to a workflow that has not finished. Conversation scope:
+ * deleting the bot deletes them, with the tasks that would send them.
  */
-export const TriggerBatches = defineDoc<{ batches: OpenBatch[]; sent: string[] }>({
+export const TriggerBatches = defineDoc<{ batches: OpenBatch[] }>({
   kind: "app.event-trigger-batches",
   version: 1,
   scope: "conversation",
   history: "latest",
   fork: "initial",
-  initial: () => ({ batches: [], sent: [] }),
+  initial: () => ({ batches: [] }),
   checkpointWhen: () => false,
 });
 
-/** A body's bytes as its batch document stores it: its JSON text, escapes included, in UTF-8. */
-const storedBytes = (body: string): number => new TextEncoder().encode(JSON.stringify(body)).length;
+/**
+ * One event a batch took, by its request id: written in the commit that gathers it and kept as long as the bot, as a
+ * standalone event's submission is, so a sender's retry of it lands once however many batches went since.
+ */
+export const TriggerEventTaken = defineDocFamily<{ at?: number }, null>({
+  kind: "app.event-trigger-taken",
+  version: 1,
+  family: true,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
 
-/** The bytes of a batch's bodies as stored. */
+/** An event's bytes as its batch document stores it: its JSON text, escapes included, in UTF-8. */
+const storedBytes = (event: GatheredEvent): number =>
+  new TextEncoder().encode(JSON.stringify(event)).length;
+
+/** The bytes of a batch's events as stored. */
 const batchBytes = (batch: OpenBatch): number =>
-  batch.events.reduce((sum, { body }) => sum + storedBytes(body), 0);
+  batch.events.reduce((sum, event) => sum + storedBytes(event), 0);
+
+/** Puts a batch last, handed to its workflow: behind every batch handed over before it. */
+function handOver(doc: { batches: OpenBatch[] }, index: number, taskId: string): void {
+  const [batch] = doc.batches.splice(index, 1);
+  doc.batches.push({ ...batch!, taskId, running: true });
+}
 
 /** What the session's gate tells a batch whose window ended: `undefined` to send it now, or until when to wait. */
 export type TriggerBatchHooks = {
@@ -693,7 +726,7 @@ async function sendBatch(
   tx: Tx,
   conversation: Admitting,
   batch: OpenBatch,
-  doc: { batches: OpenBatch[]; sent: string[] },
+  doc: { batches: OpenBatch[] },
 ): Promise<void> {
   const trigger = (await tx.doc(Triggers, conversation.id)).triggers.find(
     ({ id }) => id === batch.triggerId,
@@ -701,8 +734,7 @@ async function sendBatch(
   const index = doc.batches.findIndex(({ taskId }) => taskId === batch.taskId);
   if (trigger?.workflow !== undefined && index !== -1 && batch.events.length > 0) {
     // A trigger with a workflow sends nothing itself: a task of its own runs the workflow over the batch now.
-    const taskId = await startRun(tx, conversation.id);
-    doc.batches[index] = { ...doc.batches[index]!, taskId, running: true };
+    handOver(doc, index, await startRun(tx, conversation.id));
     return;
   }
   if (index !== -1) doc.batches.splice(index, 1);
@@ -715,9 +747,6 @@ async function sendBatch(
     // Events their senders were told were taken: an abort of the bot's run leaves them for its next run.
     onAbort: "keep",
   });
-  doc.sent = [...doc.sent, ...batch.events.map(({ requestId }) => requestId)].slice(
-    -REMEMBERED_BATCHED_EVENTS,
-  );
 }
 
 /** Starts the task that runs a trigger's workflow over a batch at once, as the session's gate allows; its id. */
@@ -791,7 +820,7 @@ export const SendTriggerBatch = defineTask<
           ({ id }) => id === batch?.triggerId,
         );
         if (batch !== undefined && trigger?.workflow !== undefined) {
-          doc.batches[index] = { ...batch, running: true };
+          if (batch.running !== true) handOver(doc, index, batch.taskId);
           return { status: "running", checkpoint: { phase: "run" } };
         }
         if (batch !== undefined && conversation !== undefined)
@@ -802,10 +831,28 @@ export const SendTriggerBatch = defineTask<
     run: async (_task, runtime, context) => {
       const own = String(runtime.taskId);
       let found: { trigger: Trigger; events: GatheredEvent[] } | undefined;
+      let queued = false;
       await runtime.commit(async (tx) => {
-        const batch = (await tx.doc(TriggerBatches, runtime.conversationId)).batches.find(
-          ({ taskId }) => taskId === own,
-        );
+        const batches = (await tx.doc(TriggerBatches, runtime.conversationId)).batches;
+        const index = batches.findIndex(({ taskId }) => taskId === own);
+        // Code Mode's store is the conversation's, read when a script starts and written when it ends: one workflow
+        // runs at a time, in the order their batches were handed over, so no run overwrites what another stored.
+        const ahead: TaskId[] = [];
+        for (const earlier of index === -1 ? [] : batches.slice(0, index)) {
+          if (earlier.running !== true) continue;
+          const task = await tx.task(Number(earlier.taskId) as TaskId);
+          if (task !== undefined && task.state.status !== "terminal") ahead.push(task.id);
+        }
+        if (ahead.length > 0) {
+          queued = true;
+          return {
+            status: "waiting",
+            on: ahead,
+            policy: "allSettled",
+            checkpoint: { phase: "run" },
+          };
+        }
+        const batch = batches[index];
         const trigger = (await tx.doc(Triggers, runtime.conversationId)).triggers.find(
           ({ id }) => id === batch?.triggerId,
         );
@@ -813,6 +860,7 @@ export const SendTriggerBatch = defineTask<
           found = JSON.parse(JSON.stringify({ trigger, events: batch.events }));
         return undefined;
       }, context);
+      if (queued) return;
       const ran =
         found?.trigger.workflow === undefined
           ? undefined
@@ -852,9 +900,6 @@ export const SendTriggerBatch = defineTask<
               whenBusy: "followUp",
               onAbort: "keep",
             });
-          doc.sent = [...doc.sent, ...batch.events.map(({ requestId: id }) => id)].slice(
-            -REMEMBERED_BATCHED_EVENTS,
-          );
         }
         return { status: "terminal", outcome: { status: "completed", result: null } };
       }, context);
@@ -865,35 +910,61 @@ export const SendTriggerBatch = defineTask<
 });
 
 /**
- * Whether a trigger's bot already took an event: admitted as its own input, gathered in its open batch, or sent in one.
+ * Whether an event went into a batch, read before the commit that admits it, since a look from inside a commit would
+ * write the record it looks for. The commit that gathers an event looks again, so of two overlapping retries one is
+ * gathered and the other is the duplicate.
  */
-export async function eventTaken(
-  tx: Tx,
+export async function eventGathered(
+  reader: TriggerReader,
   conversationId: ConversationId,
-  triggerId: string,
   requestId: string,
+  context: Context,
 ): Promise<boolean> {
-  if ((await tx.submissionByRequest(conversationId, requestId)) !== undefined) return true;
-  const doc = await tx.doc(TriggerBatches, conversationId);
   return (
-    doc.sent.includes(requestId) ||
-    doc.batches.some(
-      (batch) =>
-        batch.triggerId === triggerId &&
-        batch.events.some((event) => event.requestId === requestId),
-    )
+    (await reader.snapshot(TriggerEventTaken, conversationId, requestId, context))?.at !== undefined
   );
 }
 
 /**
- * Admits one event in the caller's commit, before its first table write: as the bot's next input, or, for a trigger
- * with a batch window, into the batch it gathers, opening one (and its sleeping task) when none is open. A batch the
- * event would take past its count or its bytes is sent at once, and the event opens the next; when the event would
- * take the bot's open batches together past their bytes, the largest of them is sent first.
+ * Whether a trigger's bot already took an event: admitted as its own input, or gathered into a batch, as
+ * {@link eventGathered} read before the commit.
+ */
+export async function eventTaken(
+  tx: Tx,
+  conversationId: ConversationId,
+  requestId: string,
+  gathered: boolean,
+): Promise<boolean> {
+  return gathered || (await tx.submissionByRequest(conversationId, requestId)) !== undefined;
+}
+
+/** Drops each batch whose task ended without sending it, aborted or faulted: it will never go, and holds no room. */
+async function dropEnded(tx: Tx, doc: { batches: OpenBatch[] }): Promise<void> {
+  for (let index = doc.batches.length - 1; index >= 0; index--) {
+    const task = await tx.task(Number(doc.batches[index]!.taskId) as TaskId);
+    if (task === undefined || task.state.status === "terminal") doc.batches.splice(index, 1);
+  }
+}
+
+/**
+ * How an admission ended: `admitted`; `again`, a batch went to make room and the caller commits again; `taken`, a
+ * batch had gathered the event already; `full`, the bot's batches hold all the bytes they may and sending one frees no
+ * room, so nothing was admitted.
+ */
+export type Admission = "admitted" | "again" | "taken" | "full";
+
+/**
+ * Admits one event in the caller's commit, before its first table write: as the bot's next input; for a trigger with a
+ * batch window, into the batch it gathers, opening one (and its sleeping task) when none is open; or, for a trigger with
+ * a workflow and no window, as a batch of its own that a task runs the workflow over. A batch the event would take past
+ * its count or its bytes is sent at once, and the event opens the next. When the event would take the bot's batches
+ * together past their bytes, the largest batch whose sending frees its room (one gathering for a trigger without a
+ * workflow) is sent first, and with none the event is refused as `full`. A gathered event's request id is kept, so a
+ * sender's retry of it lands once.
  *
  * A commit admits one submission, so it sends at most one batch: `"again"` means it sent one to make room and did not
- * take the event, and the caller commits again, checking afresh, until the event is taken. Each such commit sends one
- * more batch, so it ends.
+ * take the event, and the caller commits again, checking afresh, until the event is taken or refused. Each such commit
+ * sends one more gathering batch, so it ends.
  */
 export async function admitEvent(
   tx: Tx,
@@ -902,21 +973,14 @@ export async function admitEvent(
   event: TriggerEvent,
   requestId: string,
   options: { readonly onAbort?: "keep" } = {},
-): Promise<"admitted" | "again"> {
+): Promise<Admission> {
   const gathered: GatheredEvent = {
     requestId,
     source: event.source,
     body: event.body,
     ...(event.contentType === undefined ? {} : { contentType: event.contentType }),
   };
-  if (trigger.batchMinutes === undefined && trigger.workflow !== undefined) {
-    // Each event alone, through the trigger's workflow: a batch of one that its own task runs at once.
-    const doc = await tx.doc(TriggerBatches, conversation.id);
-    const taskId = await startRun(tx, conversation.id);
-    doc.batches.push({ triggerId: trigger.id, taskId, events: [gathered], running: true });
-    return "admitted";
-  }
-  if (trigger.batchMinutes === undefined) {
+  if (trigger.batchMinutes === undefined && trigger.workflow === undefined) {
     await conversation.submit(tx, {
       type: "input",
       content: formatTriggerInput(trigger, event),
@@ -927,16 +991,24 @@ export async function admitEvent(
     return "admitted";
   }
   const doc = await tx.doc(TriggerBatches, conversation.id);
+  const size = storedBytes(gathered);
+  // Every batch shares the document, one a workflow runs over too, until it has run.
+  const crowded = () =>
+    doc.batches.reduce((sum, each) => sum + batchBytes(each), 0) + size > MAX_OPEN_BATCHES_BYTES;
+  // It reads tasks, so before any table write.
+  if (crowded()) await dropEnded(tx, doc);
+  const workflows = new Set(
+    (await tx.doc(Triggers, conversation.id)).triggers.flatMap(({ id, workflow }) =>
+      workflow === undefined ? [] : [id],
+    ),
+  );
   const send = (open: OpenBatch) =>
     sendBatch(tx, conversation, { ...open, events: [...open.events] }, doc);
-  const size = storedBytes(event.body);
-  // Only batches still gathering count and can be sent to make room: one a workflow runs over is leaving.
   const gathering = () => doc.batches.filter(({ running }) => running !== true);
-  // With no batch open, an event alone always has room.
-  const crowded = () =>
-    gathering().length > 0 &&
-    gathering().reduce((sum, each) => sum + batchBytes(each), 0) + size > MAX_OPEN_BATCHES_BYTES;
-  let batch = gathering().find(({ triggerId }) => triggerId === trigger.id);
+  let batch =
+    trigger.batchMinutes === undefined
+      ? undefined
+      : gathering().find(({ triggerId }) => triggerId === trigger.id);
   if (
     batch !== undefined &&
     (batch.events.length >= MAX_TRIGGER_BATCH_EVENTS ||
@@ -946,12 +1018,24 @@ export async function admitEvent(
     if (crowded()) return "again";
     batch = undefined;
   } else if (crowded()) {
-    const largest = gathering().reduce((most, next) =>
+    // A batch a workflow will run over keeps its room until it has run: sending it frees none.
+    const freeing = gathering().filter(({ triggerId }) => !workflows.has(triggerId));
+    if (freeing.length === 0) return "full";
+    const largest = freeing.reduce((most, next) =>
       batchBytes(next) > batchBytes(most) ? next : most,
     );
     await send(largest);
     if (crowded()) return "again";
     if (largest.taskId === batch?.taskId) batch = undefined;
+  }
+  const taken = await tx.doc(TriggerEventTaken, conversation.id, requestId, null);
+  if (taken.at !== undefined) return "taken";
+  taken.at = Date.now();
+  if (trigger.batchMinutes === undefined) {
+    // Each event alone, through the trigger's workflow: a batch of one that its own task runs at once.
+    const taskId = await startRun(tx, conversation.id);
+    doc.batches.push({ triggerId: trigger.id, taskId, events: [gathered], running: true });
+    return "admitted";
   }
   if (batch === undefined) {
     const taskId = await tx.createTask(
@@ -986,15 +1070,17 @@ async function submitTo(
   const conversation = await harness.conversation(conversationId, context);
   if (conversation === undefined) return { kind: "unknown" };
   const requestId = await eventRequestId(trigger.id, event);
+  const gathered = await eventGathered(harness, conversationId, requestId, context);
   for (;;) {
     const outcome = await harness.commit(async (tx): Promise<EventOutcome | "again"> => {
-      if (await eventTaken(tx, conversationId, trigger.id, requestId))
+      if (await eventTaken(tx, conversationId, requestId, gathered))
         return { kind: "accepted", duplicate: true, conversationId };
       const paused = gate();
       if (paused !== undefined) return { kind: "paused", until: paused.until };
-      if ((await admitEvent(tx, conversation, trigger, event, requestId)) === "again")
-        return "again";
-      return { kind: "accepted", duplicate: false, conversationId };
+      const admitted = await admitEvent(tx, conversation, trigger, event, requestId);
+      if (admitted === "again") return "again";
+      if (admitted === "full") return { kind: "busy" };
+      return { kind: "accepted", duplicate: admitted === "taken", conversationId };
     }, context);
     // A batch went to make room for the event: take it in a commit of its own.
     if (outcome !== "again") return outcome;
