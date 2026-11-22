@@ -39,11 +39,16 @@ import {
 } from "../src/triggers.ts";
 import { createWorkflows, outcomeOf, workflowPath } from "../src/workflows.ts";
 import { TASK_KIND } from "../src/protocol.ts";
+import { SandboxExecutionEnv } from "../src/sandbox/env.ts";
 import { drain } from "./drain.ts";
+import { MemorySandboxes } from "./memory-sandbox.ts";
 
 const context = BACKGROUND_CONTEXT;
 const NOW = Date.parse("2026-11-22T10:00:00.000Z");
 const open = () => undefined;
+/** A 1x1 PNG, which the image checks pass. */
+const PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 /**
  * Resolves once `check` holds, for what a test cannot drain while a call is held: it looks again after each stored
@@ -78,11 +83,16 @@ async function openBot() {
   models.setProvider(faux.provider);
   const sandbox = createInlineCodemodeSandbox();
   const files: Record<string, string> = {};
+  // What code mode saves, an image a script showed, lands on the computer, as the workspace's computer takes it.
+  const sandboxes = new MemorySandboxes();
+  const computer = new SandboxExecutionEnv(sandboxes.provider("bot"));
   const env = {
     readTextFile: async (path: string) =>
       path in files
         ? { ok: true, value: files[path] }
         : { ok: false, error: { code: "not_found", message: `${path}: no such file` } },
+    createTempDir: computer.createTempDir.bind(computer),
+    writeFile: computer.writeFile.bind(computer),
   } as unknown as ExecutionEnv;
   const reached: string[] = [];
   // While held, a call to `http_request` waits until the test lets it go. Each call tells whoever waits for one.
@@ -221,6 +231,7 @@ async function openBot() {
     harness,
     root,
     files,
+    sandboxes,
     reached,
     hold,
     called,
@@ -342,6 +353,30 @@ describe("skill workflows", () => {
       expect(more).toEqual([]);
       expect(only).toContain("line 1\nline 2\n");
       expect(only).toContain("line 2500");
+    } finally {
+      await bot.close();
+    }
+  });
+
+  // A workflow has no model turn to show an image to, so what image() showed reaches the bot as the file it was saved
+  // to on the computer, which the bot can read or hand on.
+  it("gives the bot the file an image the workflow showed was saved to on the computer", async () => {
+    const bot = await openBot();
+    bot.files[workflowPath("look")] =
+      `image({ type: 'image', mimeType: 'image/png', data: '${PIXEL}' });`;
+    bot.faux.setResponses([fauxAssistantMessage([fauxText("I see it.")])]);
+    try {
+      await bot.deliver({ id: "schedule:1", instruction: "Look at the page", workflow: "look" });
+      const [only, ...more] = await bot.inputs();
+      expect(more).toEqual([]);
+      const saved =
+        /\[Image saved to (\/tmp\/pi-codemode-[^ ]+\/image-1\.png) \(image\/png, \d+ bytes\)\]/u.exec(
+          only ?? "",
+        )?.[1];
+      expect(saved).toBeDefined();
+      expect(bot.sandboxes.files.get("bot")?.get(saved!)).toEqual(
+        Uint8Array.from(atob(PIXEL), (c) => c.charCodeAt(0)),
+      );
     } finally {
       await bot.close();
     }
