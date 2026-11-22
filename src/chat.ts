@@ -336,6 +336,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     store: () => config.templates,
     configure: (tx, id, agent) => configureBot(tx, id, agent),
     check: (agent) => checkBotAgent(agent),
+    tools: (agent) => botTools(agent),
   });
   const email = createEmailExtension({
     harness: sessionHarness,
@@ -671,6 +672,17 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ],
       instructions: agent.instructions,
     };
+  };
+  /**
+   * The tools a bot with this agent can use, as pi-durable resolves the stored agent: the tools its selected extensions
+   * bring, narrowed to the ones its tool list names. A tool named without the extension that brings it is not one.
+   */
+  const botTools = (agent: BotAgent): string[] => {
+    const { extensions, tools } = botAgent(agent);
+    const brought = new Set(
+      extensions.flatMap((each) => (each.tools ?? []).map(({ name }) => name)),
+    );
+    return tools.map(({ name }) => name).filter((name) => brought.has(name));
   };
   const configureBot = async (tx: Tx, id: ConversationId, agent: BotAgent): Promise<void> => {
     const { instructions, ...chosen } = botAgent(agent);

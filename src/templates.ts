@@ -328,19 +328,34 @@ function scriptsOf(template: BotTemplate) {
   return { routines, standalone, any: routines.length > 0 || standalone.length > 0 };
 }
 
-/** The tools a bot sets a workflow script up with: one writes the file, the other arms the routine that runs it. */
-const SETUP_TOOLS = [SCHEDULE_TOOL_NAME, "write"] as const;
+/**
+ * The tools a bot made from `template` sets its scripts up with: write installs every script, and schedule arms each
+ * routine that runs one.
+ */
+function setupTools(template: BotTemplate): string[] {
+  const { routines, any } = scriptsOf(template);
+  return [...(any ? ["write"] : []), ...(routines.length > 0 ? [SCHEDULE_TOOL_NAME] : [])];
+}
 
 /**
- * Why a bot made from `template` could not set its scripts up with the person, or undefined: its agent leaves out a
- * tool it needs, and a copy's tools are never widened past its template's.
+ * Why a bot made from `template` could not set its scripts up with the person, or undefined: `tools`, the tools a bot
+ * with the template's agent can use (undefined for the main agent's, which has them all), leave out one it needs, and
+ * a copy's tools are never widened past its template's.
  */
-function setupProblem(template: BotTemplate, agent: BotAgent | undefined): string | undefined {
-  const missing = SETUP_TOOLS.filter((name) => agent?.tools?.includes(name) === false);
-  if (!scriptsOf(template).any || missing.length === 0) return undefined;
+function setupProblem(
+  template: BotTemplate,
+  tools: readonly string[] | undefined,
+): string | undefined {
+  if (tools === undefined) return undefined;
+  const missing = setupTools(template).filter((name) => !tools.includes(name));
+  if (missing.length === 0) return undefined;
+  const steps =
+    scriptsOf(template).routines.length > 0
+      ? "installs with write and arms with schedule"
+      : "installs with write";
   return (
-    `it carries a workflow script, which a bot made from it installs with write and arms with schedule, and its ` +
-    `agent's tools leave out ${missing.join(" and ")}`
+    `it carries a workflow script, which a bot made from it ${steps}, and a bot with its agent cannot use ` +
+    missing.join(" or ")
   );
 }
 
@@ -459,6 +474,8 @@ export type TemplateAccess = {
   readonly configure: (tx: Tx, id: ConversationId, agent: BotAgent) => Promise<void>;
   /** Why this workspace cannot run `agent` (a name its main agent lacks, a model it cannot call), or undefined. */
   readonly check: (agent: BotAgent) => string | undefined;
+  /** The tools a bot configured with `agent` can use: those its selected extensions bring that its tool list names. */
+  readonly tools: (agent: BotAgent) => readonly string[];
 };
 
 /**
@@ -597,11 +614,11 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         ...(agent === undefined ? {} : { agent }),
       };
       // A copy sets its scripts up itself, with the person: refused here rather than where it is imported.
-      const unset = setupProblem(template, agent);
+      const unset = setupProblem(template, agent === undefined ? undefined : access.tools(agent));
       if (unset !== undefined)
         return refused(
-          `Not shared: ${unset}. Share it with an agent whose tools include ${SETUP_TOOLS.join(" and ")}, or with ` +
-            "no agent.",
+          `Not shared: ${unset}. Share it with an agent whose extensions and tools give a bot ` +
+            `${setupTools(template).join(" and ")}, or with no agent.`,
         );
       // A bot shared before keeps its code: the template is updated where its link already points.
       const code = await store.put(template, chat?.shared);
@@ -649,7 +666,7 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         // scripts' tools is checked here. Nothing is made until it holds.
         const problem =
           (template.agent === undefined ? undefined : access.check(template.agent)) ??
-          setupProblem(template, template.agent);
+          setupProblem(template, template.agent && access.tools(template.agent));
         if (problem !== undefined) return refused(`Not imported: ${problem}.`);
         // Handing the new bot its scripts is a handoff, under a handoff's limits; a rerun claims the same send again.
         if (carried.any) {
