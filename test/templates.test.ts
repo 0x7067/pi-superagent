@@ -418,6 +418,45 @@ describe("a template's agent", () => {
     await world.harness.close(context);
   });
 
+  it("refuses the import, changing nothing, when it names a tool the workspace lacks", async () => {
+    const templates = new MemoryTemplates();
+    // gh comes only with a workspace that serves a repository, which this one does not.
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      skills: [
+        { name: "chase-invoices", description: "Chase overdue invoices", instructions: SKILL },
+      ],
+      routines: [
+        {
+          instruction: "Chase the overdue invoices.",
+          recurrence: { cadence: { unit: "week", interval: 1 }, timezone: "Europe/Madrid" },
+          anchor: Date.parse("2026-11-23T09:00:00.000Z"),
+        },
+      ],
+      agent: { tools: ["remember", "gh"] },
+    });
+    const results: string[] = [];
+    const world = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Import")) return call("import_bot", { code });
+      if (role === "toolResult") results.push(text);
+      return answer("Done.");
+    });
+    const before = await listBots(world.harness, context);
+    await say(world.root, `Import ${code}.`);
+    expect(results.at(-1)).toMatch(/^Not imported: .*\bgh\b/u);
+    expect(await listBots(world.harness, context)).toEqual(before);
+    expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
+    const live = await world.harness.commit(
+      async (tx) =>
+        (await tx.scanTasks({}, 200)).items.filter(
+          ({ kind }) => kind === DeliverScheduledInstruction.definition.name,
+        ),
+      context,
+    );
+    expect(live).toEqual([]);
+    await world.harness.close(context);
+  });
+
   it("is absent from a template without one, whose bot runs the main agent", async () => {
     const templates = new MemoryTemplates();
     const code = await templates.put(OLD_TEMPLATE);
