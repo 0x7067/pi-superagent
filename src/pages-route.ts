@@ -1,4 +1,4 @@
-import { pageHeaders, WORKSPACE_PAGE_PREFIX } from "./pages.ts";
+import { isShareToken, pageHeaders, WORKSPACE_PAGE_PREFIX } from "./pages.ts";
 export { grantRedirect } from "./pages.ts";
 import {
   isWorkspaceId,
@@ -59,6 +59,6 @@ export async function servePage(
   if (file === undefined) return notFound();
   return new Response(request.method === "HEAD" ? null : file.bytes, {
     status: 200,
-    headers: pageHeaders(file, file.kind, file.title),
+    headers: pageHeaders(file, file.kind, file.title, isShareToken(capability)),
   });
 }

@@ -40,6 +40,7 @@ import {
   type QueuedInput,
   type ServerEvent,
   type VoiceNote,
+  type FromPage,
 } from "../protocol.ts";
 
 /** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
@@ -90,6 +91,8 @@ export interface TranscriptEntry {
   readonly images?: readonly TranscriptImage[];
   /** The voice note a person's message was, when it was one: its words are the transcript. */
   readonly voice?: VoiceNote;
+  /** The embedded page whose proposed words the person sent, when the message is one. */
+  readonly page?: FromPage;
   readonly timestamp?: number;
   readonly diagnostics?: readonly ToolDiagnostic[];
   readonly toolCalls?: readonly TranscriptToolCall[];
@@ -534,6 +537,7 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       text: person.author === "" ? person.text : `[${person.author}]\n${person.text}`,
       images: person.images,
       ...(person.voice === undefined ? {} : { voice: person.voice }),
+      ...(person.page === undefined ? {} : { page: person.page }),
       ...(person.at === undefined ? {} : { timestamp: person.at }),
     };
   // A bot's answer in a group chat, in the bot's own name and picture, or its reply in its own chat, which needs neither.

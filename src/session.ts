@@ -134,6 +134,8 @@ import {
   TASK_KIND,
 } from "./protocol.ts";
 import {
+  admitPageMessage,
+  embeddedPage,
   Library,
   LIBRARY_KIND,
   type LibraryItem,
@@ -2481,6 +2483,10 @@ export class Session extends DurableObject<SessionEnv> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
+        if (command.page !== undefined) {
+          await this.#submitPageMessage(socket, { ...command, page: command.page });
+          return;
+        }
         // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
@@ -2591,6 +2597,60 @@ export class Session extends DurableObject<SessionEnv> {
         return;
       }
     }
+  }
+
+  /**
+   * The person sent what an embedded page proposed: it goes to the bot that made the page, marked as from the page, and
+   * counts as nothing the person said, so it closes none of the bot's open cards (src/pages.ts, `admitPageMessage`). A
+   * page that is gone or no longer embedded, or whose bot is gone or historical, takes no message.
+   */
+  async #submitPageMessage(
+    socket: WebSocket,
+    command: { readonly requestId: string; readonly content: string; readonly page: string },
+  ): Promise<void> {
+    const item = embeddedPage(
+      await this.#harness.snapshot(Library, BACKGROUND_CONTEXT),
+      command.page,
+    );
+    const conversation =
+      item === undefined
+        ? undefined
+        : await this.#sessionConversation(item.conversationId as ConversationId);
+    const historical =
+      conversation !== undefined &&
+      (await this.#harness.snapshot(SandboxAssignment, conversation.id, BACKGROUND_CONTEXT))
+        ?.historical === true;
+    if (item === undefined || conversation === undefined || historical) {
+      this.#send(socket, {
+        type: "command.result",
+        command: "prompt.submit",
+        requestId: command.requestId,
+        ok: false,
+        error: { code: "refused", message: "This page can no longer send its bot a message." },
+      });
+      return;
+    }
+    // Armed before the work is admitted, as a person's own message is.
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const submissionId = await admitPageMessage(
+      this.#harness,
+      conversation,
+      item,
+      {
+        author: connectionState(socket)?.username ?? "Guest",
+        text: command.content,
+        requestId: command.requestId,
+      },
+      BACKGROUND_CONTEXT,
+    );
+    this.#send(socket, {
+      type: "command.result",
+      command: "prompt.submit",
+      requestId: command.requestId,
+      ok: true,
+      conversationId: conversation.id,
+      submissionId,
+    });
   }
 
   /**
@@ -2889,6 +2949,7 @@ export class Session extends DurableObject<SessionEnv> {
         updatedAt: item.updatedAt,
         open: `${open}/${item.id}`,
         ...(item.share === undefined ? {} : { shared: `/api/p/${this.#pageScope}/${item.share}/` }),
+        ...(item.kind === "page" && item.embed === true ? { embed: true as const } : {}),
       }));
   }
 

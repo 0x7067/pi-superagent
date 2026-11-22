@@ -187,6 +187,8 @@ export interface ActivityGraph {
   readonly tasks: Readonly<Record<string, ActivityTask>>;
 }
 export const MAX_PROMPT_CHARACTERS = 100_000;
+/** What an embedded page may propose to send at once: a click's worth of words, not a document. */
+export const MAX_PAGE_MESSAGE_CHARACTERS = 4_000;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;
@@ -467,15 +469,26 @@ export interface VoiceNote {
   readonly path: string;
 }
 
+/** The embedded page a message came from: the person sent what the page wrote (src/pages.ts, `admitPageMessage`). */
+export interface FromPage {
+  readonly id: string;
+  readonly title: string;
+}
+
 /** The person's original message, separate from the worker-only instructions in model context. */
 export const PERSON_INPUT_KIND = "app.person-input";
 /** The model input for a request already recorded in the transcript. */
 export const WORKER_INPUT_KIND = "app.worker-input";
 export const WORK_ITEM_FAILURE_KIND = "app.work-item-failure";
-export function personInput(
-  entry: { readonly kind: string; readonly data?: unknown } | undefined,
-):
-  | { author: string; text: string; images: PromptImage[]; at?: number; voice?: VoiceNote }
+export function personInput(entry: { readonly kind: string; readonly data?: unknown } | undefined):
+  | {
+      author: string;
+      text: string;
+      images: PromptImage[];
+      at?: number;
+      voice?: VoiceNote;
+      page?: FromPage;
+    }
   | undefined {
   if (
     entry?.kind !== PERSON_INPUT_KIND ||
@@ -494,6 +507,11 @@ export function personInput(
     typeof entry.data.voice.seconds === "number" &&
     typeof entry.data.voice.path === "string"
       ? { voice: { seconds: entry.data.voice.seconds, path: entry.data.voice.path } }
+      : {}),
+    ...(isRecord(entry.data.page) &&
+    typeof entry.data.page.id === "string" &&
+    typeof entry.data.page.title === "string"
+      ? { page: { id: entry.data.page.id, title: entry.data.page.title } }
       : {}),
   };
 }
@@ -781,6 +799,8 @@ export interface LibraryItemSummary {
   readonly updatedAt: number;
   readonly open: string;
   readonly shared?: string;
+  /** A page its bot shows inside its message, where the page may propose a message to the bot. */
+  readonly embed?: true;
 }
 
 /** What a person does to a Library item: share it by link, stop sharing it, or remove it. */
@@ -897,6 +917,11 @@ export type ClientCommand =
       readonly content: string;
       /** The images attached to the message, in the order they were attached. */
       readonly images?: readonly PromptImage[];
+      /**
+       * The embedded Library page whose words these are: the person sent what the page proposed. It goes to the bot
+       * that made the page, whatever conversation the command names, and carries no image.
+       */
+      readonly page?: string;
     }
   | {
       /**
@@ -1588,6 +1613,7 @@ const parseLibrary = (value: unknown): LibraryItemSummary[] => {
       updatedAt: item.updatedAt,
       open: item.open,
       ...(item.shared === undefined ? {} : { shared: item.shared }),
+      ...(item.embed === true ? { embed: true as const } : {}),
     };
   });
 };
@@ -1844,12 +1870,22 @@ export function parseClientCommand(message: string): ClientCommand {
       if (value.content.length > MAX_PROMPT_CHARACTERS) {
         throw new InvalidClientCommand(`content cannot exceed ${MAX_PROMPT_CHARACTERS} characters`);
       }
+      if (value.page !== undefined) {
+        if (typeof value.page !== "string" || !/^p\d{1,20}$/u.test(value.page))
+          throw new InvalidClientCommand("page must name a Library page");
+        if (images.length > 0) throw new InvalidClientCommand("a page's message carries no image");
+        if (value.content.length > MAX_PAGE_MESSAGE_CHARACTERS)
+          throw new InvalidClientCommand(
+            `a page's message cannot exceed ${MAX_PAGE_MESSAGE_CHARACTERS} characters`,
+          );
+      }
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         content: value.content,
         ...(images.length === 0 ? {} : { images }),
+        ...(value.page === undefined ? {} : { page: value.page }),
       };
     }
     case "conversation.entries": {

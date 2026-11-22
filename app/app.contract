@@ -177,6 +177,8 @@ shape Message
   label: string
   // "0:42" when the message was a voice note, else "".
   voice: string
+  // The embedded page's title when the person sent what that page proposed, else "".
+  fromPage: string
   detail: string
   text: string
   quoteAuthor: string
@@ -223,6 +225,13 @@ shape Message
   // The triggers the bot made in this row (create_trigger), each on a card of its own.
   triggers: TriggerCard[]
   connectCards: ConnectCard[]
+  // The pages the bot published to show in this row (publish_page with embed): each draws while the Library holds it.
+  embeds: EmbedCard[]
+
+// A page shown inside a message: `card` names its place, `item` the Library page it draws.
+shape EmbedCard
+  card: string
+  item: string
 
 // A trigger the bot made: its URL and its key, which only the person sees, and its own email address, a secret like its
 // key ("" while the workspace takes no email). `card` names the card: the message's id and the trigger's place in it.
@@ -416,6 +425,8 @@ shape Lib
   at: number
   open: string
   shared: string
+  // A page its bot shows inside its message, where the page may propose a message to the bot.
+  embed: bool
 
 // One Auto Review rule as its sheet lists it: the person's words, and the call it covers in one line.
 shape Rule
@@ -762,6 +773,11 @@ component App
   state copiedCode = ""
   // The trigger card whose key was copied last.
   state copiedTrigger = ""
+  // What an embedded page proposed to its bot, under the page until the person sends it or lets it go. One at a time:
+  // what a page posts while one waits is dropped, so a page that posts again and again sends nothing by itself.
+  state proposalCard = ""
+  state proposalItem = ""
+  state proposalText = ""
   state tokenCopied = false
   state configDraft = ""
   state configFileKeys = ""
@@ -977,6 +993,7 @@ component App
   mutation pausedSchedule as shape Ack
   mutation testedSchedule as shape Ack then afterTestRoutine
   mutation libraryManaged as shape Ack
+  mutation pageSent as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation earlierAsked as shape Ack
   mutation gapAsked as shape Ack
@@ -1414,6 +1431,24 @@ component App
       haptic("success")
   action clearCopiedTrigger
     copiedTrigger = ""
+  // An embedded page posted a message. Exact hears only the frame this card drew, from the opaque origin its sandbox
+  // gives (it checks the event's source window and origin); nothing goes until the person presses Send.
+  // One proposal at a time: what a page posts while one waits is dropped, so the text under Send cannot change.
+  action pageProposed(card: string, item: string, text: string)
+    if text.trim() != "" and proposalText == ""
+      proposalCard = card
+      proposalItem = item
+      proposalText = text.trim()
+  action sendProposal(conversation: number)
+    if proposalText != ""
+      send pageSent = sendPageMessage(openId, conversation, proposalItem, proposalText)
+      proposalCard = ""
+      proposalItem = ""
+      proposalText = ""
+  action discardProposal
+    proposalCard = ""
+    proposalItem = ""
+    proposalText = ""
   derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
   derive selShown = selParts.length > 0 and selText.trim() != ""
 
@@ -3255,6 +3290,11 @@ component App
                               row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`voice-${m.id}`
                                 Icon(kind="mic", size=13)
                                 text `Voice note · ${m.voice}` testId=`voice-label-${m.id}`
+                            // Sent from an embedded page: the page wrote these words, which the bot reads as the page's.
+                            if m.fromPage != ""
+                              row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`from-page-${m.id}`
+                                Icon(kind="external", size=12)
+                                text `From the page · ${m.fromPage}` min-width=0 line-clamp=1 testId=`from-page-label-${m.id}`
                             if m.photos.length > 0
                               row gap=8 flex-wrap="wrap"
                                 for ph in m.photos key=ph.key
@@ -3356,6 +3396,26 @@ component App
                                 Icon(kind=(copiedTrigger == t.card ? "check" : "copy"), size=12)
                                 text (copiedTrigger == t.card ? "Copied key" : "Copy key") testId=`trigger-copy-label-${t.card}`
                               text (t.email != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${t.card}`
+                        // A page the bot shows here: drawn from the person's own grant, sandboxed without the app's origin,
+                        // while the Library holds it as embedded. What it posts waits under it for the person's Send.
+                        for em in m.embeds key=em.card
+                          for lib in live.library.filter(l => l.id == em.item and l.embed) key=lib.id
+                            column gap=0 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" overflow="hidden" background-color="surface.card" testId=`embed-${em.card}`
+                              row gap=8 align-items="center" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" background-color="surface.well"
+                                text lib.title flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId=`embed-title-${em.card}`
+                                link href=lib.open target="_blank" display="flex" align-items="center" gap=4 min-height=(phone ? 44 : 28) font-size=12 font-weight=500 color="text.secondary" aria-label=`Open ${lib.title} in a tab` testId=`embed-open-${em.card}`
+                                  text "Open"
+                                  Icon(kind="external", size=11)
+                              iframe id=`embed-frame-${em.card}` src=lib.open title=lib.title sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" message=pageProposed(em.card, lib.id) width="100%" height=(phone ? 320 : 400) border-width=0 background-color="surface.page" testId=`embed-frame-${em.card}`
+                              if proposalCard == em.card
+                                row gap=10 align-items="center" flex-wrap="wrap" padding="10px 12px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="signal.wait-soft" font-size=13 role="status" testId=`embed-proposal-${em.card}`
+                                  column flex=1 min-width="10rem" gap=2
+                                    text `The page asks to message ${lib.bot}` font-size=12 font-weight=600 color="text.secondary"
+                                    text proposalText color="text.primary" overflow-wrap="anywhere" max-height=160 overflow-y="auto" testId=`embed-proposal-text-${em.card}`
+                                  button press=discardProposal appearance="none" min-height=(phone ? 44 : 32) padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" testId=`embed-discard-${em.card}`
+                                    text "Discard"
+                                  button press=sendProposal(lib.conversationId) appearance="none" min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label=`Send the page's message to ${lib.bot}` testId=`embed-send-${em.card}`
+                                    text "Send"
                         for a in m.connectCards key=a.app
                           row gap=10 align-items="center" flex-wrap="wrap" padding="11px 14px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" testId=`connect-card-${m.id}-${a.app}`
                             AppTile(title=a.title)
