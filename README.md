@@ -99,8 +99,9 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   `Content-Security-Policy: sandbox` without `allow-same-origin`, so a page's scripts run in an opaque origin: they
   read no cookie or storage of the app, and the app's authorization refuses their requests (`Origin: null`).
   Nothing is cached, and the link stays out of other sites' `Referer`. A page published with `embed` also shows
-  inside the bot's message, framed from the person's grant (a shared link may be framed by nothing,
-  `frame-ancestors 'none'`). Its script may `parent.postMessage(text, "*")`: the text waits under the page until the
+  inside the bot's message, framed from the person's grant, which the app asks for over its own signed-in socket
+  (`library.grant`), so a native app without an Access cookie frames it too; a republish frames the new snapshot (a
+  shared link may be framed by nothing, `frame-ancestors 'none'`). Its script may `parent.postMessage(text, "*")`: the text waits under the page until the
   person presses Send, then goes to the bot that made the page as a message marked as from the page, which counts as
   background work and answers no approval ([ADR 0001](docs/adr/0001-bots.md)).
 - **Handoffs between bots.** The main conversation and every chat a person keeps are the workspace's bots
