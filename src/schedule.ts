@@ -24,7 +24,7 @@ import {
 } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
-import { runWorkflow, type WorkflowOutcome } from "./workflows.ts";
+import { runWorkflow, type WorkGateHooks, workGate, type WorkflowOutcome } from "./workflows.ts";
 
 export type ScheduleCadence = {
   readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -135,9 +135,7 @@ type DeliveryState = { phase: "wait" } | { phase: "mark" } | { phase: "deliver" 
  * now: `undefined` to run, or until when to wait before it asks again, as the session's other own work waits on
  * `SpendWatch.work()`.
  */
-export type ScheduledDeliveryHooks = {
-  readonly due?: () => { readonly until: number } | undefined;
-};
+export type ScheduledDeliveryHooks = WorkGateHooks;
 
 /** The longest failure reason a run keeps: a provider's error can be a page long. */
 const RUN_REASON_CHARS = 200;
@@ -528,11 +526,7 @@ export const DeliverScheduledInstruction = defineTask<
       // The session may not spend: the due occurrence waits here, before it starts and before it arms its successor,
       // and asks again when the gate says. So the run happens once when the pause lifts, and the successor is armed
       // then, from that moment, rather than one run for each occurrence the pause passed over.
-      let until: number | undefined;
-      await runtime.hooks.each("due", (due) => {
-        const wait = due();
-        if (wait !== undefined) until = Math.max(until ?? wait.until, wait.until);
-      });
+      const until = await workGate(runtime.hooks);
       if (until !== undefined) return runtime.sleepUntil(until, { phase: "mark" }, context);
       await runtime.commit(async (tx) => {
         if (task.input.trial && !(await trialSource(tx, routineOf(task.input)))) {

@@ -9,6 +9,7 @@ import {
   defineExtension,
   defineTool,
   Harness,
+  hook,
   MemoryStorage,
   ToolTask,
 } from "@earendil-works/pi-durable";
@@ -31,6 +32,7 @@ import {
   deliverWebhook,
   formatWorkflowInput,
   MAX_OPEN_BATCHES_BYTES,
+  SendTriggerBatch,
   TriggerBatches,
   Triggers,
   triggerPath,
@@ -129,10 +131,19 @@ async function openBot() {
   const triggers = createTriggerExtension({
     url: (id) => `https://agent.example${triggerPath(id)}`,
   });
+  // The session's work gate, as src/chat.ts wires it: until when the workspace may not spend, or undefined.
+  let paused: { until: number } | undefined;
+  const pause = (until: number | undefined) => {
+    paused = until === undefined ? undefined : { until };
+  };
   const base = defineExtension({
     name: "bot",
     tasks: [DeliverScheduledInstruction],
     tools: [scheduleTool, nothingToReportTool, httpTool, writeTool],
+    hooks: [
+      hook(DeliverScheduledInstruction, { due: () => paused }),
+      hook(SendTriggerBatch, { due: () => paused }),
+    ],
   });
   const registry = createRegistry();
   registry.install(base);
@@ -217,6 +228,7 @@ async function openBot() {
     deliver,
     parked,
     advance,
+    pause,
     close,
   };
 }
@@ -666,6 +678,81 @@ describe("skill workflows", () => {
         formatWorkflowInput(trigger, 1, { kind: "said", text: "count 3" }),
       );
       expect(inputs).toContainEqual(expect.stringContaining("returned:\ncount 4"));
+    } finally {
+      await bot.close();
+    }
+  });
+
+  it("starts a workflow that waited its turn only once the workspace may spend again", async () => {
+    const bot = await openBot();
+    bot.files[workflowPath("count")] = [
+      "const count = (load('count') ?? 0) + 1;",
+      "await tools.http_request({ method: 'GET', url: 'https://api.example/' + count });",
+      "store('count', count);",
+      "return `count ${count}`;",
+    ].join("\n");
+    bot.faux.setResponses(
+      Array.from({ length: 4 }, () => fauxAssistantMessage([fauxText("Noted.")])),
+    );
+    const due = (id: string) =>
+      bot.root.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              conversationId: bot.root.id,
+              runAt: NOW - 1,
+              id,
+              instruction: "Count again",
+              workflow: "count",
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        context,
+      );
+    const status = async (kind: string) =>
+      (await bot.harness.commit((tx) => tx.scanTasks({}, 200), context)).items
+        .filter((task) => task.kind === kind && task.state.status !== "terminal")
+        .map((task) => task.state.status);
+    try {
+      const { call } = await workflowTrigger(bot, "count");
+
+      // The routine's run is under way when the trigger's event comes, and the workspace stops spending before it ends.
+      let release = bot.hold();
+      await due("schedule:1");
+      await eventually(bot, () => bot.reached.length === 1);
+      expect(await call("{}", "e1")).toMatchObject({ kind: "accepted", duplicate: false });
+      await eventually(bot, async () => (await status(TASK_KIND.triggerBatch)).includes("waiting"));
+      bot.pause(NOW + 60_000);
+      release();
+      await drain(bot.harness);
+      expect(bot.reached).toHaveLength(1);
+      expect(await status(TASK_KIND.triggerBatch)).toEqual(["sleeping"]);
+      bot.pause(undefined);
+      await bot.advance(60_000);
+      expect(bot.reached).toHaveLength(2);
+
+      // And the other way round: a routine that waited for the trigger's run.
+      release = bot.hold();
+      expect(await call("{}", "e2")).toMatchObject({ kind: "accepted", duplicate: false });
+      await eventually(bot, () => bot.reached.length === 3);
+      await due("schedule:2");
+      await eventually(bot, async () =>
+        (await status(TASK_KIND.scheduledDelivery)).includes("waiting"),
+      );
+      bot.pause(NOW + 180_000);
+      release();
+      await drain(bot.harness);
+      expect(bot.reached).toHaveLength(3);
+      expect(await status(TASK_KIND.scheduledDelivery)).toEqual(["sleeping"]);
+      bot.pause(undefined);
+      await bot.advance(120_000);
+
+      expect(bot.reached).toEqual(
+        [1, 2, 3, 4].map((count) => `http_request GET https://api.example/${count}`),
+      );
+      expect(await bot.inputs()).toHaveLength(4);
+      expect(await bot.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
     } finally {
       await bot.close();
     }

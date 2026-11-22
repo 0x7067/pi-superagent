@@ -5,6 +5,7 @@ import {
   defineDoc,
   defineExtension,
   hook,
+  type HookRunner,
   type JsonObject,
   NestedCallDoc,
   type TaskId,
@@ -28,7 +29,8 @@ import { SKILLS_DIRECTORY } from "./skills.ts";
  *
  * Code Mode's store is the conversation's: a script reads it when it starts and writes the keys it stored when it ends.
  * So a bot runs one workflow at a time, a routine's and a trigger's alike: one that would start while another of the
- * bot's runs waits for it, and no run overwrites what another stored.
+ * bot's runs waits for it, and no run overwrites what another stored. A run that waited starts only while the workspace
+ * may spend, as its host task checked before it first tried.
  */
 
 /** The file a skill's workflow is kept in, beside its `SKILL.md`. */
@@ -71,7 +73,7 @@ export type WorkflowOutcome =
 
 /**
  * What starts a workflow: its source (a routine's schedule id, a trigger's run), the skill, the script's input, and the
- * host task's checkpoint it resumes at once the bot's run before it has ended.
+ * host task's checkpoint it resumes at once the bot's run before it has ended, or the workspace may spend again.
  */
 export type WorkflowRun<S> = {
   /** Unique per run and free of `/`: it names the run's calls, so a call can tell which run it belongs to. */
@@ -81,19 +83,43 @@ export type WorkflowRun<S> = {
   readonly resume: S;
 };
 
-/** The host task waits, at `checkpoint`, until the bot's workflows already running have ended. */
-type WaitForRuns<S> = {
-  readonly status: "waiting";
-  readonly on: readonly TaskId[];
-  readonly policy: "allSettled";
-  readonly checkpoint: S;
+/**
+ * The host task holds its run back, at `checkpoint`: it waits until the bot's workflows already running have ended, or
+ * sleeps until the workspace may spend again.
+ */
+type HoldRun<S> =
+  | {
+      readonly status: "waiting";
+      readonly on: readonly TaskId[];
+      readonly policy: "allSettled";
+      readonly checkpoint: S;
+    }
+  | { readonly status: "sleeping"; readonly until: number; readonly checkpoint: S };
+
+/**
+ * The session's work gate, as a host task's hooks hold it (src/chat.ts): undefined when the workspace may spend, else
+ * until when it may not.
+ */
+export type WorkGateHooks = {
+  readonly due?: () => { readonly until: number } | undefined;
 };
+
+/** Until when the work gate holds a host task's work back, the latest any `due` hook says; undefined to go now. */
+export async function workGate(hooks: HookRunner<WorkGateHooks>): Promise<number | undefined> {
+  let until: number | undefined;
+  await hooks.each("due", (due) => {
+    const wait = due();
+    if (wait !== undefined) until = Math.max(until ?? wait.until, wait.until);
+  });
+  return until;
+}
 
 /** The parts of a host task's runtime a workflow runs through. */
 export type WorkflowRuntime<S> = {
   readonly taskId: TaskId;
   readonly conversationId: ConversationId;
-  commit(change: (tx: Tx) => Promise<WaitForRuns<S> | undefined>, context: Context): Promise<void>;
+  readonly hooks: HookRunner<WorkGateHooks>;
+  commit(change: (tx: Tx) => Promise<HoldRun<S> | undefined>, context: Context): Promise<void>;
   env(context: Context): Promise<ExecutionEnv | undefined>;
   waitForTask(id: TaskId, context: Context): Promise<unknown>;
 };
@@ -118,8 +144,9 @@ const shorten = (text: string): string =>
 
 /**
  * Runs a skill's workflow for the host task, once: a rerun of the host task's phase finds the run it started and reads
- * its result again. Waits for the script to end. `"waiting"` when another of the bot's workflows is running: the host
- * task now waits for it, to resume at `run.resume`, and its phase returns at once.
+ * its result again. Waits for the script to end. `"waiting"` when another of the bot's workflows is running, or the
+ * workspace may not spend: the host task now waits for the one or sleeps through the other, to resume at `run.resume`,
+ * and its phase returns at once.
  */
 export async function runWorkflow<S>(
   runtime: WorkflowRuntime<S>,
@@ -141,15 +168,10 @@ export async function runWorkflow<S>(
         kind: "failed",
         reason: `${workflowPath(run.skill)} is longer than ${MAX_WORKFLOW_CHARACTERS} characters`,
       };
-    if (
-      (await startRun(
-        runtime,
-        run.source,
-        withInput(file.value, run.input),
-        run.resume,
-        context,
-      )) === "waiting"
-    )
+    const code = withInput(file.value, run.input);
+    // Read again at each try: a run that waited its turn may find the workspace paused since its host task checked.
+    const paused = await workGate(runtime.hooks);
+    if ((await startRun(runtime, run.source, code, run.resume, paused, context)) === "waiting")
       return "waiting";
     started = await readRun(runtime, context);
   }
@@ -216,8 +238,9 @@ async function readRun<S>(
 }
 
 /**
- * Starts the script as a nested call of the host task, unless a script of another of the bot's workflows is live: then
- * the host task waits for every such script to end, and resumes at `resume`.
+ * Starts the script as a nested call of the host task, unless a script of another of the bot's workflows is live, or
+ * the workspace may not spend until `paused`: then the host task waits for every such script to end, or sleeps until
+ * `paused`, and resumes at `resume`.
  *
  * WORKAROUND(pi-durable 1.6.0): a task's runtime has no `executeTool`, so this forges the nested ToolTask under the host
  * task and writes the NestedCallDoc index entry ToolTask's own `executeTool` writes, in the same commit, so the call
@@ -228,6 +251,7 @@ async function startRun<S>(
   source: string,
   code: string,
   resume: S,
+  paused: number | undefined,
   context: Context,
 ): Promise<"started" | "waiting"> {
   const parentCallId = `${CALL_PREFIX}${source}`;
@@ -246,6 +270,10 @@ async function startRun<S>(
     if (live.length > 0) {
       waits = true;
       return { status: "waiting", on: live, policy: "allSettled", checkpoint: resume };
+    }
+    if (paused !== undefined) {
+      waits = true;
+      return { status: "sleeping", until: paused, checkpoint: resume };
     }
     state.kind = "nested";
     state.taskId = await tx.createTask(
