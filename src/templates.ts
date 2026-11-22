@@ -1,10 +1,12 @@
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import {
+  type ConversationId,
   defineDoc,
   defineExtension,
   type Harness,
   ROOT_CONVERSATION_ID,
   type ToolRegistration,
+  type Tx,
 } from "@earendil-works/pi-durable";
 import { addNote, BotMemory, MAX_BOT_NOTES } from "./memory.ts";
 import { chatName, createChat, PersonChat, pictureOf } from "./person-chat.ts";
@@ -62,6 +64,25 @@ export type BotTemplate = {
     /** One past deadline of the routine, which sets its time of day where it is imported. */
     readonly anchor: number;
   }[];
+  /** The agent a bot made from it runs instead of the main agent; absent, the main agent, as the general bot runs. */
+  readonly agent?: BotAgent;
+};
+
+/**
+ * The agent of a bot made from a template (ADR 0001, "A template is how a bot starts"): names, as pi-durable stores a
+ * conversation's agent (`AgentState`), of extensions and tools the app already registers. Each field narrows or
+ * replaces the main agent's own; an absent one keeps it. The chat itself, the workspace's apps and the approvals gate
+ * stay in every bot (src/chat.ts).
+ */
+export type BotAgent = {
+  /** The main agent's extensions this bot selects, by name. */
+  readonly extensions?: string[];
+  /** The main agent's tools this bot enables, by name. */
+  readonly tools?: string[];
+  /** `<provider>/<model id>`, as `MAIN_MODEL` names one. */
+  readonly model?: string;
+  /** Rendered after the extensions' sections, as pi-durable renders `AgentState.instructions`. */
+  readonly instructions?: string;
 };
 
 /** Where templates live: one store for the deployment, so a template outlives the workspace that shared it. */
@@ -78,6 +99,9 @@ export const IMPORT_BOT_TOOL_NAME = "import_bot";
 export const MAX_TEMPLATE_SKILLS = 10;
 export const MAX_TEMPLATE_ROUTINES = 20;
 export const MAX_TEMPLATE_INSTRUCTIONS = 50;
+/** How many extensions or tools an agent may name, and how long its instructions may be. */
+export const MAX_AGENT_NAMES = 200;
+export const MAX_AGENT_INSTRUCTIONS = 20_000;
 
 /** `t_` and ten letters and digits: short enough to say, long enough not to guess. */
 export const TEMPLATE_CODE = /^t_[a-z0-9]{10}$/u;
@@ -92,6 +116,38 @@ export const templateCodeOf = (words: string): string | undefined =>
   /t_[a-z0-9]{10}/u.exec(words.trim())?.[0];
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
+/** `<provider>/<model id>`, as `modelRef` reads it. */
+const MODEL_NAME = /^[^/]+\/.+$/u;
+
+/**
+ * A stored agent, read back, or `undefined` when it does not hold together. A name that is no string is left out, which
+ * only narrows what the bot runs; anything else that is wrong rejects the agent whole, never widening it to the main one.
+ */
+export function parseBotAgent(value: unknown): BotAgent | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  const names = (list: unknown): string[] | undefined =>
+    Array.isArray(list)
+      ? list.filter((name): name is string => typeof name === "string").slice(0, MAX_AGENT_NAMES)
+      : undefined;
+  const extensions = names(v.extensions);
+  const tools = names(v.tools);
+  if (v.extensions !== undefined && extensions === undefined) return undefined;
+  if (v.tools !== undefined && tools === undefined) return undefined;
+  if (v.model !== undefined && (typeof v.model !== "string" || !MODEL_NAME.test(v.model)))
+    return undefined;
+  if (
+    v.instructions !== undefined &&
+    (typeof v.instructions !== "string" || v.instructions.length > MAX_AGENT_INSTRUCTIONS)
+  )
+    return undefined;
+  return {
+    ...(extensions === undefined ? {} : { extensions }),
+    ...(tools === undefined ? {} : { tools }),
+    ...(v.model === undefined ? {} : { model: v.model }),
+    ...(v.instructions === undefined ? {} : { instructions: v.instructions }),
+  };
+}
 
 /** A stored template, read back: anything that does not hold together is no template. */
 export function parseTemplate(value: unknown): BotTemplate | undefined {
@@ -100,6 +156,9 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
   if (v.version !== 1 || typeof v.name !== "string" || !isBotPicture(v.picture)) return undefined;
   if (!Array.isArray(v.instructions) || !Array.isArray(v.skills) || !Array.isArray(v.routines))
     return undefined;
+  // A template stored before templates carried an agent has none, and makes a bot of the main agent.
+  const agent = v.agent === undefined ? undefined : parseBotAgent(v.agent);
+  if (v.agent !== undefined && agent === undefined) return undefined;
   const instructions = v.instructions.filter((each): each is string => typeof each === "string");
   const skills = v.skills.flatMap((each) => {
     const s = each as Record<string, unknown>;
@@ -134,6 +193,7 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
     instructions: instructions.slice(0, MAX_TEMPLATE_INSTRUCTIONS),
     skills: skills.slice(0, MAX_TEMPLATE_SKILLS),
     routines: routines.slice(0, MAX_TEMPLATE_ROUTINES),
+    ...(agent === undefined ? {} : { agent }),
   };
 }
 
@@ -155,6 +215,15 @@ export function describeTemplate(template: BotTemplate): string {
           `- ${cadenceWords(recurrence)}, ${recurrence.timezone}: ${instruction}`,
       ),
     );
+  const agent = template.agent;
+  if (agent !== undefined) {
+    lines.push("Agent:");
+    if (agent.model !== undefined) lines.push(`- Model: ${agent.model}`);
+    if (agent.extensions !== undefined)
+      lines.push(`- Extensions: ${agent.extensions.join(", ") || "none"}`);
+    if (agent.tools !== undefined) lines.push(`- Tools: ${agent.tools.join(", ") || "none"}`);
+    if (agent.instructions !== undefined) lines.push(`- Instructions: ${agent.instructions}`);
+  }
   return lines.join("\n");
 }
 
@@ -183,6 +252,8 @@ function routinesOf(live: readonly LiveDelivery[]): Map<string, BotTemplate["rou
 export type TemplateAccess = {
   readonly harness: () => Harness | undefined;
   readonly store: () => TemplateStore | undefined;
+  /** Configures a new bot with its template's agent, in place of the main agent it was created with. */
+  readonly configure: (tx: Tx, id: ConversationId, agent: BotAgent) => Promise<void>;
 };
 
 /** The bot each `import_bot` call made, by the call's task id, and the skills the workspace already had. */
@@ -254,6 +325,8 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
         instructions: instructions.slice(0, MAX_TEMPLATE_INSTRUCTIONS),
         skills,
         routines: routines.slice(0, MAX_TEMPLATE_ROUTINES),
+        // A bot made from a template with an agent passes that agent on; any other bot runs the main agent.
+        ...(chat?.agent === undefined ? {} : { agent: chat.agent }),
       };
       // A bot shared before keeps its code: the template is updated where its link already points.
       const code = await store.put(template, chat?.shared);
@@ -296,7 +369,10 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
           name: template.name,
           picture: template.picture,
           template: code,
+          ...(template.agent === undefined ? {} : { agent: template.agent }),
         });
+        // Created on the main agent, as every bot is; a template's agent replaces it before the bot runs.
+        if (template.agent !== undefined) await access.configure(tx, record.id, template.agent);
         const memory = await tx.doc(BotMemory, record.id);
         template.instructions.forEach((rule, index) => {
           addNote(

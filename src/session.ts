@@ -68,6 +68,7 @@ import {
   PrimaryBot,
   releasePrimaryBot,
 } from "./person-chat.ts";
+import type { BotAgent } from "./templates.ts";
 import { forgetSharedNotesOf } from "./memory.ts";
 import { readGroup, sayInGroup } from "./group.ts";
 import { listBots } from "./handoff.ts";
@@ -859,7 +860,8 @@ export class Session extends DurableObject<SessionEnv> {
       } while (cursor !== undefined);
       return records;
     }, BACKGROUND_CONTEXT);
-    const personChats = new Set<ConversationId>();
+    // Each chat a person keeps, with the agent its template gave it, if any.
+    const personChats = new Map<ConversationId, BotAgent | undefined>();
     const slackThreads = new Set<ConversationId>();
     for (const record of conversations) {
       // A Slack thread's conversation is owned by its bot and runs the main agent, as a Slack thread runs it.
@@ -876,7 +878,8 @@ export class Session extends DurableObject<SessionEnv> {
         record.parent !== undefined
       )
         continue;
-      if (await isChat(harness, record.id, BACKGROUND_CONTEXT)) personChats.add(record.id);
+      const chat = await harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
+      if (chat?.chat === true) personChats.set(record.id, chat.agent);
     }
 
     // Update configuration before resume can run any work with the old model.
@@ -896,7 +899,14 @@ export class Session extends DurableObject<SessionEnv> {
           continue;
         }
         if (personChats.has(id)) {
-          const { model, tools, extensions } = await tx.doc(AgentDoc, id);
+          const stored = await tx.doc(AgentDoc, id);
+          // A bot made from a template with an agent runs that agent: it is compared with it, not with the main agent.
+          const template = personChats.get(id);
+          if (template !== undefined) {
+            if (!agent.runsBotAgent(stored, template)) await agent.configureBot(tx, id, template);
+            continue;
+          }
+          const { model, tools, extensions } = stored;
           // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
           // here, as it reaches the main conversation below.
           if (
