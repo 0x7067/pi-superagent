@@ -391,16 +391,18 @@ export async function deliverEmail(
       if (trigger !== undefined && (paused === undefined || waits)) {
         // As the trigger takes it: its own input, or into the batch its window gathers. Mail nobody can send again: an
         // abort of the bot's run leaves it for the next run to read.
+        // While the workspace may not spend, no batch goes straight to the bot to make room for it.
         const admitted = await admitEvent(tx, conversation, trigger, event, requestId, {
           onAbort: "keep",
+          paused: paused !== undefined,
         });
         if (admitted === "again") return "again";
         if (admitted === "taken") {
           remember();
           return duplicate;
         }
-        // The bot holds as many events as it may until its workflows have run, and mail is never sent again: it is
-        // kept as context instead.
+        // The bot holds as many events as it may until its workflows have run, or until it may spend again, and mail
+        // is never sent again: it is kept as context instead.
         if (admitted === "full") {
           await hold();
           held = true;
