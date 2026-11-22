@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { grantExpiry, renewsFrame } from "../src/client/page-frame.ts";
+import { frameGrant, grantExpiry, renewsFrame } from "../src/client/page-frame.ts";
 import { GRANT_TTL_MS } from "../src/protocol.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -32,5 +32,14 @@ describe("an embedded page's frame across reconnects", () => {
   it("draws from a fresh grant over one it cannot read, and never from one it cannot read", () => {
     expect(renewsFrame("", minted(0))).toBe(true);
     expect(renewsFrame(minted(0), "/api/pages/p50")).toBe(false);
+  });
+
+  it("gives an open frame the expiry it keeps and the one at which it is drawn again", () => {
+    const at = 1_700_000_000_000;
+    expect(frameGrant(minted(at))).toEqual({
+      expires: at + GRANT_TTL_MS,
+      renews: at + GRANT_TTL_MS / 2,
+    });
+    expect(frameGrant("/api/pages/p50")).toEqual({ expires: 0, renews: -1 });
   });
 });
