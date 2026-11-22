@@ -49,11 +49,17 @@ type WorkspaceRow = {
   readonly name: string;
   readonly title: string | null;
   readonly created_at: number;
+  readonly pending: number;
 };
 
 const workspaceSummary = (row: WorkspaceRow): WorkspaceSummary => {
   const title = row.name !== "" ? row.name : (row.title ?? "");
-  return { id: row.id, ...(title === "" ? {} : { title }), createdAt: row.created_at };
+  return {
+    id: row.id,
+    ...(title === "" ? {} : { title }),
+    createdAt: row.created_at,
+    ...(row.pending > 0 ? { pending: row.pending } : {}),
+  };
 };
 
 /**
@@ -162,6 +168,9 @@ export class SessionIndex extends DurableObject<Env> {
       .map(({ name }) => name);
     if (!columns.includes("deleting_at"))
       sql.exec("ALTER TABLE workspaces ADD COLUMN deleting_at INTEGER");
+    // `pending` came later still: what waits for the person in it, as its session last counted.
+    if (!columns.includes("pending"))
+      sql.exec("ALTER TABLE workspaces ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
     this.#workspacesReady = true;
     return sql;
   }
@@ -192,7 +201,7 @@ export class SessionIndex extends DurableObject<Env> {
   ownedWorkspace(owner: WorkspaceOwner, id: WorkspaceId): WorkspaceSummary | undefined {
     const row = this.#workspaceDirectory()
       .exec<WorkspaceRow>(
-        "SELECT id, name, title, created_at FROM workspaces WHERE owner = ? AND id = ? AND deleting_at IS NULL",
+        "SELECT id, name, title, created_at, pending FROM workspaces WHERE owner = ? AND id = ? AND deleting_at IS NULL",
         owner,
         id,
       )
@@ -203,7 +212,7 @@ export class SessionIndex extends DurableObject<Env> {
   listWorkspaces(owner: WorkspaceOwner): WorkspaceSummary[] {
     return this.#workspaceDirectory()
       .exec<WorkspaceRow>(
-        "SELECT id, name, title, created_at FROM workspaces WHERE owner = ? AND deleting_at IS NULL ORDER BY created_at DESC, id",
+        "SELECT id, name, title, created_at, pending FROM workspaces WHERE owner = ? AND deleting_at IS NULL ORDER BY created_at DESC, id",
         owner,
       )
       .toArray()
@@ -248,6 +257,11 @@ export class SessionIndex extends DurableObject<Env> {
 
   setWorkspaceTitle(id: WorkspaceId, title: string): void {
     this.#workspaceDirectory().exec("UPDATE workspaces SET title = ? WHERE id = ?", title, id);
+  }
+
+  /** What waits for the person in a workspace, as its session counts it, so their list shows it without opening it. */
+  setWorkspacePending(id: WorkspaceId, pending: number): void {
+    this.#workspaceDirectory().exec("UPDATE workspaces SET pending = ? WHERE id = ?", pending, id);
   }
 
   /** One erasure of a workspace at a time: a second request waits for the first and reads what it left. */

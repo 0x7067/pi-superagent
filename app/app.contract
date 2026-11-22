@@ -22,10 +22,11 @@ shape SessionList
   state: string
   sessions: Session[]
 
-// A workspace a person created, which serves no repository, as their list shows it.
+// A workspace a person created, which serves no repository, as their list shows it, with what waits for them there.
 shape Workspace
   id: string
   title: string
+  pending: number
 
 shape WorkspaceList
   state: string
@@ -299,7 +300,7 @@ shape ChatMade
   conversationId: number
   error: string
 
-// A call waiting at the approvals gate, as Needs you lists it.
+// What waits for the person, as Needs you lists it: a call parked on their answer, or a Secure Form a bot waits on.
 shape Need
   key: string
   sentence: string
@@ -331,7 +332,7 @@ shape DecisionInput
   value: string
 
 // An approval: a call parked until a person answers. Its task, what it would do, its inputs, the message a person may
-// edit before it goes, and the answers it offers.
+// edit before it goes, and the answers it offers. A question's title is the bot's question, and its body their answer.
 shape Decision
   key: string
   identity: string
@@ -342,6 +343,7 @@ shape Decision
   bodyLabel: string
   body: string
   editable: bool
+  question: bool
   offerAlways: bool
   allowLabel: string
   denyLabel: string
@@ -612,6 +614,8 @@ fn callsNoun(n: number): string = n == 1 ? "1 call" : `${n} calls`
 fn deviceTitle(label: string, older: bool): string = older ? "Older devices" : (label == "" ? "Device" : label)
 fn deviceUse(lastUsedAt: number, offset: number): string = lastUsedAt == 0 ? "never used" : `last used ${formatDate(lastUsedAt, offset, "medium")}`
 fn moreNoun(n: number): string = `Show ${n} more`
+// A workspace as the person's lists name it, with how much waits for them there.
+fn spaceLabel(w: Workspace): string = w.pending > 0 ? `${w.title} · ${w.pending} waiting` : w.title
 fn initialOf(name: string): string = name.trim() == "" ? "•" : name.trim().slice(0, 1).toUpperCase()
 // A quoted reply carries the message it answers, shortened to its first two lines and one bounded line, so both the
 // person and the agent see the excerpt that was sent and the cut is never silent.
@@ -1034,6 +1038,8 @@ component App
   // The person's workspaces, wherever they are: the gate offers them when nothing is served, and the menu lists them.
   resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
   derive spaceList = spaces.workspaces
+  // The workspaces as the person's lists show them: those where something waits for them first.
+  derive spaceRows = spaceList.filter(w => w.pending > 0).concat(spaceList.filter(w => w.pending == 0))
   derive spaceRepo = spaces.repository
   derive missingWorkspace = scopeId != "" and noRepo and spaces.state == "ok" and not spaceList.map(w => w.id).includes(scopeId.slice(3))
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
@@ -2602,8 +2608,10 @@ component App
           primaryError = r.error
       case none
         primaryError = "Could not change the primary bot."
+  // Also as the menu opens, so its workspaces show what waits in each now.
   action retrySpaces
-    send spacesAgain = retryList()
+    if not pending(spacesAgain)
+      send spacesAgain = retryList()
   action newWorkspace
     if not pending(workspaceMade)
       send workspaceMade = createWorkspace(token)
@@ -2907,9 +2915,9 @@ component App
               text "Retry"
           else if spaceList.length == 0 and spaceRepo == ""
             text "A workspace holds your bots, their chats and their computer. Make one to start." color="text.secondary" testId="no-repo"
-          for w in spaceList key=w.id
+          for w in spaceRows key=w.id
             button press=openWorkspace(w.id) disabled=pending(workspaceOpened) appearance="none" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
-              text w.title line-clamp=1
+              text spaceLabel(w) line-clamp=1
           if spaceRepo != ""
             link href="/repo/chat/1" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId="workspace-repo-entry"
               text spaceRepo line-clamp=1
@@ -2946,7 +2954,7 @@ component App
                   Icon(kind="compose", size=17)
                 // The app's floors for a target: 44 points on a phone, 28 on a wide window. New bot already keeps 44 at
                 // every width; the menu takes 44 where a finger is and its wider-window 32, above that floor.
-                button popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
+                button press=retrySpaces popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
@@ -3001,10 +3009,11 @@ component App
                 if spaceRepo != "" and scopeId != ""
                   link href="/repo/chat/1" testId="workspace-repo"
                     text spaceRepo
-                for w in spaceList key=w.id
+                for w in spaceRows key=w.id
                   if scopeId != `ws:${w.id}`
+                    // A menu item is one label on every platform: what waits there is part of it.
                     button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceOpened) testId=`menu-workspace-${w.id}`
-                      text w.title
+                      text spaceLabel(w)
                 button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
                   text "New workspace"
                 if token != ""
@@ -3505,7 +3514,11 @@ component App
                                   :hover
                                     background-color="surface.hover"
                                   Icon(kind="chevron-right", size=12)
-                          text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=3 testId="approval-title"
+                          // A question is read whole: the person answers it from this card alone.
+                          if d.question
+                            text d.title font-size=15 font-weight=600 line-height="22px" white-space="pre-wrap" overflow-wrap="anywhere" max-height=220 overflow="auto" testId="approval-title"
+                          else
+                            text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=3 testId="approval-title"
                           if d.inputs.length > 0
                             column gap=4 max-height=160 overflow="auto" testId="approval-inputs"
                               for i in d.inputs key=i.key
@@ -3532,7 +3545,7 @@ component App
                                 :hover
                                   background-color="surface.hover"
                                 text "Always allow"
-                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="approval-allow"
+                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="approval-allow"
                               text d.allowLabel
                     // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
                     if forking

@@ -63,7 +63,8 @@ export const replyTool: ToolRegistration = {
   name: REPLY_TOOL_NAME,
   description:
     "Send the person a message: the only words of yours they read. Write it for them, complete and short, in Markdown. " +
-    "Reply when you have a result, need their decision, cannot finish, or confirm a request once; your other text is " +
+    "Reply when you have a result, need their decision, cannot finish, or confirm a request once (a question goes " +
+    "through `ask` where you have it); your other text is " +
     `your own working notes, which they do not read. At most ${MAX_REPLIES_PER_RUN} replies in one turn.`,
   parameters: obj({
     message: str({ minLength: 1, maxLength: 20_000, description: "What the person reads" }),

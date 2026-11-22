@@ -1,9 +1,15 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
 import { SETTINGS_KEYS } from "../src/settings.ts";
 import { computerId } from "../src/computer.ts";
+import { Vault } from "../src/vault.ts";
 import { parseServerEventEnvelope, type ServerEvent } from "../src/protocol.ts";
 import { type WorkspaceId, workspaceSessionName } from "../src/workspaces.ts";
 import { uniqueName } from "./names.ts";
@@ -13,6 +19,7 @@ type Listed = {
   readonly title?: string;
   readonly createdAt: number;
   readonly url: string;
+  readonly pending?: number;
 };
 
 /** The workspace routes as one signed-in person calls them. */
@@ -120,6 +127,51 @@ describe("workspaces without a repository", () => {
       expect(await response.json()).toMatchObject({
         sessions: [{ id: "repo", title: "First run", repo: "" }],
       });
+  });
+
+  it("counts in the directory what waits for its person, and says nothing while nothing waits", async () => {
+    const ana = as(person());
+    const { id } = await create(ana);
+    const listed = async () =>
+      ((await (await ana("/api/workspaces")).json()) as { workspaces: Listed[] }).workspaces.find(
+        (each) => each.id === id,
+      );
+    // The session opens on its first call.
+    expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(200);
+    expect(await listed()).not.toHaveProperty("pending");
+
+    // A bot asked for a key through a Secure Form, as an earlier process of the session did.
+    const session = env.SESSIONS.getByName(workspaceSessionName(id as WorkspaceId));
+    await runInDurableObject(session, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const storage = await openDurableObjectSqliteStorage(state.storage);
+      const harness = await Harness.open(
+        storage,
+        { models: createModels(), registry: createRegistry() },
+        BACKGROUND_CONTEXT,
+      );
+      try {
+        await harness.commit(async (tx) => {
+          (await tx.doc(Vault)).forms.push({
+            id: "form_1",
+            kind: "secret",
+            conversationId: 1,
+            taskId: 1,
+            label: "Linear API key",
+            reason: "To read the sprint's issues",
+            host: "api.linear.app",
+            askedAt: 0,
+          });
+        }, BACKGROUND_CONTEXT);
+      } finally {
+        await harness.close(BACKGROUND_CONTEXT);
+      }
+    });
+    await evictDurableObject(session);
+
+    // The session counts it when it opens again, and the directory lists the count.
+    expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(200);
+    await vi.waitFor(async () => expect((await listed())?.pending).toBe(1), { timeout: 10_000 });
   });
 
   it("syncs the selected primary bot and falls back when it is hidden or deleted", async () => {

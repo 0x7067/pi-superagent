@@ -23,7 +23,7 @@ import {
   type Tx,
   type ConversationId,
 } from "@earendil-works/pi-durable";
-import { answersBackgroundTurn, createApprovals } from "./approvals.ts";
+import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals } from "./approvals.ts";
 import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
@@ -455,14 +455,19 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
           ]
         : []),
       // The person reads the bot's replies, not its session (src/reply.ts), as DeepSeek's prompts/replies.md delivers.
+      // A question goes through `ask` where the conversation has it (src/approvals.ts), as DeepSeek's attention reply
+      // carries one structured question; a Slack thread has no `ask` and puts its question in a reply.
       section(
         "reply",
-        () =>
+        ({ agent }) =>
           "A person reads only what you send with `reply`. Everything else you write, beside a tool call or at the end " +
           "of a turn, is your working notes, kept for inspecting the work and not shown as a message. Answer a person " +
-          "with `reply`: confirm a request once when the work will take a while, then reply with the result, the one " +
-          "decision you need from them, or why you could not finish. Put the whole message in the reply, since your " +
-          "notes do not reach them.",
+          "with `reply`: confirm a request once when the work will take a while, then reply with the result, " +
+          (agent.tools.some(({ name }) => name === ASK_TOOL_NAME)
+            ? "or why you could not finish. When you need their decision or a fact only they have, ask it with " +
+              "`ask`: one concrete question, which waits for their answer. "
+            : "the one decision you need from them, or why you could not finish. ") +
+          "Put the whole message in the reply, since your notes do not reach them.",
         { tag: false },
       ),
       section(
@@ -567,6 +572,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       pauseScheduleTool,
       resumeScheduleTool,
       replyTool,
+      approvals.ask,
       nothingToReportTool,
       searchHistoryTool,
       fetchUrlTool,

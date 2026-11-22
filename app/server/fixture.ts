@@ -111,6 +111,9 @@
 // that runs or ends leaves it.
 //   GET  /test/decided/<taskId>/<decision>  200 only when the last approval.decide answered that task so; with
 //                                           ?body=<words>, only when it carried those edited words too.
+// Questions: s-question holds a question the main conversation's bot asked with `ask` (task 35, parked on the same
+// signal, its answer the decision's body) and the Secure Form of s-form, so Needs you lists both; the person's
+// workspaces are "Trip planning", where nothing waits, and "Taxes", where two things do.
 // Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
 // every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
 // last one saved and whose it was.
@@ -488,8 +491,8 @@ function revokePhone() {
   for (const socket of sockets)
     if (socket.data.phone) socket.close(1008, "This device was signed out");
 }
-/** The workspaces the person made in this run, newest first. */
-const workspaces: Array<{ id: string; title: string }> = [];
+/** The workspaces the person made in this run, newest first, with what waits for them in each. */
+const workspaces: Array<{ id: string; title: string; pending?: number }> = [];
 const workspacePrimaryBots = new Map<string, number>();
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
@@ -824,8 +827,16 @@ function selectScenario(scenario: string) {
           },
         ]
       : [];
+  // s-question: two workspaces besides the repository's, the older one with two things waiting.
+  if (scenario === "s-question")
+    workspaces.splice(
+      0,
+      workspaces.length,
+      { id: "ws-trip", title: "Trip planning" },
+      { id: "ws-taxes", title: "Taxes", pending: 2 },
+    );
   apps.forms =
-    mode.scenario === "s-form"
+    mode.scenario === "s-form" || mode.scenario === "s-question"
       ? [
           {
             id: "form_7",
@@ -1958,6 +1969,41 @@ const approvalGraph = (calls: readonly number[] = [31, 32]): unknown => ({
   ),
 });
 
+/** s-question's question, which the bot of the main conversation asked with `ask`, until the person answers it. */
+const questionGraph = (): unknown => ({
+  tasks: Object.fromEntries(
+    decidedTasks.has(35)
+      ? []
+      : [
+          [
+            "34",
+            task(34, "pi.generation", 1, {
+              background: false,
+              state: { status: "waiting", phase: "tools", on: [35], policy: "allSettled" },
+            }),
+          ],
+          [
+            "35",
+            task(35, "pi.tool", 1, {
+              background: false,
+              owner: 34,
+              state: GATE,
+              approval: {
+                kind: "question",
+                action: "ask",
+                title:
+                  "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?",
+                inputs: [],
+                body: { field: "answer", label: "Your answer", text: "" },
+                tool: "ask",
+                offerAlways: false,
+              },
+            }),
+          ],
+        ],
+  ),
+});
+
 /** The last runs of s-activity's routine, newest first: one that succeeded and one that failed, saying why. */
 const routineRuns = (): unknown[] => [
   { id: "sch0", at: 1_699_999_000_000, outcome: "succeeded" },
@@ -2187,6 +2233,7 @@ const sessionOf = (socket: Socket): unknown => ({
     : {}),
   ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
   ...(socket.data.id === "s-approvals" ? { activity: approvalGraph() } : {}),
+  ...(socket.data.id === "s-question" ? { activity: questionGraph() } : {}),
   ...(socket.data.id === "s-chats" || socket.data.id === "s-long-repo"
     ? { activity: approvalGraph([31]) }
     : {}),
@@ -2341,6 +2388,8 @@ const handle = (socket: Socket, raw: string): void => {
     for (const each of sockets)
       if (each.data.id === "s-approvals")
         send(each, { type: "session.activity", activity: approvalGraph() });
+      else if (each.data.id === "s-question")
+        send(each, { type: "session.activity", activity: questionGraph() });
   } else if (command.type === "approval.rules") {
     // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
     // held until the person confirms it, and every answer carries the rules after it.

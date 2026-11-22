@@ -72,6 +72,7 @@ import {
   type ScheduledRun,
   type ScheduledSummary,
   type SearchMatch,
+  type SecureFormSummary,
 } from "./shared/protocol.ts";
 import type {
   Answer,
@@ -214,6 +215,11 @@ const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> 
                 "title" in value && typeof value.title === "string" && value.title !== ""
                   ? value.title
                   : "New workspace",
+              // What waits for the person there, as its session last counted: absent while nothing does.
+              pending:
+                "pending" in value && typeof value.pending === "number" && value.pending > 0
+                  ? value.pending
+                  : 0,
             },
           ]
         : [],
@@ -2603,23 +2609,46 @@ const parkedCalls = (activity: ActivityGraph | undefined): ParkedCall[] =>
     )
     .toSorted((a, b) => a.taskId - b.taskId);
 
-/** What a card's heading says: a message is a draft that waits to be sent, anything else an action that waits. */
+/**
+ * What a card's heading says: a message is a draft that waits to be sent, a question waits for an answer, anything else
+ * an action that waits.
+ */
 const approvalHeading = (card: ApprovalCard): string =>
   card.kind === "message"
     ? "Needs approval · Draft"
-    : card.kind === "settings"
-      ? "Change Auto Review"
-      : "Needs approval";
+    : card.kind === "question"
+      ? "Question"
+      : card.kind === "settings"
+        ? "Change Auto Review"
+        : "Needs approval";
 
-/** What waits on a person's OK: the work behind each is stopped until they answer. */
-const needsOf = (parked: readonly ParkedCall[]): Result<"follow">["needs"] =>
-  parked.map(({ taskId, conversationId, card }) => ({
+/** What a Secure Form asks for, as its card and Needs you name it. */
+const formTitle = (form: SecureFormSummary): string =>
+  form.kind === "login" ? `Sign-in for ${form.host}` : form.label;
+
+/**
+ * What waits for the person: the calls parked on their answer, then the Secure Forms a bot waits on. The work behind
+ * each is stopped until they answer.
+ */
+const needsOf = (
+  parked: readonly ParkedCall[],
+  forms: readonly SecureFormSummary[],
+): Result<"follow">["needs"] => [
+  ...parked.map(({ taskId, conversationId, card }) => ({
     key: `a-${taskId}`,
     sentence: card.title,
     sub: approvalHeading(card),
     conversationId,
     searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
-  }));
+  })),
+  ...forms.map((form) => ({
+    key: `f-${form.id}`,
+    sentence: formTitle(form),
+    sub: "Secure form",
+    conversationId: form.conversationId,
+    searchText: `${formTitle(form)} ${form.host} secure form`.toLowerCase(),
+  })),
+];
 
 /** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
 const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
@@ -2636,9 +2665,15 @@ const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decis
   bodyLabel: card.body?.label ?? "",
   body: card.body?.text ?? "",
   editable: card.body !== undefined,
+  question: card.kind === "question",
   offerAlways: card.offerAlways,
-  allowLabel: card.kind === "message" ? "Send" : card.offerAlways ? "Allow once" : "Allow",
-  denyLabel: card.kind === "message" ? "Discard" : "Deny",
+  allowLabel:
+    card.kind === "message" || card.kind === "question"
+      ? "Send"
+      : card.offerAlways
+        ? "Allow once"
+        : "Allow",
+  denyLabel: card.kind === "message" ? "Discard" : card.kind === "question" ? "Skip" : "Deny",
   expiresAt: card.expiresAt ?? 0,
 });
 
@@ -2751,7 +2786,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         ? `${active.failure.kind} failed: ${active.failure.message}`
         : "",
     typing: typingLabel(active?.typing ?? []),
-    needs: needsOf(parked),
+    needs: needsOf(parked, state.forms),
     rows,
     archivedRows,
     archivedCount: archivedRows.length,

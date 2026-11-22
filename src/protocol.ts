@@ -95,8 +95,18 @@ export type ActivityTask = TaskGraphNode & {
   readonly approval?: ApprovalCard;
 };
 
-/** Why a call asks first. */
-export type ApprovalKind = "message" | "action" | "delete" | "payment" | "settings" | "rule";
+/**
+ * Why a call asks first. `question`: the bot asked the person something with `ask` (src/approvals.ts), and the answer
+ * they type is the card's body.
+ */
+export type ApprovalKind =
+  | "message"
+  | "action"
+  | "delete"
+  | "payment"
+  | "settings"
+  | "rule"
+  | "question";
 
 /** What an outward call would do, as its approval card shows it. */
 export type ApprovalOperation = {
@@ -1375,6 +1385,7 @@ const APPROVAL_KINDS = new Set<string>([
   "payment",
   "settings",
   "rule",
+  "question",
 ]);
 
 const approvalCard = (value: unknown): ApprovalCard => {

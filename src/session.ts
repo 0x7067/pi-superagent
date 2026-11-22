@@ -243,6 +243,9 @@ const reportError = (
 
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 const HEARTBEAT_MS = 60_000;
+/** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
+const waitingCards = (graph: ActivityGraph): number =>
+  Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
 const CONVERSATION_PAGE_SIZE = 100;
 /**
  * How a row's last line is found: the newest entries a page at a time, and no further back than this many, since a
@@ -515,6 +518,14 @@ export class Session extends DurableObject<SessionEnv> {
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
   #tagger!: ActivityTagger;
   #tagging: Promise<unknown> = Promise.resolve();
+  /**
+   * What waits for the person, as Needs you counts it: the cards parked in the activity graph (questions and
+   * approvals) and the Secure Forms. A person's workspace reports the sum to the directory, so their list of workspaces
+   * shows it without opening each one.
+   */
+  readonly #waiting = { cards: 0, forms: 0 };
+  #waitingReported: number | undefined;
+  #waitingWrite: Promise<unknown> = Promise.resolve();
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
@@ -934,12 +945,19 @@ export class Session extends DurableObject<SessionEnv> {
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
       this.#activity = activity;
       this.#tagger = new ActivityTagger(harnessActivityReader(harness), BACKGROUND_CONTEXT);
+      // What waits for the person as the session opens; the watch calls only with later changes.
+      this.#waiting.forms = (await harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms.length ?? 0;
+      this.#tag(activity.value).then(
+        (graph) => this.#countWaiting("cards", waitingCards(graph)),
+        (error: unknown) => reportError("Counting what waits for the person failed", error),
+      );
       activity.start(async (call) => {
         if (call.kind !== "value") return;
         const tagged = this.#tag(call.value);
-        await tagged.then((graph) =>
-          this.#broadcast({ type: "session.activity", activity: graph }),
-        );
+        await tagged.then((graph) => {
+          this.#broadcast({ type: "session.activity", activity: graph });
+          this.#countWaiting("cards", waitingCards(graph));
+        });
       });
       // Subagents are created by background tool tasks, not client commands.
       // Notify connected clients when their conversation records are committed.
@@ -1001,6 +1019,7 @@ export class Session extends DurableObject<SessionEnv> {
               if (change.record.kind === VAULT_KIND) {
                 const vault = change.value as unknown as { forms: readonly SecureForm[] };
                 this.#broadcast({ type: "session.forms", forms: vault.forms.map(formSummary) });
+                this.#countWaiting("forms", vault.forms.length);
                 continue;
               }
               continue;
@@ -1199,6 +1218,19 @@ export class Session extends DurableObject<SessionEnv> {
     return repo === "" || token === undefined || token === "" || formerRepository
       ? undefined
       : githubClient({ token });
+  }
+
+  /** Counts what waits for the person, and tells a person's workspace directory when the sum changed. */
+  #countWaiting(kind: "cards" | "forms", count: number): void {
+    this.#waiting[kind] = count;
+    const workspace = this.#workspace;
+    const pending = this.#waiting.cards + this.#waiting.forms;
+    if (workspace === undefined || pending === this.#waitingReported) return;
+    this.#waitingReported = pending;
+    // One write at a time, in the order the counts came, so the directory ends on the last one.
+    this.#waitingWrite = this.#waitingWrite
+      .then(() => workspaceDirectory(this.env).setWorkspacePending(workspace, pending))
+      .catch((error: unknown) => reportError("Reporting what waits for the person failed", error));
   }
 
   /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */
