@@ -81,6 +81,8 @@ export const TASK_KIND = {
   scheduledDelivery: "app.deliver-scheduled-instruction",
   /** Sleeps between the session's own looks at its work, which need no model turn. */
   supervisor: "app.session-supervisor",
+  /** Sleeps through an event trigger's batch window, then sends what it gathered as one input. */
+  triggerBatch: "app.event-trigger-batch",
 } as const;
 
 /**

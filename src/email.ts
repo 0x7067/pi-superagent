@@ -15,9 +15,12 @@ import { type Bot, listBots, MESSAGE_BOT_TOOL_NAME } from "./handoff.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { SandboxAssignment } from "./subagents.ts";
 import {
+  admitEvent,
   type EventGate,
   eventRequestId,
+  eventTaken,
   formatTriggerInput,
+  screenEvent,
   type TriggerEvent,
   triggerForEmailAlias,
   type TriggerReader,
@@ -279,6 +282,20 @@ export async function deliverEmail(
     };
   const { tag } = splitAddress(email.to);
   const trigger = tag === undefined ? undefined : await triggerForEmailAlias(harness, tag, context);
+  const sender = { address: email.from.address, verified: email.authenticated };
+  // A trigger whose until passed, or whose match the sender misses, takes nothing: decided before a file is written.
+  const screened =
+    trigger === undefined
+      ? undefined
+      : screenEvent(trigger, { source: "email", body: "", sender }, Date.now());
+  if (screened !== undefined)
+    return {
+      kind: "ignored",
+      reason:
+        screened === "expired"
+          ? "its trigger has expired"
+          : "its sender misses its trigger's match",
+    };
   const bots = await listBots(harness, context);
   const addressed = trigger === undefined ? botForTag(bots, tag) : {};
   const botId =
@@ -326,6 +343,7 @@ export async function deliverEmail(
     deliveryId: email.messageId,
     body: framed,
     contentType: "text/plain",
+    sender,
   };
   const requestId =
     trigger === undefined
@@ -340,7 +358,11 @@ export async function deliverEmail(
         { hash, conversationId: conversation.id, requestId, at: Date.now() },
       ].slice(-REMEMBERED_DELIVERIES);
     };
-    if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined) {
+    const taken =
+      trigger === undefined
+        ? (await tx.submissionByRequest(conversation.id, requestId)) !== undefined
+        : await eventTaken(tx, conversation.id, trigger.id, requestId);
+    if (taken) {
       remember();
       return {
         kind: "delivered",
@@ -360,6 +382,10 @@ export async function deliverEmail(
           model: [{ role: "user", content, timestamp: Date.now() }],
         },
       });
+    } else if (trigger !== undefined) {
+      // As the trigger takes it: its own input, or into the batch its window gathers. Mail nobody can send again: an
+      // abort of the bot's run leaves it for the next run to read.
+      await admitEvent(tx, conversation, trigger, event, requestId, { onAbort: "keep" });
     } else {
       await conversation.submit(tx, {
         type: "input",

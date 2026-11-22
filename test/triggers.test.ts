@@ -23,15 +23,20 @@ import { describe, expect, it } from "vitest";
 import {
   createTrigger,
   createTriggerExtension,
+  deleteTrigger,
   deliverWebhook,
+  formatTriggerBatch,
   formatTriggerInput,
   listTriggers,
+  MAX_TRIGGER_BATCH_EVENTS,
   MAX_TRIGGERS_PER_CONVERSATION,
+  screenEvent,
   submitEvent,
   Triggers,
   TriggerRefusal,
   triggerPath,
 } from "../src/triggers.ts";
+import { TASK_KIND } from "../src/protocol.ts";
 import { searchConversations } from "../src/search.ts";
 import { crashable } from "./crash.ts";
 import { drain } from "./drain.ts";
@@ -50,6 +55,8 @@ async function openWorkspace(
   storage: Storage = new MemoryStorage(),
   // With a code mode sandbox, the bots also run scripts, as they do on the workspace's computer.
   codemodeSandbox?: CodemodeSandboxBase,
+  // The Harness clock, which a batch's window sleeps on; the system's when not given.
+  now?: () => number,
 ) {
   const faux = fauxProvider();
   const models = createModels();
@@ -64,7 +71,11 @@ async function openWorkspace(
       ? undefined
       : createCodemodeExtension({ sandbox: codemodeSandbox, models: false });
   if (code !== undefined) registry.install(code);
-  const harness = await Harness.open(storage, { models, registry }, context);
+  const harness = await Harness.open(
+    storage,
+    { models, registry, ...(now === undefined ? {} : { now }) },
+    context,
+  );
   const root = await harness.root(context);
   await root.configure(
     {
@@ -659,6 +670,377 @@ describe("event triggers", () => {
       ).toMatchObject({ kind: "accepted" });
     } finally {
       await second.harness.close(context);
+    }
+  });
+});
+
+describe("a trigger's limits: match, until and batch", () => {
+  /** Instants well behind and well ahead of any run's wall clock, which admission reads. */
+  const PAST = Date.parse("2020-01-01T00:00:00Z");
+  const FUTURE = Date.parse("2099-01-01T00:00:00Z");
+
+  /** A GitHub `workflow_run` delivery that ended with `conclusion`. */
+  const workflowRun = (conclusion: unknown) =>
+    JSON.stringify({ action: "completed", workflow_run: { name: "CI", conclusion } });
+
+  /** The live and ended tasks that send a trigger's batch. */
+  const batchTasks = async (harness: Harness) =>
+    (await harness.commit((tx) => tx.scanTasks({}, 200), context)).items.filter(
+      ({ kind }) => kind === TASK_KIND.triggerBatch,
+    );
+
+  it("admits only a webhook call whose JSON path holds the match's value, turning the rest away before the gate", async () => {
+    const world = await openWorkspace();
+    world.faux.setResponses([fauxAssistantMessage([fauxText("Found why CI failed.")])]);
+    try {
+      const { trigger, key } = await createTrigger(
+        world.harness,
+        {
+          conversationId: world.root.id,
+          instruction: "Find why CI failed",
+          by: "kim",
+          attributes: { match: { path: "$.workflow_run.conclusion", equals: "failure" } },
+        },
+        world.isBot,
+        context,
+      );
+      let pause: { until: number } | undefined;
+      const call = (body: string, deliveryId: string) =>
+        deliverWebhook(
+          world.harness,
+          { triggerId: trigger.id, key, event: { source: "webhook", deliveryId, body } },
+          () => pause,
+          context,
+        );
+      const unmatched = { kind: "ignored", reason: "unmatched" };
+      expect(await call(workflowRun("success"), "run-1")).toEqual(unmatched);
+      expect(await call("not json", "run-2")).toEqual(unmatched);
+      expect(await call(workflowRun(["failure"]), "run-3")).toEqual(unmatched);
+      expect(await call(JSON.stringify({ action: "completed" }), "run-4")).toEqual(unmatched);
+      // Decided before the gate: while the workspace may not spend, a call the match turns away is still answered as
+      // turned away, never as paused, so its sender does not retry it.
+      pause = { until: FUTURE };
+      expect(await call(workflowRun("cancelled"), "run-5")).toEqual(unmatched);
+      pause = undefined;
+      expect(await call(workflowRun("failure"), "run-6")).toMatchObject({
+        kind: "accepted",
+        duplicate: false,
+      });
+      await drain(world.harness);
+      // Only the failure reached the bot; nothing it turned away was written anywhere.
+      expect(await world.inputs(world.root.id)).toEqual([
+        formatTriggerInput(trigger, { source: "webhook", body: workflowRun("failure") }),
+      ]);
+      expect(
+        (
+          await world.harness.commit(
+            (tx) => tx.submissionByRequest(world.root.id, `trigger:${trigger.id}:delivery-run-1`),
+            context,
+          )
+        )?.id,
+      ).toBeUndefined();
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("matches array indices and numbers, booleans and null by their JSON text, and turns away what it names nothing for", () => {
+    const by = (path: string, equals: string) => ({ match: { path, equals } });
+    const call = (body: unknown) => ({ source: "webhook", body: JSON.stringify(body) });
+    const now = PAST;
+    expect(screenEvent(by("$.items[1].count", "3"), call({ items: [{}, { count: 3 }] }), now)).toBe(
+      undefined,
+    );
+    expect(screenEvent(by("$.items[1].count", "3"), call({ items: [{ count: 3 }] }), now)).toBe(
+      "unmatched",
+    );
+    expect(screenEvent(by("$.draft", "false"), call({ draft: false }), now)).toBe(undefined);
+    expect(screenEvent(by("$.draft", "false"), call({ draft: "false!" }), now)).toBe("unmatched");
+    expect(screenEvent(by("$.merged_by", "null"), call({ merged_by: null }), now)).toBe(undefined);
+    // A match for mail names no JSON path: a webhook call is turned away, as mail is by a match for webhooks.
+    expect(screenEvent({ match: { from: "acme.com" } }, call({}), now)).toBe("unmatched");
+    expect(
+      screenEvent(
+        by("$.action", "opened"),
+        { source: "email", body: "", sender: { address: "a@acme.com", verified: true } },
+        now,
+      ),
+    ).toBe("unmatched");
+  });
+
+  it("admits nothing once its until has passed, says so, and refuses an until already past", async () => {
+    const world = await openWorkspace();
+    world.faux.setResponses([
+      fauxAssistantMessage([fauxText("Paged.")]),
+      fauxAssistantMessage([fauxToolCall("list_triggers", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("It has expired.")]),
+    ]);
+    try {
+      await expect(
+        createTrigger(
+          world.harness,
+          {
+            conversationId: world.root.id,
+            instruction: "Page the on-call",
+            by: "kim",
+            attributes: { until: PAST },
+          },
+          world.isBot,
+          context,
+        ),
+      ).rejects.toThrow(TriggerRefusal);
+      const { trigger, key } = await createTrigger(
+        world.harness,
+        {
+          conversationId: world.root.id,
+          instruction: "Page the on-call",
+          by: "kim",
+          attributes: { until: FUTURE },
+        },
+        world.isBot,
+        context,
+      );
+      const call = (deliveryId: string) =>
+        deliverWebhook(
+          world.harness,
+          { triggerId: trigger.id, key, event: { source: "webhook", deliveryId, body: "{}" } },
+          open,
+          context,
+        );
+      expect(await call("pd-1")).toMatchObject({ kind: "accepted", duplicate: false });
+      await drain(world.harness);
+      // Its time passes.
+      await world.harness.commit(async (tx) => {
+        (await tx.doc(Triggers, world.root.id)).triggers[0]!.until = PAST;
+      }, context);
+      expect(await call("pd-2")).toEqual({ kind: "ignored", reason: "expired" });
+      await world.ask("Which triggers do I have?");
+      expect(await world.inputs(world.root.id)).toHaveLength(2);
+      const [listed] = await world.results(world.root.id);
+      expect(listed!.text).toContain("expired");
+      expect(listed!.details).toMatchObject({ triggers: [{ id: trigger.id, expired: true }] });
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("gathers a window's events in a sleeping task and sends them as one input when it ends", async () => {
+    let clock = Date.parse("2026-11-22T10:00:00Z");
+    const world = await openWorkspace(new MemoryStorage(), undefined, () => clock);
+    world.faux.setResponses([
+      fauxAssistantMessage([fauxText("One digest of three failures.")]),
+      fauxAssistantMessage([fauxText("One more failure.")]),
+    ]);
+    try {
+      const { trigger, key } = await createTrigger(
+        world.harness,
+        {
+          conversationId: world.root.id,
+          instruction: "Summarize the failed runs",
+          by: "kim",
+          attributes: { batchMinutes: 60 },
+        },
+        world.isBot,
+        context,
+      );
+      const call = (body: string, deliveryId: string) =>
+        deliverWebhook(
+          world.harness,
+          { triggerId: trigger.id, key, event: { source: "webhook", deliveryId, body } },
+          open,
+          context,
+        );
+      const bodies = ['{"run":1}', '{"run":2}', '{"run":3}'];
+      for (const [index, body] of bodies.entries())
+        expect(await call(body, `run-${index}`)).toMatchObject({
+          kind: "accepted",
+          duplicate: false,
+        });
+      // A sender's retry of an event the batch holds lands once.
+      expect(await call(bodies[1]!, "run-1")).toMatchObject({ kind: "accepted", duplicate: true });
+      await drain(world.harness);
+      // The window is open: the bot has heard nothing, and one task sleeps until the window ends.
+      expect(await world.inputs(world.root.id)).toEqual([]);
+      expect((await batchTasks(world.harness)).map(({ state }) => state.status)).toEqual([
+        "sleeping",
+      ]);
+
+      clock += 61 * 60_000;
+      world.harness.resume();
+      await drain(world.harness);
+      const sent = formatTriggerBatch(
+        trigger,
+        bodies.map((body) => ({ source: "webhook", body })),
+      );
+      expect(sent).toContain("fired 3 times");
+      expect(await world.inputs(world.root.id)).toEqual([sent]);
+      // A retry of an event the batch already sent lands nowhere new.
+      expect(await call(bodies[0]!, "run-0")).toMatchObject({ kind: "accepted", duplicate: true });
+
+      // The next event opens the next window, and a batch of one reads as the event alone.
+      expect(await call('{"run":4}', "run-4")).toMatchObject({ duplicate: false });
+      // Its task starts at once and sleeps through the window from then.
+      await drain(world.harness);
+      expect(await world.inputs(world.root.id)).toEqual([sent]);
+      clock += 61 * 60_000;
+      world.harness.resume();
+      await drain(world.harness);
+      expect(await world.inputs(world.root.id)).toEqual([
+        sent,
+        formatTriggerInput(trigger, { source: "webhook", body: '{"run":4}' }),
+      ]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("sends a full batch at once, and drops an open batch with its trigger", async () => {
+    let clock = Date.parse("2026-11-22T10:00:00Z");
+    const world = await openWorkspace(new MemoryStorage(), undefined, () => clock);
+    world.faux.setResponses([fauxAssistantMessage([fauxText("A full digest.")])]);
+    try {
+      const { trigger, key } = await createTrigger(
+        world.harness,
+        {
+          conversationId: world.root.id,
+          instruction: "Summarize the failed runs",
+          by: "kim",
+          attributes: { batchMinutes: 60 },
+        },
+        world.isBot,
+        context,
+      );
+      for (let run = 0; run <= MAX_TRIGGER_BATCH_EVENTS; run++)
+        await deliverWebhook(
+          world.harness,
+          {
+            triggerId: trigger.id,
+            key,
+            event: { source: "webhook", deliveryId: `run-${run}`, body: `{"run":${run}}` },
+          },
+          open,
+          context,
+        );
+      await drain(world.harness);
+      const [full] = await world.inputs(world.root.id);
+      expect(full).toContain(`fired ${MAX_TRIGGER_BATCH_EVENTS} times`);
+      // The event past the full batch waits in the next one; deleting the trigger drops it unsent.
+      expect(await deleteTrigger(world.harness, trigger.id, context)).toBe(true);
+      clock += 61 * 60_000;
+      world.harness.resume();
+      await drain(world.harness);
+      expect(await world.inputs(world.root.id)).toEqual([full]);
+      expect((await batchTasks(world.harness)).map(({ state }) => state.status)).toEqual([
+        "terminal",
+        "terminal",
+      ]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("sets and clears match, until and batchMinutes with create_trigger and change_trigger", async () => {
+    const world = await openWorkspace();
+    const until = "2099-01-01T09:00:00+01:00";
+    try {
+      world.faux.setResponses([
+        fauxAssistantMessage(
+          [
+            fauxToolCall("create_trigger", {
+              instruction: "Summarize mail from Acme",
+              until,
+              match: { from: "Acme.com" },
+              batchMinutes: 60,
+            }),
+          ],
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage([fauxText("Made it.")]),
+      ]);
+      await world.ask("Summarize Acme's mail every hour until New Year 2099.");
+      const stored = async () =>
+        (await world.harness.snapshot(Triggers, world.root.id, context))!.triggers[0]!;
+      const made = await stored();
+      expect(made).toMatchObject({
+        instruction: "Summarize mail from Acme",
+        until: Date.parse(until),
+        match: { from: "acme.com" },
+        batchMinutes: 60,
+      });
+
+      const change = async (args: Record<string, unknown>) => {
+        world.faux.setResponses([
+          fauxAssistantMessage([fauxToolCall("change_trigger", { id: made.id, ...args })], {
+            stopReason: "toolUse",
+          }),
+          fauxAssistantMessage([fauxText("Changed.")]),
+        ]);
+        await world.ask("Change it.");
+        return (await world.results(world.root.id)).at(-1)!;
+      };
+      // A new match replaces the old, null clears the batch, and what is left out stays.
+      expect(
+        (await change({ match: { path: "$.action", equals: "opened" }, batchMinutes: null }))
+          .isError,
+      ).toBe(false);
+      const changed = await stored();
+      expect(changed).toMatchObject({
+        instruction: "Summarize mail from Acme",
+        until: Date.parse(until),
+        match: { path: "$.action", equals: "opened" },
+        keyHash: made.keyHash,
+      });
+      expect(changed).not.toHaveProperty("batchMinutes");
+      // A malformed match is refused and changes nothing.
+      expect((await change({ match: { path: "action", equals: "opened" } })).isError).toBe(true);
+      expect(await stored()).toEqual(changed);
+      expect((await change({ until: null, match: null })).isError).toBe(false);
+      const cleared = await stored();
+      expect(cleared).not.toHaveProperty("until");
+      expect(cleared).not.toHaveProperty("match");
+      expect(cleared.instruction).toBe("Summarize mail from Acme");
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
+  it("reads a trigger stored before it had limits as before: each event admitted alone, no limits listed", async () => {
+    const world = await openWorkspace();
+    world.faux.setResponses([
+      fauxAssistantMessage([fauxText("Triaged.")]),
+      fauxAssistantMessage([fauxToolCall("list_triggers", {})], { stopReason: "toolUse" }),
+      fauxAssistantMessage([fauxText("One trigger.")]),
+    ]);
+    try {
+      const key = "pst_stored-before-limits";
+      // The shape production stored before triggers had limits, written as it is.
+      const stored = {
+        id: `${world.root.id}-0123456789abcdef0123456789abcdef`,
+        conversationId: world.root.id,
+        instruction: "Triage the new issue",
+        keyHash: await sha256(key),
+        createdAt: 1,
+        by: "kim",
+      };
+      await world.harness.commit(async (tx) => {
+        (await tx.doc(Triggers, world.root.id)).triggers.push(stored);
+      }, context);
+      const event = { source: "webhook", deliveryId: "d-1", body: '{"issue":1}' };
+      expect(
+        await deliverWebhook(world.harness, { triggerId: stored.id, key, event }, open, context),
+      ).toMatchObject({ kind: "accepted", duplicate: false });
+      await drain(world.harness);
+      expect(await world.inputs(world.root.id)).toEqual([formatTriggerInput(stored, event)]);
+      expect(await batchTasks(world.harness)).toEqual([]);
+      await world.ask("Which triggers do I have?");
+      const [listed] = await world.results(world.root.id);
+      expect(listed!.text).toContain(`${JSON.stringify(stored.instruction)}`);
+      expect(listed!.text).not.toContain(`${JSON.stringify(stored.instruction)} (`);
+      expect(await world.harness.snapshot(Triggers, world.root.id, context)).toEqual({
+        triggers: [stored],
+      });
+    } finally {
+      await world.harness.close(context);
     }
   });
 });

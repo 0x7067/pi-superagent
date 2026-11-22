@@ -343,6 +343,68 @@ describe("mail that comes again, names a trigger, or arrives while the workspace
     await world.harness.close(context);
   });
 
+  it("fires a trigger matched to a sender only for verified mail from that domain or address, saving nothing else", async () => {
+    const world = await openWorkspace();
+    const made = async (from: string) =>
+      createTrigger(
+        world.harness,
+        {
+          conversationId: world.chat.id,
+          instruction: "Answer Acme's support mail.",
+          by: "kim",
+          attributes: { match: { from } },
+        },
+        async () => true,
+        context,
+      );
+    const byDomain = await made("acmecorp.com");
+    const byAddress = await made("cto@acmecorp.com");
+    let sent = 0;
+    const mail = (alias: string, address: string, authenticated = true) =>
+      deliverEmail(
+        world.harness,
+        world.computer,
+        email({
+          to: ADDRESS.replace("@", `+${alias}@`),
+          messageId: `<mail-${++sent}@example.com>`,
+          from: { address, name: "Sender" },
+          authenticated,
+          attachments: [
+            { filename: "a.txt", mimeType: "text/plain", content: new Uint8Array([1]) },
+          ],
+        }),
+        open,
+        context,
+      );
+    const turnedAway = { kind: "ignored", reason: "its sender misses its trigger's match" };
+    // Another domain, a domain that only ends like it, a sender that failed DMARC, and another address at the domain
+    // are turned away.
+    expect(await mail(byDomain.emailAlias, "eve@example.com")).toEqual(turnedAway);
+    expect(await mail(byDomain.emailAlias, "eve@notacmecorp.com")).toEqual(turnedAway);
+    expect(await mail(byDomain.emailAlias, "ops@acmecorp.com", false)).toEqual(turnedAway);
+    expect(await mail(byAddress.emailAlias, "ops@acmecorp.com")).toEqual(turnedAway);
+    await drain(world.harness);
+    expect(world.sandboxes.files.get(COMPUTER)?.size ?? 0).toBe(0);
+    expect(await inputs(world.harness, world.chat)).toEqual([]);
+    expect(await inputs(world.harness, world.root)).toEqual([]);
+
+    // The domain covers its subdomains, and an address only itself, in any case.
+    expect(await mail(byDomain.emailAlias, "Builds@CI.AcmeCorp.com")).toMatchObject({
+      kind: "delivered",
+      conversationId: world.chat.id,
+    });
+    expect(await mail(byAddress.emailAlias, "CTO@acmecorp.com")).toMatchObject({
+      kind: "delivered",
+      conversationId: world.chat.id,
+    });
+    await drain(world.harness);
+    const fired = await inputs(world.harness, world.chat);
+    expect(fired).toHaveLength(2);
+    expect(fired[0]).toContain(`Event trigger ${byDomain.trigger.id} fired`);
+    expect(fired[1]).toContain(`Event trigger ${byAddress.trigger.id} fired`);
+    await world.harness.close(context);
+  });
+
   it("is kept unread while the workspace may not spend, and read on the bot's next turn", async () => {
     let requests = 0;
     const world = await openWorkspace(() => {

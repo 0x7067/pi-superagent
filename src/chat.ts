@@ -66,7 +66,7 @@ import { guardExtension } from "./guard.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { DeliverScheduledInstruction } from "./schedule.ts";
-import { createTriggerExtension, triggerPath } from "./triggers.ts";
+import { createTriggerExtension, SendTriggerBatch, triggerPath } from "./triggers.ts";
 import { createSupervisorExtension, type SupervisorExtension } from "./supervisor.ts";
 import { conversationSearchExtension, searchHistoryTool } from "./search.ts";
 import {
@@ -431,6 +431,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...outputCapHooks,
       ...emptyAnswerHooks,
       hook(DeliverScheduledInstruction, { due: () => spend.work() }),
+      // A trigger's batch whose window ended waits on the same gate before it starts the bot's run.
+      hook(SendTriggerBatch, { due: () => spend.work() }),
     ],
     sections: [
       section(

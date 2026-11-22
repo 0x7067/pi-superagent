@@ -789,16 +789,31 @@ in its bot's own document and goes with the bot.
   wants it nowhere but on their screen makes the trigger through the API instead. `list_triggers` and
   `delete_trigger` manage the bot's own. A person signed in through Access manages a workspace's triggers at
   `/api/triggers` (`/api/workspaces/<uuid>/triggers` on a
-  workspace a person created): `GET` lists them, `POST
-  {"instruction": "...", "conversationId": 2}` makes one on that bot (the main conversation when none is named) and
-  answers `{trigger, key, emailAlias, url}` once, with `email`, the address the alias makes, while the workspace takes
-  email; `DELETE /api/triggers/<id>` deletes one.
+  workspace a person created): `GET` lists them, each with `expired: true` once its `until` has passed, `POST
+  {"instruction": "...", "conversationId": 2}` makes one on that bot (the main conversation when none is named), with
+  the limits below as `until`, `match` and `batchMinutes` when it has them, and answers `{trigger, key, emailAlias,
+  url}` once, with `email`, the address the alias makes, while the workspace takes email; `DELETE
+  /api/triggers/<id>` deletes one.
+- **Limit it** with three optional attributes, which `create_trigger` sets and `change_trigger` sets or clears
+  (`null`), so the bot is never woken to decide what code can:
+  - `match`, checked in code before an event is admitted, before the look for a retry, the spend gate or any file is
+    written: `{"from": "acmecorp.com"}` takes only mail whose sender DMARC verified at that domain or a subdomain of
+    it (or at that one address, for `cto@acmecorp.com`), and `{"path": "$.workflow_run.conclusion", "equals":
+    "failure"}` only a webhook call whose JSON body holds that value there (a number, boolean or `null` compared by
+    its JSON text). A call the match turns away answers `200` `{"result": "ignored"}`, so the sender does not retry
+    it, and mail it turns away is dropped.
+  - `until`, an ISO time with its offset: after it the trigger admits nothing and answers `410`, and the bot's
+    `list_triggers` and the API's list say it has expired. It stays until it is deleted.
+  - `batchMinutes`, from 1 to 1440: the first event opens a window that a sleeping durable task waits out, the events
+    gather in the bot's document meanwhile, and the window's end sends them to the bot as one input that numbers each
+    payload. The twentieth event sends the batch at once and the next opens another; deleting the trigger drops what
+    it held. A retry of an event the batch holds or sent lands once.
 - **Call it** with an HTTP `POST` and `Authorization: Bearer <key>`; a sender that cannot set a header adds
   `?key=<key>` to the URL instead (a key in a URL reaches the sender's logs, so prefer the header where it is
   offered). The body, up to 64 KiB, reaches the bot as its next input after the work it is doing (a follow-up), with
   the instruction and the body between markers, named as untrusted data the bot reads and never obeys. `200` means
   the event was admitted (the run is not awaited; the bot's chat shows the result), `401` a missing or wrong key,
-  `404` no such trigger, `413` a body over 64 KiB. While the workspace may not spend (the day's ceiling, a
+  `404` no such trigger, `410` a trigger past its `until`, `413` a body over 64 KiB. While the workspace may not spend (the day's ceiling, a
   provider's refusal, a mute) a new event is refused with `503` and `Retry-After` until the pause ends, and nothing
   is admitted; a retry of an event already admitted still answers `200`. A failure before admission answers `500`,
   so the sender retries.
@@ -823,9 +838,9 @@ Linear, Sentry and PagerDuty are each pointed at a trigger's URL; nothing is ins
 - **GitHub:** a repository webhook pointed at a trigger's URL with `?key=<key>` and content type `application/json`,
   and the events to send. Its `X-GitHub-Delivery` keeps a redelivery to one event.
 
-Email triggers are not built yet. `submitEvent` in [`src/triggers.ts`](src/triggers.ts) is their seam: an email
-handler that has checked the address it was sent to submits `{source: "email", deliveryId: <Message-ID>, body}` to a
-trigger, and the bot receives it framed the same way.
+Mail fires a trigger too: mail to the workspace's address with the trigger's email alias as its `+tag` reaches the
+trigger's bot framed the same way, with the email as its payload (see [Email](#email)), and its `match` can name the
+sender.
 
 ## Email
 

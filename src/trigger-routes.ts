@@ -103,7 +103,8 @@ export async function workspaceSession(
 
 /**
  * A sender's call to a trigger. 200 means the event was admitted to the bot's conversation (the run is not awaited);
- * 401 a missing or wrong key; 404 no such trigger; 413 a body over the bound; 503 with `Retry-After` while the
+ * `{"result": "ignored"}` with 200 an event the trigger's match turned away; 401 a missing or wrong key; 404 no such
+ * trigger; 410 a trigger whose until has passed; 413 a body over the bound; 503 with `Retry-After` while the
  * workspace may not spend (nothing admitted). A failure before admission answers 500,
  * so the sender retries, and the request id makes the retry land once.
  */
@@ -139,6 +140,12 @@ export async function triggerCall(
     });
     if (outcome.kind === "unknown") return reply({ error: "No such trigger" }, 404);
     if (outcome.kind === "unauthorized") return reply({ error: "Invalid key" }, 401);
+    // An expired trigger is gone for good, so the sender may stop calling; an event its match turns away was received
+    // and needs no retry.
+    if (outcome.kind === "ignored")
+      return outcome.reason === "expired"
+        ? reply({ error: "The trigger has expired" }, 410)
+        : reply({ result: "ignored" }, 200);
     if (outcome.kind === "paused") {
       // Nothing was admitted: the sender retries once the pause ends, and the request id keeps that retry to one event.
       const seconds = Math.max(1, Math.ceil((outcome.until - Date.now()) / 1000));
@@ -225,8 +232,9 @@ type TriggerSession = Pick<
 >;
 
 /**
- * A signed-in person managing a workspace's triggers: `GET` lists them, `POST {instruction, conversationId?}` makes one
- * and answers its key once, and `DELETE <id>` removes one. `id` is the path segment after `triggers/`, if any.
+ * A signed-in person managing a workspace's triggers: `GET` lists them, `POST {instruction, conversationId?, until?,
+ * match?, batchMinutes?}` makes one and answers its key once, and `DELETE <id>` removes one. `id` is the path segment
+ * after `triggers/`, if any.
  */
 export async function triggerApi(
   request: Request,
@@ -241,7 +249,10 @@ export async function triggerApi(
       return reply({ error: "Method not allowed" }, 405, { Allow: "GET, POST" });
     const input: unknown = await request.json().catch(() => null);
     if (typeof input !== "object" || input === null) return reply({ error: "invalid JSON" }, 400);
-    const { instruction, conversationId } = input as Record<string, unknown>;
+    const { instruction, conversationId, until, match, batchMinutes } = input as Record<
+      string,
+      unknown
+    >;
     if (typeof instruction !== "string")
       return reply({ error: "A trigger needs an instruction" }, 400);
     if (
@@ -249,11 +260,15 @@ export async function triggerApi(
       (typeof conversationId !== "number" || !Number.isSafeInteger(conversationId))
     )
       return reply({ error: "conversationId must name a conversation" }, 400);
+    // The Session checks the attributes, as it does for the bot's own tools.
     const made = await session.createTrigger({
       origin,
       instruction,
       by,
       ...(conversationId === undefined ? {} : { conversationId }),
+      ...(until === undefined ? {} : { until }),
+      ...(match === undefined ? {} : { match }),
+      ...(batchMinutes === undefined ? {} : { batchMinutes }),
     });
     return made.ok ? reply(made.made, 200) : reply({ error: made.error }, 400);
   }

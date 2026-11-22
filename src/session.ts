@@ -161,6 +161,7 @@ import {
   testInstruction,
 } from "./schedule.ts";
 import {
+  attributesFrom,
   createTrigger,
   deleteTrigger,
   deliverWebhook,
@@ -171,6 +172,7 @@ import {
   TriggerRefusal,
   type TriggerSummary,
   triggerConversation,
+  triggerExpired,
   triggerPath,
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
@@ -1591,28 +1593,39 @@ export class Session extends DurableObject<SessionEnv> {
     );
   }
 
-  /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
+  /** Every event trigger of the workspace's bots, with the URL each one's calls go to, and `expired` once its until passed. */
   async triggers(origin: string): Promise<{
-    readonly triggers: ReadonlyArray<TriggerSummary & { readonly url: string }>;
+    readonly triggers: ReadonlyArray<
+      TriggerSummary & { readonly url: string; readonly expired?: true }
+    >;
   }> {
     this.#refuseErased();
     await this.#noteOrigin(origin);
     const triggers = await listTriggers(this.#harness, await this.#bots(), BACKGROUND_CONTEXT);
+    const now = Date.now();
     return {
-      triggers: triggers.map((trigger) => ({ ...trigger, url: this.#triggerUrl(trigger.id) })),
+      triggers: triggers.map((trigger) => ({
+        ...trigger,
+        url: this.#triggerUrl(trigger.id),
+        ...(triggerExpired(trigger, now) ? { expired: true as const } : {}),
+      })),
     };
   }
 
   /**
    * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
    * carries the key and the email alias (with the address it makes, while the workspace takes email), which nothing
-   * stores: this is the one time they are shown.
+   * stores: this is the one time they are shown. `until`, `match` and `batchMinutes` come as the request sent them,
+   * and are checked here.
    */
   async createTrigger(input: {
     readonly origin: string;
     readonly conversationId?: number;
     readonly instruction: string;
     readonly by: string;
+    readonly until?: unknown;
+    readonly match?: unknown;
+    readonly batchMinutes?: unknown;
   }): Promise<
     | {
         readonly ok: true;
@@ -1629,6 +1642,7 @@ export class Session extends DurableObject<SessionEnv> {
           conversationId: (input.conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
           instruction: input.instruction,
           by: input.by,
+          attributes: attributesFrom(input),
         },
         (id) => this.#isBot(id),
         BACKGROUND_CONTEXT,

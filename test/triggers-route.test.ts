@@ -37,11 +37,11 @@ describe("trigger routes", () => {
   });
 
   /** A served workspace with one trigger a person made, and a sender's POST to it. */
-  const withTrigger = async () => {
+  const withTrigger = async (limits: Record<string, unknown> = {}) => {
     const { call } = serve();
     const created = await call("/api/triggers", {
       method: "POST",
-      body: JSON.stringify({ instruction: "Triage the new Linear issue" }),
+      body: JSON.stringify({ instruction: "Triage the new Linear issue", ...limits }),
     });
     expect(created.status).toBe(200);
     expect(created.headers.get("Cache-Control")).toBe("no-store");
@@ -110,6 +110,42 @@ describe("trigger routes", () => {
     expect(
       (await post({ Authorization: `Bearer ${made.key}`, "Linear-Delivery": "d-3" })).status,
     ).toBe(404);
+  });
+
+  it("answers a call its trigger's match turns away as received and ignored, and refuses limits it cannot keep", async () => {
+    const { call, made, post } = await withTrigger({
+      match: { path: "$.data.priority", equals: "1" },
+      until: "2099-01-01T00:00:00Z",
+    });
+    const auth = { Authorization: `Bearer ${made.key}` };
+    const low = await post(
+      { ...auth, "Linear-Delivery": "d-1" },
+      JSON.stringify({ data: { priority: 3 } }),
+    );
+    expect(low.status).toBe(200);
+    expect(await low.json()).toEqual({ result: "ignored" });
+    const urgent = await post(
+      { ...auth, "Linear-Delivery": "d-2" },
+      JSON.stringify({ data: { priority: 1 } }),
+    );
+    expect(await urgent.json()).toEqual({ result: "accepted" });
+
+    for (const limits of [
+      { match: { path: "data.priority", equals: "1" } },
+      { match: {} },
+      { until: "2020-01-01T00:00:00Z" },
+      { until: "tomorrow" },
+      { batchMinutes: 0 },
+      { batchMinutes: "60" },
+    ])
+      expect(
+        (
+          await call("/api/triggers", {
+            method: "POST",
+            body: JSON.stringify({ instruction: "Anything", ...limits }),
+          })
+        ).status,
+      ).toBe(400);
   });
 
   it("refuses a trigger on a conversation that is not a bot, and a call for a workspace that is not served", async () => {
