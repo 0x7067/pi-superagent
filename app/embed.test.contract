@@ -115,3 +115,29 @@ test "a page's post too long to send shows why under the page and sends nothing"
   tap "embed-discard-3-0"
   expect tree missing "embed-proposal-3-0"
   request GET "/test/received/prompt.submit/0"
+
+// A reconnect asks for a fresh grant, but an open page keeps the frame it was drawn in: it does not load again, so
+// what the person typed into it stays, and its proposal still waits.
+test "a reconnect leaves an open embedded page loaded, with its proposal waiting"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock until state proposalText == "Mark step 2 done" within 15000
+  clock settle
+  request GET "/test/received/library.grant/1"
+  request GET "/test/received/page.p50/1"
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock settle
+  // The new connection asked for a fresh grant, and the page did not load again.
+  request GET "/test/received/library.grant/2"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  expect tree has "embed-frame-3-0"
+  expect text "embed-proposal-text-3-0" == "Mark step 2 done"

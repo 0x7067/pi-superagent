@@ -429,8 +429,9 @@ shape Lib
   embed: bool
   // The revision it serves: a republish is a later one, which an open message draws in a new frame.
   version: number
-  // Where that page's frame draws from: the grant of its revision, which the app asked for over its own signed-in
-  // connection (a native app has no cookie for `open`), "" until the session answers.
+  // Where a frame of that page drawn now draws from: the newest grant of its revision, which the app asked for over its
+  // own signed-in connection (a native app has no cookie for `open`), "" until the session answers. A frame already
+  // drawn keeps its own (EmbedFrame).
   frame: string
 
 // One Auto Review rule as its sheet lists it: the person's words, and the call it covers in one line.
@@ -3438,7 +3439,7 @@ component App
                                   text "Open"
                                   Icon(kind="external", size=11)
                               if lib.frame != ""
-                                iframe id=`embed-frame-${em.card}` src=lib.frame title=lib.title sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" message=pageProposed(em.card, lib.id, lib.version) width="100%" height=(phone ? 320 : 400) border-width=0 background-color="surface.page" testId=`embed-frame-${em.card}`
+                                EmbedFrame(card=em.card, grant=lib.frame, title=lib.title, phone=phone, propose=pageProposed(em.card, lib.id, lib.version))
                               else
                                 column height=(phone ? 320 : 400) background-color="surface.page"
                               if proposalCard == em.card and proposalLive
@@ -4777,6 +4778,22 @@ component Gate
     column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
       column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius="radius.control" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair"
         children
+
+// An embedded page's frame, sandboxed without the app's origin. It keeps the grant it was first drawn from: each
+// connection asks the session for a newer one, which only a frame drawn afresh takes, so a reconnect never reloads an
+// open page and loses what the person typed into it.
+component EmbedFrame
+  props
+    card: string
+    grant: string
+    title: string
+    phone: bool
+    propose: action
+  state src = grant
+  action posted(text: string)
+    propose(text)
+  view
+    iframe id=`embed-frame-${card}` src=src title=title sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" message=posted width="100%" height=(phone ? 320 : 400) border-width=0 background-color="surface.page" testId=`embed-frame-${card}`
 
 component LostBanner
   props

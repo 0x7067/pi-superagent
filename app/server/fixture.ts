@@ -135,14 +135,15 @@
 // the page, and the Library lists it as embedded; a later turn published "Release notes" (p51), which the Library holds
 // only once POST /test/publish {"id": "p51"} publishes it. The checklist posts "Mark step 2 done" to its parent twice as
 // it loads, with nobody's press (a test cannot press inside a sandboxed frame), and twice more on each click; the notes
-// post "Approve the notes". library.grant answers the grant of a page's current snapshot over the socket, as the
-// Worker does. A prompt.submit naming an embedded page the Library holds lands in Main's conversation marked as from
+// post "Approve the notes". library.grant answers the grant of a page's current snapshot over the socket, a new one
+// each time, as the Worker does. A prompt.submit naming an embedded page the Library holds lands in Main's conversation marked as from
 // the page, as the Worker's admitPageMessage writes it, and /test/prompt/<n>/page <id>/<text> then holds.
 //   POST /test/publish {"id": "p50", "post": string, "repeat": n}  publishes the page (again): a new snapshot, which
 //                                           posts `post` repeated n times from then on; every socket gets the Library.
 //   GET  /api/pages/<id>                    303 to the page's grant, as src/pages-route.ts answers a signed-in open.
 //   GET  /api/p/repo/<grant>/               the page, under the Worker's sandbox CSP, with no sign-in in any mode. The
 //                                           fixture is not the app's origin here, so it leaves out `frame-ancestors`.
+//                                           GET /test/received/page.<id>/<n> counts its loads.
 // Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
 // two, Planning (chat 41). Main and Research each have a
 // routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
@@ -2132,9 +2133,15 @@ const firstPosts = (): void => {
   embeddedPosts.set(RELEASE_NOTES_PAGE.id, "Approve the notes");
 };
 firstPosts();
-/** The grant the app frames an embedded page's snapshot from, as the Worker's library.grant answers it. */
-const embeddedGrant = (item: FixtureLibraryItem): string =>
-  `/api/p/repo/${item.id}.4102444800000.v${item.version ?? 0}/`;
+/**
+ * The grant the app frames an embedded page's snapshot from, as the Worker's library.grant answers it: each answer is a
+ * new one, as the Worker's expiry moves with the clock.
+ */
+let grantsIssued = 0;
+const embeddedGrant = (item: FixtureLibraryItem): string => {
+  grantsIssued += 1;
+  return `/api/p/repo/${item.id}.${4_102_444_800_000 + grantsIssued}.v${item.version ?? 0}/`;
+};
 /** A page itself: one button, and a script that posts its message twice as it loads and on each press. */
 const embeddedHtml = (title: string, post: string): string =>
   `<!doctype html><meta charset="utf-8"><title>${title}</title>` +
@@ -3194,10 +3201,12 @@ const server = Bun.serve<Data>({
     }
     // A published page opens by its grant alone, before any sign-in, as the Worker's PAGE_ROUTE does; a grant opens the
     // page's current snapshot. The fixture is not the app's origin here, so it leaves out `frame-ancestors 'self'`.
-    const granted = /^\/api\/p\/repo\/(p\d+)\.4102444800000\.v\d+\/$/.exec(url.pathname);
+    const granted = /^\/api\/p\/repo\/(p\d+)\.\d+\.v\d+\/$/.exec(url.pathname);
     if (granted !== null && request.method === "GET") {
       const item = library.find((each) => each.id === granted[1] && each.embed === true);
       if (item === undefined) return json({ error: "No such page" }, 404);
+      // Counted as GET /test/received/page.<id>/<n> reads it: each load of a frame, so a reload shows.
+      received.set(`page.${item.id}`, (received.get(`page.${item.id}`) ?? 0) + 1);
       return new Response(embeddedHtml(item.title, embeddedPosts.get(item.id) ?? ""), {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
