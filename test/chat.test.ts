@@ -1533,6 +1533,8 @@ describe("chat application", () => {
               "remove_skill",
               "publish_page",
               "save_result",
+              // A skill's workflow runs as this hidden tool; only a routine's or a trigger's run may call it.
+              "run_workflow",
               // The computer's browser half.
               "browser_open",
               "browser_snapshot",

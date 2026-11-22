@@ -24,6 +24,7 @@ import {
 } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
+import { runWorkflow, type WorkflowOutcome } from "./workflows.ts";
 
 export type ScheduleCadence = {
   readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -116,6 +117,11 @@ export type ScheduledInstruction = {
   readonly routine?: string;
   /** A person asked to run this routine once without advancing its schedule. */
   readonly trial?: true;
+  /**
+   * The skill whose workflow runs when it is due, before any model turn: what the workflow returns becomes the input,
+   * and nothing means no input at all (src/workflows.ts). Absent: the instruction is the input, as it always was.
+   */
+  readonly workflow?: string;
 };
 
 /** The id of the routine an instruction is an occurrence of: stable across its runs, changes and a pause. */
@@ -414,6 +420,8 @@ type ScheduleDeliveriesState = {
     followUps?: ScheduledInstruction[];
     /** How many follow-ups deep this delivery's instruction is; absent at depth 0, the instruction a person scheduled. */
     followUpDepth?: number;
+    /** The skill whose workflow this delivery runs: its successor and a follow-up its workflow makes keep it. */
+    workflow?: string;
   }>;
 };
 
@@ -549,6 +557,7 @@ export const DeliverScheduledInstruction = defineTask<
               ? {}
               : { followUpDepth: task.input.followUpDepth }),
             ...(task.input.routine === undefined ? {} : { routine: task.input.routine }),
+            ...(task.input.workflow === undefined ? {} : { workflow: task.input.workflow }),
           });
           // The run starts: its routine's history shows it running until it ends.
           await recordRun(tx, task.input, {
@@ -572,6 +581,7 @@ export const DeliverScheduledInstruction = defineTask<
             recurrence: delivery.recurrence,
             from: delivery.scheduleId,
             routine: delivery.routine ?? delivery.scheduleId,
+            ...(delivery.workflow === undefined ? {} : { workflow: delivery.workflow }),
           };
           delivery.successor = successor;
           await tx.createTask(DeliverScheduledInstruction, successor, {
@@ -589,11 +599,27 @@ export const DeliverScheduledInstruction = defineTask<
       let ended: Omit<StoredRun, "id" | "at"> | undefined;
       try {
         const conversation = await runtime.conversation(task.input.conversationId, context);
-        if (conversation !== undefined) {
+        // A routine that names a workflow runs it first, with no model turn: it says what the input is, or that there
+        // is none, and a rerun of this phase reads the same run's outcome again.
+        const ran =
+          conversation === undefined || task.input.workflow === undefined
+            ? undefined
+            : await runWorkflow(
+                runtime,
+                {
+                  source: task.input.id,
+                  skill: task.input.workflow,
+                  input: workflowInput(task.input, runtime.now()),
+                },
+                context,
+              );
+        if (ran?.kind === "silent") {
+          ended = { outcome: "succeeded" };
+        } else if (conversation !== undefined) {
           const submission = await conversation.submit(
             {
               type: "input",
-              content: formatScheduledInstruction(task.input),
+              content: formatScheduledInstruction(task.input) + workflowNote(task.input, ran),
               requestId: task.input.id,
               whenBusy: "followUp",
             },
@@ -609,9 +635,11 @@ export const DeliverScheduledInstruction = defineTask<
           if (settled === undefined) return;
           // An answered instruction succeeded; one left unanswered failed, and its run says why.
           ended =
-            settled.status === "unanswered"
-              ? { outcome: "failed", reason: failureReason(settled) }
-              : { outcome: "succeeded" };
+            ran?.kind === "failed"
+              ? { outcome: "failed", reason: shorten(`its workflow failed: ${ran.reason}`) }
+              : settled.status === "unanswered"
+                ? { outcome: "failed", reason: failureReason(settled) }
+                : { outcome: "succeeded" };
         } else {
           const missing = `Scheduled instruction ${task.input.id} conversation ${task.input.conversationId} is missing`;
           runtime.report(new Error(missing));
@@ -653,6 +681,27 @@ export const DeliverScheduledInstruction = defineTask<
     }, context);
   },
 });
+
+/** What a routine's workflow gets as `input`: the routine and this run of it. */
+const workflowInput = (scheduled: ScheduledInstruction, now: number) => ({
+  routine: { id: routineOf(scheduled), instruction: scheduled.instruction },
+  run: {
+    id: scheduled.id,
+    runAt: scheduled.runAt,
+    now,
+    ...(scheduled.from === undefined ? {} : { from: scheduled.from }),
+    ...(scheduled.followUpDepth === undefined ? {} : { followUpDepth: scheduled.followUpDepth }),
+    ...(scheduled.trial ? { trial: true } : {}),
+  },
+});
+
+/** What the input says of a routine's workflow: what it returned, or why it failed; nothing without one. */
+function workflowNote(scheduled: ScheduledInstruction, ran: WorkflowOutcome | undefined): string {
+  if (ran === undefined || ran.kind === "silent") return "";
+  return ran.kind === "said"
+    ? `\n\nIts workflow, the skill ${scheduled.workflow}'s, already ran and returned:\n${ran.text}`
+    : `\n\nIts workflow, the skill ${scheduled.workflow}'s, failed: ${ran.reason}. Tell the person, so they can fix it.`;
+}
 
 const removeDelivery = (
   deliveries: { active: Array<{ scheduleId: string }> },
@@ -824,6 +873,7 @@ export async function testInstruction(
       runAt: now,
       routine,
       trial: true,
+      ...(source.workflow === undefined ? {} : { workflow: source.workflow }),
     },
     {
       ownership: { kind: "conversation" },
@@ -1124,7 +1174,11 @@ export function cadenceWords(recurrence: ScheduleRecurrence | undefined): string
 export function describeScheduled(instruction: ScheduledInstruction, now: number): string {
   const timezone = instruction.recurrence?.timezone ?? "UTC";
   const when = `${untilWords(instruction.runAt, now)}, on ${deadlineWords(instruction.runAt, timezone)}`;
-  return `${instruction.id}: ${JSON.stringify(instruction.instruction)} — ${cadenceWords(instruction.recurrence)}, ${when}`;
+  const workflow =
+    instruction.workflow === undefined
+      ? ""
+      : `, runs the skill ${instruction.workflow}'s workflow first`;
+  return `${instruction.id}: ${JSON.stringify(instruction.instruction)} — ${cadenceWords(instruction.recurrence)}, ${when}${workflow}`;
 }
 
 /**

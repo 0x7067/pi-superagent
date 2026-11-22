@@ -24,7 +24,8 @@ import {
   type Tx,
   type ConversationId,
 } from "@earendil-works/pi-durable";
-import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals } from "./approvals.ts";
+import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals, OUTWARD } from "./approvals.ts";
+import { createWorkflows } from "./workflows.ts";
 import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
@@ -297,6 +298,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
+  // Skill workflows (src/workflows.ts) run on code mode, read-only against the same outward tools the gate knows.
+  const workflows =
+    config.codemodeSandbox === undefined
+      ? undefined
+      : createWorkflows({
+          sandbox: config.codemodeSandbox,
+          outward: { ...OUTWARD, ...emailOutward, ...connectorOutward, ...mcpOutward },
+        });
   const sessionTitles = createSessionTitleExtension(
     config.sessionTitles ?? { title: async () => undefined, store: async () => undefined },
     // The repository the deployment serves, so a session's title never names one it does not serve.
@@ -527,6 +536,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const mcp = mcpRegistry(registry, mcpPort);
   registry.install(subagents.parent);
   for (const extension of coding.extensions) registry.install(extension);
+  if (workflows !== undefined) registry.install(workflows.extension);
   registry.install(subagents.worker);
   registry.install(subagents.guard);
   registry.install(approvals.extension);
@@ -540,8 +550,14 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   // Skills are files on the computer: a conversation without one has nowhere to keep or read them.
   // Pages and results are published from the computer's files, so they come with it.
   const computer = coding.agent(
-    [guardExtension, computerExtension, skillsExtension, pages.extension],
-    [...skillTools, ...pages.tools],
+    [
+      guardExtension,
+      computerExtension,
+      skillsExtension,
+      pages.extension,
+      ...(workflows === undefined ? [] : [workflows.extension]),
+    ],
+    [...skillTools, ...pages.tools, ...(workflows === undefined ? [] : [workflows.tool])],
     "model-and-scripts",
   );
   // The main agent's own extensions; the approvals gate is selected after them, and after the computer's, so it runs last.
@@ -626,12 +642,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     mcp.extension().name,
     guardExtension.name,
     approvals.extension.name,
+    // The hook that keeps a skill's workflow read-only goes wherever its hidden tool can.
+    ...(workflows === undefined ? [] : [workflows.extension.name]),
   ]);
   const keptTools = new Set([
     replyTool.name,
     nothingToReportTool.name,
     approvals.ask.name,
     approvals.tool.name,
+    ...(workflows === undefined ? [] : [workflows.tool.name]),
   ]);
   /**
    * The agent a template gives a bot, as pi-durable stores it: the main agent narrowed to the extensions and tools the
