@@ -11,6 +11,8 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
+  type EntryRecord,
+  type Page,
   type Storage,
   type EntryId,
   Harness,
@@ -30,6 +32,7 @@ import {
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
+import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
 import type { SpendState, SpendUsage } from "./model-spend.ts";
 import {
   deliverEmail,
@@ -62,7 +65,10 @@ import {
   PERSON_CHAT_KIND,
   type PersonChatValue,
   pictureOf,
+  PrimaryBot,
+  releasePrimaryBot,
 } from "./person-chat.ts";
+import type { BotAgent } from "./templates.ts";
 import { forgetSharedNotesOf } from "./memory.ts";
 import { readGroup, sayInGroup } from "./group.ts";
 import { listBots } from "./handoff.ts";
@@ -73,6 +79,8 @@ import {
   REPO_SESSION_PREFIX,
   repoSessionName,
   type WorkspaceId,
+  RETIRED_INSTANCE_PREFIX,
+  retiredInstanceFromSessionName,
   workspaceFromSessionName,
 } from "./workspaces.ts";
 import {
@@ -94,14 +102,11 @@ import {
 } from "./linux-erasure.ts";
 import {
   deleteTemplatesFrom,
+  instanceDirectory,
   sessionIndex,
   templateStore,
   workspaceDirectory,
 } from "./session-index.ts";
-import { instanceFromSessionName, type InstanceId } from "./instances.ts";
-import { instanceModels } from "./instance-inference.ts";
-import type { CredentialStore } from "@earendil-works/pi-ai";
-import type { GitHubConnection } from "./github/app.ts";
 import type { LinuxSandbox } from "./sandbox/linux.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { BROWSER_PATH, browserPort } from "./browser.ts";
@@ -124,10 +129,13 @@ import {
   type ScheduledRun,
   type LibraryAction,
   type LibraryItemSummary,
+  REPOSITORY_RESET_CLOSE,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
 import {
+  admitPageMessage,
+  embeddedPage,
   Library,
   LIBRARY_KIND,
   type LibraryItem,
@@ -153,8 +161,10 @@ import {
   type ScheduledInstruction,
   ScheduledList,
   stopDelivery,
+  testInstruction,
 } from "./schedule.ts";
 import {
+  attributesFrom,
   createTrigger,
   deleteTrigger,
   deliverWebhook,
@@ -165,6 +175,7 @@ import {
   TriggerRefusal,
   type TriggerSummary,
   triggerConversation,
+  triggerExpired,
   triggerPath,
 } from "./triggers.ts";
 import { searchConversations } from "./search.ts";
@@ -178,8 +189,15 @@ import {
 import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
-import { Connectors, egressAnswer, type EgressAnswer } from "./connectors.ts";
-import { McpServers } from "./mcp.ts";
+import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
+import { migrateApps, readApps, serversOf } from "./apps.ts";
+import { CATALOG } from "./catalog.ts";
+import {
+  type Callback,
+  type CallbackOutcome,
+  openSignIn,
+  type WorkspaceSelector,
+} from "./oauth.ts";
 import { restoreComputer } from "./computer-restore.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
@@ -187,6 +205,8 @@ import {
   type AppsHost,
   appsOperation,
   type AppsRequest,
+  completeSignIn,
+  oauthHostOf,
   syncMcp,
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
@@ -201,7 +221,7 @@ import {
   selectApprovals,
 } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
-import { entrySaid } from "./said.ts";
+import { entrySaid, lastSaidBack } from "./said.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -228,6 +248,9 @@ const reportError = (
 
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 const HEARTBEAT_MS = 60_000;
+/** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
+const waitingCards = (graph: ActivityGraph): number =>
+  Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
 const CONVERSATION_PAGE_SIZE = 100;
 /**
  * How a row's last line is found: the newest entries a page at a time, and no further back than this many, since a
@@ -319,6 +342,7 @@ const LINUX_SANDBOXES_ERASED = "linux-sandboxes-erased";
 /** What a deleted workspace answers, and the reason its sockets close with. */
 const ERASED = "This workspace was deleted";
 type Erasure = {
+  readonly resetId?: string;
   readonly sandboxes: readonly { readonly id: string; readonly kind: SandboxKind }[];
   readonly templates: readonly string[];
 };
@@ -427,6 +451,7 @@ type RowAttributes = {
   readonly archived?: true;
   readonly pinnedAt?: number;
   readonly picture?: BotPicture;
+  readonly label?: string;
   readonly members?: readonly number[];
 };
 
@@ -437,6 +462,7 @@ type RowAttributes = {
 const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
   title: chatName(chat),
   ...(chat.members === undefined ? { picture: pictureOf(chat, id) } : { members: chat.members }),
+  ...(chat.label === undefined ? {} : { label: chat.label }),
   ...(chat.archived === true ? { archived: true as const } : {}),
   ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
 });
@@ -454,6 +480,7 @@ const conversationSummary = (
   ...(row.archived === true ? { archived: true as const } : {}),
   ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
   ...(row.picture === undefined ? {} : { picture: row.picture }),
+  ...(row.label === undefined ? {} : { label: row.label }),
   ...(row.members === undefined ? {} : { members: row.members }),
 });
 
@@ -496,6 +523,14 @@ export class Session extends DurableObject<SessionEnv> {
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
   #tagger!: ActivityTagger;
   #tagging: Promise<unknown> = Promise.resolve();
+  /**
+   * What waits for the person, as Needs you counts it: the cards parked in the activity graph (questions and
+   * approvals) and the Secure Forms. A person's workspace reports the sum to the directory, so their list of workspaces
+   * shows it without opening each one.
+   */
+  readonly #waiting = { cards: 0, forms: 0 };
+  #waitingReported: number | undefined;
+  #waitingWrite: Promise<unknown> = Promise.resolve();
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #views = new Map<WebSocket, WatchHandle<ConversationView>>();
@@ -520,6 +555,9 @@ export class Session extends DurableObject<SessionEnv> {
   #linuxErasure: Promise<LinuxErasure | Error | undefined> = Promise.resolve(undefined);
   /** The erasure under way, which a second request for it joins. */
   #erasure: Promise<void> | undefined;
+  #repositoryReset: { id: string; pending: Promise<boolean> } | undefined;
+  #reopenAfterReset = false;
+  #repositoryResetId?: string;
   /**
    * The workspace's deletion began before this object opened, and its erasure has not stopped it yet: it opens only to
    * be read for the erasure, and runs nothing, arms nothing and claims nothing meanwhile.
@@ -528,40 +566,44 @@ export class Session extends DurableObject<SessionEnv> {
   /** The workspace's computer, sandboxes and browser as this object reaches them, until its erasure begins. */
   readonly #reach = new OutsideReach(() => this.#refuseErased());
 
-  #instance: InstanceId | undefined;
-  /** The workspace a person created, which serves no repository; absent for a repository's or an instance's. */
+  /** The workspace a person created, which serves no repository; absent for a repository's. */
   #workspace: WorkspaceId | undefined;
-  #instanceGitHub: GitHubConnection | undefined;
-  readonly #runtimeCredentialWrites = new KeyedSerialQueue<string>();
+  /** A retired shared instance's id: such a session opens only to be erased (`SessionIndex.retireInstances`). */
+  #retiredInstance: string | undefined;
+  /**
+   * The Linux sandboxes the stored work-item document names, read as the session opened: an erasure records them with
+   * the rest it releases, since the document that names them goes with the storage.
+   */
+  #workItemLinux: readonly string[] = [];
   /** The origin a person reached this session at last; absent until one does. */
   #origin: string | undefined;
 
   /** The repository this workspace serves through the GitHub connector; "" when it serves none. */
   get #repo(): string {
-    if (this.#workspace !== undefined) return "";
-    return this.#instanceGitHub?.repository.name ?? this.env.GITHUB_REPO;
+    if (this.#workspace !== undefined || this.#retiredInstance !== undefined) return "";
+    return this.env.GITHUB_REPO;
   }
 
   get #index() {
-    return this.#workspace === undefined
-      ? sessionIndex(this.env, this.#instance)
-      : this.env.SESSION_INDEX.getByName(`workspace:${this.#workspace}`);
+    if (this.#workspace !== undefined)
+      return this.env.SESSION_INDEX.getByName(`workspace:${this.#workspace}`);
+    // A retired instance's own index held its GitHub App's credentials and its model sign-ins; its erasure empties it.
+    if (this.#retiredInstance !== undefined)
+      return this.env.SESSION_INDEX.getByName(`${RETIRED_INSTANCE_PREFIX}${this.#retiredInstance}`);
+    return sessionIndex(this.env);
   }
 
   /**
    * Whether this workspace serves the repository this deployment is built from: only then is that repository the
-   * agent's own code. An instance serves another team's repository, and a person's workspace serves none.
+   * agent's own code. A person's workspace serves none.
    */
   get #servesOwnCode(): boolean {
     return (
-      this.#instance === undefined &&
       this.#workspace === undefined &&
       this.env.GITHUB_REPO !== "" &&
       this.ctx.id.name === repoSessionName(this.env.GITHUB_REPO)
     );
   }
-
-  #instanceToken = (): Promise<string> => this.#index.instanceGitToken();
 
   constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
@@ -569,12 +611,20 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #initialize(): Promise<void> {
-    this.#instance = instanceFromSessionName(this.ctx.id.name);
     this.#workspace = workspaceFromSessionName(this.ctx.id.name);
+    this.#retiredInstance = retiredInstanceFromSessionName(this.ctx.id.name);
     // A deleted workspace opens nothing and writes nothing, not even the fallback alarm: its id left the directory, or
-    // its erasure began and only that may go on (`eraseWorkspace`).
-    if (this.#workspace !== undefined) {
-      const state = await workspaceDirectory(this.env).workspaceState(this.#workspace);
+    // its erasure began and only that may go on (`eraseWorkspace`). A retired instance is one being deleted while the
+    // instance directory lists it, and one deleted once it does not.
+    const state =
+      this.#workspace !== undefined
+        ? await workspaceDirectory(this.env).workspaceState(this.#workspace)
+        : this.#retiredInstance !== undefined
+          ? (await instanceDirectory(this.env).instanceRetiring(this.#retiredInstance))
+            ? "deleting"
+            : "absent"
+          : undefined;
+    if (state !== undefined) {
       if (
         state === "absent" ||
         (state === "deleting" && (await this.ctx.storage.get(ERASURE)) !== undefined)
@@ -584,34 +634,13 @@ export class Session extends DurableObject<SessionEnv> {
       }
       this.#deletionBegun = state === "deleting";
     }
-    const index = this.#index;
-    const setup = this.#instance === undefined ? undefined : await index.setupResult();
-    const instanceGitHub = this.#instance === undefined ? undefined : await index.instanceGitHub();
-    if (this.#instance !== undefined && (setup === undefined || instanceGitHub === undefined))
-      throw new Error("Instance setup has not finished");
-    this.#instanceGitHub = instanceGitHub;
-    const models =
-      setup === undefined
-        ? undefined
-        : instanceModels({
-            read: (id) => index.inferenceCredential(id),
-            list: () => index.inferenceCredentials(),
-            modify: (id, modify) =>
-              this.#runtimeCredentialWrites.run(id, async () => {
-                const current = await index.inferenceCredential(id);
-                const updated = await modify(current);
-                if (updated !== undefined) await index.writeInferenceCredential(id, updated);
-                return updated ?? current;
-              }),
-            delete: (id) =>
-              this.#runtimeCredentialWrites.run(id, () => index.deleteInferenceCredential(id)),
-          } satisfies CredentialStore);
-    if (setup !== undefined && models !== undefined)
-      await models.refresh({
-        providers: [setup.selection.provider],
-        signal: AbortSignal.timeout(10_000),
-      });
-
+    if (this.ctx.id.name?.startsWith(REPO_SESSION_PREFIX)) {
+      if ((await this.ctx.storage.get<Erasure>(ERASURE))?.resetId !== undefined) {
+        this.#erased = true;
+        return;
+      }
+      this.#repositoryResetId = await this.#index.repositoryResetId(this.ctx.id.name);
+    }
     // A fallback before anything can throw: an object whose open or recovery fails is started again. A workspace being
     // deleted is woken by the erasure, not by itself.
     if (!this.#deletionBegun) {
@@ -639,6 +668,7 @@ export class Session extends DurableObject<SessionEnv> {
     // the Harness opens.
     // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
     const retired = await retiredWork(storage, BACKGROUND_CONTEXT);
+    this.#workItemLinux = retired.linuxSandboxes;
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -677,10 +707,11 @@ export class Session extends DurableObject<SessionEnv> {
     const sendEmail = this.#emailSender();
     const agent = createAgent({
       ...(this.#repo === "" ? {} : { repo: this.#repo }),
+      // A verification deployment with no model key runs the scripted model (src/faux-model.ts).
+      ...(modelRef(this.env.MAIN_MODEL).provider === FAUX_PROVIDER ? { models: fauxModels() } : {}),
       servesOwnCode: this.#servesOwnCode,
       // Each template records this session as its source, so deleting the workspace deletes the templates it shared.
       templates: templateStore(this.env, this.ctx.id.name),
-      ...(models === undefined ? {} : { models }),
       spend: {
         ...(spent === undefined ? {} : { state: spent }),
         save: (state: SpendState) => {
@@ -708,8 +739,8 @@ export class Session extends DurableObject<SessionEnv> {
       sessionTitles: this.#titles(),
       ...(sendEmail === undefined ? {} : { sendEmail }),
       version: this.env.VERSION.tag ?? "",
-      mainModel: setup?.selection ?? modelRef(this.env.MAIN_MODEL),
-      workerModel: setup?.selection ?? modelRef(this.env.WORKER_MODEL),
+      mainModel: modelRef(this.env.MAIN_MODEL),
+      workerModel: modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // Kept in storage, so a use an eviction came after is still read at the next look.
       computerUse: {
@@ -813,9 +844,14 @@ export class Session extends DurableObject<SessionEnv> {
     // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
     // callbacks, where a second document write can collide with the Harness's own commit.
     await harness.root(BACKGROUND_CONTEXT);
-    // The MCP servers' tools are in the registry before any bot is configured or runs, built from the lists the
+    // Today's connectors and MCP servers become the workspace's apps once (docs/adr/0002-connectors.md), before
+    // anything signs a request or lists a tool.
+    const migrated = await migrateApps(harness, BACKGROUND_CONTEXT);
+    if (migrated > 0)
+      console.log(JSON.stringify({ message: "Moved connectors into apps", migrated }));
+    // The apps' MCP tools are in the registry before any bot is configured or runs, built from the lists the
     // servers answered when they were added: no server is asked at a start.
-    agent.mcp.refresh((await harness.snapshot(McpServers, BACKGROUND_CONTEXT))?.servers ?? []);
+    agent.mcp.refresh(serversOf(await readApps(harness, BACKGROUND_CONTEXT), CATALOG));
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
     const conversations = await harness.commit(async (tx) => {
@@ -828,7 +864,8 @@ export class Session extends DurableObject<SessionEnv> {
       } while (cursor !== undefined);
       return records;
     }, BACKGROUND_CONTEXT);
-    const personChats = new Set<ConversationId>();
+    // Each chat a person keeps, with the agent its template gave it, if any.
+    const personChats = new Map<ConversationId, BotAgent | undefined>();
     const slackThreads = new Set<ConversationId>();
     for (const record of conversations) {
       // A Slack thread's conversation is owned by its bot and runs the main agent, as a Slack thread runs it.
@@ -845,7 +882,8 @@ export class Session extends DurableObject<SessionEnv> {
         record.parent !== undefined
       )
         continue;
-      if (await isChat(harness, record.id, BACKGROUND_CONTEXT)) personChats.add(record.id);
+      const chat = await harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
+      if (chat?.chat === true) personChats.set(record.id, chat.agent);
     }
 
     // Update configuration before resume can run any work with the old model.
@@ -865,7 +903,14 @@ export class Session extends DurableObject<SessionEnv> {
           continue;
         }
         if (personChats.has(id)) {
-          const { model, tools, extensions } = await tx.doc(AgentDoc, id);
+          const stored = await tx.doc(AgentDoc, id);
+          // A bot made from a template with an agent runs that agent: it is compared with it, not with the main agent.
+          const template = personChats.get(id);
+          if (template !== undefined) {
+            if (!agent.runsBotAgent(stored, template)) await agent.configureBot(tx, id, template);
+            continue;
+          }
+          const { model, tools, extensions } = stored;
           // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
           // here, as it reaches the main conversation below.
           if (
@@ -914,12 +959,19 @@ export class Session extends DurableObject<SessionEnv> {
       activity = await harness.watchTaskGraph(BACKGROUND_CONTEXT);
       this.#activity = activity;
       this.#tagger = new ActivityTagger(harnessActivityReader(harness), BACKGROUND_CONTEXT);
+      // What waits for the person as the session opens; the watch calls only with later changes.
+      this.#waiting.forms = (await harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms.length ?? 0;
+      this.#tag(activity.value).then(
+        (graph) => this.#countWaiting("cards", waitingCards(graph)),
+        (error: unknown) => reportError("Counting what waits for the person failed", error),
+      );
       activity.start(async (call) => {
         if (call.kind !== "value") return;
         const tagged = this.#tag(call.value);
-        await tagged.then((graph) =>
-          this.#broadcast({ type: "session.activity", activity: graph }),
-        );
+        await tagged.then((graph) => {
+          this.#broadcast({ type: "session.activity", activity: graph });
+          this.#countWaiting("cards", waitingCards(graph));
+        });
       });
       // Subagents are created by background tool tasks, not client commands.
       // Notify connected clients when their conversation records are committed.
@@ -981,15 +1033,16 @@ export class Session extends DurableObject<SessionEnv> {
               if (change.record.kind === VAULT_KIND) {
                 const vault = change.value as unknown as { forms: readonly SecureForm[] };
                 this.#broadcast({ type: "session.forms", forms: vault.forms.map(formSummary) });
+                this.#countWaiting("forms", vault.forms.length);
                 continue;
               }
               continue;
             }
-            // A bot said something: its row shows the line now, on every client.
+            // A bot said something: its row shows its last line now, on every client. A line it said in a turn for a
+            // group is the group's, so the row reads its own chat for the line.
             if (change.type === "entry") {
-              const said = entrySaid(change.value);
-              if (said !== undefined)
-                void this.#sayInRow(change.value.conversationId, said).catch((error: unknown) =>
+              if (entrySaid(change.value) !== undefined)
+                void this.#sayInRow(change.value.conversationId).catch((error: unknown) =>
                   reportError("Sending a row's last line failed", error),
                 );
               continue;
@@ -1039,6 +1092,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async fetch(request: Request): Promise<Response> {
+    if (this.#reopenAfterReset) this.ctx.abort("Reopen the reset repository workspace");
     if (this.#erased || this.#deletionBegun) return json({ error: "Not found" }, 404);
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
@@ -1061,6 +1115,15 @@ export class Session extends DurableObject<SessionEnv> {
     // A socket opened with a device token carries its id, so revoking that device closes it (`closeDevice`).
     const device = request.headers.get(DEVICE_HEADER);
     this.ctx.acceptWebSocket(server, device === null || device === "" ? [] : [deviceTag(device)]);
+    // A cached web client that missed the reset cannot safely replay its outbox. Force it to reload.
+    if (
+      this.#repositoryResetId !== undefined &&
+      request.headers.has("Origin") &&
+      !query.has("resetId")
+    ) {
+      server.close(1002, REPOSITORY_RESET_CLOSE);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     const identity = request.headers.get(IDENTITY_HEADER);
     const draftPrincipal = request.headers.get(DRAFT_PRINCIPAL_HEADER);
     setConnectionState(server, {
@@ -1079,7 +1142,8 @@ export class Session extends DurableObject<SessionEnv> {
       return new Response(null, { status: 101, webSocket: client });
     }
     try {
-      await this.#connect(server, fromEntryId as EntryId | undefined);
+      const resume = (query.get("resetId") || undefined) === this.#repositoryResetId;
+      await this.#connect(server, resume ? (fromEntryId as EntryId | undefined) : undefined);
     } catch (error) {
       reportError("Session WebSocket connection failed", error);
       try {
@@ -1159,8 +1223,7 @@ export class Session extends DurableObject<SessionEnv> {
    */
   #github(): GitHubPort | undefined {
     // A workspace a person created serves no repository: the deployment's token is the repository workspace's alone.
-    if (this.#workspace !== undefined) return undefined;
-    if (this.#instanceGitHub !== undefined) return githubClient({ token: this.#instanceToken });
+    if (this.#workspace !== undefined || this.#retiredInstance !== undefined) return undefined;
 
     const { GITHUB_REPO: repo, GITHUB_TOKEN: token } = this.env;
     const name = this.ctx.id.name;
@@ -1169,6 +1232,19 @@ export class Session extends DurableObject<SessionEnv> {
     return repo === "" || token === undefined || token === "" || formerRepository
       ? undefined
       : githubClient({ token });
+  }
+
+  /** Counts what waits for the person, and tells a person's workspace directory when the sum changed. */
+  #countWaiting(kind: "cards" | "forms", count: number): void {
+    this.#waiting[kind] = count;
+    const workspace = this.#workspace;
+    const pending = this.#waiting.cards + this.#waiting.forms;
+    if (workspace === undefined || pending === this.#waitingReported) return;
+    this.#waitingReported = pending;
+    // One write at a time, in the order the counts came, so the directory ends on the last one.
+    this.#waitingWrite = this.#waitingWrite
+      .then(() => workspaceDirectory(this.env).setWorkspacePending(workspace, pending))
+      .catch((error: unknown) => reportError("Reporting what waits for the person failed", error));
   }
 
   /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */
@@ -1189,6 +1265,47 @@ export class Session extends DurableObject<SessionEnv> {
         await this.#index.setTitle(REPO_SESSION_ID, Date.now(), title);
       },
     };
+  }
+
+  /** The bot this personal workspace opens by default. Repository links keep their Main. */
+  async primaryBot(): Promise<number> {
+    this.#refuseErased();
+    if (this.#workspace === undefined) return ROOT_CONVERSATION_ID;
+    const choice = (await this.#harness.snapshot(PrimaryBot, BACKGROUND_CONTEXT))?.conversationId;
+    if (choice === undefined || this.#deleting.has(choice)) return ROOT_CONVERSATION_ID;
+    const chat = await this.#harness.snapshot(PersonChat, choice, BACKGROUND_CONTEXT);
+    return chat?.chat === true && chat.members === undefined && chat.archived !== true
+      ? choice
+      : ROOT_CONVERSATION_ID;
+  }
+
+  async choosePrimaryBot(
+    conversationId: number,
+  ): Promise<{ ok: true; conversationId: number } | { ok: false; error: string }> {
+    this.#refuseErased();
+    const id = conversationId as ConversationId;
+    const chosen = await this.#harness.commit(async (tx) => {
+      if (id !== ROOT_CONVERSATION_ID) {
+        const row = await tx.conversation(id);
+        if (
+          row === undefined ||
+          row.owner !== undefined ||
+          row.parent !== undefined ||
+          this.#deleting.has(id)
+        )
+          return false;
+        const chat = await tx.doc(PersonChat, id);
+        if (chat.chat !== true || chat.members !== undefined || chat.archived === true)
+          return false;
+      }
+      const primary = await tx.doc(PrimaryBot);
+      if (id === ROOT_CONVERSATION_ID) delete primary.conversationId;
+      else primary.conversationId = id;
+      return true;
+    }, BACKGROUND_CONTEXT);
+    if (!chosen) return { ok: false, error: "Choose an active bot from this workspace." };
+    await this.#broadcastSessionSnapshot();
+    return { ok: true, conversationId };
   }
 
   /** The workspace's settings as a person set them; absent while they set none. */
@@ -1365,11 +1482,7 @@ export class Session extends DurableObject<SessionEnv> {
   #triggerUrl(id: string): string {
     return `${this.#origin ?? ""}${triggerPath(
       id,
-      this.#instance === undefined
-        ? this.#workspace === undefined
-          ? undefined
-          : { workspace: this.#workspace }
-        : { instance: this.#instance },
+      this.#workspace === undefined ? undefined : { workspace: this.#workspace },
     )}`;
   }
 
@@ -1411,8 +1524,38 @@ export class Session extends DurableObject<SessionEnv> {
       bots: () => this.#bots(),
       computer: () => this.#sandboxes(computerId(this.ctx.id.toString())),
       slackUrl: () => this.#triggerUrl(SLACK_EVENTS_HOOK),
+      selector: this.#selector(),
+      origin: () => this.#origin,
+      clientDocument: this.env.OAUTH_CLIENT_DOCUMENT ?? "",
       context: BACKGROUND_CONTEXT,
     };
+  }
+
+  /** Which workspace this is, as a sign-in's link and state name it. */
+  #selector(): WorkspaceSelector {
+    return this.#workspace !== undefined
+      ? { kind: "workspace", id: this.#workspace }
+      : { kind: "repo" };
+  }
+
+  /**
+   * A sign-in's start link opened in a browser (`/api/hooks/oauth/start/<id>`): the provider's page to send it to, and
+   * the cookie that binds that browser to the sign-in.
+   */
+  async oauthStart(
+    id: string,
+  ): Promise<{ readonly location: string; readonly cookie: string } | { readonly error: string }> {
+    this.#refuseErased();
+    return openSignIn(oauthHostOf(this.#apps()), id);
+  }
+
+  /**
+   * The provider sent the browser back (`/api/hooks/oauth/callback`): the account is signed in, its server's tools are
+   * listed with it and enabled in every bot, or the provider's words say why not.
+   */
+  async oauthCallback(callback: Callback): Promise<CallbackOutcome> {
+    this.#refuseErased();
+    return completeSignIn(this.#apps(), callback, reportError);
   }
 
   /**
@@ -1453,33 +1596,49 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async signEgress(url: string, method: string): Promise<EgressAnswer> {
     this.#refuseErased();
-    const connectors =
-      (await this.#harness.snapshot(Connectors, BACKGROUND_CONTEXT))?.connectors ?? [];
-    return egressAnswer(connectors, this.#agent.secrets, url, method);
+    const signers = await readSigners(this.#harness, BACKGROUND_CONTEXT);
+    return egressAnswer(
+      signers,
+      { box: this.#agent.secrets, tokens: this.#agent.tokens },
+      url,
+      method,
+    );
   }
 
-  /** Every event trigger of the workspace's bots, with the URL each one's calls go to. */
+  /** Every event trigger of the workspace's bots, with the URL each one's calls go to, and `expired` once its until passed. */
   async triggers(origin: string): Promise<{
-    readonly triggers: ReadonlyArray<TriggerSummary & { readonly url: string }>;
+    readonly triggers: ReadonlyArray<
+      TriggerSummary & { readonly url: string; readonly expired?: true }
+    >;
   }> {
     this.#refuseErased();
     await this.#noteOrigin(origin);
     const triggers = await listTriggers(this.#harness, await this.#bots(), BACKGROUND_CONTEXT);
+    const now = Date.now();
     return {
-      triggers: triggers.map((trigger) => ({ ...trigger, url: this.#triggerUrl(trigger.id) })),
+      triggers: triggers.map((trigger) => ({
+        ...trigger,
+        url: this.#triggerUrl(trigger.id),
+        ...(triggerExpired(trigger, now) ? { expired: true as const } : {}),
+      })),
     };
   }
 
   /**
    * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
    * carries the key and the email alias (with the address it makes, while the workspace takes email), which nothing
-   * stores: this is the one time they are shown.
+   * stores: this is the one time they are shown. `until`, `match`, `batchMinutes` and `workflow` come as the request
+   * sent them, and are checked here.
    */
   async createTrigger(input: {
     readonly origin: string;
     readonly conversationId?: number;
     readonly instruction: string;
     readonly by: string;
+    readonly until?: unknown;
+    readonly match?: unknown;
+    readonly batchMinutes?: unknown;
+    readonly workflow?: unknown;
   }): Promise<
     | {
         readonly ok: true;
@@ -1496,6 +1655,7 @@ export class Session extends DurableObject<SessionEnv> {
           conversationId: (input.conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
           instruction: input.instruction,
           by: input.by,
+          attributes: attributesFrom(input),
         },
         (id) => this.#isBot(id),
         BACKGROUND_CONTEXT,
@@ -1724,10 +1884,11 @@ export class Session extends DurableObject<SessionEnv> {
    * the browser's saved profile, the subagents' sandboxes, the shared templates, the email address and the
    * workspace's own index go, and its storage last: chats, memory, routines, triggers and their keys, pages and their
    * share links, connected apps and their sealed secrets, settings. Each step may run again, so a request that failed
-   * is finished by the next one. Only a workspace a person created is erased; a repository's or an instance's refuses.
+   * is finished by the next one. Only a workspace a person created, or a retired shared instance's, is erased; a
+   * repository's refuses.
    */
   eraseWorkspace(): Promise<void> {
-    if (this.#workspace === undefined)
+    if (this.#workspace === undefined && this.#retiredInstance === undefined)
       return Promise.reject(new Error("Only a workspace a person created can be deleted"));
     this.#erasure ??= this.#erase().finally(() => {
       this.#erasure = undefined;
@@ -1735,13 +1896,36 @@ export class Session extends DurableObject<SessionEnv> {
     return this.#erasure;
   }
 
-  async #erase(): Promise<void> {
+  /** An operator can erase the served repository's workspace and reopen it with its deployment defaults. */
+  resetRepository(repository: string, id: string): Promise<boolean> {
+    const name = this.ctx.id.name;
+    if (name === undefined || name !== repoSessionName(repository)) return Promise.resolve(false);
+    const running = this.#repositoryReset;
+    if (running !== undefined) return running.id === id ? running.pending : Promise.resolve(false);
+    const pending = this.#resetRepository(name, id).finally(() => {
+      this.#repositoryReset = undefined;
+    });
+    this.#repositoryReset = { id, pending };
+    return pending;
+  }
+
+  async #resetRepository(name: string, id: string): Promise<boolean> {
+    const erasure = await this.ctx.storage.get<Erasure>(ERASURE);
+    if (erasure !== undefined && erasure.resetId !== id) return false;
+    if (erasure === undefined && (await this.#index.repositoryResetCompleted(name, id)))
+      return true;
+    if (this.#reopenAfterReset) return false;
+    await this.#erase(id);
+    return true;
+  }
+
+  async #erase(resetId?: string): Promise<void> {
     let erasure = await this.ctx.storage.get<Erasure>(ERASURE);
     if (erasure === undefined) {
       // Erased before, by this object or before it opened: nothing is left.
       if (this.#erased) return;
       // A failure here resets the object, which opens again as it was and is erased by the next request.
-      erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure());
+      erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure(resetId));
     }
     // What other people reach goes first, so a release below that fails leaves none of it: a template's link stops
     // working (a bot someone imported from it is their own copy and stays theirs), and mail to the address is refused,
@@ -1751,7 +1935,7 @@ export class Session extends DurableObject<SessionEnv> {
     for (const code of erasure.templates) await templates.delete(code);
     await deleteTemplatesFrom(this.env, name);
     await sessionIndex(this.env).forgetEmailAddress(name);
-    await this.#index.erase();
+    if (resetId === undefined) await this.#index.erase();
     // A call to the computer or the browser under way when the work stopped settles before they are released.
     await this.#reach.settled();
     const key = this.ctx.id.toString();
@@ -1762,9 +1946,14 @@ export class Session extends DurableObject<SessionEnv> {
     await sandboxes(computerId(key)).destroy(ERASED);
     // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
     await this.env.BROWSER.getByName(computerId(key)).reset();
-    // Last: until here the record says what is left to release.
+    // Write the receipt first. A retry still finishes a reset whose erasure record survived.
+    if (resetId !== undefined) await this.#index.completeRepositoryReset(name, resetId);
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
+    if (resetId !== undefined) {
+      await this.ctx.storage.setAlarm(Date.now() + 1000);
+      this.#reopenAfterReset = true;
+    }
   }
 
   /**
@@ -1784,16 +1973,21 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /** Stops everything the open session runs, closes its sockets, and records what is left outside it. */
-  async #stopForErasure(): Promise<Erasure> {
+  async #stopForErasure(resetId?: string): Promise<Erasure> {
     this.#erased = true;
     for (const socket of this.ctx.getWebSockets()) {
       try {
-        socket.close(1000, ERASED);
+        // Older web clients discard their retry queue on a terminal protocol close.
+        if (resetId === undefined) socket.close(1000, ERASED);
+        else socket.close(1002, REPOSITORY_RESET_CLOSE);
       } catch {
         // A socket that closed on its own needs nothing.
       }
     }
-    const erasure = await this.#heldOutside();
+    const erasure = {
+      ...(await this.#heldOutside()),
+      ...(resetId === undefined ? {} : { resetId }),
+    };
     await this.#activity.stop();
     for (const view of this.#views.values()) await view.stop();
     this.#views.clear();
@@ -1805,9 +1999,9 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
-   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in (the
-   * shared computer is found by its name), and the templates its bots shared, which the store may not know came from
-   * here when they were shared before it recorded a template's source.
+   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in and the
+   * Linux sandboxes the stored work items name (the shared computer is found by its name), and the templates its bots
+   * shared, which the store may not know came from here when they were shared before it recorded a template's source.
    */
   async #heldOutside(): Promise<Erasure> {
     const conversations = await this.#harness.commit(async (tx) => {
@@ -1829,6 +2023,10 @@ export class Session extends DurableObject<SessionEnv> {
       const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
       if (shared !== undefined) templates.add(shared);
     }
+    // A work item's sandbox whose conversation is gone is named by the work-item document alone, until the open's pass
+    // has destroyed every one: then nothing of the retired Linux service is needed to erase the workspace.
+    if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) !== true)
+      for (const id of this.#workItemLinux) if (!sandboxes.has(id)) sandboxes.set(id, "linux");
     return {
       sandboxes: [...sandboxes].map(([id, kind]) => ({ id, kind })),
       templates: [...templates],
@@ -1836,6 +2034,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async alarm(): Promise<void> {
+    if (this.#reopenAfterReset) this.ctx.abort("Reopen the reset repository workspace");
     if (this.#erased || this.#deletionBegun) return;
     if (this.#pendingDeletion && !this.#harness.wake().active) {
       // Raw conversation removal runs only before opening a Harness. Do not interrupt unrelated running work.
@@ -2108,6 +2307,23 @@ export class Session extends DurableObject<SessionEnv> {
         });
         return;
       }
+      case "schedule.test": {
+        const outcome = await this.#harness.commit(
+          (tx) => testInstruction(tx, command.scheduleId, Date.now()),
+          BACKGROUND_CONTEXT,
+        );
+        if (outcome === "missing") throw new InvalidClientCommand("This routine is no longer here");
+        if (outcome === "already")
+          throw new InvalidClientCommand("A test of this routine is already running");
+        await this.#arm({ ...this.#harness.wake(), active: true });
+        this.#send(socket, {
+          type: "command.result",
+          command: command.type,
+          requestId: command.requestId,
+          ok: true,
+        });
+        return;
+      }
       case "schedule.cancel":
       case "schedule.pause":
       case "schedule.resume": {
@@ -2146,6 +2362,30 @@ export class Session extends DurableObject<SessionEnv> {
           requestId: command.requestId,
           ok: true,
         });
+        return;
+      }
+      case "library.grant": {
+        // The socket is the person's signed-in connection, on a native app too, where a frame of /api/pages/<id>
+        // would carry neither a device token nor an Access cookie: the grant it answers opens the page by itself.
+        const grant = await this.pageGrant(command.itemId);
+        this.#send(
+          socket,
+          grant === undefined
+            ? {
+                type: "command.result",
+                command: command.type,
+                requestId: command.requestId,
+                ok: false,
+                error: { code: "not_found", message: `The Library has no item ${command.itemId}` },
+              }
+            : {
+                type: "command.result",
+                command: command.type,
+                requestId: command.requestId,
+                ok: true,
+                grant,
+              },
+        );
         return;
       }
       case "draft.save": {
@@ -2254,7 +2494,10 @@ export class Session extends DurableObject<SessionEnv> {
       case "draft.clear": {
         const person = connectionState(socket)?.draftPrincipal;
         if (person === undefined) throw new Error("Sign in as a person to clear a private draft");
-        await this.#harness.commit((tx) => clearDraft(tx, person), BACKGROUND_CONTEXT);
+        await this.#harness.commit(
+          (tx) => clearDraft(tx, person, command.conversationId),
+          BACKGROUND_CONTEXT,
+        );
         this.#send(socket, {
           type: "command.result",
           command: command.type,
@@ -2265,6 +2508,10 @@ export class Session extends DurableObject<SessionEnv> {
       }
       case "prompt.submit": {
         this.#setTyping(socket, false);
+        if (command.page !== undefined) {
+          await this.#submitPageMessage(socket, { ...command, page: command.page });
+          return;
+        }
         // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
         const conversation = await this.#requireConversation(
           command.conversationId as ConversationId,
@@ -2378,6 +2625,60 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
+   * The person sent what an embedded page proposed: it goes to the bot that made the page, marked as from the page, and
+   * counts as nothing the person said, so it closes none of the bot's open cards (src/pages.ts, `admitPageMessage`). A
+   * page that is gone or no longer embedded, or whose bot is gone or historical, takes no message.
+   */
+  async #submitPageMessage(
+    socket: WebSocket,
+    command: { readonly requestId: string; readonly content: string; readonly page: string },
+  ): Promise<void> {
+    const item = embeddedPage(
+      await this.#harness.snapshot(Library, BACKGROUND_CONTEXT),
+      command.page,
+    );
+    const conversation =
+      item === undefined
+        ? undefined
+        : await this.#sessionConversation(item.conversationId as ConversationId);
+    const historical =
+      conversation !== undefined &&
+      (await this.#harness.snapshot(SandboxAssignment, conversation.id, BACKGROUND_CONTEXT))
+        ?.historical === true;
+    if (item === undefined || conversation === undefined || historical) {
+      this.#send(socket, {
+        type: "command.result",
+        command: "prompt.submit",
+        requestId: command.requestId,
+        ok: false,
+        error: { code: "refused", message: "This page can no longer send its bot a message." },
+      });
+      return;
+    }
+    // Armed before the work is admitted, as a person's own message is.
+    await this.#arm({ ...this.#harness.wake(), active: true });
+    const submissionId = await admitPageMessage(
+      this.#harness,
+      conversation,
+      item,
+      {
+        author: connectionState(socket)?.username ?? "Guest",
+        text: command.content,
+        requestId: command.requestId,
+      },
+      BACKGROUND_CONTEXT,
+    );
+    this.#send(socket, {
+      type: "command.result",
+      command: "prompt.submit",
+      requestId: command.requestId,
+      ok: true,
+      conversationId: conversation.id,
+      submissionId,
+    });
+  }
+
+  /**
    * A person manages a chat they started: the name it shows, the two attributes of its row in the list, or its
    * removal. Only a chat of their own answers — the main chat, a retired work item's conversation, a subagent's conversation
    * and a fork all belong to something else, and none of the four verbs reaches them. A rename, an archive and a pin
@@ -2425,9 +2726,13 @@ export class Session extends DurableObject<SessionEnv> {
       return;
     }
     if (action.kind !== "delete") {
-      await this.#harness.commit(async (tx) => {
+      const released = await this.#harness.commit(async (tx) => {
         applyChatChange(await tx.doc(PersonChat, id), action, Date.now());
+        return this.#workspace !== undefined && action.kind === "archive" && action.archived
+          ? await releasePrimaryBot(tx, id)
+          : false;
       }, BACKGROUND_CONTEXT);
+      if (released) await this.#broadcastSessionSnapshot();
       answer(true);
       return;
     }
@@ -2447,9 +2752,10 @@ export class Session extends DurableObject<SessionEnv> {
     // document of its conversation, and goes with the conversation's rows.
     const { children, routines } = await this.#harness.commit(async (tx) => {
       await forgetSharedNotesOf(tx, id);
+      if (this.#workspace !== undefined) await releasePrimaryBot(tx, id);
       return {
         children: await stopRunningSubagents(tx, id),
-        routines: await liveDeliveries(tx, id),
+        routines: await liveDeliveries(tx, id, true),
       };
     }, BACKGROUND_CONTEXT);
     for (const routine of routines) {
@@ -2547,9 +2853,7 @@ export class Session extends DurableObject<SessionEnv> {
   async #loadScheduled(): Promise<void> {
     const routines = new Map<string, ConversationId>();
     const note = (instruction: ScheduledInstruction): void => {
-      if (instruction.recurrence !== undefined) {
-        routines.set(routineOf(instruction), instruction.conversationId);
-      }
+      routines.set(routineOf(instruction), instruction.conversationId);
     };
     await this.#harness.commit(async (tx) => {
       const paused = await pausedInstructions(tx);
@@ -2592,6 +2896,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   async #sessionSnapshotEvent(draftPrincipal?: string): Promise<ServerEvent> {
     const conversations = await this.#sessionSnapshot();
+    const primaryBot = await this.primaryBot();
     const scheduled = this.#scheduled.list();
     const spend = this.#agent.spend.usage();
     const library = await this.#library();
@@ -2608,6 +2913,8 @@ export class Session extends DurableObject<SessionEnv> {
       type: "session.snapshot",
       session: {
         conversations,
+        ...(primaryBot === ROOT_CONVERSATION_ID ? {} : { primaryBot }),
+        ...(this.#repositoryResetId === undefined ? {} : { resetId: this.#repositoryResetId }),
         activity: await this.#tag(this.#activity.value),
         ...(scheduled.length === 0 ? {} : { scheduled }),
         // The week's spend, only while the workspace has a pool to measure it against: no pool takes no space.
@@ -2632,16 +2939,16 @@ export class Session extends DurableObject<SessionEnv> {
     };
   }
 
-  /** The workspace in the paths of its pages: `repo`, `w-<id>` for a person's workspace, or the instance's id. */
+  /** The workspace in the paths of its pages: `repo`, or `w-<id>` for a person's workspace. */
   get #pageScope(): string {
-    if (this.#workspace !== undefined) return `${WORKSPACE_PAGE_PREFIX}${this.#workspace}`;
-    return this.#instance ?? REPO_SESSION_ID;
+    return this.#workspace === undefined
+      ? REPO_SESSION_ID
+      : `${WORKSPACE_PAGE_PREFIX}${this.#workspace}`;
   }
 
-  /** Where this session's own API is: `/api/`, a shared instance's, or a person's workspace's. */
+  /** Where this session's own API is: `/api/`, or a person's workspace's. */
   get #apiBase(): string {
-    if (this.#workspace !== undefined) return `/api/workspaces/${this.#workspace}/`;
-    return this.#instance === undefined ? "/api/" : `/api/instances/${this.#instance}/`;
+    return this.#workspace === undefined ? "/api/" : `/api/workspaces/${this.#workspace}/`;
   }
 
   /** The Library as the app lists it: newest first, each item with its bot's name and the paths that open it. */
@@ -2667,6 +2974,8 @@ export class Session extends DurableObject<SessionEnv> {
         updatedAt: item.updatedAt,
         open: `${open}/${item.id}`,
         ...(item.share === undefined ? {} : { shared: `/api/p/${this.#pageScope}/${item.share}/` }),
+        ...(item.kind === "page" && item.embed === true ? { embed: true as const } : {}),
+        version: item.version,
       }));
   }
 
@@ -2765,7 +3074,7 @@ export class Session extends DurableObject<SessionEnv> {
    * is the frame every client takes (`conversation.created`), whatever version it runs. A conversation no row shows, a
    * subagent's, sends nothing.
    */
-  async #sayInRow(conversationId: ConversationId, said: string): Promise<void> {
+  async #sayInRow(conversationId: ConversationId): Promise<void> {
     if (this.#deleting.has(conversationId)) return;
     const { record, forkTitle } = await this.#harness.commit(
       async (tx) => ({
@@ -2785,31 +3094,38 @@ export class Session extends DurableObject<SessionEnv> {
             ? undefined
             : { title: forkTitle };
     if (row === undefined) return;
+    const said = await this.#lastSaid(conversationId);
+    if (said === "") return;
     this.#broadcast({
       type: "conversation.created",
       conversation: { ...conversationSummary(record, row), said },
     });
   }
 
-  /** The last thing a conversation's bot said, as its row shows it, from the newest entries back; "" for nothing. */
+  /**
+   * The last thing a conversation's bot said in its own chat, as its row shows it, from the newest entries back; ""
+   * for nothing (src/said.ts).
+   */
   async #lastSaid(conversationId: ConversationId): Promise<string> {
     return this.#harness.commit(async (tx) => {
-      let cursor: Cursor | undefined;
+      let page: Page<EntryRecord, Cursor> | undefined;
+      let index = 0;
       let read = 0;
-      do {
-        const page = await tx.scanEntries(
-          { conversationId, order: "descending" },
-          SAID_PAGE_SIZE,
-          cursor,
-        );
-        for (const entry of page.items) {
-          const said = entrySaid(entry);
-          if (said !== undefined) return said;
+      return lastSaidBack(async () => {
+        if (page === undefined || index === page.items.length) {
+          if (read >= SAID_SCAN_LIMIT || (page !== undefined && page.next === undefined))
+            return undefined;
+          page = await tx.scanEntries(
+            { conversationId, order: "descending" },
+            SAID_PAGE_SIZE,
+            page?.next,
+          );
+          index = 0;
+          read += page.items.length;
+          if (page.items.length === 0) return undefined;
         }
-        read += page.items.length;
-        cursor = page.next;
-      } while (cursor !== undefined && read < SAID_SCAN_LIMIT);
-      return "";
+        return page.items[index++];
+      });
     }, BACKGROUND_CONTEXT);
   }
 

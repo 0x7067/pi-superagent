@@ -10,7 +10,8 @@ import {
   type TaskId,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { addConnector, ConnectorRefusal, connectorHost } from "./connectors.ts";
+import { addConnector } from "./app-actions.ts";
+import { ConnectorRefusal, connectorHost } from "./connectors.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
 
 /**

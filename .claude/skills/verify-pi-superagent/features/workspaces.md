@@ -14,7 +14,7 @@ curl -s -X PUT -H "Authorization: Bearer $ADMIN_TOKEN" -d '{"text":"repo: acme/a
 
 Pass:
 
-1. The `POST` answers a lowercase UUID; the list carries it with the title `Verify` and the URL `/ws/<id>/chat/1`.
+1. The `POST` answers a lowercase UUID; the list carries it with the title `Verify` and the URL `/ws/<id>?open=primary`.
 2. Its sessions list has one session, `"id":"repo"`, titled `Verify`, with `"repo":""`.
 3. The script prints `workspace <id>`; under `[main]`, a `codemode` call writes and reads `notes/check.txt`, and the
    answer says `ready` and that there is no `gh` tool. No line says the repository is the bot's own code.

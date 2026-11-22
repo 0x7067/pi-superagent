@@ -11,6 +11,8 @@ import {
 import {
   type Conversation,
   type ConversationId,
+  ConversationTranscript,
+  type ConversationView,
   Harness,
   MemoryStorage,
 } from "@earendil-works/pi-durable";
@@ -19,7 +21,9 @@ import { createAgent } from "../src/chat.ts";
 import { botPost, GROUP_PREFIX, MAX_GROUP_HOPS, readGroup, sayInGroup } from "../src/group.ts";
 import { listBots } from "../src/handoff.ts";
 import { createChat } from "../src/person-chat.ts";
+import { conversationSnapshot } from "../src/client/session-state.ts";
 import { personInput } from "../src/protocol.ts";
+import { lastSaidBack } from "../src/said.ts";
 import { drain } from "./drain.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -113,6 +117,55 @@ async function transcript(harness: Harness, group: number): Promise<string[]> {
   });
 }
 
+/** A conversation as the person reads it in the app: each entry's role, speaker and words. */
+async function personView(harness: Harness, conversation: number): Promise<string[]> {
+  const page = await harness.commit(
+    (tx) => tx.scanEntries({ conversationId: conversation as ConversationId }, 200),
+    context,
+  );
+  const view = new ConversationTranscript(async () => ({ items: [] })).merge({
+    conversation: { id: conversation as ConversationId },
+    entries: page.items.toReversed(),
+    docs: {},
+  } as unknown as ConversationView);
+  return conversationSnapshot(conversation, view).entries.flatMap((entry) =>
+    entry.role === "user" || entry.role === "assistant"
+      ? [
+          `${entry.role}${entry.speaker === undefined ? "" : ` ${entry.speaker.picture} ${entry.speaker.name}`}: ${entry.text}`,
+        ]
+      : [],
+  );
+}
+
+async function say(conversation: Conversation, content: string): Promise<void> {
+  const settled = await (
+    await conversation.submit({ type: "input", content }, context)
+  ).wait(context);
+  expect(settled.status).toBe("done");
+}
+
+/**
+ * The line a conversation's row shows: the last thing its bot said there, read from the newest entry back as the Worker
+ * reads it, one entry a page, so every turn's opener lies past a page's edge.
+ */
+async function rowLine(harness: Harness, conversation: number): Promise<string> {
+  return harness.commit(async (tx) => {
+    let cursor: Parameters<typeof tx.scanEntries>[2];
+    let done = false;
+    return lastSaidBack(async () => {
+      if (done) return undefined;
+      const page = await tx.scanEntries(
+        { conversationId: conversation as ConversationId, order: "descending" },
+        1,
+        cursor,
+      );
+      cursor = page.next;
+      done = cursor === undefined;
+      return page.items[0];
+    });
+  }, context);
+}
+
 const post = (group: number, message: string) =>
   fauxAssistantMessage([fauxToolCall("post_to_group", { group, message })], {
     stopReason: "toolUse",
@@ -153,6 +206,54 @@ describe("a group chat of bots", () => {
     expect(await inputs(world.harness, 1)).toEqual([hop1, hop2]);
     expect(await inputs(world.harness, world.writer)).toEqual([hop1, hop2]);
     expect(await inputs(world.harness, world.research)).toEqual([hop1]);
+    await world.harness.close(context);
+  });
+
+  // https://docs.x.ai/grok-bot/chat-and-collaboration#keep-replies-in-the-group: "When you write in a group chat, the
+  // Bots answer there", and a bot's own chat holds what it says to the person there. A bot reads the group in its own
+  // conversation, with its memory and its private chat, but the person reads that chat without the group's talk.
+  it("keeps the group's talk out of each bot's own chat as the person reads it, and shows the group each bot's name and picture", async () => {
+    let group = 0;
+    let research = 0;
+    const world = await openWorkspace(({ bot, role, text }) => {
+      if (text.includes("Morning")) return answer("Morning, Alice.");
+      if (text.includes("What did you do")) return answer("Read the launch plan in the group.");
+      if (role === "toolResult") return answer("Posted my sources in the group.");
+      if (bot === research && text.includes("Alice:")) return post(group, "Three sources found.");
+      return answer("Nothing to add there.");
+    });
+    group = world.group;
+    research = world.research;
+    const main = (await world.harness.conversation(1 as ConversationId, context))!;
+    await say(main, "[Alice]\nMorning.");
+    await sayInGroup(
+      world.harness,
+      world.groupRecord,
+      { author: "Alice", text: "Plan the launch post.", requestId: "launch-2" },
+      context,
+    );
+    await drain(world.harness);
+    await say(main, "[Alice]\nWhat did you do?");
+
+    // Main read the group and its own chat alike, but its chat shows the person only what was said to them.
+    expect(await inputs(world.harness, 1)).toContain(
+      `${GROUP_PREFIX} Launch · id ${group} · hop 1] Alice:\nPlan the launch post.`,
+    );
+    expect(await personView(world.harness, 1)).toEqual([
+      "user: [Alice]\nMorning.",
+      "assistant: Morning, Alice.",
+      "user: [Alice]\nWhat did you do?",
+      "assistant: Read the launch plan in the group.",
+    ]);
+    // Research said nothing to the person in its own chat: the group's message and its turn there are the group's.
+    expect(await personView(world.harness, research)).toEqual([]);
+    expect(await rowLine(world.harness, research)).toBe("");
+    expect(await rowLine(world.harness, 1)).toBe("Read the launch plan in the group.");
+    // In the group, each answer wears the name and picture of the bot that gave it.
+    expect(await personView(world.harness, group)).toEqual([
+      "user: [Alice]\nPlan the launch post.",
+      "assistant 🔭 Research: Three sources found.",
+    ]);
     await world.harness.close(context);
   });
 

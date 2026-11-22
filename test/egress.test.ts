@@ -2,13 +2,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Harness, MemoryStorage, createRegistry } from "@earendil-works/pi-durable";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { describe, expect, it } from "vitest";
-import {
-  addConnector,
-  Connectors,
-  egressAnswer,
-  removeConnector,
-  signRequest,
-} from "../src/connectors.ts";
+import { addConnector, removeConnector } from "../src/app-actions.ts";
+import { egressAnswer, readSigners, signRequest } from "../src/connectors.ts";
 import { secretBox } from "../src/secrets.ts";
 import {
   egressFetch,
@@ -34,8 +29,7 @@ async function workspace() {
   const signer: EgressSigner = {
     signEgress: async (url, method) => {
       asked++;
-      const connectors = (await harness.snapshot(Connectors, context))?.connectors ?? [];
-      return egressAnswer(connectors, box, url, method);
+      return egressAnswer(await readSigners(harness, context), { box }, url, method);
     },
   };
   const sent: Request[] = [];
@@ -206,15 +200,15 @@ describe("the computer's egress", () => {
       { kind: "github", credential: GITHUB_TOKEN, by: "ada" },
       context,
     );
-    const connectors = (await world.harness.snapshot(Connectors, context))?.connectors ?? [];
+    const signers = await readSigners(world.harness, context);
     const signed = await signRequest(
       new Request("https://github.com/acme/private/git-receive-pack", { method: "POST" }),
-      connectors,
-      world.box,
+      signers,
+      { box: world.box },
     );
     expect(signed.headers.get("authorization")).toBe(basic(GITHUB_TOKEN));
     expect(
-      (await egressAnswer(connectors, world.box, "https://example.com/", "GET")).hosts,
+      (await egressAnswer(signers, { box: world.box }, "https://example.com/", "GET")).hosts,
     ).toEqual(["api.github.com", "uploads.github.com", "github.com"]);
   });
 });

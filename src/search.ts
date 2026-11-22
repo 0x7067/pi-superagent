@@ -16,7 +16,7 @@ import {
 import { emptyAnswerHooks, isEmptyAnswerNudge } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
 import { isChat } from "./person-chat.ts";
-import { personInput, type SearchMatch } from "./protocol.ts";
+import { botPost, isOwnReply, personInput, type SearchMatch, turnOpener } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 
 export const SEARCH_CONVERSATIONS_TOOL_NAME = "search_conversations";
@@ -59,11 +59,27 @@ function invokesHistorySearch(entry: EntryRecord): boolean {
   );
 }
 
-/** A person's message starts a turn; the empty-answer nudge continues the turn it follows, so it starts none. */
-const startsTurn = (entry: EntryRecord): boolean =>
-  (UserEntry.is(entry) && !isEmptyAnswerNudge(entry)) || personInput(entry) !== undefined;
+/**
+ * Turns as the chat draws them (`turnOpener`, src/client/session-state.ts `chatEntries`): a person's message, a
+ * scheduled instruction or a handoff opens one, and so does a group's message to a member bot; the empty-answer nudge
+ * and the host's own lines go on inside the turn they follow.
+ */
+const startsTurn = (entry: EntryRecord): boolean => turnOpener(entry) !== undefined;
 
 function match(entry: EntryRecord, term: string): ConversationMatch | undefined {
+  // A reply (src/reply.ts) is the bot's message: what the person read.
+  const reply = isOwnReply(entry) ? botPost(entry) : undefined;
+  if (reply !== undefined) {
+    const index = reply.text.toLowerCase().indexOf(term);
+    if (index === -1) return undefined;
+    return {
+      conversationId: entry.conversationId,
+      entryId: entry.id,
+      role: "assistant",
+      snippet: snippet(reply.text, index, term.length),
+      at: reply.at,
+    };
+  }
   const person = personInput(entry);
   if (person !== undefined) {
     const index = person.text.toLowerCase().indexOf(term);
@@ -106,7 +122,14 @@ async function searchConversation(
   const matches: ConversationMatch[] = [];
   const appendTurn = (turn: readonly EntryRecord[]): boolean => {
     if (turn.some(invokesHistorySearch)) return false;
+    // A turn a group's message opened is the group's: the bot's own chat draws none of its words, so none is found.
+    // Entries are newest first, so the turn's opener is its last.
+    const opener = turn.at(-1);
+    if (opener !== undefined && turnOpener(opener) === "group") return false;
+    // In a turn that replied, the bot's other text is its working notes, which the person never read.
+    const replied = turn.some(isOwnReply);
     for (const entry of turn) {
+      if (replied && AssistantEntry.is(entry)) continue;
       const found = match(entry, needle);
       if (found === undefined) continue;
       if (matches.length === MAX_MATCHES) return true;

@@ -56,13 +56,24 @@ const result = spawnSync(
     "--tag",
     tag,
     "--var",
-    "SHARED_INSTANCES:true",
-    "--var",
     "ACCESS_TEAM_DOMAIN:pedroguimaraes.cloudflareaccess.com",
     "--var",
     `ACCESS_AUD:${application.aud}`,
     "--var",
     "GITHUB_REPO:",
+    // Staging's /api/hooks is behind its Access application, so no provider can read its client ID metadata document:
+    // its sign-ins register by DCR until the owner adds the bypass production has (README, "Cloudflare Access").
+    "--var",
+    "OAUTH_CLIENT_DOCUMENT:off",
+    // VERIFY_MODEL runs staging on another model, such as the scripted `faux/reply` (src/faux-model.ts).
+    ...(process.env.VERIFY_MODEL === undefined
+      ? []
+      : [
+          "--var",
+          `MAIN_MODEL:${process.env.VERIFY_MODEL}`,
+          "--var",
+          `WORKER_MODEL:${process.env.VERIFY_MODEL}`,
+        ]),
     ...args,
   ],
   { env, stdio: "inherit" },

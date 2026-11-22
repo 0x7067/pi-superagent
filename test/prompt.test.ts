@@ -95,8 +95,8 @@ describe("the main agent's prompt", () => {
     ]);
   });
 
-  // A workspace a person created serves no repository, and an instance serves another team's: neither is the agent's
-  // own code, so neither prompt says it is.
+  // A workspace a person created serves no repository, and a repository the deployment served before is another
+  // team's: neither is the agent's own code, so neither prompt says it is.
   it("says nothing of its own code in a workspace without a repository", async () => {
     const { prompt } = await promptOf(undefined);
 

@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { sandboxLockfile } from "./sandbox-lockfile.mjs";
 
 const WRANGLER = resolve("node_modules/.bin/wrangler");
 const OUT = resolve("dist-sandboxes");
@@ -59,6 +60,15 @@ const inputs = workingTree([
   "sandbox",
   "browser",
 ]);
+// Hash the same Git blob as before after removing the metadata for the dev inspector patch.
+inputs["pnpm-lock.yaml"] = execFileSync(
+  "git",
+  ["hash-object", "--path=pnpm-lock.yaml", "--stdin"],
+  {
+    input: sandboxLockfile(readFileSync("pnpm-lock.yaml", "utf8")),
+    encoding: "utf8",
+  },
+).trim();
 const digest = createHash("sha256");
 digest.update(`${name}\0`);
 for (const [path, hash] of Object.entries(inputs)) {

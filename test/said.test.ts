@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { BOT_POST_KIND, PERSON_INPUT_KIND } from "../src/protocol.ts";
-import { entrySaid, lastSaid, plainText, SAID_CHARACTERS, saidLine } from "../src/said.ts";
+import {
+  entrySaid,
+  lastSaid,
+  lastSaidBack,
+  plainText,
+  SAID_CHARACTERS,
+  saidLine,
+} from "../src/said.ts";
 
 // A chat's row shows "one line of the last message" (Grok Bot's roster, docs/research/grok-bot-reference.md): the
 // bot's own words, as a person reads them, never the Markdown that draws them.
@@ -114,5 +121,38 @@ describe("the last thing a bot said, as its row reads it", () => {
       ]),
     ).toBe("Newest words.");
     expect(lastSaid([])).toBe("");
+  });
+
+  it("is the bot's own chat's, read from the newest entry back as the Worker pages it, past a group's turn", async () => {
+    const relay = {
+      kind: "app.group-relay",
+      data: {},
+      model: [{ role: "user", content: "[group Ops · id 9 · hop 1] kim:\nGo" }],
+    };
+    const compaction = {
+      kind: "pi.compaction",
+      model: [{ role: "user", content: "<summary>\nx\n</summary>" }],
+    };
+    const legacy = {
+      kind: "pi.user",
+      model: [{ role: "user", content: "[group Ops · id 9 · hop 2] Scout:\nDone" }],
+    };
+    const entries = [
+      { kind: PERSON_INPUT_KIND, data: { author: "kim", text: "Morning", images: [] } },
+      answer(2, "Morning, kim."),
+      relay,
+      compaction,
+      answer(4, "Posted in Ops."),
+      legacy,
+      answer(6, "Nothing to add."),
+    ];
+    const back = (list: readonly (typeof entries)[number][]) => {
+      const newest = [...list].reverse();
+      return lastSaidBack(async () => newest.shift());
+    };
+    expect(await back(entries)).toBe("Morning, kim.");
+    expect(lastSaid(entries)).toBe("Morning, kim.");
+    // History that begins inside a turn counts what it holds.
+    expect(await back([answer(1, "Earlier.")])).toBe("Earlier.");
   });
 });

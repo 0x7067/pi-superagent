@@ -15,16 +15,13 @@ import {
 } from "@earendil-works/pi-durable";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import { describe, expect, it } from "vitest";
-import {
-  addConnector,
-  Connectors,
-  createConnectorExtension,
-  signingFetch,
-} from "../src/connectors.ts";
+import { addConnector } from "../src/app-actions.ts";
+import { Apps, readApps, serversOf } from "../src/apps.ts";
+import { CATALOG } from "../src/catalog.ts";
+import { createConnectorExtension, readSigners, signingFetch } from "../src/connectors.ts";
 import {
   computerMcpFetch,
   MCP_BRIDGE_PATH,
-  McpServers,
   mcpRegistry,
   mcpToolName,
   renderMcpServers,
@@ -184,8 +181,8 @@ async function openWorkspace() {
     computerMcpFetch(
       () => computer.servers,
       signingFetch(
-        async () => (await harness?.snapshot(Connectors, context))?.connectors ?? [],
-        box,
+        async () => (harness === undefined ? [] : readSigners(harness, context)),
+        { box },
         server.fetch,
       ),
     ),
@@ -344,11 +341,7 @@ describe("custom MCP servers", () => {
         headers: { location: "https://elsewhere.example/mcp" },
       });
     };
-    const signed = signingFetch(
-      async () => (await harness.snapshot(Connectors, context))?.connectors ?? [],
-      box,
-      network,
-    );
+    const signed = signingFetch(async () => readSigners(harness, context), { box }, network);
     await expect(
       signed(new Request("https://mcp.example.com/mcp", { method: "POST", body: "{}" })),
     ).rejects.toThrow(/mcp\.example\.com answered 307 with a redirect to elsewhere\.example/u);
@@ -374,11 +367,19 @@ describe("custom MCP servers", () => {
         tools: ["search"],
       }),
     ]);
-    // The token is a connector of the server's host, kept sealed: the document never holds it in the clear.
+    // The token is the server's account, signing its host, kept sealed: the document never holds it in the clear.
     expect(added.view.connectors).toEqual([
-      expect.objectContaining({ label: "docs MCP", hosts: ["mcp.docs.example"] }),
+      expect.objectContaining({ label: "docs", hosts: ["mcp.docs.example"] }),
     ]);
-    const stored = JSON.stringify(await world.harness.snapshot(Connectors, context));
+    expect(added.view.apps).toEqual([
+      expect.objectContaining({
+        title: "docs",
+        type: "remote",
+        status: "connected",
+        signIn: "token",
+      }),
+    ]);
+    const stored = JSON.stringify(await world.harness.snapshot(Apps, context));
     expect(stored).not.toContain(TOKEN);
     // Every request the Worker made to the server was signed on the way out.
     expect(world.server.seen.map((request) => request.method)).toContain("tools/list");
@@ -433,7 +434,7 @@ describe("custom MCP servers", () => {
     if (!added.ok) throw new Error(added.error);
     // The person's Settings show the URL they gave; the prompt every bot reads names the server's host only.
     expect(added.view.mcp[0]?.url).toContain(secret);
-    const servers = (await world.harness.snapshot(McpServers, context))?.servers ?? [];
+    const servers = serversOf(await readApps(world.harness, context), CATALOG);
     const prompt = renderMcpServers(servers) ?? "";
     expect(prompt).toContain("docs (mcp.docs.example)");
     expect(prompt).not.toContain(secret);
@@ -472,7 +473,7 @@ describe("custom MCP servers", () => {
     const removed = await appsOperation(world.host, { op: "remove-mcp", id });
     expect(removed.ok && removed.view).toMatchObject({ mcp: [], connectors: [] });
     expect(installed()).toEqual([]);
-    expect((await world.harness.snapshot(McpServers, context))?.servers).toEqual([]);
+    expect(await readApps(world.harness, context)).toEqual([]);
   });
 
   it("does not add a server that does not answer, and keeps no token for it", async () => {
@@ -588,7 +589,7 @@ describe("custom MCP servers", () => {
       by: "ada",
     });
     expect(both).toMatchObject({ ok: false, status: 400 });
-    expect((await world.harness.snapshot(McpServers, context))?.servers ?? []).toEqual([]);
+    expect(await readApps(world.harness, context)).toEqual([]);
     expect(world.server.seen).toEqual([]);
   });
 

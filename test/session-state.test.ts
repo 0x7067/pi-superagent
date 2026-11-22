@@ -143,6 +143,105 @@ describe("session state", () => {
     });
   });
 
+  // A bot takes a turn for a group in its own conversation; its own chat shows none of it as it runs or fails, but a
+  // card only the person acts on stays there, where the person can reach it.
+  it("keeps a group's turn out of a bot's own chat, live and failed, but for a card the person acts on", () => {
+    const relay = {
+      id: 4,
+      conversationId: 1,
+      kind: "app.group-relay",
+      data: { group: 9, hop: 1, from: "kim", text: "Make a webhook" },
+      model: [
+        { role: "user", content: "[group Ops · id 9 · hop 1] kim:\nMake a webhook", timestamp: 4 },
+      ],
+    };
+    const trigger = {
+      id: 5,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: [
+        {
+          ...assistant("Making it."),
+          content: [
+            { type: "text", text: "Making the webhook for Ops." },
+            { type: "toolCall", id: "t1", name: "create_trigger", arguments: {} },
+            { type: "toolCall", id: "r1", name: "read", arguments: { path: "a.md" } },
+          ],
+          stopReason: "toolUse",
+        },
+      ],
+    };
+    const made = {
+      id: 6,
+      conversationId: 1,
+      kind: "pi.tool-result",
+      model: [
+        {
+          role: "toolResult",
+          toolCallId: "t1",
+          toolName: "create_trigger",
+          content: [{ type: "text", text: "Made." }],
+          isError: false,
+          timestamp: 6,
+        },
+      ],
+      data: { diagnostics: [] },
+    };
+    const compaction = {
+      id: 7,
+      conversationId: 1,
+      kind: "pi.compaction",
+      model: [{ role: "user", content: "<summary>\nearlier\n</summary>", timestamp: 7 }],
+    };
+    const posted = {
+      id: 8,
+      conversationId: 1,
+      kind: "pi.assistant",
+      model: [assistant("Posted it in Ops.")],
+    };
+    const running = show(
+      initialSessionState,
+      viewOf(
+        [
+          user(2, "[kim]\nMorning"),
+          { ...user(3, "x"), kind: "pi.assistant", model: [assistant("Morning.")] },
+          relay,
+          trigger,
+          made,
+          compaction,
+          posted,
+        ],
+        {
+          "pi.live": {
+            run: { taskId: 9, inputs: [1], turns: 1, first: 4 },
+            generation: { attempt: 1, message: assistant("Also posting") },
+          },
+        },
+      ),
+    );
+    expect(running.snapshots[1]?.entries.map(({ id }) => id)).toEqual([2, 3, 5, 6]);
+    // The card's call alone: the group's words and any call beside it stay with the group.
+    expect(running.snapshots[1]?.entries[2]).toMatchObject({ role: "assistant", text: "" });
+    expect(running.snapshots[1]?.entries[2]?.toolCalls?.map(({ name }) => name)).toEqual([
+      "create_trigger",
+    ]);
+    expect(running.snapshots[1]?.live).toBeNull();
+    expect(running.snapshots[1]?.partial).toBeUndefined();
+    const failed = show(
+      initialSessionState,
+      viewOf([user(2, "[kim]\nMorning"), relay], {
+        "pi.live": { runFailure: { taskId: 9, inputs: [1], reason: "model_error", first: 4 } },
+      }),
+    );
+    expect(failed.snapshots[1]?.failure).toBeUndefined();
+    // A group's message stored before it had a kind of its own is told by its first line.
+    const legacy = show(
+      initialSessionState,
+      viewOf([user(2, "[group Ops · id 9 · hop 1] kim:\nMake a webhook"), posted]),
+    );
+    expect(legacy.snapshots[1]?.entries).toEqual([]);
+  });
+
   it("renders a late join and the streamed answer from view operations", () => {
     const frame = event({
       type: "conversation.view",
@@ -621,7 +720,14 @@ describe("session state", () => {
       type: "session.activity",
       activity: { tasks: { "7": expect.objectContaining({ approval: card }) } },
     });
-    expect(() => parked({ ...card, kind: "spend" })).toThrow(/approval is invalid/u);
+    // A kind a newer server added reads as no card: the task still shows, and the snapshot is not refused for it.
+    const unknownKind = parked({ ...card, kind: "spend" });
+    expect(unknownKind).toEqual({
+      type: "session.activity",
+      activity: { tasks: { "7": expect.objectContaining({ id: 7, kind: "pi.tool" }) } },
+    });
+    expect(unknownKind).not.toMatchObject({ activity: { tasks: { "7": { approval: {} } } } });
+    expect(() => parked({ ...card, kind: 3 })).toThrow(/approval is invalid/u);
     expect(() => parked({ ...card, body: { field: "text", text: "no label" } })).toThrow(
       /approval is invalid/u,
     );

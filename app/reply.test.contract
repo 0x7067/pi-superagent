@@ -1,0 +1,49 @@
+// A bot speaks to a person through `reply` (src/reply.ts), as DeepSeek's agent does: the person reads the reply, and
+// the bot's working notes and the words it ends the turn with fold away under the turn's work.
+
+test "a turn that replied shows the reply as the bot's message and folds its notes away"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-reply"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  // The person reads the reply, and nothing of the bot's notes or the words it ended the turn with.
+  expect text "text-6-0" == "The build is green: all 12 suites pass."
+  expect tree has "copy-reply-6"
+  expect tree missing "text-3-0"
+  expect tree missing "text-5-0"
+  expect tree missing "text-8-0"
+  expect tree missing "copy-reply-5"
+  expect tree missing "copy-reply-8"
+  // A reply in the bot's own chat needs no name or picture: the chat is the bot's.
+  expect state live.entries.3.id == 6
+  expect state live.entries.3.speakerName == ""
+  expect state live.entries.1.toolsLabel == "Read 1 file"
+  // The turn lasts until its last words, folded or not: the footer counts them.
+  expect text "turn-time-6" == "Completed in 6m 0s"
+  // The work is one tap behind the reply's turn footer, as for any answer whose steps carry no words.
+  expect tree missing "fold-3"
+  tap "turn-toggle-6"
+  tap "fold-3"
+  expect text "tool-name-3-0" == "read"
+
+test "once a running turn has replied, its notes stream nowhere and a second reply streams as it is written"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-reply-notes"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect text "text-6-0" == "The build is green: all 12 suites pass."
+  // The turn is still working, and says so, but the words it writes now are notes.
+  expect tree has "live-status"
+  expect tree missing "live-text"
+  request POST "/test/mode" {"scenario": "s-reply-streaming"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  expect text "live-text" == "One more thing: the deploy"
