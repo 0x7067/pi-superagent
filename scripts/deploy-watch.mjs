@@ -55,7 +55,9 @@ if (live === undefined) {
 if (token === undefined || token === "") {
   console.log("session: not checked (set PI_SUPERAGENT_TOKEN or ADMIN_TOKEN)");
 } else {
-  const base = process.env.AGENT_URL || PRODUCTION_URL;
+  // Always production: a merge to main deploys there, and without wrangler this session alone proves the commit live,
+  // so an AGENT_URL left from a staging or local run must not answer for it.
+  const base = PRODUCTION_URL;
   let last;
   for (;;) {
     const version = (await sessionSnapshot(base, token)).version ?? "";
