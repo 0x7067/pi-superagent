@@ -356,7 +356,7 @@ export const scheduleTool: ToolRegistration = {
         maxLength: 48,
         description:
           "A skill whose workflow.js runs first when it is due, without you; what it returns becomes the instruction's input, and nothing means no run. " +
-          "skills/<skill>/workflow.js is a Code Mode script body: input is { routine, run }, store() keeps state between runs, and it may call only tools that read",
+          "skills/<skill>/workflow.js is a Code Mode script body: input is { routine, run }, store() keeps state between runs, and it may call only tools that read and schedule for a follow-up of its routine",
       }),
     ),
   }),
