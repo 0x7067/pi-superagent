@@ -1,6 +1,6 @@
 // Forking a message where a person reads it: one Fork action on the message, and the direction is the first request.
 test "a message is forked from here into a conversation of its own, keeping the history up to it"
-  at "/chat/4"
+  at "/repo/chat/4"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-fork"}
   reload
@@ -38,7 +38,7 @@ test "a message is forked from here into a conversation of its own, keeping the 
   expect text "text-4-0" == "Retry the charge from the queue worker instead."
 
 test "the main chat forks a message into a conversation of its own"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -61,7 +61,7 @@ test "the main chat forks a message into a conversation of its own"
   expect text "text-4-0" == "Try the retry in the deploy job."
 
 test "a fork with no direction starts nothing, and cancelling keeps the chat as it was"
-  at "/chat/4"
+  at "/repo/chat/4"
   request POST "/test/mode" {"scenario": "s-fork"}
   reload
   clock settle
@@ -80,7 +80,7 @@ test "a fork with no direction starts nothing, and cancelling keeps the chat as 
   request GET "/test/received/fork.submit/0"
 
 test "a fork the server refuses says why in the app's own error line and keeps the field"
-  at "/chat/4"
+  at "/repo/chat/4"
   request POST "/test/mode" {"scenario": "s-fork"}
   reload
   clock settle
@@ -96,7 +96,7 @@ test "a fork the server refuses says why in the app's own error line and keeps t
   expect text "fork-direction" == "fail"
 
 test "a message with no role of its own offers no fork action"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-tools"}
   reload
   clock settle

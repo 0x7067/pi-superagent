@@ -43,7 +43,7 @@ import {
 import { recordPromptIdentity } from "../src/prompt-identity.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { SandboxAssignment } from "../src/subagents.ts";
-import { createTrigger } from "../src/triggers.ts";
+import { createTrigger, MAX_TRIGGER_BATCH_EVENTS, TriggerBatches } from "../src/triggers.ts";
 import { sessionIndex } from "../src/session-index.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
@@ -343,6 +343,68 @@ describe("mail that comes again, names a trigger, or arrives while the workspace
     await world.harness.close(context);
   });
 
+  it("fires a trigger matched to a sender only for verified mail from that domain or address, saving nothing else", async () => {
+    const world = await openWorkspace();
+    const made = async (from: string) =>
+      createTrigger(
+        world.harness,
+        {
+          conversationId: world.chat.id,
+          instruction: "Answer Acme's support mail.",
+          by: "kim",
+          attributes: { match: { from } },
+        },
+        async () => true,
+        context,
+      );
+    const byDomain = await made("acmecorp.com");
+    const byAddress = await made("cto@acmecorp.com");
+    let sent = 0;
+    const mail = (alias: string, address: string, authenticated = true) =>
+      deliverEmail(
+        world.harness,
+        world.computer,
+        email({
+          to: ADDRESS.replace("@", `+${alias}@`),
+          messageId: `<mail-${++sent}@example.com>`,
+          from: { address, name: "Sender" },
+          authenticated,
+          attachments: [
+            { filename: "a.txt", mimeType: "text/plain", content: new Uint8Array([1]) },
+          ],
+        }),
+        open,
+        context,
+      );
+    const turnedAway = { kind: "ignored", reason: "its sender misses its trigger's match" };
+    // Another domain, a domain that only ends like it, a sender that failed DMARC, and another address at the domain
+    // are turned away.
+    expect(await mail(byDomain.emailAlias, "eve@example.com")).toEqual(turnedAway);
+    expect(await mail(byDomain.emailAlias, "eve@notacmecorp.com")).toEqual(turnedAway);
+    expect(await mail(byDomain.emailAlias, "ops@acmecorp.com", false)).toEqual(turnedAway);
+    expect(await mail(byAddress.emailAlias, "ops@acmecorp.com")).toEqual(turnedAway);
+    await drain(world.harness);
+    expect(world.sandboxes.files.get(COMPUTER)?.size ?? 0).toBe(0);
+    expect(await inputs(world.harness, world.chat)).toEqual([]);
+    expect(await inputs(world.harness, world.root)).toEqual([]);
+
+    // The domain covers its subdomains, and an address only itself, in any case.
+    expect(await mail(byDomain.emailAlias, "Builds@CI.AcmeCorp.com")).toMatchObject({
+      kind: "delivered",
+      conversationId: world.chat.id,
+    });
+    expect(await mail(byAddress.emailAlias, "CTO@acmecorp.com")).toMatchObject({
+      kind: "delivered",
+      conversationId: world.chat.id,
+    });
+    await drain(world.harness);
+    const fired = await inputs(world.harness, world.chat);
+    expect(fired).toHaveLength(2);
+    expect(fired[0]).toContain(`Event trigger ${byDomain.trigger.id} fired`);
+    expect(fired[1]).toContain(`Event trigger ${byAddress.trigger.id} fired`);
+    await world.harness.close(context);
+  });
+
   it("is kept unread while the workspace may not spend, and read on the bot's next turn", async () => {
     let requests = 0;
     const world = await openWorkspace(() => {
@@ -378,6 +440,166 @@ describe("mail that comes again, names a trigger, or arrives while the workspace
     const read = await inputs(world.harness, world.root);
     expect(read[0]).toContain("Subject: Your invoice");
     expect(read.at(-1)).toBe("Anything new?");
+    await world.harness.close(context);
+  });
+
+  it("goes into its trigger's batch while the workspace may not spend, as the trigger's own events do", async () => {
+    let requests = 0;
+    const world = await openWorkspace(() => {
+      requests += 1;
+      return fauxAssistantMessage([fauxText("Noted.")]);
+    });
+    const { trigger, emailAlias } = await createTrigger(
+      world.harness,
+      {
+        conversationId: world.chat.id,
+        instruction: "Summarize the day's receipts.",
+        by: "kim",
+        attributes: { batchMinutes: 60 },
+      },
+      async () => true,
+      context,
+    );
+    const paused = () => ({ until: Number.MAX_SAFE_INTEGER });
+    const mail = email({ to: ADDRESS.replace("@", `+${emailAlias}@`) });
+    const held = await deliverEmail(world.harness, world.computer, mail, paused, context);
+    await drain(world.harness);
+    expect(held).toMatchObject({
+      kind: "delivered",
+      conversationId: world.chat.id,
+      duplicate: false,
+      held: true,
+    });
+    expect(requests).toBe(0);
+    // The batch holds it, and its task sends it once the window ends and the workspace may spend: nothing is kept as
+    // context the bot's next turn would read instead.
+    const batches =
+      (await world.harness.snapshot(TriggerBatches, world.chat.id, context))?.batches ?? [];
+    expect(batches.map(({ triggerId, events }) => [triggerId, events.length])).toEqual([
+      [trigger.id, 1],
+    ]);
+    const page = await world.harness.commit(
+      (tx) => tx.scanEntries({ conversationId: world.chat.id }, 20),
+      context,
+    );
+    expect(page.items.map((entry) => entry.kind)).not.toContain(EMAIL_HELD_KIND);
+    // A redelivery, paused or not, lands nowhere new.
+    expect(await deliverEmail(world.harness, world.computer, mail, paused, context)).toMatchObject({
+      duplicate: true,
+    });
+    expect(await deliverEmail(world.harness, world.computer, mail, open, context)).toMatchObject({
+      duplicate: true,
+    });
+    expect(
+      (
+        (await world.harness.snapshot(TriggerBatches, world.chat.id, context))?.batches ?? []
+      ).flatMap(({ events }) => events),
+    ).toHaveLength(1);
+    await world.harness.close(context);
+  });
+
+  it("keeps mail as context, not starting a turn, when its trigger's batch is full while the workspace may not spend", async () => {
+    let requests = 0;
+    const world = await openWorkspace(() => {
+      requests += 1;
+      return fauxAssistantMessage([fauxText("Noted.")]);
+    });
+    const { trigger, emailAlias } = await createTrigger(
+      world.harness,
+      {
+        conversationId: world.chat.id,
+        instruction: "Summarize the day's receipts.",
+        by: "kim",
+        attributes: { batchMinutes: 60 },
+      },
+      async () => true,
+      context,
+    );
+    const paused = () => ({ until: Number.MAX_SAFE_INTEGER });
+    const to = ADDRESS.replace("@", `+${emailAlias}@`);
+    const replies = [];
+    for (let index = 0; index <= MAX_TRIGGER_BATCH_EVENTS; index++)
+      replies.push(
+        await deliverEmail(
+          world.harness,
+          world.computer,
+          email({ to, messageId: `<receipt-${index}@shop.example>` }),
+          paused,
+          context,
+        ),
+      );
+    await drain(world.harness);
+
+    expect(replies.every((reply) => reply.kind === "delivered" && reply.held)).toBe(true);
+    // The full batch stays until the workspace may spend: sending it would start the bot's turn.
+    expect(requests).toBe(0);
+    const batches =
+      (await world.harness.snapshot(TriggerBatches, world.chat.id, context))?.batches ?? [];
+    expect(batches.map(({ triggerId, events }) => [triggerId, events.length])).toEqual([
+      [trigger.id, MAX_TRIGGER_BATCH_EVENTS],
+    ]);
+    const page = await world.harness.commit(
+      (tx) => tx.scanEntries({ conversationId: world.chat.id }, 50),
+      context,
+    );
+    expect(page.items.filter((entry) => entry.kind === EMAIL_HELD_KIND)).toHaveLength(1);
+    await world.harness.close(context);
+  });
+
+  it("keeps mail as context, not sending another trigger's batch, when the bot's batches are full while the workspace may not spend", async () => {
+    let requests = 0;
+    const world = await openWorkspace(() => {
+      requests += 1;
+      return fauxAssistantMessage([fauxText("Noted.")]);
+    });
+    const paused = () => ({ until: Number.MAX_SAFE_INTEGER });
+    // Five batches under their own bytes that together cross what the bot's batches may hold.
+    const perTrigger = 11;
+    const text = "x".repeat(19_500);
+    let sent = 0;
+    const replies = [];
+    for (let each = 0; each < 5; each++) {
+      const { emailAlias } = await createTrigger(
+        world.harness,
+        {
+          conversationId: world.chat.id,
+          instruction: `Summarize feed ${each}.`,
+          by: "kim",
+          attributes: { batchMinutes: 60 },
+        },
+        async () => true,
+        context,
+      );
+      for (let index = 0; index < perTrigger; index++)
+        replies.push(
+          await deliverEmail(
+            world.harness,
+            world.computer,
+            email({
+              to: ADDRESS.replace("@", `+${emailAlias}@`),
+              messageId: `<feed-${++sent}@example.com>`,
+              text,
+            }),
+            paused,
+            context,
+          ),
+        );
+    }
+    await drain(world.harness);
+
+    expect(replies.every((reply) => reply.kind === "delivered" && reply.held)).toBe(true);
+    expect(requests).toBe(0);
+    const batches =
+      (await world.harness.snapshot(TriggerBatches, world.chat.id, context))?.batches ?? [];
+    const page = await world.harness.commit(
+      (tx) => tx.scanEntries({ conversationId: world.chat.id }, 100),
+      context,
+    );
+    const kept = page.items.filter((entry) => entry.kind === EMAIL_HELD_KIND).length;
+    // No batch went: each still holds what it gathered, and what did not fit is kept as context.
+    expect(kept).toBeGreaterThan(0);
+    expect(batches).toHaveLength(5);
+    expect(batches.flatMap(({ events }) => events).length + kept).toBe(sent);
     await world.harness.close(context);
   });
 

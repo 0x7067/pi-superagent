@@ -16,7 +16,7 @@ read the conversation and send messages to it.
 
 The app is the console of pi-superagent: a person's workspaces (what waits for a person, the main chat and the
 chats a person keeps, an editorial conversation thread with work capsules, full-session search, background activity
-and schedules), and the instance directory, guided setup, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
+and schedules), opened on the person's own bots, and device-token sign-in. It succeeds when a person sees what needs them, acts on it, and leaves.
 
 ## Positioning
 
@@ -40,9 +40,10 @@ austerity.
   sidebar (`/`), then an open conversation (`/chat/:id`). Sign-in (device token), the display-name
   welcome and the sessions error are centered welcome cards before the workspace, and a deployment that serves no
   repository opens on `Your workspaces`, the person's list with `New workspace`.
-- Secondary workflows — `Activity & Schedules`, `Connect another device`, and `Change display name` — open as native
+- Secondary workflows — `Activity & Schedules`, `Devices`, and `Change display name` — open as native
   modal sheets from the sidebar header's `⋯` menu, rather than occupying top-level tabs.
-- A conversation holds a sticky translucent header (with its title and an `ⓘ` runtime popover), a conditional status
+- A conversation holds a sticky translucent header (with its bot's name and an `ⓘ` that open its details panel), a
+  conditional status
   strip (a settings override in force), the editorial transcript with expandable Work Capsules and a full-screen image
   lightbox, and a `glassGroup` floating stack holding the active approval card above a single-row pill composer.
 - Every function, text and `testId` of the contract is verified by the tests in `app/*.test.contract`.
@@ -100,7 +101,8 @@ everything else stays quiet and legible without competing for attention.
   place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
   opens `Activity & Schedules`, `Approval rules` (Auto Review on or off, and its Ask first and Allow automatically
   rules, where a change that lets more run without asking is confirmed first), `Open the computer's screen` (the workspace's live browser, in a tab of its own),
-  `Connect another device` (which mints a one-time token in a sheet with a 1-tap Copy button), and
+  `Devices` (a sheet listing every device signed in with a device token, each with `Revoke` after the platform's own
+  confirmation, and `Connect another device`, which mints a one-time token with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
   quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
@@ -140,8 +142,26 @@ everything else stays quiet and legible without competing for attention.
 
 ### Conversation Header and Editorial Thread
 
-- **Sticky glass header**: Holds the conversation heading and an `ⓘ` button opening a quiet popover with `Model`,
-  `Thinking` and `Usage`. Machine telemetry never sits in the composer or at the foot of the transcript.
+- **Sticky glass header**: Holds the bot's picture and name and an `ⓘ`; either opens the chat's details panel. The header
+  and the panel name no model, thinking level, tokens or cost: the person directs bots, not models, and the week's
+  spend belongs to the workspace's settings.
+- **Details panel** (Grok Bot's conversation details): closed by default, so a healthy chat gives it no room. On a
+  wide window (`>= 1180pt`) it opens beside the chat, which narrows to make room, and the device remembers it open or
+  closed and on which tab; on a narrower wide window it opens over the chat's trailing edge; on a phone it is a
+  full-height sheet. Its top row holds `Share` (a bot of the person's own) and close; beneath them the bot's picture,
+  name and label (`Add a label` while it has none), each changed in place on a bot of the person's own, and three
+  tabs:
+  - `Details`: the bot's `Routines`, the scheduled ones and those its webhook starts. A routine opens as a detail with
+    its `Instruction`, `When to run`, its `Webhook` (`POST to`, which a tap copies, and the `Authorization` header that
+    carries its key, which was shown once), `Pause routine` / `Resume routine`, `Delete routine` behind the platform's
+    own confirmation, and its `Run history`.
+  - `Library`: the pages and files this bot made, newest first.
+  - `Computer`: a still of the bot's own screen, read every 5 s only while the tab shows and never waking the browser,
+    with `Open computer` and `Teach a task`. On a wide web window signed in through the browser, `Open computer` shows the
+    live screen over the chat once the bot's own screen is in front: it opens watching, `Take control` hands the person the mouse and keys, and `I'm done` hands it back and tells the
+    bot, in the person's own message, to continue. `Teach a task` records a demonstration there, with its time,
+    `Stop & save` and `Cancel`. A phone, the native app, a device-token sign-in and a group open the take-over
+    page instead, which stays as their view and the fallback.
 - **Secondary status strip**: Appears beneath the header only while a settings override is in force, saying which
   keys, who set it and since when.
 - **Editorial Thread (`48rem` measure)**:
@@ -159,7 +179,9 @@ everything else stays quiet and legible without competing for attention.
     dividers appear across day changes or gaps over 15 minutes on turns that do not already carry an inline header
     timestamp.
   - When a bot hands the person its browser's screen (`browser_take_over`), the call shows what it asks them to do
-    beside one filled `Take over` button that opens the live screen; it stays in view when the turn folds its work.
+    beside one filled `Take over` button; it stays in view when the turn folds its work. On a wide web window it opens
+    the bot's live screen in the details panel's Computer tab with the person in control; elsewhere it opens the
+    take-over page.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
     or showing a failure in crimson), and model-only time notes stay hidden.
   - Every message carries a quiet `⋯` that reveals the row belonging to it: its exact time, and `Fork from here`,

@@ -1,21 +1,18 @@
-# Shared Ravn instance setup
+# First-run workspace and bots
 
-Use the [permanent Ravn staging site](https://pi-superagent-verify.pedroguimaraes.workers.dev/). Update it
-through the staging deploy recipe in [SKILL.md](../SKILL.md) if the version under test is different. Use a test
-repository you administer and a provider account with a model ready to respond.
+Start at the site's root in a fresh browser. On permanent staging, sign in through Cloudflare Access with a
+Ravn account. The local Worker instead accepts a device token. Use an account with no workspaces for the
+first-run case and keep existing staging workspaces intact.
 
-1. Start a timer when you open the URL and sign in. Click **Create instance**. Create a private GitHub App under
-   the repository's owner and install it on just the test repository. Select it and authorize the App.
-2. Connect a provider through Pi, choose a model, and inspect the proposed repository policy. Reload before
-   finishing and check that the repository and connected provider are still available. Click **Finish setup**.
-3. Open chat, send `Reply with the single word: ok`, and stop the timer when the reply arrives. Record elapsed
-   time for each fresh run and the longest step. A run waiting for GitHub organization approval is distinct from
-   a run with ready accounts. Verify the setup policy reached the intended repository or the UI links to a PR.
-4. From a second Ravn account, verify the first instance is absent from the directory. Try its setup URL, chat
-   URL, and WebSocket endpoint. The second account sees no repository details or transcript and cannot open a socket.
-5. Run the GitHub feature recipe against the new App. Confirm the signed delivery is routed to this instance and
-   the agent's draft is authored by this App. Repeat after the installation token has expired with the same
-   existing instance and confirm clone and push still work.
+1. The app creates a workspace, opens its first bot and shows how to give it a first task. The first-run
+   flow needs no GitHub repository, GitHub App or model setup.
+2. Choose or type a first task. Send `Reply with the single word: ok` and confirm the reply appears. Reload
+   and confirm the workspace, bot and transcript return together.
+3. Create a second bot, give it a name and a first task, and verify only its own transcript changes.
+4. Confirm the workspace menu can open the repository's workspace when one is served. Open an old
+   `/chat/1` bookmark and confirm it reaches the same repository chat.
+5. Delete only the test workspace created by this run and confirm it is gone from the directory. The app
+   returns to the workspace list.
 
-Record the repository and test PR URLs and the run evidence. Clean up the test data the run creates and leave
-permanent staging available. Keep credentials and OAuth callback URLs out of screenshots and logs.
+Record the app version, device or viewport and evidence of what the browser actually showed. Keep sign-in
+codes and device tokens out of evidence.

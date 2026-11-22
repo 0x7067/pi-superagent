@@ -27,10 +27,11 @@ is, and a name is never migrated:
 
 - `repo:<owner/name>`: the workspace of the repository this deployment serves (`GITHUB_REPO`), through the GitHub
   connector. Production's data lives here.
-- `instance:<uuid>`: a shared instance's workspace, connected to its own repository by its GitHub App setup.
 - `workspace:<uuid>`: a workspace a person created, which serves no repository.
+- `instance:<uuid>`: a retired shared instance's workspace. Shared instances are gone; an operator can erase what earlier versions stored of
+  a selected instance (see [Retired shared instances](#retired-shared-instances)).
 
-The bots, the computer, memory, skills, routines, triggers and settings are the same in all three. The GitHub
+The bots, the computer, memory, skills, routines, triggers and settings are the same in every workspace. The GitHub
 connector is the one difference: a workspace that serves a repository reads it through the read-only `gh` path, and
 its sandboxes clone it with the bot's token added on the way out.
 
@@ -65,7 +66,7 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   person starts run the coding tools there (Code Mode over `read`, `write`, `edit` and `bash`, behind the same
   guard), in every workspace, a repository's included, and they share its files across conversations, restarts and
   days. No task releases it, and a fork of a conversation that runs on it runs on it too. The app's **Computer
-  settings** sheet (`GET /api/machine`, or under `/api/instances/<id>/` and `/api/workspaces/<id>/`) shows its disk,
+  settings** sheet (`GET /api/machine`, or under `/api/workspaces/<id>/`) shows its disk,
   used of the 10 GB a Nimbus sandbox holds, and offers Grok Bot's
   [Recover and Reset](https://docs.x.ai/grok-bot/computer-and-apps#update-recover-or-reset-the-computer), each
   confirmed first: `POST …/machine/recover` ends every command, shell and server running on it and keeps every file
@@ -97,7 +98,12 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   anyone opens until they stop sharing it (a new share is a new link) or remove the item. Every file is served with
   `Content-Security-Policy: sandbox` without `allow-same-origin`, so a page's scripts run in an opaque origin: they
   read no cookie or storage of the app, and the app's authorization refuses their requests (`Origin: null`).
-  Nothing is cached, and the link stays out of other sites' `Referer`.
+  Nothing is cached, and the link stays out of other sites' `Referer`. A page published with `embed` also shows
+  inside the bot's message, framed from the person's grant, which the app asks for over its own signed-in socket
+  (`library.grant`), so a native app without an Access cookie frames it too; a republish frames the new snapshot (a
+  shared link may be framed by nothing, `frame-ancestors 'none'`). Its script may `parent.postMessage(text, "*")`: the text waits under the page until the
+  person presses Send, then goes to the bot that made the page as a message marked as from the page, which counts as
+  background work and answers no approval ([ADR 0001](docs/adr/0001-bots.md)).
 - **Handoffs between bots.** The main conversation and every chat a person keeps are the workspace's bots
   ([`src/handoff.ts`](src/handoff.ts), [ADR 0001](docs/adr/0001-bots.md)). `bots` lists them, and `message_bot` hands
   one a self-contained request: an input to its conversation, queued behind what it is doing, admitted once under the
@@ -118,7 +124,7 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   next call opens its screen again on that page and tells it so. Every clean close of Chrome closes the bots' windows
   first, since Chrome opens the windows it had again as it starts. Closing or deleting a conversation closes its
   screen. `browser_take_over` gives the person a link, `/api/computer/?chat=<id>` (or
-  `/api/instances/<id>/computer/?chat=<id>`), where they watch the live screen, brought to the front on that bot's
+  `/api/workspaces/<id>/computer/?chat=<id>`), where they watch the live screen, brought to the front on that bot's
   window, and use it to sign in, pass a CAPTCHA or a second factor; a list there brings another bot's screen to the
   front. The Worker proxies Voxl behind the app's own sign-in, and Voxl has no password to leak. The app shows that call as a `Take over` button
   beside what the bot asks, and the workspace menu's `Open the computer's screen` opens the same page, on the open
@@ -401,7 +407,7 @@ by the Linux sandbox image during the transition.
 - The same app builds for macOS and iOS with `AGENT_URL=<origin> pnpm app:exact mac` or `ios` on a Mac with Xcode
   27.1 or newer. A
   native build has no Cloudflare Access cookie, so it asks for a device token on first launch. Its calls reach the
-  Worker through the Access bypass on `/api/sessions`, `/api/identity` and `/api/workspaces` (see Deploy), where the Worker itself
+  Worker through the Access bypass on `/api/sessions`, `/api/identity`, `/api/workspaces` and `/api/devices` (see Deploy), where the Worker itself
   checks the device token.
 
 ## Deploy
@@ -453,7 +459,7 @@ Nimbus caches npm packages and its runtimes in three R2 buckets that every insta
 once (`wrangler r2 bucket create <name>`) and publishes the runtimes with
 `CLOUDFLARE_ACCOUNT_ID=<id> pnpm nimbus:runtimes`, which prints the catalog's digest: set it as
 `NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.sandboxes.jsonc`. Do the same when a Nimbus release ships new runtimes;
-Dependabot proposes each release as a weekly pull request. Another instance, for another repository, is the same two
+Dependabot proposes each release as a weekly pull request. Another deployment, for another repository, is the same two
 deploys under their own Worker names and `GITHUB_REPO`, the agent's `script_name` naming its own sandbox Worker.
 
 ### Cloudflare Access
@@ -462,8 +468,8 @@ Put Cloudflare Access in front of the agent Worker:
 
 1. A self-hosted application for the Worker's hostname, with an allow policy for the people who may chat and, for
    scripts, a service-auth policy for a service token.
-2. A second self-hosted application for the chat API paths `<hostname>/api/sessions`, `<hostname>/api/identity`
-   and `<hostname>/api/workspaces`, with a bypass policy for everyone. On those paths the Worker is the gate: it
+2. A second self-hosted application for the chat API paths `<hostname>/api/sessions`, `<hostname>/api/identity`,
+   `<hostname>/api/workspaces` and `<hostname>/api/devices`, with a bypass policy for everyone. On those paths the Worker is the gate: it
    accepts a device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else
    with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
 3. Add `<hostname>/api/hooks` to the bypassed paths too: an event trigger's sender presents the trigger's bearer key,
@@ -477,37 +483,22 @@ Put Cloudflare Access in front of the agent Worker:
 5. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
    audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
 
-### Shared Ravn deployment
+### Retired shared instances
 
-Set `SHARED_INSTANCES=true` on a Worker that has its own Cloudflare Access application and points at the shared
-sandbox Worker. Configure Access to admit people with a verified `@ravn.co` email. Set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` to that application. The Worker also checks the verified email
-and uses the Access subject as the owner of every instance. The setup pages, GitHub browser callbacks, and the
-instance's chat and HTTP API require Access.
+The app opens at `/` with a person's workspaces and bots. The old GitHub App and model setup pages are retired.
+With an admin bearer, `GET /api/sessions/retired-instances` lists legacy instance IDs. To erase an approved instance,
+call `DELETE /api/sessions/retired-instances/<id>`. The directory removes that instance after releasing its session,
+computer, browser profile, templates, email address, sealed credentials and reserved repository. Confirm the ID
+has disappeared from the list. Any GitHub App registered in GitHub is a separate resource.
 
-Open [production](https://pi-superagent.pedroguimaraes.workers.dev/), sign in with your Ravn email, and choose
-**Create instance**. Create and install a private GitHub App, and select one
-repository you administer. Choose a provider and sign in with one of Pi's built-in methods, and select a model.
-**Finish setup** verifies that the model responds, and the chat opens.
-
-Each instance owns its GitHub App, installation credentials, provider credentials, chat, and sandboxes. GitHub
-installation tokens are restricted to the selected repository and renewed as needed. The runtime credentials
-are supplied through setup, so a shared deployment does not need repository or inference secrets in Wrangler.
-The existing production repository is the first entry in **Your instances**, available to every signed-in
-Ravn teammate. Its chat and API keep their addresses. A personal instance cannot connect that
-repository again.
-
-The repository keeps [Ravn staging](https://pi-superagent-verify.pedroguimaraes.workers.dev/) deployed for testing
-shared instances. `pnpm run deploy:verify` preserves its shared mode and reads the current staging Access audience
-using the `ravn` profile in the Cloudflare CLI. Staging deployment and test cleanup leave production alone.
-
-The instance router answers only its own paths (`/setup`, `/api/instances`). Everything else answers as on any
-deployment, so staging, which serves no repository, also hosts a person's workspaces: `POST /api/workspaces` makes
-one and the app opens it at `/ws/<id>/chat/1`.
+To reset the served repository's workspace, send an admin bearer and the body `{ repository, requestId }` to
+`POST /api/sessions/repo/reset`. Use the exact repository name and a UUID. Reusing the UUID checks or resumes the
+same reset. The repository opens again with a fresh Main bot and its deployment defaults.
 
 ## Serve a repository
 
 A workspace serves a repository through the GitHub connector: the repository this deployment is built for
-(`GITHUB_REPO`, the `repo:<owner/name>` workspace) or a shared instance's, connected by its GitHub App. The connector
+(`GITHUB_REPO`, the `repo:<owner/name>` workspace). The connector
 gives the workspace's bots two things and nothing else: the read-only `gh` path in the Worker (see the pieces above),
 and git transport in the sandbox Worker, which clones and pushes with the bot's token added on the way out, so the
 token never reaches a sandbox.
@@ -523,7 +514,7 @@ events. A webhook of the repository can still start a bot's work through an [eve
 ## Workspace settings
 
 A workspace keeps two settings in its own storage ([`src/settings.ts`](src/settings.ts)), written through the API
-(`GET`, `PUT` and `DELETE` on `/api/config`, `/api/instances/<id>/config` or `/api/workspaces/<id>/config`, with the
+(`GET`, `PUT` and `DELETE` on `/api/config` or `/api/workspaces/<id>/config`, with the
 sign-in, the admin token or a device token) and edited in the app's **Workspace settings** sheet:
 
 ```yaml
@@ -543,8 +534,8 @@ read the same way: its other keys were about work items, and are not read.
 workspace keeps a weekly pool of model spend, as Grok Bot's seats have a weekly usage pool with a live view of what is
 used and when it resets ([usage limits](https://docs.x.ai/x-subscription/usage-limits)). A week runs Monday to Sunday
 in UTC. The pool lives in the session: `GET /api/spend` reads the week's spend (`usedUsd`), the pool (`poolUsd`) and
-its reset (`resetAt`), `PUT /api/spend {"usd": 50}` sets the pool, and `DELETE` clears it (for a shared instance
-`/api/instances/<id>/spend`, for a person's workspace `/api/workspaces/<id>/spend`), with the admin token or a
+its reset (`resetAt`), `PUT /api/spend {"usd": 50}` sets the pool, and `DELETE` clears it (for a person's
+workspace `/api/workspaces/<id>/spend`), with the admin token or a
 person's sign-in. It is enforced exactly as the ceiling is: once the week's spend reaches the pool, the session's own
 work waits until the next Monday at 00:00 UTC or until the pool is raised, a message a person sends is still answered,
 and one line says so once. The app's **Workspace settings** sheet is where a person sets, changes and clears the pool
@@ -567,21 +558,26 @@ rejected or an aborted turn is the work's to answer, and is reported as the fail
 
 ### The session
 
-The Worker serves the repository's workspace as `/chat/1` (the app also accepts the older
-`/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/chat/<id>`). `GET /api/sessions` lists that one session and nothing
+The app serves the repository's workspace under `/repo`, its main bot at `/repo/chat/1` (the app also accepts the older
+`/chat/<id>` and `/sessions/repo`, with an optional `?conversation=<id>`, and lands on the matching `/repo/chat/<id>`). `GET /api/sessions` lists that one session and nothing
 else, and any other session id answers 404. Rows the session index kept of earlier chats stay stored and are not
 listed.
 
 A person also makes workspaces of their own, which serve no repository (ADR 0001, [`src/workspaces.ts`](src/workspaces.ts),
 [`src/workspace-routes.ts`](src/workspace-routes.ts)). `POST /api/workspaces` makes one (`{name?, id?}`; a client that
 sends its own `id` can repeat the request safely), `GET /api/workspaces` lists the signed-in person's, and
-`/api/workspaces/<id>/` answers the calls a shared instance answers under `/api/instances/<id>/`: `sessions`, the
+`/api/workspaces/<id>/` answers the calls the repository's workspace answers under `/api/`: `sessions`, the
 socket at `sessions/repo`, `identity`, `config` and `triggers`. Each one is the `Session` named `workspace:<id>`; the
 directory (`SessionIndex` `workspace-directory`) records whose it is, and another person's answers 404. Its settings are
 its own, kept in its storage: `maxDailySpend` and `record` (the mute), and nothing else; its triggers' URLs carry
 `?workspace=<id>`. It gets no GitHub client, and its prompt does not call any repository its own code: only the
 workspace of the repository the deployment is built from says that. The app opens one at `/ws/<id>/chat/1` and lists
-the person's workspaces in the workspace menu, and on the welcome card when the deployment serves no repository.
+the person's workspaces, the repository's among them, in the workspace menu.
+
+`/` puts the person's own bots first, as Grok Bot's first launch does
+([get started](https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot)): the app opens the workspace they had
+open last, else their newest, else makes their first one and opens its main bot, which greets them with what it can do
+and a few first tasks to send. Coming back to `/` afterwards lists their workspaces.
 
 A session holds the main conversation and the chats a person starts of their own, each with its transcript, and an
 Activity & schedules sheet; subagents and history search
@@ -691,8 +687,8 @@ camera module of its own, which this change does not add. The photo library and 
 ### A voice note
 
 The composer's microphone records a voice note (Exact's `@exact/media-capture` and `@exact/recording`, into an app
-file), and its send button uploads the file from disk to `POST /api/voice-notes` (`/api/instances/<id>/voice-notes`
-on a shared instance, `/api/workspaces/<id>/voice-notes` in a person's workspace): a recording is no socket frame. The route (`src/voice-route.ts`) refuses what is not audio, a
+file), and its send button uploads the file from disk to `POST /api/voice-notes`
+(`/api/workspaces/<id>/voice-notes` in a person's workspace): a recording is no socket frame. The route (`src/voice-route.ts`) refuses what is not audio, a
 file over 4 MB or a note over five minutes before it costs anything. The session (`src/voice.ts`) transcribes it with
 Workers AI's Whisper large-v3-turbo (`@cf/openai/whisper-large-v3-turbo`, $0.0005 per audio minute), keeps the
 recording on the workspace's computer under `voice/`, and admits the transcript once, under the app's request id, as
@@ -709,8 +705,8 @@ thread, as Grok Bot's Team Bots do ([Grok Bot: Add it to Slack](https://docs.x.a
 ([`src/slack.ts`](src/slack.ts)):
 
 - **Setup.** In Settings → Connected apps & vault, the Slack section shows the workspace's events URL,
-  `https://<worker>/api/hooks/slack` (with `?instance=<uuid>` on a shared instance, `?workspace=<uuid>` on a workspace
-  a person created), takes the app's signing secret into a masked field, and picks the bot that answers (the main
+  `https://<worker>/api/hooks/slack` (with `?workspace=<uuid>` on a workspace a person
+  created), takes the app's signing secret into a masked field, and picks the bot that answers (the main
   bot by default; a bot that is archived or deleted falls back to it). The signing secret is sealed with
   `SECRETS_KEY` like every other secret and never shown again. The app's bot token (`xoxb-…`) is the Slack connector
   (Add → Slack below it), which signs the host's requests to `slack.com`. The same screen's API is
@@ -784,7 +780,7 @@ Install it to the Slack workspace, then add its Bot User OAuth Token as the Slac
 A trigger starts a bot's work when something outside calls it, as Grok Bot's webhook triggers do
 ([Grok Bot: Webhooks](https://docs.x.ai/grok-bot/skills-routines-and-automations#webhooks)). It belongs to one bot
 (the main conversation or a chat a person keeps) and carries an instruction: what to do each time it fires. It has a
-URL, `https://<worker>/api/hooks/<id>` (with `?instance=<uuid>` on a shared instance, `?workspace=<uuid>` on a workspace a person created), and a bearer key. The key is
+URL, `https://<worker>/api/hooks/<id>` (with `?workspace=<uuid>` on a workspace a person created), and a bearer key. The key is
 shown once, when the trigger is made; the bot's document stores only its SHA-256, so a lost key means deleting the
 trigger and making another. Its email alias, which mail to `<address>+<alias>` fires it by (see Email below), is a
 second secret kept the same way and shown with the key, since the trigger's id is in its public URL. A trigger lives
@@ -797,17 +793,33 @@ in its bot's own document and goes with the bot.
   bot writes, so the key reaches none of them; it does stay in the conversation's stored transcript, and a person who
   wants it nowhere but on their screen makes the trigger through the API instead. `list_triggers` and
   `delete_trigger` manage the bot's own. A person signed in through Access manages a workspace's triggers at
-  `/api/triggers` (`/api/instances/<uuid>/triggers` on a shared instance, `/api/workspaces/<uuid>/triggers` on a
-  workspace): `GET` lists them, `POST
-  {"instruction": "...", "conversationId": 2}` makes one on that bot (the main conversation when none is named) and
-  answers `{trigger, key, emailAlias, url}` once, with `email`, the address the alias makes, while the workspace takes
-  email; `DELETE /api/triggers/<id>` deletes one.
+  `/api/triggers` (`/api/workspaces/<uuid>/triggers` on a
+  workspace a person created): `GET` lists them, each with `expired: true` once its `until` has passed, `POST
+  {"instruction": "...", "conversationId": 2}` makes one on that bot (the main conversation when none is named), with
+  the limits below as `until`, `match` and `batchMinutes` when it has them, and answers `{trigger, key, emailAlias,
+  url}` once, with `email`, the address the alias makes, while the workspace takes email; `DELETE
+  /api/triggers/<id>` deletes one.
+- **Limit it** with three optional attributes, which `create_trigger` sets and `change_trigger` sets or clears
+  (`null`), so the bot is never woken to decide what code can:
+  - `match`, checked in code before an event is admitted, before the look for a retry, the spend gate or any file is
+    written: `{"from": "acmecorp.com"}` takes only mail whose sender DMARC verified at that domain or a subdomain of
+    it (or at that one address, for `cto@acmecorp.com`), and `{"path": "$.workflow_run.conclusion", "equals":
+    "failure"}` only a webhook call whose JSON body holds that value there (a number, boolean or `null` compared by
+    its JSON text). A call the match turns away answers `200` `{"result": "ignored"}`, so the sender does not retry
+    it, and mail it turns away is dropped.
+  - `until`, an ISO time with its offset: after it the trigger admits nothing and answers `410`, and the bot's
+    `list_triggers` and the API's list say it has expired. It stays until it is deleted.
+  - `batchMinutes`, from 1 to 1440: the first event opens a window that a sleeping durable task waits out, the events
+    gather in the bot's document meanwhile, and the window's end sends them to the bot as one input that numbers each
+    payload. A batch holds at most twenty events and 256 KiB of bodies, and a bot's open batches 1 MiB together (the
+    document they gather in is written as one value): an event that would cross a bound sends its batch, or the
+    largest open one, at once. Deleting the trigger drops what its batch held. A retry of an event the batch holds or sent lands once.
 - **Call it** with an HTTP `POST` and `Authorization: Bearer <key>`; a sender that cannot set a header adds
   `?key=<key>` to the URL instead (a key in a URL reaches the sender's logs, so prefer the header where it is
   offered). The body, up to 64 KiB, reaches the bot as its next input after the work it is doing (a follow-up), with
   the instruction and the body between markers, named as untrusted data the bot reads and never obeys. `200` means
   the event was admitted (the run is not awaited; the bot's chat shows the result), `401` a missing or wrong key,
-  `404` no such trigger, `413` a body over 64 KiB. While the workspace may not spend (the day's ceiling, a
+  `404` no such trigger, `410` a trigger past its `until`, `413` a body over 64 KiB. While the workspace may not spend (the day's ceiling, a
   provider's refusal, a mute) a new event is refused with `503` and `Retry-After` until the pause ends, and nothing
   is admitted; a retry of an event already admitted still answers `200`. A failure before admission answers `500`,
   so the sender retries.
@@ -832,9 +844,9 @@ Linear, Sentry and PagerDuty are each pointed at a trigger's URL; nothing is ins
 - **GitHub:** a repository webhook pointed at a trigger's URL with `?key=<key>` and content type `application/json`,
   and the events to send. Its `X-GitHub-Delivery` keeps a redelivery to one event.
 
-Email triggers are not built yet. `submitEvent` in [`src/triggers.ts`](src/triggers.ts) is their seam: an email
-handler that has checked the address it was sent to submits `{source: "email", deliveryId: <Message-ID>, body}` to a
-trigger, and the bot receives it framed the same way.
+Mail fires a trigger too: mail to the workspace's address with the trigger's email alias as its `+tag` reaches the
+trigger's bot framed the same way, with the email as its payload (see [Email](#email)), and its `match` can name the
+sender.
 
 ## Email
 
@@ -871,7 +883,7 @@ email.
 A workspace keeps the credentials its bots work with, and every bot of the workspace uses them, as Grok Bot's apps
 and Vault are shared by an account's Bots ([Grok Bot: Connect an app](https://docs.x.ai/grok-bot/computer-and-apps#connect-an-app),
 [Vault](https://docs.x.ai/grok-bot/vault)). A person manages them under **Connected apps & vault** in the workspace
-menu, or at `/api/apps` (`/api/instances/<uuid>/apps` on a shared instance). Each credential is sealed in the
+menu, or at `/api/apps` (`/api/workspaces/<uuid>/apps` on a workspace a person created). Each credential is sealed in the
 session's storage with AES-256-GCM under a key derived from `SECRETS_KEY` and the workspace, bound to the record it
 belongs to ([`src/secrets.ts`](src/secrets.ts)). None is ever on the computer or in a model's context: the Worker
 opens one on the way out and drops it. Rotating `SECRETS_KEY` makes every stored credential unreadable; connect them
@@ -956,9 +968,23 @@ The chat API refuses every request that carries neither a valid Cloudflare Acces
 admin token.
 
 A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access,
-choose **Connect another device** in the workspace menu, and paste the token into the client. A token expires 90
-days after it is issued, and a device token cannot create another one. Rotating `PERSON_TOKEN_SECRET` revokes
-every device token at once.
+choose **Devices** in the workspace menu, then **Connect another device**, and paste the token into the client. A
+token expires 90 days after it is issued, and a device token cannot create another one.
+
+Each token carries an id the Worker records when it issues it ([`src/devices.ts`](src/devices.ts)): the **Devices**
+sheet lists yours with when each was connected, last used and expires, and **Revoke** signs one device out at once,
+closing the sockets it holds open, while your other devices stay signed in. Tokens issued before tokens carried an id
+stay valid until they expire; they are listed together as **Older devices** once one is used, and **Revoke all older
+devices** refuses every one of yours. The same calls serve scripts (`GET /api/devices`, `DELETE /api/devices/<id>`,
+`DELETE /api/devices/older`, `POST /api/devices/revoke-others`; see [`src/device-routes.ts`](src/device-routes.ts)),
+and the admin token reaches anyone's with `?person=<email>`:
+
+```sh
+curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" "$AGENT_URL/api/devices/older?person=ana@example.com"
+```
+
+Rotating `PERSON_TOKEN_SECRET` still revokes every device token at once, and the list then shows only the devices
+connected since: each token is recorded with a fingerprint of the secret that signed it.
 
 The app tells the Worker of its own failures, since the Worker cannot see a browser's error: an uncaught error goes
 over the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the
@@ -967,12 +993,13 @@ build's commit and the location. Each distinct failure is told once, ten at most
 ## Layout
 
 - [`src/index.ts`](src/index.ts): the Worker's routes: sessions, identity, tokens, triggers, email and the socket.
+- [`src/devices.ts`](src/devices.ts), [`device-routes.ts`](src/device-routes.ts): the device directory every device token is checked against, and the routes that list and revoke a person's devices.
 - [`src/workspaces.ts`](src/workspaces.ts), [`workspace-routes.ts`](src/workspace-routes.ts): the kinds of workspace and their names, and the routes of a workspace a person creates.
 - [`src/settings.ts`](src/settings.ts): a workspace's settings, the spend ceiling and the mute.
 - [`src/chat.ts`](src/chat.ts): models, extensions and the default agent.
 - [`src/subagents.ts`](src/subagents.ts): subagent records, the run and report tasks, and the `subagent_*` tools.
 - [`src/sandbox/`](src/sandbox): the sandbox port, the pi-durable execution environment over it, and the Nimbus client.
-- [`src/github/`](src/github): the GitHub connector: the REST client, the instance App's manifest, and the `gh` path.
+- [`src/github/`](src/github): the GitHub connector: the REST client and the `gh` path.
 - [`src/github/gh.ts`](src/github/gh.ts): the one read-only `gh` path: the command allowlist and its refusals, the bounded answers, and the `gh` tool.
 - [`src/prompt-identity.ts`](src/prompt-identity.ts): who sent each message, as the Worker verified them, and who a turn answers.
 - [`src/fork.ts`](src/fork.ts): a fork the app asks for, from a message into a conversation of its own.
@@ -990,7 +1017,7 @@ build's commit and the location. Each distinct failure is told once, ten at most
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
 - [`src/activity.ts`](src/activity.ts): tags each live task with the conversation it works for, so the Activity sheet can tell one row per piece of work.
-- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used, and the directories of instances and workspaces.
+- [`src/session-index.ts`](src/session-index.ts): the Durable Object that remembers when the session was used, the directory of workspaces, and the erasure of the retired shared instances.
 - [`src/sandboxes.ts`](src/sandboxes.ts): the sandbox Worker's entry: the Nimbus, Linux sandbox and browser classes the agent binds by `script_name`.
 - [`src/sandbox/linux.ts`](src/sandbox/linux.ts), [`linux-core.ts`](src/sandbox/linux-core.ts): the Linux sandbox Durable Object and its logic. [`sandbox/Dockerfile`](sandbox/Dockerfile) is its image.
 - [`src/sandbox/browser.ts`](src/sandbox/browser.ts), [`browser-core.ts`](src/sandbox/browser-core.ts): the workspace's browser Durable Object and its logic. [`browser/Dockerfile`](browser/Dockerfile) is its image; [`src/browser.ts`](src/browser.ts) holds the bots' tools and the take-over page.

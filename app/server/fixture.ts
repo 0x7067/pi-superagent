@@ -8,18 +8,28 @@
 //   GET | PUT | DELETE /api/spend   the workspace's weekly pool of model spend ("s-config" opens with $50 of it and $12.40
 //                                    used), set by PUT {"usd": 80} and cleared by DELETE as the Worker does: each write
 //                                    sends every socket session.spend, and a pool out of range answers 400 with its message.
-//   GET | POST | DELETE /api/apps…  the workspace's connected apps, MCP servers, vault logins and Secure Forms
+//   GET | POST | DELETE /api/apps…  the workspace's apps, the catalog, vault logins and Secure Forms
 //                                    (src/workspace-apps.ts), kept here in memory. s-form opens with one Secure Form for
-//                                    conversation 1 asking for a Linear API key; answering it adds that connector.
+//                                    conversation 1 asking for a Linear API key; answering it adds that app. s-apps opens
+//                                    with Linear connected as two accounts, Notion disconnected and a command server.
+//                                    A sign-in answers a provider's page and waits until /test/mode {"signIn": "finish"}
+//                                    connects it (as ana@example.com), or {"signIn": "refuse"} drops it.
 //   GET /api/machine, POST /api/machine/recover | reset  the workspace's computer (src/computer-route.ts): 2.4 GB of
 //                                    10 GB used; s-machine-full opens 93% full; s-machine-busy opens with a reset
 //                                    running, so every action answers 409 until /test/mode {"machine": ""} ends it.
 //                                    A reset leaves 0.2 GB; s-machine-partial's names a skill it could not write back
 //                                    and a command server that did not answer.
+//   GET /api/devices, DELETE /api/devices/<id>  the person's devices (src/device-routes.ts): an iPhone (the fixture's
+//                                    token's device, `current` when a request carries it), a work laptop and the older
+//                                    devices, each removed by its DELETE; GET /test/received/devices.revoke/<n> counts them.
+//                                    Revoking the iPhone refuses the fixture's token, as POST /test/revoke-phone does.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool,
-//                    "workspaceDelete": string}
+//                    "workspaceDelete": string, "devices": string, "frameAncestors": string}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
+//        frameAncestors: the `frame-ancestors` an embedded page's grant is served with ("" for none, and again at each
+//          scenario), for a native host, whose frame of the page is not under the web app's origin: the Worker's
+//          `'self' exact.invalid` (src/pages.ts, `pageHeaders`) there proves the app still draws it.
 //        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
 //        workspaceDelete: how DELETE /api/workspaces/<id> answers: "ok" (the workspace leaves the list) or "refused"
 //          (500 with the Worker's error).
@@ -36,7 +46,10 @@
 //        offline: close every socket and refuse new ones until it is false.
 //        deaf: ignore every command a client sends (a drop before the server read it) until it is false.
 //        tokens: what POST /api/tokens answers: "ok" (a token, "pst_minted_<n>" for the nth in this test), "forbidden" (403) or "disabled" (404), as the Worker does,
-//          or "broken" (500 with no JSON body).
+//          or "broken" (500 with no JSON body). Each token minted joins the devices as `dev_minted_<n>`.
+//        devices: how /api/devices answers: "ok", or "broken" (500 with the Worker's error).
+//   POST /test/revoke-phone                 revokes the iPhone, the fixture's token's device, from elsewhere: the token is
+//                                           refused from then on and its sockets close with 1008, as the Worker does.
 //   POST /test/typing {"usernames": [...]}  another person's typing, to every open socket.
 //   POST /test/finish                       the streamed answer of session s-stream is committed.
 //   GET  /test/sockets/<n>                  200 only while exactly n sockets are open, else 409.
@@ -49,6 +62,7 @@
 // Scenarios with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
 // one waiting.
+// s-new is a workspace just made: its Main's conversation holds nothing yet.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
 // s-dupe holds one assistant entry whose two tool calls share an id. s-group holds two assistant entries that call tools
 // with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
@@ -64,6 +78,15 @@
 // trigger's email address.
 // s-undelivered is a connection the network stopped delivering on: it opens and never says anything, so the app has to
 // notice that it is not live (see platform.test.contract). The shot takes it by name.
+// s-said holds Main and a bot, "Release notes", that each answered in Markdown: the snapshot lists each with one line
+// of the last thing it said, as plain text, as the Worker lists it (src/said.ts). A message to Main there is answered in
+// Markdown, and every socket is sent Main's row with that answer's line (conversation.created), as the Worker sends it.
+// s-group-chat holds a group, Launch, of Main and the person's bot Researcher (40), where each answered the person.
+// s-group-member holds Main's own chat after it took a turn for a group: the group's message reached it as its input
+// (app.group-relay) and it answered there, between two exchanges with the person, which are all its chat shows.
+// s-group-triggers holds Main's own chat after two of a group's turns, each of which made a trigger.
+// s-script-image holds a turn whose script took a screenshot and showed it with image(): the result carries the image,
+// as code mode gives it to the model, and the bot says it is above.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
 // prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
@@ -91,6 +114,9 @@
 // that runs or ends leaves it.
 //   GET  /test/decided/<taskId>/<decision>  200 only when the last approval.decide answered that task so; with
 //                                           ?body=<words>, only when it carried those edited words too.
+// Questions: s-question holds a question the main conversation's bot asked with `ask` (task 35, parked on the same
+// signal, its answer the decision's body) and the Secure Form of s-form, so Needs you lists both; the person's
+// workspaces are "Trip planning", where nothing waits, and "Taxes", where two things do.
 // Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
 // every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
 // last one saved and whose it was.
@@ -108,6 +134,32 @@
 // Library: s-library holds three things the bots made, newest first: a page the main bot shares by link, a page another
 // bot keeps private, and a file. library.manage changes them as the Worker does and sends session.library after it.
 //   GET  /test/library/<id>/<action>        200 only when the last library.manage did that to that item.
+// Embedded pages: s-embed holds a turn in which Main published "Launch checklist" (p50) with embed, so its row shows
+// the page, and the Library lists it as embedded; a later turn published "Release notes" (p51), which the Library holds
+// only once POST /test/publish {"id": "p51"} publishes it. The checklist posts "Mark step 2 done" to its parent twice as
+// it loads, with nobody's press (a test cannot press inside a sandboxed frame), and twice more on each click; the notes
+// post "Approve the notes". library.grant answers the grant of a page's current snapshot over the socket, a new one
+// each time, as the Worker does. A prompt.submit naming an embedded page the Library holds lands in Main's conversation marked as from
+// the page, as the Worker's admitPageMessage writes it, and /test/prompt/<n>/page <id>/<text> then holds.
+//   POST /test/publish {"id": "p50", "post": string, "repeat": n}  publishes the page (again): a new snapshot, which
+//                                           posts `post` repeated n times from then on; every socket gets the Library.
+//   GET  /api/pages/<id>                    303 to the page's grant, as src/pages-route.ts answers a signed-in open.
+//   GET  /api/p/repo/<grant>/               the page, under the Worker's sandbox CSP, with no sign-in in any mode. The
+//                                           fixture is not the web app's origin, so it leaves out `frame-ancestors`
+//                                           unless POST /test/mode {"frameAncestors"} names one.
+//                                           GET /test/received/page.<id>/<n> counts its loads; an expired grant is 404.
+//   POST /test/grant-clock {"advance": ms}  moves the session's clock on, so the grants minted before run low.
+// Details: s-details holds Main, a bot of the person's own, Research (chat 40, labelled Analyst), and a group of the
+// two, Planning (chat 41). Main and Research each have a
+// routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
+// s-library, and Main's turn that hands the person the browser's screen. Its browser answers as the Worker's does:
+//   GET  /api/triggers, DELETE /api/triggers/<id>   the workspace's webhook routines (src/trigger-routes.ts).
+//   GET  /api/computer/still?chat=<n>     a still of that bot's screen; 204 while POST /test/mode {"computer":
+//                                         "asleep"} says the browser is not running.
+//   GET  /api/computer/screen/            the live screen's page; POST show, record, record/stop, record/cancel and
+//                                         GET status as src/browser.ts answers them.
+//   GET  /test/computer/<call>            200 only when the last browser call was that one, such as `show-40` or
+//                                         `record-stop-40` (with ?description=<words>, only when it carried them).
 const PORT = Number(process.env.PORT ?? 4801);
 const TOKEN = "pst_fixture";
 // Signed in as kim unless a test says otherwise, as behind Cloudflare Access.
@@ -180,15 +232,120 @@ type FixtureForm = {
   readonly host: string;
   readonly askedAt: number;
 };
+type FixtureAccount = { id: string; label: string; who: string; status: string };
+type FixtureApp = {
+  id: string;
+  name: string;
+  title: string;
+  catalog?: string;
+  type: string;
+  line: string;
+  site: string;
+  signIn: "oauth" | "token" | "none";
+  many: boolean;
+  tokenHint?: string;
+  url?: string;
+  command?: string;
+  accounts: FixtureAccount[];
+  tools: { name: string; description: string; on: boolean }[];
+};
+/** The catalog, as src/catalog.ts lists entries: GitHub and Slack take a token, the rest sign in with OAuth. */
+const CATALOG = [
+  {
+    id: "github",
+    title: "GitHub",
+    line: "Repositories, issues and pull requests",
+    category: "Engineering",
+    featured: true,
+    many: false,
+    signIn: "token" as const,
+    tokenHint: "Personal access token (ghp_…)",
+  },
+  {
+    id: "slack",
+    title: "Slack",
+    line: "Read and post in your Slack",
+    category: "Communication",
+    featured: true,
+    many: false,
+    signIn: "token" as const,
+    tokenHint: "Bot token (xoxb-…)",
+  },
+  {
+    id: "linear",
+    title: "Linear",
+    line: "Issues, projects and cycles",
+    category: "Engineering",
+    featured: true,
+    many: true,
+    signIn: "oauth" as const,
+  },
+  {
+    id: "notion",
+    title: "Notion",
+    line: "Pages and databases",
+    category: "Productivity",
+    featured: true,
+    many: true,
+    signIn: "oauth" as const,
+  },
+  {
+    id: "sentry",
+    title: "Sentry",
+    line: "Errors and performance",
+    category: "Engineering",
+    featured: false,
+    many: true,
+    signIn: "oauth" as const,
+  },
+  {
+    id: "todoist",
+    title: "Todoist",
+    line: "Tasks and projects",
+    category: "Productivity",
+    featured: false,
+    many: false,
+    signIn: "oauth" as const,
+  },
+];
+const MCP_TOOLS = [
+  { name: "search", description: "Search everything", on: true },
+  { name: "read", description: "Read one item", on: true },
+];
 const apps = {
   seq: 0,
-  connectors: [] as { id: string; kind: string; label: string; hosts: string[] }[],
-  mcp: [] as { id: string; name: string; url: string; tools: string[] }[],
+  installed: [] as FixtureApp[],
   logins: [] as { id: string; site: string; username: string; totp: boolean }[],
   forms: [] as FixtureForm[],
   /** Slack (src/slack.ts): whether a signing secret is kept, and the bot that answers. */
   slack: { configured: false, bot: 1 },
+  /** The sign-in a provider's page holds open: its app, the account it signs in again, and a new one's label. */
+  signIn: undefined as { app: string; account: string; label: string } | undefined,
 };
+/** An app as a catalog entry adds it: Needs auth until an account signs in. */
+const fromCatalog = (id: string, entry: (typeof CATALOG)[number]): FixtureApp => ({
+  id,
+  name: entry.id,
+  title: entry.title,
+  catalog: entry.id,
+  type: "catalog",
+  line: entry.line,
+  site: `https://${entry.id}.example`,
+  signIn: entry.signIn,
+  many: entry.many,
+  ...(entry.signIn === "token" ? { tokenHint: entry.tokenHint } : {}),
+  accounts: [],
+  tools: entry.signIn === "oauth" ? MCP_TOOLS.map((tool) => ({ ...tool })) : [],
+});
+/** Grok Bot's statuses: Connected while an account works, Disconnected when all were refused, else Needs auth. */
+const statusOf = (app: FixtureApp): string =>
+  app.signIn === "none"
+    ? "connected"
+    : app.accounts.some((each) => each.status === "connected")
+      ? "connected"
+      : app.accounts.length > 0
+        ? "disconnected"
+        : "needs-auth";
 /** The bots the Slack section offers, as src/slack.ts lists them: the main bot first. */
 const SLACK_BOTS = [
   { id: 1, name: "Main" },
@@ -212,9 +369,13 @@ const mode = {
   sessions: "ok",
   socket: "ok",
   scenario: "s-alpha",
+  resetId: "",
   served: true,
   voice: "ok",
   workspaceDelete: "ok",
+  devices: "ok",
+  computer: "ok",
+  frameAncestors: "",
 };
 /** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
 const EMPTY_ANSWER_NUDGE =
@@ -271,14 +432,87 @@ const personChats: {
   archived?: boolean;
   pinnedAt?: number;
   picture?: string;
+  label?: string;
   members?: number[];
 }[] = [];
+/** The webhook routines of s-details, as the Worker lists them; a DELETE takes one away for the rest of the test. */
+const hooksDetails = () => [
+  {
+    id: "40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    conversationId: 40,
+    instruction: "Triage the new Sentry issue",
+    createdAt: 1_700_000_000_000,
+    by: "kim",
+    url: "https://agent.example/api/hooks/40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  },
+];
+let hooks: ReturnType<typeof hooksDetails> = [];
+/** The last call the app made to the browser, and the recording under way. */
+let lastComputer = "";
+let lastTaught = "";
+let recordingAt = 0;
+let recordingBot = 0;
 const received = new Map<string, number>();
 let credentials = 0;
 // Each mint returns a distinct token so a test can tell an old one from a new one.
 let minted = 0;
-/** The workspaces the person made in this run, newest first. */
-const workspaces: Array<{ id: string; title: string }> = [];
+
+/** A device as the Worker's /api/devices lists it (src/devices.ts); `current` is the fixture's own token's device. */
+type FixtureDevice = {
+  readonly id: string;
+  readonly label: string;
+  readonly issuedAt?: number;
+  readonly expiresAt: number;
+  readonly lastUsedAt?: number;
+  readonly older: boolean;
+};
+/**
+ * The person's devices: a laptop, the phone that holds the fixture's token, and the older tokens issued before ids,
+ * all used in November 2023. Each mint adds one, never used.
+ */
+const seededDevices = (): FixtureDevice[] => [
+  {
+    id: "dev_phone",
+    label: "iPhone",
+    issuedAt: 1_699_500_000_000,
+    expiresAt: 1_707_276_000_000,
+    lastUsedAt: 1_699_990_000_000,
+    older: false,
+  },
+  {
+    id: "dev_laptop",
+    label: "Work laptop",
+    issuedAt: 1_699_000_000_000,
+    expiresAt: 1_706_776_000_000,
+    lastUsedAt: 1_700_000_000_000,
+    older: false,
+  },
+  {
+    id: "older",
+    label: "",
+    expiresAt: 1_705_000_000_000,
+    lastUsedAt: 1_699_800_000_000,
+    older: true,
+  },
+];
+let devices = seededDevices();
+const PHONE_DEVICE = "dev_phone";
+/** Whether the iPhone, the fixture's token's device, was revoked: its token is refused from then on. */
+let phoneRevoked = false;
+
+/**
+ * Revokes the fixture's token as the Worker does (src/device-routes.ts): every request carrying it is refused, and each
+ * socket it opened closes with code 1008 and src/protocol.ts's DEVICE_SIGNED_OUT.
+ */
+function revokePhone() {
+  phoneRevoked = true;
+  devices = devices.filter((each) => each.id !== PHONE_DEVICE);
+  for (const socket of sockets)
+    if (socket.data.phone) socket.close(1008, "This device was signed out");
+}
+/** The workspaces the person made in this run, newest first, with what waits for them in each. */
+const workspaces: Array<{ id: string; title: string; pending?: number }> = [];
+const workspacePrimaryBots = new Map<string, number>();
 // How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
 const connections = new Map<string, number>();
 
@@ -287,21 +521,56 @@ const cors = {
   "access-control-allow-headers": "authorization, content-type",
   "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
-/** The sheet's state as the Worker answers it: names and hosts, never a credential. */
-const appsView = () => ({
+/** The sheet's state as the Worker answers it: names and statuses, never a credential. */
+const appsView = (signIn?: { id: string; url: string }) => ({
   ready: true,
-  connectors: apps.connectors,
-  mcp: apps.mcp,
+  apps: apps.installed.map((app) => ({ ...app, status: statusOf(app) })),
+  catalog: CATALOG.map((entry) => {
+    const added = apps.installed.find((app) => app.catalog === entry.id)?.id;
+    return {
+      id: entry.id,
+      title: entry.title,
+      line: entry.line,
+      category: entry.category,
+      site: `https://${entry.id}.example`,
+      featured: entry.featured,
+      many: entry.many,
+      signIn: entry.signIn,
+      ...(added === undefined ? {} : { added }),
+    };
+  }),
   logins: apps.logins,
   forms: apps.forms,
   slack: {
     url: "https://agent.example/api/hooks/slack",
     configured: apps.slack.configured,
-    replies: apps.connectors.some((each) => each.hosts.includes("slack.com")),
+    replies: apps.installed.some(
+      (app) => app.catalog === "slack" && app.accounts.some((each) => each.status === "connected"),
+    ),
     bot: apps.slack.bot,
     bots: SLACK_BOTS,
   },
+  ...(signIn === undefined ? {} : { signIn }),
 });
+
+/** The provider's page said yes (as ana@example.com) or no: the sign-in it held ends. */
+function endSignIn(outcome: "finish" | "refuse") {
+  const pending = apps.signIn;
+  apps.signIn = undefined;
+  if (pending === undefined || outcome === "refuse") return;
+  const app = apps.installed.find((each) => each.id === pending.app);
+  if (app === undefined) return;
+  const again = app.accounts.find((each) => each.id === pending.account);
+  if (again !== undefined) again.status = "connected";
+  else if (app.many || app.accounts.length === 0)
+    app.accounts.push({
+      id: `acc_${++apps.seq}`,
+      label: pending.label,
+      who: "ana@example.com",
+      status: "connected",
+    });
+  else app.accounts[0] = { ...app.accounts[0]!, who: "ana@example.com", status: "connected" };
+}
 
 /** The Worker's /api/apps, from memory: adds, removes and answers a form as src/workspace-apps.ts does. */
 async function appsAnswer(request: Request, path: string): Promise<Response> {
@@ -337,41 +606,94 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
     }
     return json(appsView());
   }
-  if (request.method === "DELETE" && id !== undefined) {
-    const list =
-      collection === "connectors" ? apps.connectors : collection === "mcp" ? apps.mcp : apps.logins;
-    const index = list.findIndex((each) => each.id === id);
-    if (index === -1) return json({ error: "No such app" }, 404);
-    list.splice(index, 1);
+  if (collection === "logins" && request.method === "DELETE" && id !== undefined) {
+    const index = apps.logins.findIndex((each) => each.id === id);
+    if (index === -1) return json({ error: "No such login" }, 404);
+    apps.logins.splice(index, 1);
     return json(appsView());
   }
+  const app = apps.installed.find((each) => each.id === collection);
+  if (app !== undefined) {
+    if (id === undefined && request.method === "DELETE") {
+      apps.installed = apps.installed.filter((each) => each !== app);
+      return json(appsView());
+    }
+    if (id === "accounts" && action !== undefined && request.method === "DELETE") {
+      app.accounts = app.accounts.filter((each) => each.id !== action);
+      return json(appsView());
+    }
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    if (id === "refresh") return json(appsView());
+    if (id === "tools") {
+      const off = Array.isArray(body.off) ? (body.off as string[]) : [];
+      for (const tool of app.tools) tool.on = !off.includes(tool.name);
+      return json(appsView());
+    }
+    if (id === "accounts") {
+      if (text("token") !== "") {
+        if (app.signIn !== "token")
+          return json({ error: `${app.title} signs in with its provider, not a token` }, 400);
+        const replaced = text("account") || (app.many ? "" : (app.accounts[0]?.id ?? ""));
+        const account = {
+          id: replaced || `acc_${++apps.seq}`,
+          label: text("label"),
+          who: app.catalog === "github" ? "octocat" : "",
+          status: "connected",
+        };
+        const index = app.accounts.findIndex((each) => each.id === replaced);
+        if (index === -1) app.accounts.push(account);
+        else app.accounts[index] = account;
+        return json(appsView());
+      }
+      if (app.signIn !== "oauth")
+        return json({ error: `${app.title} takes a token, not a sign-in` }, 400);
+      apps.signIn = { app: app.id, account: text("account"), label: text("label") };
+      const signIn = {
+        id: `sgn_${++apps.seq}`,
+        url: `https://auth.example/authorize?app=${app.name}`,
+      };
+      return json(appsView(signIn));
+    }
+    return json({ error: "Not found" }, 404);
+  }
+  if (request.method === "DELETE") return json({ error: "No such app" }, 404);
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (collection === "connectors") {
-    const kind = text("kind");
-    if (text("credential") === "")
-      return json({ error: "A connector needs its token or key" }, 400);
-    apps.connectors.push({
-      id: next("con"),
-      kind,
-      label: kind === "github" ? "GitHub" : kind === "slack" ? "Slack" : text("label"),
-      hosts:
-        kind === "github"
-          ? ["api.github.com", "uploads.github.com"]
-          : kind === "slack"
-            ? ["slack.com"]
-            : [text("host")],
-    });
+  if (collection === "catalog" && id !== undefined) {
+    const entry = CATALOG.find((each) => each.id === id);
+    if (entry === undefined) return json({ error: `No catalog app is called ${id}` }, 404);
+    if (apps.installed.some((each) => each.catalog === id))
+      return json({ error: `${entry.title} is already added` }, 400);
+    apps.installed.push(fromCatalog(`app_${String(++apps.seq).padStart(16, "0")}`, entry));
     return json(appsView());
   }
-  if (collection === "mcp" && id !== undefined && action === "refresh") return json(appsView());
-  if (collection === "mcp") {
-    if (!text("url").startsWith("https://"))
+  if (collection === "custom") {
+    const name = text("name").trim();
+    if (name === "")
+      return json(
+        { error: "Add a custom connector with a name and a Remote HTTPS server URL, or a command" },
+        400,
+      );
+    const command = text("type") === "command";
+    if (!command && !text("url").startsWith("https://"))
       return json({ error: `"${text("url")}" is not a full https:// URL of an MCP server` }, 400);
-    apps.mcp.push({
-      id: next("mcp"),
-      name: text("name"),
-      url: text("url"),
-      tools: ["search", "read"],
+    const args = Array.isArray(body.arguments) ? (body.arguments as string[]) : [];
+    // A server that answers 401 signs in with OAuth (Needs auth); one with a header, or a command, lists its tools.
+    const headers = Array.isArray(body.headers) ? body.headers : [];
+    const oauth = !command && headers.length === 0;
+    apps.installed.push({
+      id: `app_${String(++apps.seq).padStart(16, "0")}`,
+      name: name.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+      title: name,
+      type: command ? "command" : "remote",
+      line: "",
+      site: "",
+      signIn: oauth ? "oauth" : "none",
+      many: oauth,
+      ...(command
+        ? { command: [text("command"), ...args].join(" "), url: "http://localhost:8700/mcp" }
+        : { url: text("url") }),
+      accounts: [],
+      tools: MCP_TOOLS.map((tool) => ({ ...tool })),
     });
     return json(appsView());
   }
@@ -389,11 +711,17 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
     if (form === undefined) return json({ error: "No form waits under that id" }, 400);
     if (body.decline !== true) {
       if (form.kind === "secret")
-        apps.connectors.push({
-          id: next("con"),
-          kind: "http",
-          label: form.label,
-          hosts: [form.host],
+        apps.installed.push({
+          id: `app_${String(++apps.seq).padStart(16, "0")}`,
+          name: form.label.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+          title: form.label,
+          type: "api",
+          line: form.host,
+          site: "",
+          signIn: "token",
+          many: false,
+          accounts: [{ id: `acc_${++apps.seq}`, label: "", who: "", status: "connected" }],
+          tools: [],
         });
       else
         apps.logins.push({
@@ -447,12 +775,31 @@ function selectScenario(scenario: string) {
   // half-open connection gives a person who presses Send.
   mode.deaf = scenario === "s-deaf";
   mode.scenario = scenario;
+  mode.frameAncestors = "";
   lastFork = undefined;
   forkedViews.clear();
   forkedConversations.clear();
   forkSeq = 0;
   personChats.length = 0;
+  // s-group-chat keeps a bot of the person's and a group of it with Main, where both answered.
+  if (scenario === "s-group-chat")
+    personChats.push(
+      { id: 40, title: "Researcher", picture: "🔭" },
+      { id: 41, title: "Launch", members: [1, 40] },
+    );
   deletedChats.clear();
+  // s-details: a bot of the person's own, labelled, with its routines, its webhook and its Library.
+  if (scenario === "s-details")
+    personChats.push(
+      { id: 40, title: "", rename: "Research", label: "Analyst", picture: "🔭" },
+      // A group of both bots, which has no screen of its own.
+      { id: 41, title: "", rename: "Planning", members: [1, 40] },
+    );
+  hooks = scenario === "s-details" ? hooksDetails() : [];
+  lastComputer = "";
+  lastTaught = "";
+  recordingAt = 0;
+  mode.computer = "ok";
   // s-config's snapshot also carries the week's model spend against a $50 pool, as the Worker sends it while the
   // workspace has one.
   spendPool = mode.scenario === "s-config" ? 50 : null;
@@ -461,14 +808,55 @@ function selectScenario(scenario: string) {
     mode.scenario === "s-config"
       ? { text: "record: true", by: "kim", at: 1_700_000_000_000 }
       : null;
+  devices = seededDevices();
+  phoneRevoked = false;
   machine.used = mode.scenario === "s-machine-full" ? 9_300_000_000 : 2_400_000_000;
   machine.running = mode.scenario === "s-machine-busy" ? "reset" : "";
-  apps.connectors = [];
   apps.slack = { configured: false, bot: 1 };
-  apps.mcp = [];
+  apps.signIn = undefined;
   apps.logins = [];
+  apps.installed =
+    mode.scenario === "s-apps"
+      ? [
+          {
+            ...fromCatalog("app_00000000000000a1", CATALOG[2]!),
+            accounts: [
+              { id: "acc_work", label: "work", who: "ana@work.example", status: "connected" },
+              { id: "acc_home", label: "home", who: "ana@example.com", status: "connected" },
+            ],
+          },
+          {
+            ...fromCatalog("app_00000000000000a2", CATALOG[3]!),
+            accounts: [
+              { id: "acc_notion", label: "", who: "ana@example.com", status: "disconnected" },
+            ],
+          },
+          {
+            id: "app_00000000000000a3",
+            name: "everything",
+            title: "everything",
+            type: "command",
+            line: "",
+            site: "",
+            signIn: "none",
+            many: false,
+            command: "npx -y @modelcontextprotocol/server-everything",
+            url: "http://localhost:8700/mcp",
+            accounts: [],
+            tools: MCP_TOOLS.map((tool) => ({ ...tool })),
+          },
+        ]
+      : [];
+  // s-question: two workspaces besides the repository's, the older one with two things waiting.
+  if (scenario === "s-question")
+    workspaces.splice(
+      0,
+      workspaces.length,
+      { id: "ws-trip", title: "Trip planning" },
+      { id: "ws-taxes", title: "Taxes", pending: 2 },
+    );
   apps.forms =
-    mode.scenario === "s-form"
+    mode.scenario === "s-form" || mode.scenario === "s-question"
       ? [
           {
             id: "form_7",
@@ -570,6 +958,7 @@ const resulting = (
 
 type Data = {
   id: string;
+  workspace: string;
   username: string;
   fromEntryId: number | undefined;
   entries: Map<number, number>;
@@ -577,6 +966,8 @@ type Data = {
   connection: number;
   /** Accepted and then saying nothing, never closing: the connection the network stopped delivering on. */
   silent: boolean;
+  /** Opened with the fixture's token, the iPhone's: revoking that device closes it. */
+  phone: boolean;
 };
 type Socket = Bun.ServerWebSocket<Data>;
 const sockets = new Set<Socket>();
@@ -601,6 +992,8 @@ const view = (socket: Socket, conversationId: number): unknown => {
   // A conversation a fork made: the history up to its message, then the direction that opened it.
   const forked = forkedViews.get(conversationId);
   if (forked !== undefined) entries = forked;
+  // A workspace just made: its Main has said nothing yet, and nobody has asked it anything.
+  if (socket.data.id === "s-new" && conversationId === 1) entries = [];
   const docs: Record<string, unknown> = {};
   if (socket.data.id === "s-stream" && conversationId === 1) {
     entries = [user(2, 1, "Run the work")];
@@ -813,6 +1206,148 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(3, 4, "I retried the charge in the webhook handler."),
     ];
   }
+  if (socket.data.id === "s-rich-reply" && conversationId === 1)
+    entries = [
+      user(2, 1, "Compare three note-taking apps, then show me the files."),
+      assistant(
+        3,
+        1,
+        [
+          "## Three ways to take notes[^source]\n[^source]: https://example.com/compatibility\n\nThe **offline** choice depends on your workflow. See [the guide][^docs] or [closing bracket \\] syntax](https://example.com/regex).",
+          "| App | Price | Offline use | Export |\n| --- | --- | --- | --- |\n| **Obsidian** | Free | Local files | Markdown |\n| [Notion][^notion] | Free tier | Selected pages | Markdown and CSV |\n| Evernote | Free tier | Varies by plan | ENEX and HTML |",
+          "```python\nprint('first line')\n\nprint('last line')\n```",
+          `![Comparison chart](http://127.0.0.1:${PORT}/qa/chart.png)`,
+          `[Quick demo](http://127.0.0.1:${PORT}/qa/demo.mp4)`,
+          `[Listen to the notes](http://127.0.0.1:${PORT}/qa/notes.mp3)`,
+          `[Download the report](http://127.0.0.1:${PORT}/qa/report.pdf)`,
+          "![Vendor diagram](https://media.example.com/vendor.png)",
+          'Write `[^source]` to cite a note. See [`[` operator][^docs] and [`]` operator][^docs] plus [title](https://example.com/title "What does ( mean?"). Another source[^example]. Search [backslash](https://example.com/search?q=foo\\\\.bar).',
+          "[Markdown formatting guide](https://example.com/markdown)",
+          "[Remote recording](https://media.example.com/interview.mp3)",
+          "[Diagram on GitHub](https://github.com/acme/docs/blob/main/diagram.png)",
+          "The **comparison chart** below shows the trade-offs.\n![Chart with an adjacent caption](/qa/chart.png) >50% of respondents chose Obsidian.\n_Use the chart to choose._ Use `color:\n#336699` for the original palette. See [the release notes for\n2. March](https://example.com/releases). See [patterns for\nlogs: **`\\[warn\\]\n\\[error\\]`**](https://example.com/logs). See [www.example.com`/api\n  /v2`](https://example.com/api).",
+          "![First view](/qa/chart.png) ![Second view](https://media.example.com/second.png)",
+          "Leave the code span `![literal](/qa/chart.png)` as text.",
+          "1. Review ![The chart in the checklist](/qa/chart.png) before choosing.\n2. Compare the limits.",
+          "[^notion]: https://notion.so\n[^docs]: https://example.com/notes-guide\n[^example]: https://example.com/second-source\n[^example]: https://example.com/repeated",
+        ].join("\n\n"),
+      ),
+    ];
+  if (socket.data.id === "s-said" && conversationId === 1)
+    entries = [
+      user(2, 1, "[kim]\nWhere is the deploy?"),
+      assistant(3, 1, "**Deployed** to [staging](https://staging.example), see the _notes_."),
+    ];
+  if (socket.data.id === "s-said" && conversationId === 2)
+    entries = [
+      user(2, 2, "[kim]\nDraft the release notes"),
+      assistant(3, 2, "## Release notes\n- `v2` is ready: **fixes** and features."),
+    ];
+  if (socket.data.id === "s-group-chat" && conversationId === 41) {
+    const posted = (id: number, from: number, name: string, picture: string, text: string) => ({
+      id,
+      conversationId,
+      kind: "app.bot-post",
+      data: { from, name, picture, text, at: stamp(id) },
+    });
+    entries = [
+      {
+        id: 2,
+        conversationId,
+        kind: "app.person-input",
+        data: { author: "kim", text: "Plan the launch post.", images: [], at: stamp(2) },
+      },
+      posted(
+        3,
+        40,
+        "Researcher",
+        "🔭",
+        "Three sources found: the changelog, the beta notes and the pricing page.",
+      ),
+      posted(4, 1, "Main", "🤖", "I will draft from those and share it here."),
+    ];
+  }
+  if (socket.data.id === "s-group-member" && conversationId === 1) {
+    const relayed = "[group Launch · id 41 · hop 1] kim:\nPlan the launch post.";
+    entries = [
+      user(2, 1, "[kim]\nMorning."),
+      assistant(3, 1, "Morning, kim."),
+      {
+        id: 4,
+        conversationId: 1,
+        kind: "app.group-relay",
+        data: { group: 41, hop: 1, from: "kim", text: "Plan the launch post." },
+        model: [{ role: "user", content: relayed, timestamp: stamp(4) }],
+      },
+      assistant(5, 1, "Posted my plan in the group."),
+      user(6, 1, "[kim]\nAnything new?"),
+      assistant(7, 1, "Nothing since this morning."),
+    ];
+  }
+  if (socket.data.id === "s-group-triggers" && conversationId === 1) {
+    // Two of the group's turns each made a trigger: the cards stay in Main's own chat, and the group's words and the
+    // other calls beside them do not.
+    const relay = (id: number, hop: number, text: string) => ({
+      id,
+      conversationId: 1,
+      kind: "app.group-relay",
+      data: { group: 41, hop, from: "kim", text },
+      model: [
+        {
+          role: "user",
+          content: `[group Launch · id 41 · hop ${hop}] kim:\n${text}`,
+          timestamp: stamp(id),
+        },
+      ],
+    });
+    const made = (id: number, call: string, name: string, key: string) =>
+      resulting(id, { id: call, name: "create_trigger" }, `Made trigger ${name}.`, {
+        details: {
+          id: name,
+          url: `https://agent.example/api/hooks/${name}`,
+          key,
+          emailAlias: "",
+          email: "",
+          instruction: "Post the deploy",
+        },
+      });
+    entries = [
+      user(2, 1, "[kim]\nMorning."),
+      assistant(3, 1, "Morning, kim."),
+      relay(4, 1, "Make a webhook for staging deploys."),
+      requesting(5, "Making the staging webhook for Launch.", [
+        { id: "t1", name: "create_trigger", arguments: { instruction: "Post the deploy" } },
+        { id: "r1", name: "read", arguments: { path: "deploy.md" } },
+      ]),
+      made(6, "t1", "1-staging", "pst_staging"),
+      resulting(7, { id: "r1", name: "read" }, "Deploys go out at noon."),
+      assistant(8, 1, "Posted the staging webhook in Launch."),
+      relay(9, 2, "And one for production."),
+      requesting(10, "", [
+        { id: "t2", name: "create_trigger", arguments: { instruction: "Post the deploy" } },
+      ]),
+      made(11, "t2", "1-production", "pst_production"),
+      assistant(12, 1, "Posted the production webhook in Launch."),
+    ];
+  }
+  if (socket.data.id === "s-script-image" && conversationId === 1) {
+    const script = {
+      id: "s1",
+      name: "codemode",
+      arguments: { code: "image(await tools.browser_screenshot({}));" },
+    };
+    const ran = resulting(3, script, "Script completed");
+    entries = [
+      user(2, 1, "[kim]\nShow me the page in a script."),
+      requesting(3, "", [script]),
+      {
+        ...ran,
+        id: 4,
+        model: [{ ...ran.model[0]!, content: [...ran.model[0]!.content, image()] }],
+      },
+      assistant(5, 1, "The screenshot is above."),
+    ];
+  }
   if (socket.data.id === "s-people" && conversationId === 1) {
     // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
     entries = [
@@ -845,6 +1380,85 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "The plan ships the retry on Friday."),
     ];
   }
+  if (["s-chat-connect", "s-chat-connect-token"].includes(socket.data.id) && conversationId === 1) {
+    const token = socket.data.id === "s-chat-connect-token";
+    const app = token ? "slack" : "linear";
+    const title = token ? "Slack" : "Linear";
+    entries = [
+      user(2, 1, token ? "Find the update in Slack." : "Find the issue in Linear."),
+      requesting(3, "", [{ id: "app1", name: "request_app", arguments: { app } }]),
+      resulting(4, { id: "app1", name: "request_app" }, `Offered ${title} setup in chat.`, {
+        details: {
+          app,
+          title,
+          line: token ? "Read channels and post messages" : "Manage issues and projects",
+        },
+      }),
+      assistant(
+        5,
+        1,
+        token
+          ? "Connect Slack so I can look for the update."
+          : "Connect Linear so I can look for the issue.",
+      ),
+    ];
+  }
+  if (socket.data.id === "s-embed" && conversationId === 1) {
+    // Main published an embedded page: the result's details name it, and the Library holds it as embedded.
+    entries = [
+      user(2, 1, "[kim]\nMake me a launch checklist I can tick off here."),
+      requesting(3, "", [
+        {
+          id: "e1",
+          name: "publish_page",
+          arguments: { title: EMBEDDED_PAGE.title, path: "checklist", embed: true },
+        },
+      ]),
+      resulting(
+        4,
+        { id: "e1", name: "publish_page" },
+        'Published the page "Launch checklist" as p50, from /home/user/checklist (1 file).',
+        {
+          details: {
+            id: EMBEDDED_PAGE.id,
+            kind: "page",
+            title: EMBEDDED_PAGE.title,
+            files: 1,
+            bytes: 512,
+            updated: false,
+            embed: true,
+          },
+        },
+      ),
+      assistant(5, 1, "Here it is. Press a step's button when it is done."),
+      // A later turn shows a second page, drawn once the Library holds it (POST /test/publish {"id": "p51"}).
+      user(6, 1, "[kim]\nDraft the release notes for me to approve here."),
+      requesting(7, "", [
+        {
+          id: "e2",
+          name: "publish_page",
+          arguments: { title: RELEASE_NOTES_PAGE.title, path: "notes", embed: true },
+        },
+      ]),
+      resulting(
+        8,
+        { id: "e2", name: "publish_page" },
+        'Published the page "Release notes" as p51, from /home/user/notes (1 file).',
+        {
+          details: {
+            id: RELEASE_NOTES_PAGE.id,
+            kind: "page",
+            title: RELEASE_NOTES_PAGE.title,
+            files: 1,
+            bytes: 512,
+            updated: false,
+            embed: true,
+          },
+        },
+      ),
+      assistant(9, 1, "The notes are ready to approve."),
+    ];
+  }
   if (socket.data.id === "s-trigger" && conversationId === 1) {
     // The bot made an event trigger: the model read the URL, and the key is in the result's details alone.
     const url = "https://agent.example/api/hooks/1-0a1b2c3d4e5f60718293a4b5c6d7e8f9";
@@ -875,7 +1489,7 @@ const view = (socket: Socket, conversationId: number): unknown => {
       assistant(5, 1, "Point Sentry's webhook at the URL, and copy the key from the card."),
     ];
   }
-  if (socket.data.id === "s-computer" && conversationId === 1) {
+  if ((socket.data.id === "s-computer" || socket.data.id === "s-details") && conversationId === 1) {
     // The bot hands the person the browser's screen for a sign-in it cannot do, and says so.
     entries = [
       user(2, 1, "[kim]\nBook a table at Nopa for Friday."),
@@ -1005,6 +1619,66 @@ const view = (socket: Socket, conversationId: number): unknown => {
       requesting(6, "", [{ id: "two", name: "read", arguments: { path: "two.txt" } }]),
       resulting(7, { id: "two", name: "read" }, "two is fine"),
     ];
+  }
+  // A turn that replied (src/reply.ts): the person reads the reply, while the bot's notes and the words it ended the
+  // turn with fold away, and its steps stay as the turn's work.
+  // s-reply-notes and s-reply-streaming: the same turn still running after its reply. Its next words are notes, which
+  // stream nowhere; a second reply the model is writing streams as the bot's message.
+  const replying = ["s-reply", "s-reply-notes", "s-reply-streaming"].includes(socket.data.id);
+  if (replying && conversationId === 1) {
+    entries = [
+      user(2, 1, "Check the build"),
+      requesting(3, "Let me look at the log first.", [
+        { id: "log", name: "read", arguments: { path: "build.log" } },
+      ]),
+      resulting(4, { id: "log", name: "read" }, "Build passed.\n\nAll 12 suites green."),
+      requesting(5, "The log says green; telling them.", [
+        {
+          id: "say",
+          name: "reply",
+          arguments: { message: "The build is green: all 12 suites pass." },
+        },
+      ]),
+      {
+        id: 6,
+        conversationId,
+        kind: "app.bot-post",
+        data: {
+          from: 1,
+          name: "Main",
+          picture: "🤖",
+          text: "The build is green: all 12 suites pass.",
+          at: stamp(6),
+        },
+      },
+      resulting(7, { id: "say", name: "reply" }, "Sent."),
+    ];
+    const run = { taskId: 9, inputs: [2], turns: 2, first: 3 };
+    if (socket.data.id === "s-reply") entries.push(assistant(8, 1, "Replied with the result."));
+    if (socket.data.id === "s-reply-notes")
+      docs["pi.live"] = {
+        run,
+        generation: { attempt: 1, message: message("Recording the result.") },
+      };
+    if (socket.data.id === "s-reply-streaming")
+      docs["pi.live"] = {
+        run,
+        generation: {
+          attempt: 1,
+          message: {
+            ...message("One more note to myself."),
+            content: [
+              { type: "text", text: "One more note to myself." },
+              {
+                type: "toolCall",
+                id: "more",
+                name: "reply",
+                arguments: { message: "One more thing: the deploy" },
+              },
+            ],
+          },
+        },
+      };
   }
   if (socket.data.id === "s-turn" && conversationId === 1) {
     // One turn, two replies, and a reply that cost something: the price belongs to the whole turn and waits folded
@@ -1210,7 +1884,9 @@ const botsOf = (id: string): Readonly<Record<number, string>> =>
       ? { 2: "Free the runner's disk" }
       : id === "s-multi"
         ? { 2: "Answer the second question" }
-        : {};
+        : id === "s-said"
+          ? { 2: "Release notes" }
+          : {};
 
 const conversationsOf = (id: string): ConversationRow[] => {
   // A busy session's six pieces of work: four bots' conversations, a subagent's, and the one a second subagent takes
@@ -1224,7 +1900,7 @@ const conversationsOf = (id: string): ConversationRow[] => {
           ? [1, 5, 6, 7, 8, 9]
           : id === "s-fork"
             ? [1, 2, 4]
-            : ["s-multi", "s-quiet", "s-people"].includes(id)
+            : ["s-multi", "s-quiet", "s-people", "s-said"].includes(id)
               ? [1, 2]
               : [1];
   const bots = botsOf(id);
@@ -1260,15 +1936,28 @@ const scheduledTwo = (): unknown[] => [
     timezone: "Portugal",
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
-    runs: routineRuns(),
+    runs: testedRoutines.has("sch-1")
+      ? [{ id: "sch-test", outcome: "succeeded", at: 1_700_050_000_000 }, ...routineRuns()]
+      : routineRuns(),
+    // Research's routine, in its whole words.
+    conversationId: 40,
+    instruction: "Dependency check\nRun pnpm outdated and list what has a security fix.",
   },
-  { id: "sch2", title: "Water the plants", nextAt: 1_700_100_000_000, routine: "sch2" },
+  {
+    id: "sch2",
+    title: "Water the plants",
+    nextAt: 1_700_100_000_000,
+    routine: "sch2",
+    conversationId: 1,
+    instruction: "Water the plants",
+  },
 ];
 
 /** The instructions a person cancelled in this test, as the Worker would drop them from the list. */
 const scheduledCancelled = new Set<string>();
 /** The instructions a person paused in this test, as the Worker marks them in the list. */
 const scheduledPaused = new Set<string>();
+const testedRoutines = new Set<string>();
 const scheduledLeft = (): unknown[] =>
   scheduledTwo()
     .filter((each) => !scheduledCancelled.has((each as { id: string }).id))
@@ -1356,6 +2045,41 @@ const approvalGraph = (calls: readonly number[] = [31, 32]): unknown => ({
   ),
 });
 
+/** s-question's question, which the bot of the main conversation asked with `ask`, until the person answers it. */
+const questionGraph = (): unknown => ({
+  tasks: Object.fromEntries(
+    decidedTasks.has(35)
+      ? []
+      : [
+          [
+            "34",
+            task(34, "pi.generation", 1, {
+              background: false,
+              state: { status: "waiting", phase: "tools", on: [35], policy: "allSettled" },
+            }),
+          ],
+          [
+            "35",
+            task(35, "pi.tool", 1, {
+              background: false,
+              owner: 34,
+              state: GATE,
+              approval: {
+                kind: "question",
+                action: "ask",
+                title:
+                  "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?",
+                inputs: [],
+                body: { field: "answer", label: "Your answer", text: "" },
+                tool: "ask",
+                offerAlways: false,
+              },
+            }),
+          ],
+        ],
+  ),
+});
+
 /** The last runs of s-activity's routine, newest first: one that succeeded and one that failed, saying why. */
 const routineRuns = (): unknown[] => [
   { id: "sch0", at: 1_699_999_000_000, outcome: "succeeded" },
@@ -1378,7 +2102,63 @@ type FixtureLibraryItem = {
   updatedAt: number;
   open: string;
   shared?: string;
+  embed?: true;
+  /** The snapshot it serves, as the Worker numbers a publish: a republish has a larger one. */
+  version?: number;
 };
+/** s-embed's page, which Main shows inside its message. */
+const EMBEDDED_PAGE: FixtureLibraryItem = {
+  id: "p50",
+  kind: "page",
+  title: "Launch checklist",
+  conversationId: 1,
+  bot: "Main",
+  at: 1_700_050_000_000,
+  updatedAt: 1_700_050_000_000,
+  open: "/api/pages/p50",
+  embed: true,
+  version: 1,
+};
+/** s-embed's second page, which Main's later turn shows once POST /test/publish {"id": "p51"} publishes it. */
+const RELEASE_NOTES_PAGE: FixtureLibraryItem = {
+  id: "p51",
+  kind: "page",
+  title: "Release notes",
+  conversationId: 1,
+  bot: "Main",
+  at: 1_700_060_000_000,
+  updatedAt: 1_700_060_000_000,
+  open: "/api/pages/p51",
+  embed: true,
+  version: 1,
+};
+/** What each embedded page's current snapshot posts to its parent; /test/publish changes it with a new snapshot. */
+const embeddedPosts = new Map<string, string>();
+const firstPosts = (): void => {
+  embeddedPosts.clear();
+  embeddedPosts.set(EMBEDDED_PAGE.id, "Mark step 2 done");
+  embeddedPosts.set(RELEASE_NOTES_PAGE.id, "Approve the notes");
+};
+firstPosts();
+/**
+ * The grant the app frames an embedded page's snapshot from, as the Worker's library.grant answers it: each answer is a
+ * new one, good for twelve hours (GRANT_TTL_MS in src/protocol.ts) on the session's clock, which POST /test/grant-clock
+ * moves on.
+ */
+const GRANT_TTL = 12 * 60 * 60 * 1000;
+let grantClock = 4_102_444_800_000 - GRANT_TTL;
+let grantsIssued = 0;
+const embeddedGrant = (item: FixtureLibraryItem): string => {
+  grantsIssued += 1;
+  return `/api/p/repo/${item.id}.${grantClock + GRANT_TTL + grantsIssued}.v${item.version ?? 0}/`;
+};
+/** A page itself: one button, and a script that posts its message twice as it loads and on each press. */
+const embeddedHtml = (title: string, post: string): string =>
+  `<!doctype html><meta charset="utf-8"><title>${title}</title>` +
+  "<style>html,body{margin:0;height:100%}button{width:100%;height:100%;font:600 18px system-ui}</style>" +
+  `<button id="done">${title}</button><script>const text=${JSON.stringify(post)};` +
+  'const post=()=>{parent.postMessage(text,"*");parent.postMessage(text,"*")};post();' +
+  'document.getElementById("done").addEventListener("click",post)</script>';
 const libraryThree = (): FixtureLibraryItem[] => [
   {
     id: "p31",
@@ -1412,7 +2192,11 @@ const libraryThree = (): FixtureLibraryItem[] => [
     open: "/api/pages/p12",
   },
 ];
-let library = libraryThree();
+/** A scenario's Library: s-embed's holds its first embedded page before the others. */
+const libraryFor = (scenario: string): FixtureLibraryItem[] =>
+  scenario === "s-embed" ? [{ ...EMBEDDED_PAGE }, ...libraryThree()] : libraryThree();
+// `pnpm app:shot` picks the scenario by SUPERAGENT_FIXTURE_SCENARIO, as selectScenario does above.
+let library = libraryFor(process.env.SUPERAGENT_FIXTURE_SCENARIO ?? mode.scenario);
 let lastLibrary = "";
 let libraryShares = 0;
 
@@ -1530,9 +2314,24 @@ const append = (socket: Socket, conversationId: number, entry: unknown): void =>
   });
 };
 
+/** One line of the last thing each bot said, as plain text, as the Worker lists it with the bot's row. */
+const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+  "s-said": {
+    1: "Deployed to staging, see the notes.",
+    2: "Release notes v2 is ready: fixes and features.",
+  },
+};
+
 const sessionOf = (socket: Socket): unknown => ({
+  ...(workspacePrimaryBots.has(socket.data.workspace)
+    ? { primaryBot: workspacePrimaryBots.get(socket.data.workspace) }
+    : {}),
+  ...(mode.resetId === "" ? {} : { resetId: mode.resetId }),
   conversations: [
-    ...conversationsOf(socket.data.id),
+    ...conversationsOf(socket.data.id).map((row) => {
+      const said = SAID[socket.data.id]?.[row.id];
+      return said === undefined ? row : { ...row, said };
+    }),
     // A chat the person removed for good is gone; the rest carry the name they show and the attributes of their row.
     ...personChats
       .filter(({ id }) => !deletedChats.has(id))
@@ -1544,6 +2343,7 @@ const sessionOf = (socket: Socket): unknown => ({
           ...(name === "" ? {} : { title: name }),
           ...(chat.archived === true ? { archived: true } : {}),
           ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
+          ...(chat.label === undefined ? {} : { label: chat.label }),
           // Every bot wears a picture: the one the person picked, or its own, as the Worker gives it. A group wears
           // its members instead.
           ...(chat.members === undefined
@@ -1569,15 +2369,33 @@ const sessionOf = (socket: Socket): unknown => ({
     : {}),
   ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
   ...(socket.data.id === "s-approvals" ? { activity: approvalGraph() } : {}),
+  ...(socket.data.id === "s-question" ? { activity: questionGraph() } : {}),
   ...(socket.data.id === "s-chats" || socket.data.id === "s-long-repo"
     ? { activity: approvalGraph([31]) }
     : {}),
   // The week's model spend against the workspace's pool, while it has one.
   ...(spendPool === null ? {} : { spend: spendUsage() }),
-  ...(socket.data.id === "s-library" && library.length > 0 ? { library } : {}),
+  ...((socket.data.id === "s-library" ||
+    socket.data.id === "s-details" ||
+    socket.data.id === "s-embed") &&
+  library.length > 0
+    ? { library }
+    : {}),
+  ...(socket.data.id === "s-details" ? { scheduled: scheduledLeft() } : {}),
   // The person's own draft: what they were writing, and no one else's.
   ...(drafts.has(socket.data.username) ? { draft: drafts.get(socket.data.username) } : {}),
 });
+
+/** A bot said something: every socket of the scenario is sent the bot's row with the line, as the Worker sends it. */
+const sayInRow = (socket: Socket, conversationId: number, said: string): void => {
+  for (const each of sockets) {
+    if (each.data.id !== socket.data.id) continue;
+    const { conversations } = sessionOf(each) as { conversations: { id: number }[] };
+    const row = conversations.find(({ id }) => id === conversationId);
+    if (row !== undefined)
+      send(each, { type: "conversation.created", conversation: { ...row, said } });
+  }
+};
 
 let lostPage: { type: string; command: string; requestId: string } | undefined;
 const connect = (socket: Socket): void => {
@@ -1709,6 +2527,8 @@ const handle = (socket: Socket, raw: string): void => {
     for (const each of sockets)
       if (each.data.id === "s-approvals")
         send(each, { type: "session.activity", activity: approvalGraph() });
+      else if (each.data.id === "s-question")
+        send(each, { type: "session.activity", activity: questionGraph() });
   } else if (command.type === "approval.rules") {
     // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
     // held until the person confirms it, and every answer carries the rules after it.
@@ -1749,6 +2569,11 @@ const handle = (socket: Socket, raw: string): void => {
       ok: true,
       rules: { autoReview: approvalRules.autoReview, rules: approvalRules.rules },
     });
+  } else if (command.type === "schedule.test") {
+    testedRoutines.add(String(command.scheduleId));
+    send(socket, { ...result, ok: true });
+    for (const each of sockets)
+      send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
   } else if (command.type === "schedule.cancel") {
     // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
     lastCancelled = String(command.scheduleId);
@@ -1764,6 +2589,19 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets)
       send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+  } else if (command.type === "library.grant") {
+    // As the Worker does over the signed-in socket: the grant that frames the page's current snapshot.
+    const item = library.find((each) => each.id === String(command.itemId));
+    send(
+      socket,
+      item === undefined
+        ? {
+            ...result,
+            ok: false,
+            error: { code: "not_found", message: `The Library has no item ${command.itemId}` },
+          }
+        : { ...result, ok: true, grant: embeddedGrant(item) },
+    );
   } else if (command.type === "library.manage") {
     // As the Worker does: sharing makes a new link, stopping ends it, removing takes the row away.
     const id = String(command.itemId);
@@ -1785,8 +2623,8 @@ const handle = (socket: Socket, raw: string): void => {
     send(socket, { ...result, ok: true });
     for (const each of sockets) send(each, { type: "session.library", library });
   } else if (command.type === "conversation.create") {
-    // The Worker makes an ownerless conversation the session lists: s-chats and s-long-repo are where a test drives it.
-    if (socket.data.id !== "s-chats" && socket.data.id !== "s-long-repo") {
+    // The Worker makes an ownerless conversation in the active workspace.
+    if (!["s-chats", "s-long-repo", "s-new"].includes(socket.data.id)) {
       send(socket, {
         ...result,
         ok: false,
@@ -1816,9 +2654,15 @@ const handle = (socket: Socket, raw: string): void => {
     drafts.set(socket.data.username, command.draft);
     send(socket, { ...result, ok: true });
   } else if (command.type === "draft.clear") {
-    drafts.delete(socket.data.username);
-    lastDraft = null;
-    lastDraftOf = socket.data.username;
+    const owner = socket.data.username;
+    if (
+      command.conversationId === undefined ||
+      drafts.get(owner)?.conversationId === command.conversationId
+    ) {
+      drafts.delete(owner);
+      lastDraft = null;
+      lastDraftOf = owner;
+    }
     send(socket, { ...result, ok: true });
   } else if (command.type === "conversation.manage") {
     // The four things a person may do to a chat of their own, as the Worker does them: the name the person's wins,
@@ -1837,9 +2681,16 @@ const handle = (socket: Socket, raw: string): void => {
       archived?: boolean;
       pinned?: boolean;
       picture?: string;
+      label?: string;
     };
     if (action.kind === "picture" && isBotPicture(action.picture)) {
       chat.picture = action.picture;
+    } else if (action.kind === "label") {
+      const label = String(action.label ?? "")
+        .trim()
+        .slice(0, 40);
+      if (label === "") delete chat.label;
+      else chat.label = label;
     } else if (action.kind === "rename") {
       const name = String(action.title ?? "")
         .trim()
@@ -1911,6 +2762,46 @@ const handle = (socket: Socket, raw: string): void => {
       });
       return;
     }
+    if (typeof command.page === "string") {
+      // As the Worker's admitPageMessage: the page's bot gets it, marked as from the page, whatever chat is open.
+      const page =
+        socket.data.id === "s-embed"
+          ? library.find((each) => each.id === command.page && each.embed === true)
+          : undefined;
+      if (page === undefined) {
+        send(socket, {
+          ...result,
+          ok: false,
+          error: { code: "refused", message: "This page can no longer send its bot a message." },
+        });
+        return;
+      }
+      lastPrompt = `${page.conversationId}/page ${page.id}/${command.content}`;
+      socket.data.next += 1;
+      const at = Date.now();
+      const author = socket.data.username;
+      append(socket, page.conversationId, {
+        id: 100 + socket.data.next,
+        conversationId: page.conversationId,
+        kind: "app.person-input",
+        data: {
+          author,
+          text: command.content,
+          images: [],
+          at,
+          page: { id: page.id, title: page.title },
+        },
+        model: [
+          {
+            role: "user",
+            content: `[From the page ${page.id} "${page.title}", sent by ${author}]\n${command.content}`,
+            timestamp: at,
+          },
+        ],
+      });
+      send(socket, { ...result, ok: true, conversationId: page.conversationId, submissionId: 1 });
+      return;
+    }
     lastPrompt = `${command.conversationId}/${command.content}`;
     lastPromptImages = Array.isArray(command.images) ? command.images.length : 0;
     if (socket.data.id === "s-send") {
@@ -1934,6 +2825,21 @@ const handle = (socket: Socket, raw: string): void => {
       command.conversationId,
       user(100 + socket.data.next, command.conversationId, content),
     );
+    // s-said's Main answers in Markdown, and every client's row of it reads the answer's line, as plain text.
+    if (socket.data.id === "s-said" && command.conversationId === 1) {
+      append(
+        socket,
+        1,
+        assistant(
+          200 + socket.data.next,
+          1,
+          "**Shipped** the _fix_, see [the PR](https://x.example/9).",
+        ),
+      );
+      sayInRow(socket, 1, "Shipped the fix, see the PR.");
+      send(socket, { ...result, ok: true, submissionId: 1 });
+      return;
+    }
     // A group chat runs no agent: its first bot answers in the group in its own name and picture, as post_to_group
     // writes it.
     const grouped = personChats.find(({ id }) => id === command.conversationId)?.members;
@@ -1952,6 +2858,7 @@ const handle = (socket: Socket, raw: string): void => {
           at: stamp(300),
         },
       });
+      sayInRow(socket, command.conversationId, "I can take this one.");
       send(socket, { ...result, ok: true, conversationId: command.conversationId });
       return;
     }
@@ -1965,6 +2872,7 @@ const handle = (socket: Socket, raw: string): void => {
         if (each.data.id === socket.data.id)
           send(each, { type: "session.snapshot", session: sessionOf(each) });
       append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
+      sayInRow(socket, command.conversationId, "On it.");
     }
     send(socket, { ...result, ok: true, submissionId: 1 });
   } else if (command.type === "fork.submit") {
@@ -2004,12 +2912,76 @@ const handle = (socket: Socket, raw: string): void => {
   }
 };
 
+/** A still of a bot's screen: the chart s-images attaches, as a page the bot has open. */
+const STILL = Uint8Array.from(atob(CHART), (character) => character.charCodeAt(0));
+
+/** The workspace's browser as src/browser.ts answers it: a bot's still, the live screen and Teach a task. */
+async function computerAnswer(request: Request, path: string): Promise<Response> {
+  const rest = path.slice("/api/computer/".length);
+  const body = async (): Promise<Record<string, unknown>> =>
+    ((await request.json().catch(() => ({}))) as Record<string, unknown>) ?? {};
+  if (rest === "still" && request.method === "GET")
+    return mode.computer === "asleep"
+      ? new Response(null, { status: 204, headers: cors })
+      : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
+  if (rest.startsWith("screen/"))
+    return new Response("<!doctype html><title>Screen</title><p>The bot's screen</p>", {
+      headers: { ...cors, "Content-Type": "text/html; charset=utf-8" },
+    });
+  if (rest === "status" && request.method === "GET")
+    return json({
+      running: mode.computer !== "asleep",
+      ...(recordingAt === 0
+        ? {}
+        : { recording: { startedAt: recordingAt, steps: 0, bot: recordingBot } }),
+    });
+  if (request.method !== "POST") return json({ error: "Not found" }, 404);
+  const sent = await body();
+  const chat = typeof sent.chat === "number" ? sent.chat : 1;
+  if (rest === "show") {
+    lastComputer = `show-${chat}`;
+    return json({ ok: true });
+  }
+  if (rest === "record") {
+    lastComputer = `record-${chat}`;
+    recordingAt = Date.now();
+    recordingBot = chat;
+    return json({ startedAt: recordingAt });
+  }
+  if (rest === "record/stop") {
+    if (recordingAt === 0 || sent.startedAt !== recordingAt)
+      return json({ ok: false, error: "That recording is no longer there to save" }, 404);
+    lastComputer = `record-stop-${chat}`;
+    lastTaught = typeof sent.description === "string" ? sent.description : "";
+    recordingAt = 0;
+    return json({ ok: true, conversationId: chat, steps: 4 });
+  }
+  if (rest === "record/cancel") {
+    if (sent.startedAt !== recordingAt) return json({ ok: true });
+    lastComputer = `record-cancel-${chat}`;
+    recordingAt = 0;
+    return json({ ok: true });
+  }
+  return json({ error: "Not found" }, 404);
+}
+
 const server = Bun.serve<Data>({
   hostname: "127.0.0.1",
   port: PORT,
   fetch(request, srv) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+    const media = {
+      "/qa/chart.png": "photo.png",
+      "/qa/demo.mp4": "reply-demo.mp4",
+      "/qa/notes.mp3": "reply-notes.mp3",
+      "/qa/report.pdf": "reply-report.pdf",
+    }[url.pathname];
+    if (request.method === "GET" && media !== undefined) {
+      return new Response(Bun.file(new URL(`../fixtures/${media}`, import.meta.url)), {
+        headers: cors,
+      });
+    }
     if (url.pathname === "/test/mode" && request.method === "POST") {
       return request
         .json()
@@ -2024,11 +2996,16 @@ const server = Bun.serve<Data>({
             deaf?: boolean;
             tokens?: string;
             scenario?: string;
+            resetId?: string;
             served?: boolean;
             voice?: string;
             machine?: string;
+            signIn?: string;
             workspaceDelete?: string;
+            devices?: string;
+            frameAncestors?: string;
           }) => {
+            if (body.devices !== undefined) mode.devices = body.devices;
             if (body.voice !== undefined) mode.voice = body.voice;
             if (body.workspaceDelete !== undefined) mode.workspaceDelete = body.workspaceDelete;
             if (body.cookie !== undefined) mode.cookie = body.cookie;
@@ -2039,21 +3016,31 @@ const server = Bun.serve<Data>({
             if (body.scenario !== undefined) {
               scheduledCancelled.clear();
               scheduledPaused.clear();
+              testedRoutines.clear();
               lastCancelled = "";
               decidedTasks.clear();
               lastDecided = undefined;
               approvalRules.autoReview = true;
               approvalRules.next = 0;
               approvalRules.rules = [];
-              library = libraryThree();
+              library = libraryFor(body.scenario);
+              firstPosts();
               lastLibrary = "";
               libraryShares = 0;
               selectScenario(body.scenario);
             }
+            if (body.computer === "ok" || body.computer === "asleep") mode.computer = body.computer;
             // The computer's action under way ends, or starts, as another person's would.
             if (body.machine === "" || body.machine === "recover" || body.machine === "reset")
               machine.running = body.machine;
+            if (body.resetId !== undefined) {
+              mode.resetId = body.resetId;
+              drafts.clear();
+            }
+            // The provider's page answers the sign-in it holds.
+            if (body.signIn === "finish" || body.signIn === "refuse") endSignIn(body.signIn);
             if (body.served !== undefined) mode.served = body.served;
+            if (body.frameAncestors !== undefined) mode.frameAncestors = body.frameAncestors;
             if (body.auth !== undefined) mode.auth = body.auth;
             if (body.identity !== undefined) mode.identity = body.identity;
             if (body.offline !== undefined) mode.offline = body.offline;
@@ -2063,6 +3050,19 @@ const server = Bun.serve<Data>({
             return json({ ok: true });
           },
         );
+    }
+    // The iPhone revoked from another device: its token is refused and its sockets close, as the Worker does.
+    if (url.pathname === "/test/revoke-phone" && request.method === "POST") {
+      revokePhone();
+      return json({ ok: true });
+    }
+    const computerCall = /^\/test\/computer\/(.+)$/u.exec(url.pathname);
+    if (computerCall !== null) {
+      const description = url.searchParams.get("description");
+      return computerCall[1] === lastComputer &&
+        (description === null || description === lastTaught)
+        ? json({ ok: true })
+        : json({ last: lastComputer, description: lastTaught }, 409);
     }
     if (url.pathname === "/test/typing" && request.method === "POST") {
       return request.json().then((body: { usernames: string[] }) => {
@@ -2193,9 +3193,55 @@ const server = Bun.serve<Data>({
             : usernames.has(decodeURIComponent(value!));
       return json({ holds }, holds ? 200 : 409);
     }
-    const bearer =
+    // A bot publishes an embedded page, or publishes it again: a new snapshot, whose page posts `post` (`repeat` times
+    // over), and the Library sent to every socket after it, as the Worker's publish_page does.
+    if (url.pathname === "/test/publish" && request.method === "POST") {
+      return request.json().then((body: { id?: string; post?: string; repeat?: number }) => {
+        const id = body.id ?? EMBEDDED_PAGE.id;
+        const held = library.find((each) => each.id === id);
+        if (held !== undefined) {
+          held.version = (held.version ?? 0) + 1;
+          held.updatedAt += 1000;
+        } else
+          library.unshift({
+            ...(id === RELEASE_NOTES_PAGE.id ? RELEASE_NOTES_PAGE : EMBEDDED_PAGE),
+          });
+        if (body.post !== undefined) embeddedPosts.set(id, body.post.repeat(body.repeat ?? 1));
+        for (const each of sockets) send(each, { type: "session.library", library });
+        return json({ ok: true });
+      });
+    }
+    // Hours pass on the session's clock: grants minted before run toward their expiry.
+    if (url.pathname === "/test/grant-clock" && request.method === "POST") {
+      return request.json().then((body: { advance?: number }) => {
+        grantClock += body.advance ?? 0;
+        return json({ ok: true });
+      });
+    }
+    // A published page opens by its grant alone, before any sign-in, as the Worker's PAGE_ROUTE does, until the grant
+    // expires; a grant opens the page's current snapshot. The fixture is not the web app's origin, so it leaves out the
+    // Worker's `frame-ancestors` unless POST /test/mode {"frameAncestors"} names one.
+    const granted = /^\/api\/p\/repo\/(p\d+)\.(\d+)\.v\d+\/$/.exec(url.pathname);
+    if (granted !== null && request.method === "GET") {
+      const item = library.find((each) => each.id === granted[1] && each.embed === true);
+      if (item === undefined || Number(granted[2]) <= grantClock)
+        return json({ error: "No such page" }, 404);
+      // Counted as GET /test/received/page.<id>/<n> reads it: each load of a frame, so a reload shows.
+      received.set(`page.${item.id}`, (received.get(`page.${item.id}`) ?? 0) + 1);
+      return new Response(embeddedHtml(item.title, embeddedPosts.get(item.id) ?? ""), {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy":
+            "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" +
+            (mode.frameAncestors === "" ? "" : `; frame-ancestors ${mode.frameAncestors}`),
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+    const presentedToken =
       request.headers.get("authorization") === `Bearer ${TOKEN}` ||
       url.searchParams.get("token") === TOKEN;
+    const bearer = presentedToken && !phoneRevoked;
     const carried = request.headers.has("authorization") || url.searchParams.has("token");
     if (url.pathname.startsWith("/api/") && carried) credentials += 1;
     const signedIn = (request.headers.get("cookie") ?? "").includes("CF_Authorization=");
@@ -2209,7 +3255,43 @@ const server = Bun.serve<Data>({
       if (mode.tokens === "forbidden")
         return json({ error: "Only a signed-in person can create a device token" }, 403);
       minted += 1;
-      return json({ token: `pst_minted_${minted}`, expiresAt: 1_900_000_000 });
+      devices.unshift({
+        id: `dev_minted_${minted}`,
+        label: "",
+        issuedAt: 1_700_000_000_000,
+        expiresAt: 1_900_000_000_000,
+        older: false,
+      });
+      return json({
+        token: `pst_minted_${minted}`,
+        id: `dev_minted_${minted}`,
+        expiresAt: 1_900_000_000,
+      });
+    }
+    // The person's devices, as the Worker lists and revokes them (src/device-routes.ts).
+    const deviceRoute = /^\/api\/devices(?:\/([^/]+))?\/?$/u.exec(url.pathname);
+    if (deviceRoute !== null) {
+      if (mode.devices === "broken")
+        return json({ error: "The device directory did not answer" }, 500);
+      const listed = () =>
+        json({
+          devices: devices.map((each) => ({
+            ...each,
+            current: bearer && each.id === PHONE_DEVICE,
+          })),
+        });
+      const id = deviceRoute[1];
+      if (id === undefined && request.method === "GET") return listed();
+      if (id !== undefined && request.method === "DELETE") {
+        // Counted as GET /test/received/devices.revoke/<n> reads it: a cancelled confirmation sends nothing.
+        received.set("devices.revoke", (received.get("devices.revoke") ?? 0) + 1);
+        if (!devices.some((each) => each.id === decodeURIComponent(id)))
+          return json({ error: "No such device" }, 404);
+        if (decodeURIComponent(id) === PHONE_DEVICE) revokePhone();
+        devices = devices.filter((each) => each.id !== decodeURIComponent(id));
+        return listed();
+      }
+      return json({ error: "Method not allowed" }, 405);
     }
     // The person's workspaces, which serve no repository: listed and made here, and each one opened as a scope below.
     if (url.pathname === "/api/workspaces") {
@@ -2221,11 +3303,13 @@ const server = Bun.serve<Data>({
             const id = typeof body.id === "string" ? body.id : `ws-${workspaces.length + 1}`;
             if (!workspaces.some((each) => each.id === id))
               workspaces.unshift({ id, title: "New workspace" });
-            return json({ workspace: { id, title: "New workspace", url: `/ws/${id}/chat/1` } });
+            return json({
+              workspace: { id, title: "New workspace", url: `/ws/${id}?open=primary` },
+            });
           });
       return json({
-        workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}/chat/1` })),
-        ...(mode.served ? { repository: { name: "acme/web", url: "/chat/1" } } : {}),
+        workspaces: workspaces.map((each) => ({ ...each, url: `/ws/${each.id}?open=primary` })),
+        ...(mode.served ? { repository: { name: "acme/web", url: "/repo/chat/1" } } : {}),
       });
     }
     // Deleting one: it leaves the list, and none of its routes answers; one already gone is not found.
@@ -2236,21 +3320,37 @@ const server = Bun.serve<Data>({
       if (mode.workspaceDelete === "refused")
         return json({ error: "The workspace could not be deleted right now." }, 500);
       workspaces.splice(at, 1);
+      workspacePrimaryBots.delete(deleting[1]!);
       return json({ deleted: true });
     }
     const space = /^\/api\/workspaces\/([^/]+)(\/.*)$/u.exec(url.pathname);
     if (space !== null && !workspaces.some((each) => each.id === space[1]))
       return json({ error: "Not found" }, 404);
+    if (space !== null && space[2] === "/primary-bot") {
+      const scope = space[1]!;
+      if (request.method === "GET")
+        return json({ conversationId: workspacePrimaryBots.get(scope) ?? 1 });
+      if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
+      return request.json().then(({ conversationId }) => {
+        const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
+        if (
+          conversationId !== 1 &&
+          (bot === undefined || bot.archived || bot.members !== undefined)
+        )
+          return json({ ok: false, error: "Choose an active bot from this workspace." }, 400);
+        if (conversationId === 1) workspacePrimaryBots.delete(scope);
+        else workspacePrimaryBots.set(scope, conversationId);
+        for (const socket of sockets)
+          if (socket.data.workspace === scope)
+            send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+        return json({ ok: true, conversationId });
+      });
+    }
     if (space !== null && space[2] === "/sessions")
       return json({
         sessions: [{ id: "repo", title: "New workspace", repo: "", activeAt: 2000 }],
       });
-    const scoped =
-      /^\/api\/instances\/([0-9a-f-]+)(\/.*)$/u.exec(url.pathname) ??
-      (space === null ? null : space);
-    if (scoped !== null && space === null && scoped[1] !== "294eceac-3fd0-4502-a25a-88976d40a457")
-      return json({ error: "Not found" }, 404);
-    const apiPath = scoped === null ? url.pathname : "/api" + scoped[2];
+    const apiPath = space === null ? url.pathname : "/api" + space[2];
     if (apiPath === "/api/voice-notes" && request.method === "POST") {
       received.set("voice-notes", (received.get("voice-notes") ?? 0) + 1);
       return request.arrayBuffer().then((body) => {
@@ -2388,6 +3488,28 @@ const server = Bun.serve<Data>({
     }
     if (apiPath === "/api/apps" || apiPath.startsWith("/api/apps/"))
       return appsAnswer(request, apiPath);
+    // The workspace's webhook routines, as src/trigger-routes.ts lists and deletes them.
+    if (apiPath === "/api/triggers" && request.method === "GET") return json({ triggers: hooks });
+    const hookPath = /^\/api\/triggers\/([^/]+)$/u.exec(apiPath);
+    if (hookPath !== null && request.method === "DELETE") {
+      const before = hooks.length;
+      hooks = hooks.filter((each) => each.id !== decodeURIComponent(hookPath[1]!));
+      return hooks.length < before
+        ? json({ deleted: true })
+        : json({ error: "No such trigger" }, 404);
+    }
+    if (apiPath.startsWith("/api/computer/")) return computerAnswer(request, apiPath);
+    // An embedded page's signed-in open redirects to its grant, as src/pages-route.ts answers it behind the sign-in.
+    const pageOpen = /^\/api\/pages\/(p\d+)$/.exec(apiPath);
+    const opening =
+      pageOpen === null
+        ? undefined
+        : library.find((each) => each.id === pageOpen[1] && each.embed === true);
+    if (opening !== undefined && request.method === "GET")
+      return new Response(null, {
+        status: 303,
+        headers: { ...cors, Location: embeddedGrant(opening) },
+      });
     if (apiPath === "/api/machine" || apiPath.startsWith("/api/machine/"))
       return machineAnswer(request, apiPath);
     if (apiPath === "/api/identity") {
@@ -2413,7 +3535,7 @@ const server = Bun.serve<Data>({
                 title: SESSION_TITLE,
                 repo: mode.scenario === "s-long-repo" ? LONG_REPO : "acme/web",
                 activeAt: 2000,
-                url: scoped === null ? "/chat/1" : `/i/${scoped[1]}/chat/1`,
+                url: "/repo/chat/1",
               },
             ]
           : [],
@@ -2434,12 +3556,14 @@ const server = Bun.serve<Data>({
         srv.upgrade(request, {
           data: {
             id: mode.scenario,
+            workspace: space?.[1] ?? "",
             username,
             fromEntryId: Number(url.searchParams.get("fromEntryId")) || undefined,
             entries: new Map(),
             next: 0,
             connection,
             silent: mode.socket === "silent",
+            phone: presentedToken,
           },
         })
       )

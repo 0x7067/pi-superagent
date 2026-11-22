@@ -4,8 +4,9 @@
  *
  * - `repo:<owner/name>`: the workspace of the repository this deployment serves (`GITHUB_REPO`), through the GitHub
  *   connector. Production's data lives here.
- * - `instance:<uuid>`: a shared instance's workspace, connected to its own repository by its GitHub App setup.
  * - `workspace:<uuid>`: a workspace a person created, which serves no repository.
+ * - `instance:<uuid>`: a retired shared instance's workspace. It opens only to be erased
+ *   (`SessionIndex.retireInstances`), and opens nothing once it is.
  *
  * Every rule that depends on the kind is read from here, so the rest of the code asks one question.
  */
@@ -27,7 +28,7 @@ export const WORKSPACE_PREFIX = "workspace:";
 
 export type WorkspaceId = string & { readonly __brand: "WorkspaceId" };
 
-/** A workspace id is a lowercase UUID, as an instance id is. */
+/** A workspace id is a lowercase UUID. */
 export function isWorkspaceId(value: unknown): value is WorkspaceId {
   return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 }
@@ -37,6 +38,17 @@ export const workspaceSessionName = (id: WorkspaceId): string => `${WORKSPACE_PR
 /** The workspace id a session name carries, when it is a workspace a person created. */
 export function workspaceFromSessionName(name?: string): WorkspaceId | undefined {
   const id = name?.startsWith(WORKSPACE_PREFIX) ? name.slice(WORKSPACE_PREFIX.length) : undefined;
+  return isWorkspaceId(id) ? id : undefined;
+}
+
+/** Prefix of a retired shared instance's workspace. */
+export const RETIRED_INSTANCE_PREFIX = "instance:";
+
+/** The id a retired shared instance's session name carries. */
+export function retiredInstanceFromSessionName(name?: string): string | undefined {
+  const id = name?.startsWith(RETIRED_INSTANCE_PREFIX)
+    ? name.slice(RETIRED_INSTANCE_PREFIX.length)
+    : undefined;
   return isWorkspaceId(id) ? id : undefined;
 }
 
@@ -57,6 +69,11 @@ export type WorkspaceSummary = {
   /** The name the person gave it, else the one its main bot gave it after its first request; absent until then. */
   readonly title?: string;
   readonly createdAt: number;
+  /**
+   * How many things in it wait for the person, as its Needs you counts them: questions, approvals and Secure Forms.
+   * Absent while nothing waits.
+   */
+  readonly pending?: number;
 };
 
 /** The most characters a workspace's name keeps. */
@@ -66,5 +83,5 @@ export const MAX_WORKSPACE_NAME = 80;
 export const workspaceName = (value: unknown): string =>
   typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, MAX_WORKSPACE_NAME) : "";
 
-/** Where the app opens a workspace's main bot. */
-export const workspaceUrl = (id: WorkspaceId): string => `/ws/${id}/chat/1`;
+/** A workspace link opens whichever bot currently holds its primary role. */
+export const workspaceUrl = (id: WorkspaceId): string => `/ws/${id}?open=primary`;

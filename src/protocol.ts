@@ -6,6 +6,7 @@ import {
   type ModelImageType,
 } from "./image.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
+import { UserEntry } from "@earendil-works/pi-durable/entries";
 import type {
   BlockedReason,
   ConversationView,
@@ -17,6 +18,13 @@ import type {
 } from "@earendil-works/pi-durable";
 
 export const ROOT_CONVERSATION_ID = 1;
+
+/**
+ * Why a session closes a socket with code 1008: the device token that opened it was revoked (src/devices.ts). The app
+ * forgets that token and asks for another rather than reconnecting with it.
+ */
+export const DEVICE_SIGNED_OUT = "This device was signed out";
+export const REPOSITORY_RESET_CLOSE = "The repository workspace was reset. Reload to continue.";
 
 /**
  * A bot's picture (ADR 0001, "A bot is a chat a person keeps"): one of these characters, which every platform draws
@@ -58,6 +66,9 @@ export const MAX_GROUP_BOTS = 6;
 /** How long a bot's name may be: a name, not a paragraph. The list draws one line of it. */
 export const MAX_BOT_NAME_CHARACTERS = 80;
 
+/** How long a bot's label may be: a role in a few words, such as `Bookkeeper`, drawn on one line under its name. */
+export const MAX_BOT_LABEL_CHARACTERS = 40;
+
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
   /** Runs one subagent; filed under the conversation that spawned it. */
@@ -70,6 +81,8 @@ export const TASK_KIND = {
   scheduledDelivery: "app.deliver-scheduled-instruction",
   /** Sleeps between the session's own looks at its work, which need no model turn. */
   supervisor: "app.session-supervisor",
+  /** Sleeps through an event trigger's batch window, then sends what it gathered as one input. */
+  triggerBatch: "app.event-trigger-batch",
 } as const;
 
 /**
@@ -84,8 +97,18 @@ export type ActivityTask = TaskGraphNode & {
   readonly approval?: ApprovalCard;
 };
 
-/** Why a call asks first. */
-export type ApprovalKind = "message" | "action" | "delete" | "payment" | "settings" | "rule";
+/**
+ * Why a call asks first. `question`: the bot asked the person something with `ask` (src/approvals.ts), and the answer
+ * they type is the card's body.
+ */
+export type ApprovalKind =
+  | "message"
+  | "action"
+  | "delete"
+  | "payment"
+  | "settings"
+  | "rule"
+  | "question";
 
 /** What an outward call would do, as its approval card shows it. */
 export type ApprovalOperation = {
@@ -164,6 +187,10 @@ export interface ActivityGraph {
   readonly tasks: Readonly<Record<string, ActivityTask>>;
 }
 export const MAX_PROMPT_CHARACTERS = 100_000;
+/** What an embedded page may propose to send at once: a click's worth of words, not a document. */
+export const MAX_PAGE_MESSAGE_CHARACTERS = 4_000;
+/** How long the grant a signed-in person opens a private Library item with stays good (src/pages.ts mints it). */
+export const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;
@@ -320,11 +347,14 @@ export function daysEvery(days: readonly Weekday[]): string {
 
 const SCHEDULED_INSTRUCTION_PREFIX = "Scheduled instruction due now: ";
 const RECURRENCE_NOTE_PREFIX = "\n\nThis instruction recurs.";
+const TRIAL_NOTE =
+  "\n\nThis is a one-time test of the existing routine. Carry it out once and leave its schedule in place.";
 
 /** Input submitted when a scheduled instruction is due. Self-contained; no system-prompt support needed. */
 export function formatScheduledInstruction(scheduled: {
   readonly id: string;
   readonly instruction: string;
+  readonly trial?: true;
   readonly recurrence?: {
     readonly cadence: {
       readonly unit: "minute" | "hour" | "day" | "week" | "month";
@@ -336,6 +366,7 @@ export function formatScheduledInstruction(scheduled: {
   };
 }): string {
   const text = `${SCHEDULED_INSTRUCTION_PREFIX}${scheduled.instruction}`;
+  if (scheduled.trial) return `${text}${TRIAL_NOTE}`;
   if (scheduled.recurrence === undefined) return text;
   const {
     cadence: { interval, unit },
@@ -353,6 +384,7 @@ export function formatScheduledInstruction(scheduled: {
 export function parseScheduledInstruction(content: string): string | undefined {
   if (!content.startsWith(SCHEDULED_INSTRUCTION_PREFIX)) return undefined;
   const text = content.slice(SCHEDULED_INSTRUCTION_PREFIX.length);
+  if (text.endsWith(TRIAL_NOTE)) return text.slice(0, -TRIAL_NOTE.length);
   const note = text.lastIndexOf(RECURRENCE_NOTE_PREFIX);
   return note === -1 ? text : text.slice(0, note);
 }
@@ -439,15 +471,26 @@ export interface VoiceNote {
   readonly path: string;
 }
 
+/** The embedded page a message came from: the person sent what the page wrote (src/pages.ts, `admitPageMessage`). */
+export interface FromPage {
+  readonly id: string;
+  readonly title: string;
+}
+
 /** The person's original message, separate from the worker-only instructions in model context. */
 export const PERSON_INPUT_KIND = "app.person-input";
 /** The model input for a request already recorded in the transcript. */
 export const WORKER_INPUT_KIND = "app.worker-input";
 export const WORK_ITEM_FAILURE_KIND = "app.work-item-failure";
-export function personInput(
-  entry: { readonly kind: string; readonly data?: unknown } | undefined,
-):
-  | { author: string; text: string; images: PromptImage[]; at?: number; voice?: VoiceNote }
+export function personInput(entry: { readonly kind: string; readonly data?: unknown } | undefined):
+  | {
+      author: string;
+      text: string;
+      images: PromptImage[];
+      at?: number;
+      voice?: VoiceNote;
+      page?: FromPage;
+    }
   | undefined {
   if (
     entry?.kind !== PERSON_INPUT_KIND ||
@@ -467,11 +510,29 @@ export function personInput(
     typeof entry.data.voice.path === "string"
       ? { voice: { seconds: entry.data.voice.seconds, path: entry.data.voice.path } }
       : {}),
+    ...(isRecord(entry.data.page) &&
+    typeof entry.data.page.id === "string" &&
+    typeof entry.data.page.title === "string"
+      ? { page: { id: entry.data.page.id, title: entry.data.page.title } }
+      : {}),
   };
 }
 
-/** An answer a member bot posted in a group (src/group.ts): a passive entry of the group's transcript, in the bot's own name. */
+/**
+ * A bot's words for a person, in its own name: an answer a member bot posted in a group (src/group.ts), or a reply a bot
+ * sent in its own chat (src/reply.ts). A passive entry of the transcript the person reads.
+ */
 export const BOT_POST_KIND = "app.bot-post";
+
+/** The tool a bot speaks to a person with (src/reply.ts). */
+export const REPLY_TOOL_NAME = "reply";
+
+/** Whether an entry is a reply its own conversation's bot sent: a post whose sender is the conversation itself. */
+export const isOwnReply = (entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+  readonly conversationId: number;
+}): boolean => botPost(entry)?.from === entry.conversationId;
 
 export type BotPost = {
   readonly from: number;
@@ -496,6 +557,56 @@ export function botPost(
     return undefined;
   return { from, name, picture, text, at };
 }
+
+/**
+ * A group's message as a member bot reads it (src/group.ts): its input in the bot's own conversation, which starts the
+ * bot's turn for the group. The person reads the group, so the bot's own chat shows neither it nor that turn.
+ */
+export const GROUP_RELAY_KIND = "app.group-relay";
+
+/**
+ * Whether an entry opens a turn, and whose: `"group"` for a group's message to a member bot, `"chat"` for an input
+ * that asks the bot to answer in its own chat (a person's message, a scheduled instruction, a handoff), and `undefined`
+ * for what goes on inside a turn: an answer, a tool's result, a compaction's summary, the host's lines and its nudge
+ * after an empty answer. A group's message stored before it had a kind of its own is told by its first line.
+ */
+export function turnOpener(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+  readonly model?: readonly unknown[];
+}): "group" | "chat" | undefined {
+  if (entry.kind === GROUP_RELAY_KIND) return "group";
+  const person = personInput(entry);
+  if (person !== undefined) return person.author === "" ? undefined : "chat";
+  if (entry.kind !== UserEntry.kind) return undefined;
+  const first = entry.model?.[0];
+  if (!isRecord(first) || first.role !== "user") return undefined;
+  const text =
+    typeof first.content === "string"
+      ? first.content
+      : Array.isArray(first.content)
+        ? first.content
+            .map((part: unknown) =>
+              isRecord(part) && typeof part.text === "string" ? part.text : "",
+            )
+            .join("")
+        : "";
+  if (text === EMPTY_ANSWER_NUDGE) return undefined;
+  return LEGACY_GROUP_RELAY.test(text) ? "group" : "chat";
+}
+
+/** A group's message as a member read it before it had a kind of its own: its first line (src/group.ts `header`). */
+const LEGACY_GROUP_RELAY = /^\[group [^\n]* · id \d+ · hop \d+\] /u;
+
+/**
+ * Tools whose result carries a card only the person acts on: the browser handed to them, and a trigger's key. A bot
+ * that calls one in a turn it takes for a group shows the card in its own chat, where the person can reach it.
+ */
+export const PERSON_CARD_TOOLS: readonly string[] = [
+  "browser_take_over",
+  "create_trigger",
+  "request_app",
+];
 
 /**
  * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
@@ -546,7 +657,13 @@ export interface QueuedInput {
 export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInput[] {
   const items: QueuedInput[] = [];
   for (const item of inbox?.items ?? []) {
-    if (item.mode === "write" || item.entry?.kind === WORKER_INPUT_KIND) continue;
+    // A group's message to a member bot is the group's: the bot's own chat does not show it waiting either.
+    if (
+      item.mode === "write" ||
+      item.entry?.kind === WORKER_INPUT_KIND ||
+      item.entry?.kind === GROUP_RELAY_KIND
+    )
+      continue;
     const person = personInput(item.entry);
     const content =
       person === undefined
@@ -579,14 +696,22 @@ export interface ConversationSummary {
   readonly pinnedAt?: number;
   /** A bot's picture: present on every chat a person keeps that is a bot. */
   readonly picture?: BotPicture;
+  /** A bot's label: its role in a few words, which the person gave it; absent while it has none. */
+  readonly label?: string;
   /** A group chat's bots, by conversation id: present only on a group. */
   readonly members?: readonly number[];
+  /**
+   * One line of the last thing the conversation's bot said, as plain text (src/said.ts): what its row shows under its
+   * name. Absent while it has said nothing, and on a conversation no row shows.
+   */
+  readonly said?: string;
 }
 
 /** What a person asked for one of their bots, as the app sends it: one of the verbs on a chat of their own. */
 export type ChatManageAction =
   | { readonly kind: "rename"; readonly title: string }
   | { readonly kind: "picture"; readonly picture: BotPicture }
+  | { readonly kind: "label"; readonly label: string }
   | { readonly kind: "archive"; readonly archived: boolean }
   | { readonly kind: "pin"; readonly pinned: boolean }
   | { readonly kind: "delete" };
@@ -609,6 +734,10 @@ export interface ScheduledSummary {
   readonly id: string;
   /** The instruction, shortened to a line. */
   readonly title: string;
+  /** The bot it runs in: the conversation it is delivered to. Absent from an older Worker. */
+  readonly conversationId?: number;
+  /** The whole instruction, as its bot reads it at each run. Absent from an older Worker. */
+  readonly instruction?: string;
   /** When it is delivered next, in Unix milliseconds. */
   readonly nextAt: number;
   /** For a recurring instruction: its cadence, such as `day` or `2 weeks`, or for one on chosen days `weekday`. */
@@ -672,6 +801,10 @@ export interface LibraryItemSummary {
   readonly updatedAt: number;
   readonly open: string;
   readonly shared?: string;
+  /** A page its bot shows inside its message, where the page may propose a message to the bot. */
+  readonly embed?: true;
+  /** The snapshot it serves: a later publish has a larger one, so a frame showing an older one draws it again. */
+  readonly version: number;
 }
 
 /** What a person does to a Library item: share it by link, stop sharing it, or remove it. */
@@ -788,6 +921,11 @@ export type ClientCommand =
       readonly content: string;
       /** The images attached to the message, in the order they were attached. */
       readonly images?: readonly PromptImage[];
+      /**
+       * The embedded Library page whose words these are: the person sent what the page proposed. It goes to the bot
+       * that made the page, whatever conversation the command names, and carries no image.
+       */
+      readonly page?: string;
     }
   | {
       /**
@@ -819,11 +957,26 @@ export type ClientCommand =
       readonly scheduleId: string;
     }
   | {
+      /** Run the current instruction once now, by its routine's stable ID. */
+      readonly type: "schedule.test";
+      readonly requestId: string;
+      readonly scheduleId: string;
+    }
+  | {
       /** A person shares a Library item by link, stops sharing it (its link stops working), or removes it. */
       readonly type: "library.manage";
       readonly requestId: string;
       readonly itemId: string;
       readonly action: LibraryAction;
+    }
+  | {
+      /**
+       * The grant an embedded page is framed from, asked over the app's own signed-in connection: a native app has no
+       * Cloudflare Access cookie for `/api/pages/<id>`, and a frame carries no device token.
+       */
+      readonly type: "library.grant";
+      readonly requestId: string;
+      readonly itemId: string;
     }
   | {
       /**
@@ -838,6 +991,7 @@ export type ClientCommand =
       /** The person's draft is gone: they sent it, or emptied the composer. */
       readonly type: "draft.clear";
       readonly requestId: string;
+      readonly conversationId?: number;
     }
   | {
       /**
@@ -883,9 +1037,14 @@ export type CommandResult =
           }
         | { readonly command: "approval.rules"; readonly rules: ApprovalRulesSummary }
         | {
+            readonly command: "library.grant";
+            /** The page's path on the public pages route, good for a few hours. */
+            readonly grant: string;
+          }
+        | {
             readonly command: Exclude<
               ClientCommandType,
-              "conversation.entries" | "session.search" | "approval.rules"
+              "conversation.entries" | "session.search" | "approval.rules" | "library.grant"
             >;
           }
       ))
@@ -905,6 +1064,10 @@ export type ServerEvent =
       readonly type: "session.snapshot";
       readonly session: {
         readonly conversations: readonly ConversationSummary[];
+        /** Chosen primary bot, omitted while Main has that role. */
+        readonly primaryBot?: number;
+        /** Changes only when the repository workspace is reset. */
+        readonly resetId?: string;
         readonly activity?: ActivityGraph;
         /** Absent while nothing is scheduled. */
         readonly scheduled?: readonly ScheduledSummary[];
@@ -1160,7 +1323,9 @@ const commandTypes = new Set<ClientCommandType>([
   "schedule.cancel",
   "schedule.pause",
   "schedule.resume",
+  "schedule.test",
   "library.manage",
+  "library.grant",
   "draft.save",
   "draft.clear",
   "approval.decide",
@@ -1266,14 +1431,20 @@ const APPROVAL_KINDS = new Set<string>([
   "payment",
   "settings",
   "rule",
+  "question",
 ]);
 
-const approvalCard = (value: unknown): ApprovalCard => {
+/**
+ * A parked call's card. A card of a kind this client does not know, which a newer server added, reads as no card: the
+ * task still shows, and the rest of the snapshot is not refused for it.
+ */
+const approvalCard = (value: unknown): ApprovalCard | undefined => {
   const invalid = () => new Error("Activity task approval is invalid");
+  if (isRecord(value) && typeof value.kind === "string" && !APPROVAL_KINDS.has(value.kind))
+    return undefined;
   if (
     !isRecord(value) ||
     typeof value.kind !== "string" ||
-    !APPROVAL_KINDS.has(value.kind) ||
     typeof value.action !== "string" ||
     typeof value.title !== "string" ||
     typeof value.tool !== "string" ||
@@ -1394,9 +1565,17 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
     if (!isBotPicture(value.picture)) throw new Error("Conversation picture is invalid");
     summary.picture = value.picture;
   }
+  if (value.label !== undefined) {
+    if (typeof value.label !== "string") throw new Error("Conversation label is invalid");
+    if (value.label !== "") summary.label = value.label;
+  }
   if (value.members !== undefined) {
     if (!Array.isArray(value.members)) throw new Error("Conversation members are invalid");
     summary.members = value.members.map((id) => requireId(id, "conversation.members"));
+  }
+  if (value.said !== undefined) {
+    if (typeof value.said !== "string") throw new Error("Conversation said is invalid");
+    if (value.said !== "") summary.said = value.said;
   }
   return summary;
 };
@@ -1453,6 +1632,9 @@ const parseLibrary = (value: unknown): LibraryItemSummary[] => {
       updatedAt: item.updatedAt,
       open: item.open,
       ...(item.shared === undefined ? {} : { shared: item.shared }),
+      ...(item.embed === true ? { embed: true as const } : {}),
+      // A Worker from before revisions sends none: its pages draw as one revision.
+      version: typeof item.version === "number" ? item.version : 0,
     };
   });
 };
@@ -1505,7 +1687,12 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
       (item.time !== undefined && typeof item.time !== "string") ||
       (item.timezone !== undefined && typeof item.timezone !== "string") ||
       (item.paused !== undefined && item.paused !== true) ||
-      (item.routine !== undefined && typeof item.routine !== "string")
+      (item.routine !== undefined && typeof item.routine !== "string") ||
+      (item.conversationId !== undefined &&
+        (typeof item.conversationId !== "number" ||
+          !Number.isSafeInteger(item.conversationId) ||
+          item.conversationId < 1)) ||
+      (item.instruction !== undefined && typeof item.instruction !== "string")
     ) {
       throw new Error("Scheduled item is invalid");
     }
@@ -1513,6 +1700,8 @@ const parseScheduled = (value: unknown): ScheduledSummary[] => {
     return {
       id: item.id,
       title: item.title,
+      ...(item.conversationId === undefined ? {} : { conversationId: item.conversationId }),
+      ...(item.instruction === undefined ? {} : { instruction: item.instruction }),
       nextAt: item.nextAt,
       ...(item.every === undefined ? {} : { every: item.every }),
       ...(item.days === undefined ? {} : { days: item.days }),
@@ -1634,6 +1823,7 @@ export function parseClientCommand(message: string): ClientCommand {
             archived?: unknown;
             pinned?: unknown;
             picture?: unknown;
+            label?: unknown;
           }
         | undefined;
       if (!isRecord(action)) throw new InvalidClientCommand("action must be an object");
@@ -1656,6 +1846,16 @@ export function parseClientCommand(message: string): ClientCommand {
           requestId,
           conversationId,
           action: { kind: "picture", picture: action.picture },
+        };
+      }
+      if (action.kind === "label") {
+        if (typeof action.label !== "string")
+          throw new InvalidClientCommand("label must be a string");
+        return {
+          type: value.type,
+          requestId,
+          conversationId,
+          action: { kind: "label", label: action.label },
         };
       }
       if (action.kind === "archive" || action.kind === "pin") {
@@ -1691,12 +1891,22 @@ export function parseClientCommand(message: string): ClientCommand {
       if (value.content.length > MAX_PROMPT_CHARACTERS) {
         throw new InvalidClientCommand(`content cannot exceed ${MAX_PROMPT_CHARACTERS} characters`);
       }
+      if (value.page !== undefined) {
+        if (typeof value.page !== "string" || !/^p\d{1,20}$/u.test(value.page))
+          throw new InvalidClientCommand("page must name a Library page");
+        if (images.length > 0) throw new InvalidClientCommand("a page's message carries no image");
+        if (value.content.length > MAX_PAGE_MESSAGE_CHARACTERS)
+          throw new InvalidClientCommand(
+            `a page's message cannot exceed ${MAX_PAGE_MESSAGE_CHARACTERS} characters`,
+          );
+      }
       return {
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
         content: value.content,
         ...(images.length === 0 ? {} : { images }),
+        ...(value.page === undefined ? {} : { page: value.page }),
       };
     }
     case "conversation.entries": {
@@ -1753,7 +1963,8 @@ export function parseClientCommand(message: string): ClientCommand {
     }
     case "schedule.cancel":
     case "schedule.pause":
-    case "schedule.resume": {
+    case "schedule.resume":
+    case "schedule.test": {
       if (typeof value.scheduleId !== "string" || value.scheduleId.trim().length === 0) {
         throw new InvalidClientCommand("scheduleId must name a scheduled instruction");
       }
@@ -1782,10 +1993,26 @@ export function parseClientCommand(message: string): ClientCommand {
         action: value.action as LibraryAction,
       };
     }
+    case "library.grant": {
+      if (
+        typeof value.itemId !== "string" ||
+        value.itemId.trim().length === 0 ||
+        value.itemId.length > MAX_LIBRARY_ID_CHARACTERS
+      ) {
+        throw new InvalidClientCommand("itemId must name a Library item");
+      }
+      return { type: value.type, requestId, itemId: value.itemId };
+    }
     case "draft.save":
       return { type: value.type, requestId, draft: requireDraft(value.draft) };
     case "draft.clear":
-      return { type: value.type, requestId };
+      return {
+        type: value.type,
+        requestId,
+        ...(value.conversationId === undefined
+          ? {}
+          : { conversationId: requireId(value.conversationId, "conversationId") }),
+      };
     case "approval.decide": {
       const decision = value.decision;
       if (decision !== "allow" && decision !== "always" && decision !== "deny") {
@@ -1962,6 +2189,12 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         type: value.type,
         session: {
           conversations,
+          ...(typeof value.session.primaryBot === "number" &&
+          Number.isSafeInteger(value.session.primaryBot) &&
+          value.session.primaryBot > ROOT_CONVERSATION_ID
+            ? { primaryBot: value.session.primaryBot }
+            : {}),
+          ...(typeof value.session.resetId === "string" ? { resetId: value.session.resetId } : {}),
           ...(value.session.activity === undefined
             ? {}
             : { activity: parseActivityGraph(value.session.activity) }),
@@ -2063,6 +2296,10 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
         if (command === "approval.rules") {
           if (!isRulesSummary(value.rules)) throw new Error("Approval rules are invalid");
           return { ...receipt, command, rules: value.rules };
+        }
+        if (command === "library.grant") {
+          if (typeof value.grant !== "string") throw new Error("Page grant is invalid");
+          return { ...receipt, command, grant: value.grant };
         }
         return { ...receipt, command };
       }

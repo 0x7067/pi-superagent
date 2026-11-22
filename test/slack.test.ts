@@ -122,13 +122,34 @@ async function openWorkspace() {
   /** What Slack answers each post with, in turn; `{ok: true}` once these run out. */
   const slackAnswers: Response[] = [];
   let clock = NOW * 1000;
+  let reports = 0;
   const faux = fauxProvider();
   faux.setResponses(
     Array.from({ length: 60 }, () => (transcript: { messages: readonly Message[] }) => {
       prompts.push(JSON.stringify(transcript.messages));
       const last = transcript.messages.at(-1);
+      // "two reports please" is answered with two long replies, one per tool round.
+      if (last?.role === "toolResult" && reports === 1) {
+        reports = 2;
+        return fauxAssistantMessage(
+          [fauxToolCall("reply", { message: `Second. ${"b".repeat(7_000)}` })],
+          { stopReason: "toolUse" },
+        );
+      }
       if (last?.role === "toolResult") return fauxAssistantMessage([fauxText("Reacted.")]);
       const said = last === undefined ? "" : textOf(last);
+      if (said.includes("two reports please")) {
+        reports = 1;
+        return fauxAssistantMessage(
+          [fauxToolCall("reply", { message: `First. ${"a".repeat(7_000)}` })],
+          { stopReason: "toolUse" },
+        );
+      }
+      if (said.includes("status please"))
+        return fauxAssistantMessage(
+          [fauxText("Checking my notes."), fauxToolCall("reply", { message: "All green." })],
+          { stopReason: "toolUse" },
+        );
       if (said.includes("react please"))
         return fauxAssistantMessage(
           [
@@ -522,6 +543,16 @@ describe("a bot in Slack", () => {
     await world.harness.close(context);
   });
 
+  it("posts the bot's reply into the thread, not its notes or the words it ends the turn with", async () => {
+    const world = await openWorkspace();
+    await world.receive(await signed(mention("Ev35", "1800000070.000100", "status please")));
+    await drain(world.harness);
+    expect(world.posted.map(({ body }) => body)).toEqual([
+      { channel: "C0GENERAL", thread_ts: "1800000070.000100", markdown_text: "All green." },
+    ]);
+    await world.harness.close(context);
+  });
+
   it("posts again when Slack rate-limits the reply, after the wait Slack asks for", async () => {
     const world = await openWorkspace();
     world.slackAnswers.push(
@@ -547,6 +578,38 @@ describe("a bot in Slack", () => {
         thread_ts: "1800000250.000650",
         markdown_text: "Answer to: busy channel",
       },
+    ]);
+    await world.harness.close(context);
+  });
+
+  it("posts each reply on its own, in order, and resumes at the one Slack rate-limited", async () => {
+    const world = await openWorkspace();
+    world.slackAnswers.push(
+      Response.json({ ok: true }),
+      Response.json(
+        { ok: false, error: "ratelimited" },
+        { status: 429, headers: { "Retry-After": "3" } },
+      ),
+    );
+    await world.receive(await signed(mention("Ev56", "1800000260.000660", "two reports please")));
+    const reply = await sleepingReply(world.harness);
+    world.advance(3_000);
+    await world.harness.waitForTask(reply, context);
+    const first = `First. ${"a".repeat(7_000)}`;
+    const second = `Second. ${"b".repeat(7_000)}`;
+    // Each whole, though together they pass one post's limit; the first is not posted again.
+    expect(world.posted.map(({ body }) => body.markdown_text)).toEqual([first, second, second]);
+    await world.harness.close(context);
+  });
+
+  it("still posts the next reply when Slack refuses one", async () => {
+    const world = await openWorkspace();
+    world.slackAnswers.push(Response.json({ ok: false, error: "msg_too_long" }));
+    await world.receive(await signed(mention("Ev57", "1800000270.000670", "two reports please")));
+    await drain(world.harness);
+    expect(world.posted.map(({ body }) => String(body.markdown_text).slice(0, 7))).toEqual([
+      "First. ",
+      "Second.",
     ]);
     await world.harness.close(context);
   });

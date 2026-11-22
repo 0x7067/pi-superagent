@@ -118,6 +118,40 @@ describe("the workspace's secrets", () => {
 });
 
 describe("connected apps", () => {
+  it("offers setup for a listed app without creating accounts or calling the provider", async () => {
+    const { faux, harness, ask, results, transcript, service } = await openWorkspace();
+    faux.setResponses([
+      fauxAssistantMessage(
+        [
+          fauxToolCall("request_app", { app: " Slack " }, { id: "offer" }),
+          fauxToolCall("request_app", { app: "https://example.invalid" }, { id: "bad" }),
+        ],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Open the Slack card to connect it.")]),
+    ]);
+    try {
+      await ask("Can you look at Slack?");
+      expect(await results()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            text: expect.stringContaining("Offered Slack setup"),
+            isError: false,
+          }),
+          expect.objectContaining({
+            text: expect.stringContaining("Choose a listed app ID"),
+            isError: true,
+          }),
+        ]),
+      );
+      expect(await transcript()).toContain('"details":{"app":"slack","title":"Slack"');
+      expect((await harness.snapshot(Apps, context))?.apps ?? []).toEqual([]);
+      expect(service.seen).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("sign a bot's request to their host on the way out, and the bot never sees the token", async () => {
     const world = await openWorkspace();
     await addConnector(

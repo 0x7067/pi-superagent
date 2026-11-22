@@ -1,0 +1,70 @@
+test "rich replies show a table, preserve code spacing and open media on a narrow phone"
+  size 320x800
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-rich-reply"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  expect text "text-3-0" == "## Three ways to take notes[1]"
+  expect text "text-3-1" == "The **offline** choice depends on your workflow. See [the guide](<https://example.com/notes-guide>) or [closing bracket \\] syntax](<https://example.com/regex>)."
+  expect tree has "text-3-2"
+  expect layout "text-3-2" width <= 320
+  expect text "text-3-3-language" == "python"
+  tap "text-3-3-copy"
+  expect text "text-3-3-copy-label" == "Copied"
+  clock +2001
+  expect text "text-3-3-copy-label" == "Copy code"
+  expect text "text-3-3" == "print('first line')\n\nprint('last line')"
+  expect tree has "text-3-5-video"
+  expect tree has "text-3-6-audio"
+  expect text "text-3-7-link" == "Download the report"
+  tap "text-3-4"
+  expect tree has "lightbox-image"
+  tap "lightbox-close"
+  expect state lightboxSrc == ""
+
+  expect text "text-3-7-detail" == "PDF"
+  expect text "text-3-8-title" == "Vendor diagram"
+  expect tree has "text-3-10"
+  expect text "text-3-10-detail" == "example.com"
+  expect text "text-3-10-link" == "Markdown formatting guide"
+  expect layout "text-3-10" width <= 320
+  expect text "text-3-11-load" == "Load audio"
+  expect tree missing "text-3-11-audio"
+
+  expect text "text-3-9" == "Write `[^source]` to cite a note. See [`[` operator](<https://example.com/notes-guide>) and [`]` operator](<https://example.com/notes-guide>) plus [title](<https://example.com/title>). Another source[2]. Search [backslash](<https://example.com/search?q=foo%5C.bar>)."
+  expect text "text-3-12-link" == "Diagram on GitHub"
+  expect text "text-3-12-detail" == "github.com"
+  expect text "text-3-13" == "The **comparison chart** below shows the trade-offs."
+  expect text "text-3-14-caption" == "Chart with an adjacent caption"
+  expect text "text-3-15" == "\\>50% of respondents chose Obsidian.\n_Use the chart to choose._ Use `color:\n#336699` for the original palette. See [the release notes for 2. March](<https://example.com/releases>). See [patterns for logs: **`\\[warn\\]\n\\[error\\]`**](<https://example.com/logs>). See [www.example.com`/api\n  /v2`](<https://example.com/api>)."
+  expect text "text-3-16-caption" == "First view"
+  expect text "text-3-17-title" == "Second view"
+  expect text "text-3-18" == "Leave the code span `![literal](/qa/chart.png)` as text."
+  tap "text-3-14"
+  expect tree has "lightbox-image"
+  tap "lightbox-close"
+  expect tree has "text-3-19"
+  expect text "text-3-20-caption" == "The chart in the checklist"
+  expect text "text-3-21" == "1. https://example.com/compatibility\n2. https://example.com/second-source"
+  request GET "/qa/chart.png"
+  request GET "/qa/demo.mp4"
+  request GET "/qa/notes.mp3"
+  request GET "/qa/report.pdf"
+
+test "a selected table cell can be quoted"
+  size 1280x840
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-rich-reply"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock +1
+  tap "text-3-2-cell-1-0" drag 82 0 from 1 10 mouse
+  expect tree has "selection-quote-3"
+  expect state selText == "Obsidian"
+  tap "selection-use-3"
+  expect text "quote-draft-author" == "Quoted from Agent"

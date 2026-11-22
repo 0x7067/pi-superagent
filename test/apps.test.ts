@@ -217,9 +217,18 @@ describe("signers", () => {
     expect(pick("https://mcp.atlassian.com/v2/mcp/sse")).toEqual(["acc_a"]);
     expect(pick("https://mcp.atlassian.com/v2/mcpx")).toEqual(["acc_host"]);
     expect(pick("https://mcp.atlassian.com/v1/mcp")).toEqual(["acc_host"]);
-    // Only https on the default port is ever signed.
+    // The configured origin must match, and host-wide credentials stay on the default HTTPS port.
     expect(pick("http://mcp.atlassian.com/v2/mcp")).toEqual([]);
     expect(pick("https://mcp.atlassian.com:8443/v2/mcp")).toEqual([]);
+    const customPort = {
+      ...atlassian,
+      connect: { kind: "mcp" as const, url: "https://mcp.atlassian.com:8443/v2/mcp" },
+    };
+    const portScoped = signersOf(apps, [customPort]);
+    expect(
+      signersFor(portScoped, new URL(customPort.connect.url)).map((each) => each.account),
+    ).toEqual(["acc_a"]);
+    expect(signersFor(portScoped, new URL("https://mcp.atlassian.com:8444/v2/mcp"))).toEqual([]);
   });
 
   it("pick the account asked for, else the first that works", () => {

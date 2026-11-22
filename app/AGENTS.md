@@ -12,7 +12,8 @@ Run `pnpm app:test <file>.test.contract` from the repository root. Exact starts 
 
 A platform's own input — the layout viewport the keyboard leaves, a rotation, a connection that stops delivering
 without closing — is fed to the app's own code path in `platform.test.contract`, which says how each one is. None of
-them proves that a device reports it: that half is named in the pull request, as README's "Nothing unproven" says.
+them proves that a device reports it: the pull request names that half, as the root AGENTS.md's rule on device-reported
+behaviour says.
 
 For SDK upgrades, follow [the upgrade notes](../docs/research/exact-upgrade.md). This project owns its launcher
 and manifest; Exact's scaffold updater would overwrite the launcher.

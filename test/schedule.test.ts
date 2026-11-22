@@ -24,12 +24,14 @@ import {
   firstRunAt,
   nextRecurrenceRunAt,
   PausedSchedules,
+  pauseInstruction,
   ScheduleDeliveries,
   RoutineRuns,
   routineOf,
   ScheduledList,
   type ScheduleRecurrence,
   type ScheduledInstruction,
+  testInstruction,
 } from "../src/schedule.ts";
 import {
   createCancelScheduleTool,
@@ -1075,14 +1077,22 @@ describe("the list of scheduled instructions", () => {
       {
         id: "schedule:a",
         title: "Check the oven",
+        instruction: "Check the oven",
         nextAt: NOW + 1_000,
         every: "day",
         routine: "schedule:a",
       },
-      { id: "schedule:b", title: "Check the oven", nextAt: NOW + 2_000, routine: "schedule:b" },
+      {
+        id: "schedule:b",
+        title: "Check the oven",
+        instruction: "Check the oven",
+        nextAt: NOW + 2_000,
+        routine: "schedule:b",
+      },
       {
         id: "schedule:c",
         title: "Check the oven",
+        instruction: "Check the oven",
         nextAt: NOW + 3_000,
         every: "2 weeks",
         routine: "schedule:c",
@@ -1250,6 +1260,45 @@ async function openScheduleTools() {
     },
   };
 }
+
+describe("testing a routine", () => {
+  it.each([false, true])("runs once without moving its schedule (paused=%s)", async (paused) => {
+    const { faux, session, main, deliver, answers, live } = await openScheduleTools();
+    const id = "schedule:existing";
+    const runAt = NOW + DAY_MS;
+    faux.setResponses([fauxAssistantMessage([fauxText("Checked the oven.")])]);
+    try {
+      const original = {
+        id,
+        instruction: "Check the oven",
+        runAt,
+        recurrence: { cadence: { unit: "day", interval: 1 }, timezone: "UTC" } as const,
+      };
+      await deliver(original);
+      if (paused) await session.commit((tx) => pauseInstruction(tx, id), context);
+      const runTest = (routine: string) =>
+        session.commit((tx) => testInstruction(tx, routine, NOW), context);
+      expect(await runTest("schedule:missing")).toBe("missing");
+      expect(await Promise.all([runTest(id), runTest(id)])).toEqual(["started", "already"]);
+      await drain(session);
+      expect(await answers()).toEqual(["Checked the oven."]);
+      const runs = await session.commit(async (tx) => {
+        const history = await tx.doc(RoutineRuns, main.id, id, null);
+        return history.runs.map((run) => ({ ...run }));
+      }, context);
+      expect(runs).toEqual([
+        { id: expect.stringContaining("test:"), at: NOW, outcome: "succeeded" },
+      ]);
+      expect((await live()).map(({ input }) => input)).toEqual([
+        { ...original, conversationId: main.id },
+      ]);
+      const document = await session.snapshot(PausedSchedules, context);
+      expect(document?.paused).toEqual(paused ? [{ ...original, conversationId: main.id }] : []);
+    } finally {
+      await session.close(context);
+    }
+  });
+});
 
 describe("the schedule tools", () => {
   it("lists what is scheduled with its id, its words, when it is next due and its cadence", async () => {
@@ -1983,6 +2032,9 @@ describe("routines: limits, pause and resume, and the run history", () => {
       {
         id: "schedule:a",
         title: "Check the oven",
+        // The paused instruction's own record: the bot it runs in, and its words.
+        conversationId: 0,
+        instruction: "Check the oven",
         nextAt: NOW + 1_000,
         paused: true,
         routine: "schedule:a",
@@ -1990,6 +2042,7 @@ describe("routines: limits, pause and resume, and the run history", () => {
       {
         id: "schedule:b-3",
         title: "Water the plants",
+        instruction: "Water the plants",
         nextAt: NOW + 2_000,
         every: "day",
         routine: "schedule:b",
@@ -2000,6 +2053,7 @@ describe("routines: limits, pause and resume, and the run history", () => {
     expect(list.list()[0]).toEqual({
       id: "schedule:a",
       title: "Check the oven",
+      instruction: "Check the oven",
       nextAt: NOW + 1_000,
       routine: "schedule:a",
     });
@@ -2506,6 +2560,7 @@ describe("routines on chosen days of the week", () => {
       {
         id: "schedule:old",
         title: "Check the oven",
+        instruction: "Check the oven",
         nextAt: NOW,
         every: "day",
         routine: "schedule:old",
@@ -2513,6 +2568,7 @@ describe("routines on chosen days of the week", () => {
       {
         id: "schedule:new",
         title: "Post the watch list",
+        instruction: "Post the watch list",
         nextAt: at("2026-11-23T08:00:00Z"),
         // A client that predates days still reads "Every weekday".
         every: "weekday",

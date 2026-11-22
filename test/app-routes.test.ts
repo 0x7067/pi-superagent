@@ -20,7 +20,10 @@ describe("the web app's paths", () => {
     ["/ws/8202d192-5f3a-4b7c-9d0e-1f2a3b4c5d6e/", "/ws/8202d192-5f3a-4b7c-9d0e-1f2a3b4c5d6e"],
     ["/ws/abc/chat/2/", "/ws/abc/chat/2"],
     ["/ws/abc/activity//", "/ws/abc/activity"],
-    ["/chat/1/", "/chat/1"],
+    ["/chat/1/", "/repo/chat/1"],
+    ["/chat/41?decision=k1", "/repo/chat/41?decision=k1"],
+    ["/sessions/repo?conversation=41", "/repo/chat/41?conversation=41"],
+    ["/sessions/repo", "/repo/chat/1"],
     ["/i/inst-1/library/", "/i/inst-1/library"],
   ])("sends %s to %s", async (from, to) => {
     const response = await get(from);
@@ -54,10 +57,27 @@ describe("the web app's paths", () => {
           "u",
         ).test(path),
       );
-    const slashed = ["/ws/abc/", "/ws/abc/chat/2/", "/chat/1/", "//evil.example/"];
-    expect(slashed.filter((path) => !first(path))).toEqual([]);
+    const redirected = [
+      "/ws/abc/",
+      "/ws/abc/chat/2/",
+      "/chat/1/",
+      "/chat/41",
+      "/sessions/repo",
+      "//evil.example/",
+    ];
+    expect(redirected.filter((path) => !first(path))).toEqual([]);
     expect(first("/ws/abc")).toBe(false);
     expect(first("/assets/app.js")).toBe(false);
+  });
+
+  it("opens the app on the normal URL even when shared instance setup is enabled", async () => {
+    for (const GITHUB_REPO of ["", "acme/repo"]) {
+      const shared = { ...served, SHARED_INSTANCES: "true", GITHUB_REPO };
+      const request = new Request("https://agent.example/", { redirect: "manual" });
+      const app = await worker.fetch(request, shared);
+      expect(app.status).toBe(200);
+      expect(await app.text()).toBe("shell");
+    }
   });
 
   it("leaves the root and the API alone", async () => {
