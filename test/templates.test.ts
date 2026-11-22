@@ -332,6 +332,19 @@ describe("a bot shared as a template", () => {
     expect(codes[1]).toBe(codes[0]);
     expect(templates.bodies.size).toBe(1);
 
+    // Main keeps its code as well, and recording it makes Main no chat.
+    const bots = (await listBots(world.harness, context)).length;
+    await say(world.root, "Share yourself as a template.");
+    await say(world.root, "Share yourself again.");
+    expect(codes).toHaveLength(4);
+    expect(codes[3]).toBe(codes[2]);
+    expect(codes[2]).not.toBe(codes[0]);
+    expect(templates.bodies.size).toBe(2);
+    expect(
+      (await world.harness.snapshot(PersonChat, ROOT_CONVERSATION_ID, context))?.chat,
+    ).toBeUndefined();
+    expect(await listBots(world.harness, context)).toHaveLength(bots);
+
     const before = (await listBots(world.harness, context)).length;
     await say(world.root, "Import t_0000000000.");
     expect(results.at(-1)).toBe("Not imported: no template has code t_0000000000.");

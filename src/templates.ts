@@ -640,9 +640,10 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
           `Not shared: ${unset}. Share it with an agent whose extensions and tools give a bot ` +
             `${setupTools(template).join(" and ")}, or with no agent.`,
         );
-      // A bot shared before keeps its code: the template is updated where its link already points.
+      // A bot shared before keeps its code: the template is updated where its link already points. Main records it on
+      // its own document too, which holds nothing else and never `chat`, so Main stays no chat.
       const code = await store.put(template, chat?.shared);
-      if (self !== ROOT_CONVERSATION_ID && chat?.chat === true && chat.shared !== code) {
+      if ((self === ROOT_CONVERSATION_ID || chat?.chat === true) && chat?.shared !== code) {
         await api.commit(async (tx) => {
           (await tx.doc(PersonChat, self)).shared = code;
         }, context);
