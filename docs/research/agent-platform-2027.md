@@ -20,8 +20,8 @@ Versions: `@earendil-works/pi-durable` 1.6.0, `@nimbus-sh/sdk` 0.22.0, `@cloudfl
   filesystem and agent-written extensions each change a line of [ADR 0001](../adr/0001-bots.md). They need the owner's
   decision and an ADR 0003 before code.
 - **Two pieces are blocked upstream.** Cloning a checkpointed sandbox needs a snapshot or fork in Nimbus, which SDK
-  0.22.0 does not have. A workflow step that writes outward needs a Code Mode nested call that can park for approval,
-  which pi-durable 1.6.0 does not allow.
+  0.22.0 does not have. A workflow step whose write needs a person's decision needs a Code Mode nested call that can
+  park for approval, which pi-durable 1.6.0 does not allow; a write an Allow rule already covers does not wait.
 - **The conversation change moves toward DeepSeek, not away from it.** Their
   [`replies.md`](https://github.com/deepseek-ai/dsh-superagent-prototype/tree/main/prompts) delivers every
   human-facing message through a reply tool. Plain assistant text as the message is this repository's own choice.
@@ -77,7 +77,9 @@ files (`dist/env/index.d.ts:304`). Sandboxes, providers and snapshots stay host 
 
 **Next step.** Make N:M an attribute of `subagent_spawn`: an optional `sandbox` of `own` (today's default),
 `computer`, or another subagent's id to share its sandbox, and raise the concurrency limit per workspace. This covers
-"one agent, five sandboxes" and many agents on fewer machines. Cloning waits for Nimbus. A person's computer would be a
+"one agent, five sandboxes" and many agents on fewer machines. A finished subagent destroys its recorded sandbox
+today (`src/subagents.ts:512-519`), so a shared sandbox needs its own cleanup: only the sandbox's owner, never a
+borrower, destroys it. Cloning waits for Nimbus. A person's computer would be a
 new `SandboxKind` speaking over a device-token socket, the largest step here.
 
 **Departs from.** ADR 0001:69-75 (one computer per workspace; a subagent's sandbox is a throwaway for one job). A
