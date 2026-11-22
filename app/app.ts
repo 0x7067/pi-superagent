@@ -6,7 +6,7 @@ import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
-import { frameGrant, renewsFrame } from "./shared/client/page-frame.ts";
+import { frameSource } from "./shared/client/page-frame.ts";
 import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
@@ -127,13 +127,14 @@ type Runtime = {
   rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
   /**
-   * The grants embedded pages are framed from, by `<item>@<version>`, as the session answered `library.grant` on its
-   * socket. A frame draws only from one of these, never from `/api/pages/<id>`: a native app has no Access cookie for
-   * that path, and a frame carries no device token. `newest` is the last answer, which a frame drawn now takes. A frame
-   * already open keeps its own grant until that one runs low, then draws from `renewed`, which changes only when it runs
-   * low itself, so later reconnects leave that frame loaded too (EmbedFrame in app.contract, src/client/page-frame.ts).
+   * The grants embedded pages are framed from, by `<item>@<version>`, oldest first, as the session answered
+   * `library.grant` on its socket. A frame draws only from one of these, never from `/api/pages/<id>`: a native app has
+   * no Access cookie for that path, and a frame carries no device token. The last one is what a frame drawn now takes. A
+   * frame already open keeps its own grant until that one runs low, then steps to the grant minted at the first
+   * reconnect after that, so each frame renews on its own grant's clock and later reconnects leave it loaded (EmbedFrame
+   * in app.contract, `frameSource` in src/client/page-frame.ts).
    */
-  frames: Map<string, { readonly newest: string; readonly renewed: string }>;
+  frames: Map<string, readonly string[]>;
   /** The `library.grant` requests the open socket has not answered, by request id: the frame each one is for. */
   framing: Map<string, string>;
   /** The frames whose grant the open socket was asked for: each connection asks once more, so a grant stays fresh. */
@@ -1377,27 +1378,25 @@ const frameKey = (item: { readonly id: string; readonly version: number }): stri
 
 /**
  * Where a frame of an embedded page draws from: a frame drawn now from its revision's newest grant on the backend, or ""
- * until the session answers, keeping that grant's expiry; an open frame whose own grant expires at or before
- * `frameRenews` from `frameRenewed` instead (src/client/page-frame.ts).
+ * until the session answers; an open frame drawn from an earlier grant from the `src` of its step (src/client/page-frame.ts).
  */
 const frameOf = (
   runtime: Runtime,
   item: SessionState["library"][number],
 ): {
   readonly frame: string;
-  readonly frameExpires: number;
-  readonly frameRenewed: string;
-  readonly frameRenews: number;
+  readonly frameSteps: { readonly drawn: string; readonly src: string }[];
 } => {
-  const held =
+  const grants =
     item.kind === "page" && item.embed === true ? runtime.frames.get(frameKey(item)) : undefined;
-  if (held === undefined) return { frame: "", frameExpires: 0, frameRenewed: "", frameRenews: -1 };
-  const { expires, renews } = frameGrant(held.newest);
+  const newest = grants?.at(-1);
+  if (grants === undefined || newest === undefined) return { frame: "", frameSteps: [] };
   return {
-    frame: `${origin}${held.newest}`,
-    frameExpires: expires,
-    frameRenewed: `${origin}${held.renewed}`,
-    frameRenews: renews,
+    frame: `${origin}${newest}`,
+    frameSteps: grants.map((drawn) => ({
+      drawn: `${origin}${drawn}`,
+      src: `${origin}${frameSource(grants, drawn)}`,
+    })),
   };
 };
 
@@ -1504,12 +1503,8 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     runtime.framing.delete(parsed.requestId);
     // A page the Library no longer holds has no grant, and its frame is not drawn.
     if (key !== undefined && parsed.ok) {
-      const renewed = runtime.frames.get(key)?.renewed;
-      runtime.frames.set(key, {
-        newest: parsed.grant,
-        renewed:
-          renewed === undefined || renewsFrame(renewed, parsed.grant) ? parsed.grant : renewed,
-      });
+      const grants = runtime.frames.get(key) ?? [];
+      if (!grants.includes(parsed.grant)) runtime.frames.set(key, [...grants, parsed.grant]);
     }
     return;
   }

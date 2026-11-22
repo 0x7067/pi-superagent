@@ -225,3 +225,67 @@ test "a page opened after a reconnect keeps its frame when the grant the app was
   request GET "/test/received/page.p50/1"
   expect tree has "embed-frame-3-0"
   expect text "embed-proposal-text-3-0" == "Mark step 2 done"
+
+// Each open frame renews on its own grant's clock. Drawn at hour 5, it keeps its grant through a reconnect at hour 8;
+// at hour 11.5 that grant has run low and it is drawn again from the grant minted then, not from the one of hour 8, so a
+// reconnect at hour 14.5 leaves it loaded.
+test "an open page drawn again after its grant ran low keeps the grant minted then through the next reconnect"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-embed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock settle
+  request GET "/test/received/library.grant/1"
+  // Hour 5: a reconnect gives a fresh grant, and the chat opens and draws the page from it.
+  request POST "/test/grant-clock" {"advance": 18000000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/2"
+  tap "row-title-1"
+  clock settle
+  clock until state proposalText == "Mark step 2 done" within 15000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  // Hour 8: the frame's own grant has half its life left, and the page stays loaded.
+  request POST "/test/grant-clock" {"advance": 10800000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/3"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/1"
+  // Hour 11.5: the frame's grant has run low, and the page is drawn again.
+  request POST "/test/grant-clock" {"advance": 12600000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/4"
+  clock until state proposalText == "Mark step 2 done" within 15000
+  clock settle
+  request GET "/test/received/page.p50/2"
+  // Hour 14.5: the grant it was drawn again from, minted at 11.5, is still fresh, and the page stays loaded.
+  request POST "/test/grant-clock" {"advance": 10800000}
+  request POST "/test/mode" {"offline": true}
+  clock until state live.status == "offline" within 15000
+  request POST "/test/mode" {"offline": false}
+  clock +10000
+  clock until state live.status == "live" within 15000
+  clock settle
+  request GET "/test/received/library.grant/5"
+  clock +1000
+  clock settle
+  request GET "/test/received/page.p50/2"
+  expect tree has "embed-frame-3-0"

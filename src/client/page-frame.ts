@@ -36,3 +36,23 @@ export const frameGrant = (
  */
 export const renewsFrame = (kept: string, fresh: string): boolean =>
   frameGrant(kept).expires <= frameGrant(fresh).renews;
+
+/**
+ * The grant an open frame drawn from `drawn` draws from now, given every grant of its revision the app was given, oldest
+ * first. The frame keeps its grant while that grant has half its life left; then it steps to the first grant minted
+ * after that point, which holds in turn until it runs low itself. Each frame so renews on its own grant's clock, and a
+ * reconnect between renewals leaves it loaded, with what the person typed, whatever grants other frames were drawn from.
+ */
+export const frameSource = (grants: readonly string[], drawn: string): string => {
+  const newest = grants.at(-1);
+  if (newest === undefined) return drawn;
+  let current = drawn;
+  // Each step expires at least half a grant's life later than the last, and the newest grant always qualifies.
+  while (renewsFrame(current, newest)) {
+    const due = frameGrant(current).expires;
+    const next = grants.find((grant) => frameGrant(grant).renews >= due);
+    if (next === undefined) return current;
+    current = next;
+  }
+  return current;
+};

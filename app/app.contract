@@ -433,13 +433,14 @@ shape Lib
   // own signed-in connection (a native app has no cookie for `open`), "" until the session answers. A frame already
   // drawn keeps its own (EmbedFrame).
   frame: string
-  // When that grant expires, which a frame drawn from it keeps (0 when unknown).
-  frameExpires: number
-  // Where an open frame draws from once its own grant has run low: a grant of the revision that changes only when it
-  // runs low itself, so later reconnects leave the frame loaded.
-  frameRenewed: string
-  // The expiry at or before which an open frame's own grant has run low (-1: none has).
-  frameRenews: number
+  // For each grant of that revision a frame may have been drawn from, the one it draws from now: its own while it has
+  // half its life left, then the grant minted at the first reconnect after that, so later reconnects leave it loaded.
+  frameSteps: FrameStep[]
+
+// Where an open frame drawn from the grant `drawn` draws from now (src/client/page-frame.ts, `frameSource`).
+shape FrameStep
+  drawn: string
+  src: string
 
 // One Auto Review rule as its sheet lists it: the person's words, and the call it covers in one line.
 shape Rule
@@ -3446,7 +3447,7 @@ component App
                                   text "Open"
                                   Icon(kind="external", size=11)
                               if lib.frame != ""
-                                EmbedFrame(card=em.card, grant=lib.frame, expires=lib.frameExpires, renewed=lib.frameRenewed, renews=lib.frameRenews, title=lib.title, phone=phone, propose=pageProposed(em.card, lib.id, lib.version))
+                                EmbedFrame(card=em.card, grant=lib.frame, steps=lib.frameSteps, title=lib.title, phone=phone, propose=pageProposed(em.card, lib.id, lib.version))
                               else
                                 column height=(phone ? 320 : 400) background-color="surface.page"
                               if proposalCard == em.card and proposalLive
@@ -4788,21 +4789,18 @@ component Gate
 
 // An embedded page's frame, sandboxed without the app's origin. It keeps the grant it was drawn from: each connection
 // asks the session for a newer one, which a frame drawn afresh takes, so a reconnect does not reload an open page and
-// lose what the person typed into it. Only once its own grant has run low (`renews`, src/client/page-frame.ts) is it
-// drawn again, from `renewed`, before its page's files stop loading; that grant changes only when it runs low itself.
+// lose what the person typed into it. Only once its own grant has run low is it drawn again, from the grant minted at
+// the first reconnect after that, which in turn holds until it runs low itself (`steps`, src/client/page-frame.ts).
 component EmbedFrame
   props
     card: string
     grant: string
-    expires: number
-    renewed: string
-    renews: number
+    steps: FrameStep[]
     title: string
     phone: bool
     propose: action
   state kept = grant
-  state keptExpires = expires
-  derive src = (keptExpires <= renews ? renewed : kept)
+  derive src = match steps.filter(s => s.drawn == kept).at(0) { case some(s) => s.src, case none => kept }
   action posted(text: string)
     propose(text)
   view
