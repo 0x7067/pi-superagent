@@ -1,6 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { DocumentReader, Harness } from "@earendil-works/pi-durable";
-import { type McpPort, McpServers, relaunchCommandServers } from "./mcp.ts";
+import { readApps, serversOf } from "./apps.ts";
+import { CATALOG } from "./catalog.ts";
+import { type McpPort, relaunchCommandServers } from "./mcp.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { restoreSkillFiles } from "./skills.ts";
@@ -35,7 +37,7 @@ export async function restoreComputer(
   }
   let serversDown: readonly string[] = [];
   try {
-    const servers = (await harness.snapshot(McpServers, context))?.servers ?? [];
+    const servers = serversOf(await readApps(harness, context), CATALOG);
     serversDown = await relaunchCommandServers(computer, servers, mcp, wait);
   } catch (error) {
     report("Starting the command servers again after a reset failed", error);

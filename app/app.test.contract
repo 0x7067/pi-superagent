@@ -1,5 +1,5 @@
 test "the app opens on the repository: its name alone, its main chat, and zero Needs you space when clear"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -19,7 +19,7 @@ test "the app opens on the repository: its name alone, its main chat, and zero N
   resize 390x844
 
 test "a session shows its editorial transcript from a snapshot and streamed event, with 1-click Copy on agent replies"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -37,7 +37,7 @@ test "a session shows its editorial transcript from a snapshot and streamed even
   expect tree missing "connection-chat"
 
 test "offline waits a 1.5s grace period so brief blips stay quiet, then shows a single Reconnecting pill with Retry"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-closing"}
   reload
@@ -50,7 +50,7 @@ test "offline waits a 1.5s grace period so brief blips stay quiet, then shows a 
   expect text "text-3-0" == "Hello, I am here."
 
 test "a refused request asks for a device token in a welcome card, keeps it, and lets the user disconnect from the menu"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"identity": "kim", "auth": true, "scenario": "s-alpha"}
   reload
@@ -83,7 +83,7 @@ test "a refused request asks for a device token in a welcome card, keeps it, and
   request POST "/test/mode" {"auth": false}
 
 test "streamed partial text shows first, then the committed message replaces it"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-stream"}
   reload
   clock settle
@@ -96,7 +96,7 @@ test "streamed partial text shows first, then the committed message replaces it"
   expect tree missing "live-message"
 
 test "a running turn says what it is doing and for how long, in one line that counts in place"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-toolrun"}
   reload
   clock settle
@@ -111,7 +111,7 @@ test "a running turn says what it is doing and for how long, in one line that co
   expect tree has "live-message"
 
 test "a turn with no step in flight still says it is working, in the product's own words"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-stream"}
   reload
   clock settle
@@ -122,7 +122,7 @@ test "a turn with no step in flight still says it is working, in the product's o
   expect text "live-status" == "Working on it · 2s"
 
 test "a running turn holds its count when the network goes away, and resumes where it stopped"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-toolrun"}
   reload
   clock settle
@@ -150,7 +150,7 @@ test "a running turn holds its count when the network goes away, and resumes whe
   expect tree has "live-status"
 
 test "a running timer holds through an accepted reconnect that delivers no frames"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-toolrun"}
   reload
   clock settle
@@ -175,7 +175,7 @@ test "a running timer holds through an accepted reconnect that delivers no frame
   expect state liveElapsed >= 3
 
 test "a terminal connection failure does not keep counting a retained running turn"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-toolrun"}
   reload
   clock settle
@@ -191,7 +191,7 @@ test "a terminal connection failure does not keep counting a retained running tu
   expect text "live-status" == "Running shell make test… · 2s"
 
 test "a failed run says so in its turn's footer, in crimson, and keeps the model's words one tap inside"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-failed"}
   reload
   clock settle
@@ -204,7 +204,7 @@ test "a failed run says so in its turn's footer, in crimson, and keeps the model
   expect text "turn-failure-raw-3" == "Run failed: The model request failed: quota exceeded"
 
 test "a completed turn ends in one quiet line: how long it took, its cost one tap inside"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-turn"}
   reload
   clock settle
@@ -222,7 +222,7 @@ test "a completed turn ends in one quiet line: how long it took, its cost one ta
   expect text "turn-tokens-5" == "19,880 tokens"
 
 test "partial, quiet, relay and failed turns keep reachable work without inventing a completion"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-turn-edges"}
   reload
   clock settle
@@ -247,7 +247,7 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
   expect tree has "fold-16"
 
 test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -265,7 +265,7 @@ test "a submitted prompt is sent, shown in the viewer's speaker card, and clears
   expect disabled "send"
 
 test "a quoted reply carries the marked, shortened quote to the agent and shows it above the answer"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-quote"}
   reload
   clock settle
@@ -288,7 +288,7 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6%0A%0AI'll%20add%20the%20cleanup%20step."
 
 test "what a person was writing comes back after a reload: words, quote and place, from the session"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -304,7 +304,7 @@ test "what a person was writing comes back after a reload: words, quote and plac
   expect text "composer" == "Half a thought about the deploy"
 
 test "a draft keeps the quote and the conversation it was written in"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-quote"}
   reload
   clock settle
@@ -321,7 +321,7 @@ test "a draft keeps the quote and the conversation it was written in"
   expect tree has "quote-draft"
 
 test "the session's own draft arrives without a file it no longer holds"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-draft"}
   reload
   clock settle
@@ -332,7 +332,7 @@ test "the session's own draft arrives without a file it no longer holds"
   expect tree missing "shot-0"
 
 test "a sent message leaves no draft behind, and a reload brings back an empty composer"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -349,7 +349,7 @@ test "a sent message leaves no draft behind, and a reload brings back an empty c
   expect tree missing "quote-draft"
 
 test "a quoted reply survives a reload, quotes a teammate by name, and keeps the draft when dismissed"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-quote"}
   reload
   clock settle
@@ -384,7 +384,7 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   expect text "quote-draft-text" == "Why did the deploy job run out of room?"
 
 test "an image attached to a quoted reply is sent with the quote"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-quote"}
   reload
   clock settle
@@ -403,7 +403,7 @@ test "an image attached to a quoted reply is sent with the quote"
   request GET "/test/prompt-images/1"
 
 test "an image picked in the composer is previewed, sent, drawn uncropped, and opens in the glass lightbox on tap"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -430,7 +430,7 @@ test "an image picked in the composer is previewed, sent, drawn uncropped, and o
   expect state lightboxSrc == ""
 
 test "a picture of a type the agent cannot read is shrunk to JPEG before preview"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -442,7 +442,7 @@ test "a picture of a type the agent cannot read is shrunk to JPEG before preview
   expect tree has "shot-image-0"
 
 test "an image cut short is refused in the composer, in plain words"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -455,7 +455,7 @@ test "an image cut short is refused in the composer, in plain words"
   expect disabled "send"
 
 test "an image attached in the composer can be removed before sending"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -471,7 +471,7 @@ test "an image attached in the composer can be removed before sending"
   expect disabled "send"
 
 test "a message carrying an image and a queued message carrying an image both render cleanly"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-images"}
   reload
   clock settle
@@ -484,7 +484,7 @@ test "a message carrying an image and a queued message carrying an image both re
   expect text "queued-text-7-0" == "And this chart?"
 
 test "a command the server refuses shows its error and preserves the draft"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -496,7 +496,7 @@ test "a command the server refuses shows its error and preserves the draft"
   expect text "composer" == "fail"
 
 test "offline disables sending, shows Retry after grace delay, and reconnecting restores sending"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -520,7 +520,7 @@ test "offline disables sending, shows Retry after grace delay, and reconnecting 
   expect text "text-3-0" == "Hello, I am here."
 
 test "a server that stays down backs off exponentially up to 10s, and resets after staying up 5s"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -558,7 +558,7 @@ test "a server that stays down backs off exponentially up to 10s, and resets aft
   expect state live.retryMs == 1300
 
 test "a send the session never answers gives the composer back instead of staying read-only"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -589,7 +589,7 @@ test "a send the session never answers gives the composer back instead of stayin
   expect enabled "send"
 
 test "a socket that stays open and goes quiet while idle shows the offline row and recovers"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -611,7 +611,7 @@ test "a socket that stays open and goes quiet while idle shows the offline row a
   expect text "composer" == "Still here"
 
 test "an unacknowledged prompt is replayed once after reconnecting"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -635,7 +635,7 @@ test "an unacknowledged prompt is replayed once after reconnecting"
   request GET "/test/received/prompt.submit/1"
 
 test "earlier messages and reconnect gaps load on request"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-history"}
   reload
   clock settle
@@ -649,7 +649,7 @@ test "earlier messages and reconnect gaps load on request"
   expect tree missing "earlier"
 
 test "a gap left by a reconnect shows where it is and fills when asked"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-gap"}
   reload
   clock settle
@@ -668,7 +668,7 @@ test "a gap left by a reconnect shows where it is and fills when asked"
   expect text "text-10-0" == "Question 10"
 
 test "a brief reconnect resumes the held conversation from the first missed entry"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-resume"}
   reload
   clock settle
@@ -684,7 +684,7 @@ test "a brief reconnect resumes the held conversation from the first missed entr
   expect text "text-5-0" == "Answer 5"
 
 test "a history reply from the old socket cannot consume the new socket's page"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-page-lost"}
   reload
   clock settle
@@ -704,7 +704,7 @@ test "a history reply from the old socket cannot consume the new socket's page"
   expect text "text-2-0" == "Question 2"
 
 test "the Display name sheet in the workspace menu renames the viewer"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -722,7 +722,7 @@ test "the Display name sheet in the workspace menu renames the viewer"
   expect tree missing "profile-screen"
 
 test "another person typing shows above the composer input"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
@@ -736,7 +736,7 @@ test "another person typing shows above the composer input"
   expect tree missing "typing"
 
 test "choosing a conversation switches the transcript on the same socket"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-multi"}
   reload
@@ -763,7 +763,7 @@ test "choosing a conversation switches the transcript on the same socket"
   expect text "text-2-0" == "Hello agent"
 
 test "invalid or unlisted conversation links land safely on the main chat"
-  at "/chat/9"
+  at "/repo/chat/9"
   request POST "/test/mode" {"scenario": "s-multi"}
   reload
   clock settle
@@ -776,7 +776,7 @@ test "invalid or unlisted conversation links land safely on the main chat"
   expect text "text-2-0" == "Hello agent"
 
 test "a person without an Access identity is welcomed for a display name once, and a signed-in person joins directly"
-  at "/"
+  at "/repo"
   request POST "/test/mode" {"identity": "", "scenario": "s-alpha"}
   reload
   clock settle
@@ -792,7 +792,7 @@ test "a person without an Access identity is welcomed for a display name once, a
   expect state username == "Kim Lee"
 
 test "a control's hold reads as a quiet machine line in a retired work item's own conversation"
-  at "/chat/8"
+  at "/repo/chat/8"
   request POST "/test/mode" {"scenario": "s-work"}
   reload
   clock +1
@@ -806,7 +806,7 @@ test "a control's hold reads as a quiet machine line in a retired work item's ow
 test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar, and background subagents show a quiet pulse"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -840,7 +840,7 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
 test "a routine on chosen days names its timezone when the viewer is in another, even one at the same offset"
   time-zone "Europe/London"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -855,7 +855,7 @@ test "a routine on chosen days names its timezone when the viewer is in another,
 test "a routine on chosen days in the viewer's own timezone shows its time alone, whatever name the Worker gave the zone"
   time-zone "Europe/Lisbon"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -870,7 +870,7 @@ test "a routine on chosen days in the viewer's own timezone shows its time alone
 test "a scheduled row's long press offers the platform's own Cancel, and cancelling takes the row away at once"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -893,7 +893,7 @@ test "a scheduled row's long press offers the platform's own Cancel, and cancell
 test "a scheduled row's menu pauses and resumes it, and its Recent runs say how its last runs went"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-activity"}
   reload
@@ -932,7 +932,7 @@ test "a scheduled row's menu pauses and resumes it, and its Recent runs say how 
   expect tree has "scheduled-time-sch1"
 
 test "a busy session's Activity sheet keeps every row's place and height while the session updates"
-  at "/"
+  at "/repo"
   size 390x844
   time-zone "UTC"
   locale "en-US"
@@ -1005,7 +1005,7 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   expect state live.work.3.id == 10
 
 test "Activity holds its rows and its footer line through a momentary gap in the session's tasks"
-  at "/"
+  at "/repo"
   size 390x844
   time-zone "UTC"
   locale "en-US"
@@ -1049,7 +1049,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   expect perf built "background-pulse" == 0
 
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-shot"}
   reload
@@ -1092,7 +1092,7 @@ test "unified sidebar Search filters Workspace items live, searches messages acr
   expect text "search-error" == "Search failed"
 
 test "wide window sidebar folds into focus mode and unfolds from the conversation header, persisting across reloads"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-shot"}
   reload
@@ -1125,7 +1125,7 @@ test "wide window sidebar folds into focus mode and unfolds from the conversatio
   expect tree missing "sidebar-toggle-chat"
 
 test "no repository and failed session list show clear welcome cards"
-  at "/"
+  at "/repo"
   request POST "/test/mode" {"served": false}
   reload
   clock settle
@@ -1143,7 +1143,7 @@ test "no repository and failed session list show clear welcome cards"
   expect text "repo-name" == "web"
 
 test "a scheduled check that held its silence leaves its run and no message; the same words to a person stay one"
-  at "/chat/1"
+  at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-silent"}
   reload
   clock settle
@@ -1177,7 +1177,7 @@ test "a scheduled check that held its silence leaves its run and no message; the
   expect text "tool-name-3-1" == "nothing_to_report"
 
 test "search jumps page across multiple 50-entry history windows until the target entry mounts, and stop cleanly if absent"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-deep-history"}
   reload
@@ -1205,7 +1205,7 @@ test "search jumps page across multiple 50-entry history windows until the targe
   expect state targetEntry == 0
 
 test "grouped tool-turn search matches highlight immediately even when earlier history and an unrelated gap remain"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-grouped-partial"}
   reload
@@ -1231,7 +1231,7 @@ test "grouped tool-turn search matches highlight immediately even when earlier h
 
 
 test "the composer rides the view the keys leave and the transcript's end stays in it"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-history"}
   reload
@@ -1259,7 +1259,7 @@ test "the composer rides the view the keys leave and the transcript's end stays 
 test "a config override says so in the status strip with who and when, and the config sheet saves, refuses and clears one"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-config"}
   reload
@@ -1309,7 +1309,7 @@ test "a config override says so in the status strip with who and when, and the c
 test "the config sheet shows the week's model spend against the workspace's pool: used, left and when it resets"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-config"}
   reload
@@ -1328,7 +1328,7 @@ test "the config sheet shows the week's model spend against the workspace's pool
 test "a person changes and clears the weekly pool in the config sheet, and the usage line follows"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-config"}
   reload
@@ -1359,7 +1359,7 @@ test "a person changes and clears the weekly pool in the config sheet, and the u
 test "a workspace with no weekly pool says so in the config sheet, and a person sets one there"
   time-zone "UTC"
   locale "en-US"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -1393,7 +1393,7 @@ test "a workspace with no weekly pool says so in the config sheet, and a person 
 test "a settings sheet lists the settings and refuses a document it cannot parse"
   time-zone "UTC"
   locale "en-US"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -1412,7 +1412,7 @@ test "a settings sheet lists the settings and refuses a document it cannot parse
   expect tree missing "config-in-force"
 
 test "a phone's Chats list carries a New chat control in its header, above the search field and away from Needs you"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -1444,7 +1444,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect state live.rows.length == 1
 
 test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-long-repo", "identity": "pedroguimaraes"}
   reload
@@ -1515,7 +1515,7 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   expect layout "workspace-menu-button" width == 32
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
-  at "/"
+  at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -1545,7 +1545,7 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   expect tree has "search-input"
 
 test "a wide window lists a new chat's row and its title beside the open chat, with search and Needs you untouched"
-  at "/"
+  at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-chats"}
   reload
@@ -1578,7 +1578,7 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect state live.rows.length == 2
 
 test "selecting words in an agent reply offers exactly those words, and Quote lands them in the composer"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-select"}
   reload
@@ -1602,7 +1602,7 @@ test "selecting words in an agent reply offers exactly those words, and Quote la
   expect tree missing "quote-draft"
 
 test "a selection in the person's own message quotes under their name, and Dismiss leaves the composer alone"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-select"}
   reload
@@ -1626,7 +1626,7 @@ test "a selection in the person's own message quotes under their name, and Dismi
   expect text "composer" == "Half a thought"
 
 test "a drag across two paragraphs of one reply quotes both of them, in order"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-select"}
   reload

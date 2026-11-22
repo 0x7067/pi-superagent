@@ -92,8 +92,12 @@ export interface TranscriptRow {
   readonly images: readonly TranscriptImage[];
   /** The voice note a person's message was, drawn as its label: "Voice note · 0:42". */
   readonly voice?: { readonly seconds: number };
+  /** The embedded page the message came from, drawn as its label: "From the page · Launch tracker". */
+  readonly page?: { readonly title: string };
   readonly diagnostics: readonly DiagnosticRow[];
   readonly executions: readonly ExecutionRow[];
+  /** Who said it, when a bot spoke in a group chat: the row shows its picture and name above its words. */
+  readonly speaker?: { readonly name: string; readonly picture: string };
   /** True for the row that opens the turn: a person's input, or the first row when the history begins inside one. */
   readonly turnStart?: boolean;
   /** The turn's tally, drawn as its footer, on the row that ends it. */
@@ -373,7 +377,11 @@ export function transcriptRows(
     rows.push({
       ...base,
       entryIds: [entry.id],
-      label: entry.speaker ?? roleLabel(entry.role),
+      label:
+        entry.speaker === undefined
+          ? roleLabel(entry.role)
+          : `${entry.speaker.picture} ${entry.speaker.name}`,
+      ...(entry.speaker === undefined ? {} : { speaker: entry.speaker }),
       detail: "",
       text: entry.text,
       ...(entry.usage === undefined ? {} : { usage: entry.usage }),
@@ -381,6 +389,7 @@ export function transcriptRows(
       paragraphs: splitParagraphs(entry.text),
       images: entry.images ?? [],
       ...(entry.voice === undefined ? {} : { voice: { seconds: entry.voice.seconds } }),
+      ...(entry.page === undefined ? {} : { page: { title: entry.page.title } }),
       diagnostics: diagnosticRows(entry.diagnostics),
       executions: [],
     });

@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
 import {
+  embeddedPage,
   GRANT_TTL_MS,
   Library,
   resolveCapability,
@@ -244,6 +245,74 @@ describe("a bot's pages", () => {
     expect(
       world.pages.versions.get(`${item!.id} ${item!.version}`)?.get("transactions.csv")?.type,
     ).toBe("text/csv; charset=utf-8");
+    await world.harness.close(context);
+  });
+
+  it("keeps embed as an attribute of the page until the bot publishes it with embed off, and reads a page without it unchanged", async () => {
+    let id = "";
+    let prompt = "";
+    const publish =
+      (args: Record<string, string | boolean>): FauxResponseStep =>
+      () =>
+        fauxAssistantMessage(
+          [fauxToolCall("publish_page", { ...args, ...(id === "" ? {} : { item: id }) })],
+          { stopReason: "toolUse" },
+        );
+    const done = fauxAssistantMessage([fauxText("Done.")]);
+    const world = await openWorkspace([
+      publish({ title: "Launch checklist", path: "check.html", embed: true }),
+      done,
+      publish({ title: "Launch checklist", path: "check.html" }),
+      done,
+      publish({ title: "Launch checklist", path: "check.html", embed: false }),
+      done,
+      call("publish_page", { title: "Plain", path: "plain.html" }),
+      (request) => {
+        prompt = effectivePrompt(request.messages);
+        return done;
+      },
+    ]);
+    world.computer("check.html", "<button>Done</button>");
+    world.computer("plain.html", "<p>plain</p>");
+    /** The details of the bot's last tool result, as the app reads them to draw the page in the message. */
+    const lastDetails = async (): Promise<Record<string, unknown>> => {
+      const page = await world.harness.commit(
+        (tx) => tx.scanEntries({ conversationId: world.root.id, order: "descending" }, 200),
+        context,
+      );
+      const result = page.items.find((entry) => entry.kind === "pi.tool-result");
+      const [message] = (result?.model ?? []) as readonly { details?: Record<string, unknown> }[];
+      return message?.details ?? {};
+    };
+    const embedded = async (item: string) =>
+      embeddedPage(await world.harness.snapshot(Library, context), item);
+
+    await say(world.root, "Make a checklist I can tick off here.");
+    const [first] = await world.library();
+    id = first!.id;
+    expect(first!.embed).toBe(true);
+    expect(await lastDetails()).toMatchObject({ id, embed: true });
+    expect(await embedded(id)).toMatchObject({ id, title: "Launch checklist" });
+
+    // Published again without saying: it stays embedded.
+    await say(world.root, "Update it.");
+    expect((await world.library())[0]!.embed).toBe(true);
+    expect(await lastDetails()).toMatchObject({ id, embed: true });
+
+    // Published with embed off: a page of the Library only, with no bridge.
+    await say(world.root, "Stop showing it in the chat.");
+    expect((await world.library())[0]).not.toHaveProperty("embed");
+    expect(await lastDetails()).not.toHaveProperty("embed");
+    expect(await embedded(id)).toBeUndefined();
+
+    // A page published without embed, as every page stored before it was, reads as it always did.
+    id = "";
+    await say(world.root, "Make a plain page.");
+    const plain = (await world.library()).find((item) => item.title === "Plain")!;
+    expect(plain).not.toHaveProperty("embed");
+    expect(await lastDetails()).not.toHaveProperty("embed");
+    expect(await embedded(plain.id)).toBeUndefined();
+    expect(prompt).toContain(`- ${plain.id} (page, bot 1): Plain`);
     await world.harness.close(context);
   });
 });

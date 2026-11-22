@@ -135,6 +135,15 @@ export type BrowserStatus = {
     /** The bot whose screen it is recorded on. */
     readonly bot?: number;
   };
+  /**
+   * A demonstration stopped but not yet handed to its bot, as a hand-off that failed leaves it: the next stop hands
+   * it over, and a cancel drops it.
+   */
+  readonly unsaved?: {
+    readonly startedAt: number;
+    readonly steps: number;
+    readonly bot?: number;
+  };
 };
 
 const decoder = new TextDecoder();
@@ -344,10 +353,15 @@ export class BrowserCore {
   /**
    * Stops the demonstration and hands it over: its steps, and its pictures with a last one of the page the person was
    * on. `undefined` when none was recorded. It stays kept, stopped, until {@link forgetRecording} says the bot has it,
-   * so a hand-off that failed is made again from the same demonstration by the next stop.
+   * so a hand-off that failed is made again from the same demonstration by the next stop. With `startedAt`, only the
+   * demonstration that started then: another one, started since, stays as it is and the answer is `undefined`.
    */
-  stopRecording(): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
+  stopRecording(
+    startedAt?: number,
+  ): Promise<(Demonstration & { readonly bot?: number }) | undefined> {
     return this.#touch(async () => {
+      if (startedAt !== undefined && this.#host.demonstration.started() !== startedAt)
+        return undefined;
       const recorder = this.#recorder;
       this.#recorder = undefined;
       if (recorder !== undefined)
@@ -361,6 +375,22 @@ export class BrowserCore {
         endedAt: this.#host.demonstration.ended() ?? this.#host.now(),
         ...(bot === undefined ? {} : { bot }),
       };
+    });
+  }
+
+  /**
+   * Drops the demonstration that started at `startedAt`, recording or kept, without handing it to anyone: a person's
+   * Cancel. Another one, started since, stays as it is. True when it was dropped.
+   */
+  cancelRecording(startedAt: number): Promise<boolean> {
+    return this.#touch(async () => {
+      if (this.#host.demonstration.started() !== startedAt) return false;
+      const recorder = this.#recorder;
+      this.#recorder = undefined;
+      if (recorder !== undefined)
+        await Promise.race([recorder.stop(), wait(LAST_FRAME_MS).then(() => recorder.close())]);
+      this.#host.demonstration.clear();
+      return true;
     });
   }
 
@@ -503,6 +533,33 @@ export class BrowserCore {
     );
   }
 
+  /**
+   * A still of the bot's screen for a person glancing at it, as a JPEG; `undefined` while the browser is not running,
+   * the bot has no screen or its tab is gone. A glance never starts the browser, opens a screen or counts as use, so a
+   * person watching the preview does not keep an idle browser running.
+   */
+  async still(bot: number): Promise<Uint8Array | undefined> {
+    const screen = this.#host.screens.get(bot);
+    if (screen === undefined || !this.#host.running()) return undefined;
+    return this.#turn(bot, async () => {
+      try {
+        if (!(await this.#tabs()).some((tab) => tab.id === screen.target)) return undefined;
+        const shot = await this.#cdp(screen.target, "Page.captureScreenshot", {
+          format: "jpeg",
+          quality: 70,
+        });
+        const data =
+          typeof shot === "object" && shot !== null ? Reflect.get(shot, "data") : undefined;
+        return typeof data === "string"
+          ? Uint8Array.from(atob(data), (character) => character.charCodeAt(0))
+          : undefined;
+      } catch {
+        // A Chrome that is starting, closing or hung has no picture to give; the preview says so and looks again.
+        return undefined;
+      }
+    });
+  }
+
   /** Brings the tab to the front of the X screen: its window up, itself its window's shown tab. */
   async #front(target: string): Promise<void> {
     await this.#cdp(target, "Page.bringToFront");
@@ -526,7 +583,11 @@ export class BrowserCore {
   }
 
   /** Closes the bot's screen, as its conversation closes: its tab, and its agent-browser session. */
-  close(bot: number): Promise<void> {
+  async close(bot: number): Promise<void> {
+    // A demonstration of the closed chat's screen, under way or not yet handed over, has no bot left to take it.
+    const started = this.#host.demonstration.started();
+    if (started !== undefined && this.#host.demonstration.bot() === bot)
+      await this.cancelRecording(started);
     return this.#turn(bot, () =>
       this.#serial(async () => {
         const screen = this.#host.screens.get(bot);
@@ -600,20 +661,23 @@ export class BrowserCore {
   status(): BrowserStatus {
     const saved = this.#host.profile.saved();
     const started = this.#host.demonstration.started();
+    const bot = this.#host.demonstration.bot();
+    const demonstration =
+      started === undefined
+        ? undefined
+        : {
+            startedAt: started,
+            steps: this.#host.demonstration.counts().steps,
+            ...(bot === undefined ? {} : { bot }),
+          };
     return {
       running: this.#host.running(),
       ...(saved === undefined ? {} : { saved }),
-      ...(started === undefined || this.#host.demonstration.ended() !== undefined
+      ...(demonstration === undefined
         ? {}
-        : {
-            recording: {
-              startedAt: started,
-              steps: this.#host.demonstration.counts().steps,
-              ...(this.#host.demonstration.bot() === undefined
-                ? {}
-                : { bot: this.#host.demonstration.bot() }),
-            },
-          }),
+        : this.#host.demonstration.ended() === undefined
+          ? { recording: demonstration }
+          : { unsaved: demonstration }),
     };
   }
 

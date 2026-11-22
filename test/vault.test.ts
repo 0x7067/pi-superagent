@@ -9,7 +9,8 @@ import {
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { dismissApprovals } from "../src/approvals.ts";
-import { Connectors, createConnectorExtension } from "../src/connectors.ts";
+import { Apps } from "../src/apps.ts";
+import { createConnectorExtension } from "../src/connectors.ts";
 import { secretBox } from "../src/secrets.ts";
 import {
   answerForm,
@@ -340,7 +341,7 @@ describe("the vault", () => {
     expect(answered.ok && answered.view.forms).toEqual([]);
     expect((await submission.wait(context)).status).toBe("done");
     expect((await world.results())[0]?.text).toContain("requests to api.linear.app");
-    expect(JSON.stringify(await world.harness.snapshot(Connectors, context))).not.toContain(key);
+    expect(JSON.stringify(await world.harness.snapshot(Apps, context))).not.toContain(key);
     expect(await world.transcript()).not.toContain(key);
   });
 
@@ -377,7 +378,7 @@ describe("the vault", () => {
       isError: true,
     });
     expect((await world.harness.snapshot(Vault, context))?.forms).toEqual([]);
-    expect((await world.harness.snapshot(Connectors, context))?.connectors ?? []).toEqual([]);
+    expect((await world.harness.snapshot(Apps, context))?.apps ?? []).toEqual([]);
   });
 
   it("closes the form when the person writes a new message instead, so the bot reads it now and not in a day", async () => {

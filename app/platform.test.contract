@@ -12,7 +12,7 @@
 // with the steps a person follows on a device. See "Nothing unproven" in README.md.
 
 test "a keyboard inset lifts the composer and the transcript's end above the keys, and hiding it restores the layout"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -39,7 +39,7 @@ test "a keyboard inset lifts the composer and the transcript's end above the key
   expect state nearEnd == true
 
 test "a rotation reflows the transcript and keeps its end in view"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
@@ -60,7 +60,7 @@ test "a rotation reflows the transcript and keeps its end in view"
   expect state nearEnd == true
 
 test "a socket that never delivers stops being live, shows Reconnecting, and the session comes back"
-  at "/chat/1"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha", "socket": "silent"}
   reload

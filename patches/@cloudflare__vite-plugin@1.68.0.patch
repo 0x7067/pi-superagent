@@ -1,0 +1,13 @@
+diff --git a/dist/index.mjs b/dist/index.mjs
+index eda17536f4a15d39c133da0b778e2351f32c923a..615e447a79085cf9a53ec8f3204f4bd1bd2c0d7f 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -74718,7 +74718,7 @@ const DEFAULT_INSPECTOR_PORT = 9229;
+ * Gets the inspector port option that should be passed to Miniflare based on the user's plugin config
+ */
+ async function getInputInspectorPort(ctx, viteServer) {
+-	if (ctx.resolvedPluginConfig.inspectorPort === void 0 || ctx.resolvedPluginConfig.inspectorPort === 0) {
++	if (ctx.resolvedPluginConfig.inspectorPort === void 0) {
+ 		const resolvedInspectorPort = await ctx.getResolvedInspectorPort();
+ 		if (resolvedInspectorPort !== null) return resolvedInspectorPort;
+ 	}

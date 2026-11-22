@@ -1,9 +1,16 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
 import { SETTINGS_KEYS } from "../src/settings.ts";
 import { computerId } from "../src/computer.ts";
+import { Vault } from "../src/vault.ts";
+import { parseServerEventEnvelope, type ServerEvent } from "../src/protocol.ts";
 import { type WorkspaceId, workspaceSessionName } from "../src/workspaces.ts";
 import { uniqueName } from "./names.ts";
 
@@ -12,6 +19,7 @@ type Listed = {
   readonly title?: string;
   readonly createdAt: number;
   readonly url: string;
+  readonly pending?: number;
 };
 
 /** The workspace routes as one signed-in person calls them. */
@@ -59,7 +67,7 @@ describe("workspaces without a repository", () => {
     const made = await create(ana, { name: "  Trip   planning " });
     expect(made.id).toMatch(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u);
     expect(made.title).toBe("Trip planning");
-    expect(made.url).toBe(`/ws/${made.id}/chat/1`);
+    expect(made.url).toBe(`/ws/${made.id}?open=primary`);
 
     const listed = (await (await ana("/api/workspaces")).json()) as { workspaces: Listed[] };
     expect(listed.workspaces.map(({ id }) => id)).toEqual([made.id]);
@@ -94,6 +102,188 @@ describe("workspaces without a repository", () => {
     expect(sessions.sessions).toEqual([
       expect.objectContaining({ id: "repo", title: "Trip planning", repo: "" }),
     ]);
+  });
+
+  it("keeps concurrent first-run retries in one private workspace", async () => {
+    const owner = as(person());
+    const stranger = as(person());
+    const id = crypto.randomUUID();
+    const workspace = { id, name: "First run" };
+    const made = await Promise.all(Array.from({ length: 24 }, () => create(owner, workspace)));
+    expect(made.every((each) => each.id === id && each.url === made[0]?.url)).toBe(true);
+    const directory = (await (await owner("/api/workspaces")).json()) as { workspaces: Listed[] };
+    expect(directory.workspaces).toEqual([made[0]]);
+
+    const path = `/api/workspaces/${id}`;
+    const responses = await Promise.all(
+      Array.from({ length: 24 }, (_, index) =>
+        index % 2 === 0 ? owner(`${path}/sessions`) : stranger(`${path}/sessions`),
+      ),
+    );
+    expect(responses.map(({ status }) => status)).toEqual(
+      Array.from({ length: 24 }, (_, index) => (index % 2 === 0 ? 200 : 404)),
+    );
+    for (const response of responses.filter((_, index) => index % 2 === 0))
+      expect(await response.json()).toMatchObject({
+        sessions: [{ id: "repo", title: "First run", repo: "" }],
+      });
+  });
+
+  it("counts in the directory what waits for its person, and says nothing while nothing waits", async () => {
+    const ana = as(person());
+    const { id } = await create(ana);
+    const listed = async () =>
+      ((await (await ana("/api/workspaces")).json()) as { workspaces: Listed[] }).workspaces.find(
+        (each) => each.id === id,
+      );
+    // The session opens on its first call.
+    expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(200);
+    expect(await listed()).not.toHaveProperty("pending");
+
+    // A bot asked for a key through a Secure Form, as an earlier process of the session did.
+    const session = env.SESSIONS.getByName(workspaceSessionName(id as WorkspaceId));
+    await runInDurableObject(session, async (_instance, state) => {
+      await state.blockConcurrencyWhile(async () => {});
+      const storage = await openDurableObjectSqliteStorage(state.storage);
+      const harness = await Harness.open(
+        storage,
+        { models: createModels(), registry: createRegistry() },
+        BACKGROUND_CONTEXT,
+      );
+      try {
+        await harness.commit(async (tx) => {
+          (await tx.doc(Vault)).forms.push({
+            id: "form_1",
+            kind: "secret",
+            conversationId: 1,
+            taskId: 1,
+            label: "Linear API key",
+            reason: "To read the sprint's issues",
+            host: "api.linear.app",
+            askedAt: 0,
+          });
+        }, BACKGROUND_CONTEXT);
+      } finally {
+        await harness.close(BACKGROUND_CONTEXT);
+      }
+    });
+    await evictDurableObject(session);
+
+    // The session counts it when it opens again, and the directory lists the count.
+    expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(200);
+    await vi.waitFor(async () => expect((await listed())?.pending).toBe(1), { timeout: 10_000 });
+  });
+
+  it("syncs the selected primary bot and falls back when it is hidden or deleted", async () => {
+    const owner = as(person());
+    const stranger = as(person());
+    const { id } = await create(owner);
+    const base = `/api/workspaces/${id}`;
+    const route = `${base}/primary-bot`;
+    const choose = (conversationId: unknown) =>
+      owner(route, { method: "PUT", body: JSON.stringify({ conversationId }) });
+    const read = async () => (await owner(route)).json();
+    expect(await read()).toEqual({ conversationId: 1 });
+    expect((await stranger(route)).status).toBe(404);
+    expect(
+      (await stranger(route, { method: "PUT", body: JSON.stringify({ conversationId: 1 }) }))
+        .status,
+    ).toBe(404);
+    expect((await choose("1")).status).toBe(400);
+    expect((await choose(Number.MAX_SAFE_INTEGER)).status).toBe(400);
+
+    const open = async (name: string) => {
+      const response = await owner(`${base}/sessions/repo?username=${name}`, {
+        headers: { Upgrade: "websocket" },
+      });
+      expect(response.status).toBe(101);
+      const socket = response.webSocket!;
+      const receive = <Event extends ServerEvent>(accept: (event: ServerEvent) => event is Event) =>
+        new Promise<Event>((resolve) => {
+          const listen = (message: MessageEvent) => {
+            const event = parseServerEventEnvelope(String(message.data));
+            if (!accept(event)) return;
+            socket.removeEventListener("message", listen);
+            resolve(event);
+          };
+          socket.addEventListener("message", listen);
+        });
+      const snapshot = (primaryBot: number) =>
+        receive(
+          (e): e is Extract<ServerEvent, { type: "session.snapshot" }> =>
+            e.type === "session.snapshot" && (e.session.primaryBot ?? 1) === primaryBot,
+        );
+      const send = (command: Record<string, unknown>) => {
+        const requestId = crypto.randomUUID();
+        const result = receive(
+          (e): e is Extract<ServerEvent, { type: "command.result" }> =>
+            e.type === "command.result" && e.requestId === requestId,
+        );
+        socket.send(JSON.stringify({ ...command, requestId }));
+        return result;
+      };
+      const opened = receive(
+        (e): e is Extract<ServerEvent, { type: "session.snapshot" }> =>
+          e.type === "session.snapshot",
+      );
+      socket.accept();
+      return { socket, snapshot, send, opened: await opened };
+    };
+    const first = await open("First");
+    const second = await open("Second");
+    try {
+      const bot = async (name: string, members?: number[]) => {
+        const result = await first.send({ type: "conversation.create", name, members });
+        expect(result.ok).toBe(true);
+        if (!result.ok || result.conversationId === undefined) throw new Error("Missing chat");
+        return result.conversationId;
+      };
+      const archive = (conversationId: number, archived: boolean) =>
+        first.send({
+          type: "conversation.manage",
+          conversationId,
+          action: { kind: "archive", archived },
+        });
+      const research = await bot("Research");
+      const writer = await bot("Writer");
+      const group = await bot("Planning", [research, writer]);
+      expect((await choose(group)).status).toBe(400);
+      expect(await read()).toEqual({ conversationId: 1 });
+
+      const update = second.snapshot(research);
+      expect((await choose(research)).status).toBe(200);
+      expect(await read()).toEqual({ conversationId: research });
+      expect((await update).session.primaryBot).toBe(research);
+
+      const reconnected = await open("Reconnected");
+      expect(reconnected.opened.session.primaryBot).toBe(research);
+      reconnected.socket.close(1000, "test complete");
+
+      const fallback = second.snapshot(1);
+      expect((await archive(research, true)).ok).toBe(true);
+      expect((await fallback).session.primaryBot).toBeUndefined();
+      expect(await read()).toEqual({ conversationId: 1 });
+      expect((await choose(research)).status).toBe(400);
+      expect((await archive(research, false)).ok).toBe(true);
+      expect(await read()).toEqual({ conversationId: 1 });
+
+      expect((await choose(writer)).status).toBe(200);
+      const afterDelete = second.snapshot(1);
+      expect(
+        (
+          await first.send({
+            type: "conversation.manage",
+            conversationId: writer,
+            action: { kind: "delete" },
+          })
+        ).ok,
+      ).toBe(true);
+      expect((await afterDelete).session.conversations.map(({ id }) => id)).not.toContain(writer);
+      expect(await read()).toEqual({ conversationId: 1 });
+    } finally {
+      first.socket.close(1000, "test complete");
+      second.socket.close(1000, "test complete");
+    }
   });
 
   it("keeps its settings in the workspace and refuses a key that is not one", async () => {

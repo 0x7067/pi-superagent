@@ -329,6 +329,7 @@ const indexesOf = (words: readonly string[], word: string): number[] =>
   words.flatMap((each, index) => (each === word ? [index] : []));
 
 const SEVERITY: Readonly<Record<OperationKind, number>> = {
+  question: 0,
   message: 1,
   action: 2,
   rule: 0,
@@ -578,6 +579,8 @@ export function approvalGate(options: ApprovalsOptions) {
   const outward = { ...OUTWARD, ...options.outward };
   return hook(ToolTask, {
     beforeTool: async (call, api, context) => {
+      // A question parks on its own (`ask`): its answer is its result, which no rule allows or denies.
+      if (call.name === ASK_TOOL_NAME) return undefined;
       // A decision binds the call it answered, whatever the rules say by the time the call wakes: a rule changed since
       // never runs a call the person denied, nor stops one they allowed.
       const decided = await api.readSignal(ApprovalDecision, DECISION_KEY, context);
@@ -783,6 +786,87 @@ export const approvalRulesTool: ToolRegistration = {
   },
 };
 
+/** The tool a bot asks its person a question with. */
+export const ASK_TOOL_NAME = "ask";
+/** The longest question: one concrete question, which a card shows whole. */
+export const MAX_QUESTION_CHARACTERS = 1_000;
+/** What the card calls the person's answer, the body they type. */
+const ANSWER = { field: "answer", label: "Your answer" } as const;
+
+/** What the model reads when a question gets no answer. */
+export const ASKED = {
+  declined:
+    "The person chose not to answer. Go on without it, or stop and say what you need, without asking again.",
+  dismissed:
+    "The person sent a new message instead of answering. Read their message before anything else; it may answer you.",
+  expired:
+    "Nobody answered within 30 minutes, so you have no answer. Go on without it if you can, and say what is still open when you report.",
+} as const;
+
+/**
+ * `ask`: one question to the person, which parks the call until they answer, as an approval does and on the same
+ * signal. The card is the call's own (kind `question`), its body the answer the person types; Send delivers that answer
+ * as the decision's body, and the call returns it as its result. Skip, a new message from the person, and background
+ * work's 30 minutes each end it without one. This is pi-durable's park-on-a-signal tool (README, "Tools that park").
+ * Only the model calls it: a script's nested call would hold its caller's invocation while the person decides.
+ */
+export function createAskTool(options: ApprovalsOptions): ToolRegistration {
+  return {
+    name: ASK_TOOL_NAME,
+    description:
+      "Ask the person one concrete question and wait for their answer, which this call returns. It reaches them as a " +
+      "card that waits for them, with a field for their answer. Ask only for a decision or a fact you cannot find or " +
+      "reasonably choose yourself; write the question complete on its own, since they read nothing else of your work. " +
+      "One question per call. Use this, not `reply`, for a question.",
+    parameters: obj({
+      question: str({
+        minLength: 1,
+        maxLength: MAX_QUESTION_CHARACTERS,
+        description: "The one question the person answers",
+      }),
+    }),
+    replay: "safe",
+    callers: ["model"],
+    execute: async (args, api, context) => {
+      const answered = await api.readSignal(ApprovalDecision, DECISION_KEY, context);
+      if (answered !== undefined) {
+        if ("expired" in answered) return result(ASKED.expired);
+        const { decision, body } = answered.value;
+        if (decision === "dismissed") return result(ASKED.dismissed);
+        if (decision === "deny" || body === undefined) return result(ASKED.declined);
+        return result(`The person answered: ${body}`);
+      }
+      const { question } = args as { readonly question: string };
+      // Background work (no person in the run) waits 30 minutes, as an approval does; decided once per call.
+      const background = await api.memo(
+        "ask.background",
+        (await options.person(api.conversationId, context)) === undefined,
+        context,
+      );
+      const until = background
+        ? await api.memo("ask.until", api.now() + BACKGROUND_EXPIRY_MS, context)
+        : undefined;
+      const card: ApprovalCard = {
+        kind: "question",
+        action: ASK_TOOL_NAME,
+        title: question,
+        inputs: [],
+        body: { ...ANSWER, text: "" },
+        tool: ASK_TOOL_NAME,
+        ...(until === undefined ? {} : { expiresAt: until }),
+        offerAlways: false,
+      };
+      await api.memo(CARD_MEMO, card as unknown as JsonObject, context);
+      return {
+        sleep: {
+          signals: [ApprovalDecision.key(DECISION_KEY)],
+          ...(until === undefined ? {} : { until }),
+        },
+      };
+    },
+  };
+}
+
 /**
  * The approvals extension: the gate, and the rules tool, which only a conversation that lists it offers (a person's
  * chat). Every conversation selects it last, so the gate sees the arguments the other hooks leave and the call runs
@@ -790,27 +874,29 @@ export const approvalRulesTool: ToolRegistration = {
  */
 export function createApprovals(options: ApprovalsOptions) {
   // A rule change asks first, and so does every outward tool a connector adds.
+  const ask = createAskTool(options);
   const extension = defineExtension({
     name: APPROVALS_EXTENSION,
-    tools: [approvalRulesTool],
+    tools: [approvalRulesTool, ask],
     hooks: [approvalGate(options)],
     sections: [section("approvals", () => APPROVALS_GUIDE, { tag: false })],
   });
-  return { extension, tool: approvalRulesTool };
+  return { extension, tool: approvalRulesTool, ask };
 }
 
 export const APPROVALS_EXTENSION = "approvals";
 
 /**
  * The host's turns no person is in, whatever identity a run of them carries: a routine's run, an email to the
- * workspace, a fired event trigger, a Slack message from someone outside it. An outward call from one is background
- * work, so a message from it always waits.
+ * workspace, a fired event trigger, a Slack message from someone outside it, a message an embedded page wrote. An
+ * outward call from one is background work, so a message from it always waits.
  */
 const BACKGROUND_REQUESTS = [
   HOST_REQUEST_PREFIX.schedule,
   HOST_REQUEST_PREFIX.email,
   HOST_REQUEST_PREFIX.trigger,
   HOST_REQUEST_PREFIX.slack,
+  HOST_REQUEST_PREFIX.page,
 ] as const;
 
 /** Whether the conversation's current run answers one of the host's background turns (`BACKGROUND_REQUESTS`). */
@@ -914,6 +1000,9 @@ export async function decideApproval(
     return (await tx.task(input.taskId)) === undefined ? "not_found" : "closed";
   const { card } = parked;
   if (input.decision === "always" && !card.offerAlways) return "invalid";
+  // A question is answered with words: Send with none is no answer.
+  if (card.kind === "question" && input.decision === "allow" && !input.body?.trim())
+    return "invalid";
   if (input.body !== undefined && (card.body === undefined || input.body.length > MAX_EDITED_BODY))
     return "invalid";
   const edited = input.body !== undefined && input.body !== card.body?.text;

@@ -76,6 +76,20 @@ describe("the draft a person leaves", () => {
     }
   });
 
+  it("clears only the conversation the client finished composing in", async () => {
+    const harness = await session();
+    try {
+      const saved = draft("Keep the draft in its chat", { conversationId: 7 });
+      await harness.commit((tx) => writeDraft(tx, "kim", saved), context);
+      await harness.commit((tx) => clearDraft(tx, "kim", 8), context);
+      expect(await readDraft(harness, "kim", context)).toEqual(saved);
+      await harness.commit((tx) => clearDraft(tx, "kim", 7), context);
+      expect(await readDraft(harness, "kim", context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("uses a new family so old display-name records cannot be mistaken for private drafts", () => {
     expect(DRAFT_KIND).toBe("app.draft.person");
   });
