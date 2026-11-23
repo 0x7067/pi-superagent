@@ -182,11 +182,11 @@ there is the person's approval of each extension and each change.
 workerd, a module that does not load and one that reaches for the network included; the `verify-pi-superagent`
 skill drives the real model through writing, approving and running one.
 
-**Rollback.** A rollback of the deploy leaves the binding, which is not a migration, and the approval records: they
-stay in the session document `app.bot-extensions`, which older code does not read, so the bots lose their extension
-tools and `load_extension` until a deploy with this code reads the same records again. The tool names stay in each
-bot's stored agent, where a registry without them offers nothing. Removing the binding is a `wrangler.jsonc` change
-with no migration.
+**Rollback.** A rollback of the deploy (`wrangler rollback` to the previous version) takes the binding away with that
+version, cleanly, since a binding is not a migration. The approval records stay: they are in the session document
+`app.bot-extensions`, which older code does not read, so the bots lose their extension tools and `load_extension`
+until a deploy with this code reads the same records again. The tool names stay in each bot's stored agent, where a
+registry without them offers nothing.
 
 ## Rules that keep it from becoming a mess
 
