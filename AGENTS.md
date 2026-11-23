@@ -14,7 +14,8 @@ possible, and give as much value as possible_, decides every design question her
   web UI in place of their panel. A change that departs from theirs needs the owner's approval and its reason in the
   pull request; the bots' departures are approved in ADR 0001.
 
-[README.md](README.md) explains how the system works and how to run, test and deploy it.
+[README.md](README.md) gives the overview and how to run, test and deploy it; `docs/architecture.md`,
+`docs/integrations.md` and `docs/operations.md` hold the detail.
 
 ## Working on this repository
 

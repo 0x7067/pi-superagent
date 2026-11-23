@@ -1,0 +1,249 @@
+# Operations
+
+Running, deploying and configuring pi-superagent in detail. [README](../README.md) has the short version.
+
+## Run it locally
+
+You need Node.js 24 or newer (portless needs it), pnpm 11 and Bun 1.4.
+
+```sh
+pnpm install
+cp .dev.vars.example .dev.vars                                     # fill in the secrets, once, in the main checkout
+pnpm dev                                                           # prints the Worker's address
+AGENT_URL=$(pnpm exec portless get pi-superagent) pnpm app:build   # the web app, built for that address
+```
+
+A worktree that treehouse or Claude Code creates copies `.dev.vars` from the main checkout (`.worktreeinclude`), so
+the main checkout's copy is the one to keep current. The manifest selects only the root file; build output stays in
+its own checkout. When adopting seeding in a pool that already has manually copied `.dev.vars` files, preserve those
+files outside idle slots before acquiring them: Treehouse refuses to overwrite files outside its seed inventory.
+
+`pnpm dev` runs through [portless](https://portless.sh), so the Worker keeps one address across restarts:
+`http://pi-superagent.localhost:1355`, or `http://<branch>.pi-superagent.localhost:1355` in a linked git worktree,
+so each worktree has its own. The first run starts portless's proxy on port 1355, with no sudo; `PORTLESS_PORT`
+and `PORTLESS_HTTPS` choose another (`PORTLESS_PORT=443 PORTLESS_HTTPS=1` serves `https://…localhost` and asks for
+sudo once). Browsers and curl resolve `*.localhost` names; Node on Linux does not, so before running the scripts
+against that address, run `pnpm exec portless hosts sync` once (it writes `/etc/hosts`, with sudo), or give them
+the `Local:` address Vite prints. `PORTLESS=0 pnpm dev --port <n>` runs the Worker directly on a port of your
+choosing.
+
+`pnpm dev` runs the agent Worker in workerd with the `verify` environment of `wrangler.jsonc`: no Cloudflare
+Access and the test repository `0x7067/pi-superagent-local`. Beside it, on a port of its own, it runs the sandbox
+Worker (`wrangler.sandboxes.jsonc`, `pi-superagent-sandboxes-verify`), which the agent reaches through Miniflare's dev
+registry. Nimbus reads the account's shared R2 caches remotely, for the runtimes it installs, which needs Cloudflare credentials (`wrangler
+login` or `CLOUDFLARE_API_TOKEN`).
+
+### The browser's container locally
+
+The workspace's browser runs `browser/Dockerfile` in local Docker. On Linux, rootless Docker
+(`dockerd-rootless-setuptool.sh install`) runs it beside a rootful daemon; start the Worker against it with
+`DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock pnpm dev`. Two settings of the rootless daemon matter when it
+runs next to a rootful one:
+
+- workerd listens for its container sidecar on the Docker bridge's gateway address and falls back to loopback when
+  that address is not on the host. Give the rootless bridge a subnet no host interface uses and route host-gateway
+  to the host's loopback: `{"bip": "192.168.215.1/24", "host-gateway-ips": ["10.0.2.2"]}` in
+  `~/.config/docker/daemon.json` and `DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=false` on the service.
+- Tailscale 1.98 and newer sets `net.ipv4.conf.all.src_valid_mark=1` on the host, every new container inherits it,
+  and the sidecar's traffic is dropped ([tailscale#19796](https://github.com/tailscale/tailscale/issues/19796)).
+  The sidecar starts and the sandbox never does. To clear it for rootless containers only, set
+  `net.core.devconf_inherit_init_net=3` (new namespaces inherit from their creator) in `/etc/sysctl.d`, run the
+  daemon inside rootlesskit's namespace (`DOCKERD_ROOTLESS_ROOTLESSKIT_DETACH_NETNS=false`), and after it starts
+  set `src_valid_mark=0` there:
+  `nsenter -U --preserve-credentials -n -t "$(cat $XDG_RUNTIME_DIR/dockerd-rootless/child_pid)" sysctl -w net.ipv4.conf.all.src_valid_mark=0`.
+
+### The web app
+
+The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
+`app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
+Exact at the commit in `sandbox/EXACT_COMMIT` into `.exact/checkouts/` and sets up its toolchain (Rust and Chromium), which
+takes several minutes once. The CI image offers a preinstalled checkout through `EXACT_CACHE`.
+It is used only when it matches the pin. A stale cache falls back to a worktree- and pin-specific checkout under
+`~/.cache/pi-superagent/exact/`. An explicit `EXACT` must match, except for the old SDK exported at `/opt/exact`
+by the Linux sandbox image during the transition.
+
+- `pnpm app:test` runs the app's web tests in headless Chromium. Exact starts a fresh `app/server/fixture.ts`
+  process per case. `pnpm app:shot` lets Exact start that same server with the requested scenario. Both use a
+  stable checkout-local port so separate worktrees can run at the same time.
+- `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
+  calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
+- `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.
+- `AGENT_URL=<origin> pnpm app:agent "<operation>"` drives the built app as a coding agent does (`tree`, `tap`,
+  `state`). It connects to that Worker and never starts the fixture, even if no Worker answers.
+- `pnpm app:exact <verb>` runs Exact directly through the checked pin and refreshes the app's local checkout link.
+- The same app builds for macOS and iOS with `AGENT_URL=<origin> pnpm app:exact mac` or `ios` on a Mac with Xcode
+  27.1 or newer. A
+  native build has no Cloudflare Access cookie, so it asks for a device token on first launch. Its calls reach the
+  Worker through the Access bypass on `/api/sessions`, `/api/identity`, `/api/workspaces` and `/api/devices` (see Deploy), where the Worker itself
+  checks the device token.
+
+## Deploy
+
+The agent is two Workers. `pi-superagent` (`wrangler.jsonc`) runs the sessions and serves the web app;
+`pi-superagent-sandboxes` (`wrangler.sandboxes.jsonc`, `src/sandboxes.ts`) runs the sandboxes its bots use, the
+Nimbus sandbox (`NimbusSession`) and the workspace's browser (`BrowserComputer`), which the agent binds by
+`script_name`. They
+change at different rates and need opposite things from a deploy. A session's work waits durably and outlives a
+reset, so the agent takes new code at once (`code_update_strategy: immediate`): a fix reaches a busy session without
+waiting for it to go idle. A sandbox's build or push would not outlive a reset, so the sandbox Worker leaves a working
+object on its old code until it goes idle, for up to an hour, and deploys only when what it ships changed.
+
+Both need the Workers Paid plan (Nimbus uses Worker Loader and facets; the browser uses Containers). Deploying
+the sandbox Worker builds `browser/Dockerfile`, so Docker must be running. The sandbox Worker deploys first: the agent
+binds its classes.
+
+```sh
+pnpm sandboxes:deploy                                                                            # the sandboxes
+pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                                      # the agent and its web app
+pnpm sandboxes:deploy                                                                            # again: retires what the agent stopped binding
+```
+
+`pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of what
+the build reads, as it is on disk: `src/sandboxes.ts`, `src/sandbox/`, its Wrangler and Vite configuration, the
+lockfile, `sandbox/` and `browser/` (with `--pin`, the committed directories, whose images the registry holds). When the live
+version carries that tag it deploys nothing, so running it on every deploy of the agent leaves the sandboxes alone unless they changed.
+
+Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
+`CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that
+commit. It builds an image only when its directory (`sandbox/`, `browser/`) changed: `scripts/pin-sandbox-image.mjs`
+tags each image with its directory's git tree hash and points the sandbox Worker's deploy at the pushed images by
+digest. Only that build needs Docker, so it runs on a virtual
+machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. Secrets still go up by hand.
+
+A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
+for the session list, which names the tag it runs (`version`), and opens the repository's session. When either
+fails, it rolls back to the version that was live before and the job fails, so the agent stays reachable. The
+check uses the repository secret `ADMIN_TOKEN`, the same value as the Worker's. The session takes the new code at
+once, and a deploy of the agent never resets a sandbox. A rollback of the agent takes effect at once. Cloudflare refuses a
+rollback across a Durable Object class change, and a rollback leaves the sandbox Worker and its image as they were.
+
+`pnpm deploy:watch [commit]` (default `origin/main`) follows a commit there: it waits for the commit's CI run and
+the deploy that run triggers, printing a line when either changes state, then reads which versions Cloudflare
+serves and exits 0 only when one is tagged with the commit. It needs `gh` and a Wrangler login. `pnpm logs` tails
+the production Worker's log.
+
+Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
+`nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them
+once (`wrangler r2 bucket create <name>`) and publishes the runtimes with
+`CLOUDFLARE_ACCOUNT_ID=<id> pnpm nimbus:runtimes`, which prints the catalog's digest: set it as
+`NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.sandboxes.jsonc`. Do the same when a Nimbus release ships new runtimes;
+Dependabot proposes each release as a weekly pull request. Another deployment, for another repository, is the same two
+deploys under their own Worker names and `GITHUB_REPO`, the agent's `script_name` naming its own sandbox Worker.
+
+### Cloudflare Access
+
+Put Cloudflare Access in front of the agent Worker:
+
+1. A self-hosted application for the Worker's hostname, with an allow policy for the people who may chat and, for
+   scripts, a service-auth policy for a service token.
+2. A second self-hosted application for the chat API paths `<hostname>/api/sessions`, `<hostname>/api/identity`,
+   `<hostname>/api/workspaces` and `<hostname>/api/devices`, with a bypass policy for everyone. On those paths the Worker is the gate: it
+   accepts a device token, the admin token, or the sign-in cookie Access gave the browser, and refuses everything else
+   with 401. Creating a device token (`/api/tokens`) and the app's pages stay behind the first application.
+3. Add `<hostname>/api/hooks` to the bypassed paths too: an event trigger's sender presents the trigger's bearer key,
+   Slack signs its events with the Slack app's signing secret, which the Worker checks, and an app's sign-in comes back
+   to `/api/hooks/oauth/callback` with a one-time state and a cookie of the browser that started it (see
+   [Event triggers](integrations.md#event-triggers), [Slack](integrations.md#slack) and [Connected apps](integrations.md#connected-apps-mcp-servers-and-the-vault)). Managing triggers (`/api/triggers`) stays behind
+   the first application.
+4. One more for `<hostname>/api/p`, with a bypass policy for everyone: a bot's page opens there by its link alone, a
+   share token or a short-lived grant the signed-in `/api/pages/<id>` hands out, which the Worker checks. A page's
+   own files load from a sandboxed page that carries no cookie, so Access must not stand in front of them.
+5. Deploy with `ACCESS_TEAM_DOMAIN` (`<team>.cloudflareaccess.com`) and `ACCESS_AUD` (the first application's
+   audience tag), for example `wrangler deploy --var ACCESS_TEAM_DOMAIN:… --var ACCESS_AUD:…`.
+
+### Retired shared instances
+
+The app opens at `/` with a person's workspaces and bots. The old GitHub App and model setup pages are retired.
+With an admin bearer, `GET /api/sessions/retired-instances` lists legacy instance IDs. To erase an approved instance,
+call `DELETE /api/sessions/retired-instances/<id>`. The directory removes that instance after releasing its session,
+computer, browser profile, templates, email address, sealed credentials and reserved repository. Confirm the ID
+has disappeared from the list. Any GitHub App registered in GitHub is a separate resource.
+
+To reset the served repository's workspace, send an admin bearer and the body `{ repository, requestId }` to
+`POST /api/sessions/repo/reset`. Use the exact repository name and a UUID. Reusing the UUID checks or resumes the
+same reset. The repository opens again with a fresh Main bot and its deployment defaults.
+
+## Serve a repository
+
+A workspace serves a repository through the GitHub connector: the repository this deployment is built for
+(`GITHUB_REPO`, the `repo:<owner/name>` workspace). The connector
+gives the workspace's bots two things and nothing else: the read-only `gh` path in the Worker (see the pieces above),
+and git transport in the sandbox Worker, which clones and pushes with the bot's token added on the way out, so the
+token never reaches a sandbox.
+
+1. Invite the bot account to the repository with read access, or write access for a bot that pushes.
+2. Deploy with `GITHUB_REPO` set and `GITHUB_TOKEN` uploaded to the agent Worker, whose session adds it to git's
+   transport as it leaves the sandbox Worker.
+3. Optionally, describe in the repository's `AGENTS.md` or README how to run and test it: a bot that works on it reads
+   them, as any coding agent working from a checkout does.
+
+Nothing else is configured in the repository: no file there decides what the agent does, and no webhook delivers its
+events. A webhook of the repository can still start a bot's work through an [event trigger](integrations.md#event-triggers).
+
+## Configuration
+
+| Name                               | Kind   | Purpose                                                                                                         |
+| ---------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| `DEEPSEEK_API_KEY`                 | secret | Model access directly through DeepSeek, for models named `deepseek/...`.                                        |
+| `OPENCODE_API_KEY`                 | secret | Model access through OpenCode Go, for models named `opencode-go/...`.                                           |
+| `OPENROUTER_API_KEY`               | secret | Model access through OpenRouter, for models named `openrouter/...`.                                             |
+| `ADMIN_TOKEN`                      | secret | Bearer token for scripts and service calls to the chat API.                                                     |
+| `PERSON_TOKEN_SECRET`              | secret | Signs device tokens for clients that act as a named person. Empty disables them.                                |
+| `SECRETS_KEY`                      | secret | Seals the workspace's connected apps, MCP tokens and vault logins at rest. Without it none can be kept.         |
+| `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope: the `gh` path, and git transport the session signs.   |
+| `GITHUB_REPO`                      | var    | The repository this deployment serves (`owner/name`); empty, it serves none.                                    |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of subagents; both think at `high`.                               |
+| `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                             |
+| `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Sandbox Worker: pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy). |
+
+The chat API refuses every request that carries neither a valid Cloudflare Access token, a device token nor the
+admin token.
+
+A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access,
+choose **Devices** in the workspace menu, then **Connect another device**, and paste the token into the client. A
+token expires 90 days after it is issued, and a device token cannot create another one.
+
+Each token carries an id the Worker records when it issues it ([`src/devices.ts`](../src/devices.ts)): the **Devices**
+sheet lists yours with when each was connected, last used and expires, and **Revoke** signs one device out at once,
+closing the sockets it holds open, while your other devices stay signed in. Tokens issued before tokens carried an id
+stay valid until they expire; they are listed together as **Older devices** once one is used, and **Revoke all older
+devices** refuses every one of yours. The same calls serve scripts (`GET /api/devices`, `DELETE /api/devices/<id>`,
+`DELETE /api/devices/older`, `POST /api/devices/revoke-others`; see [`src/device-routes.ts`](../src/device-routes.ts)),
+and the admin token reaches anyone's with `?person=<email>`:
+
+```sh
+curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" "$AGENT_URL/api/devices/older?person=ana@example.com"
+```
+
+Rotating `PERSON_TOKEN_SECRET` still revokes every device token at once, and the list then shows only the devices
+connected since: each token is recorded with a fingerprint of the secret that signed it.
+
+The app tells the Worker of its own failures, since the Worker cannot see a browser's error: an uncaught error goes
+over the session's socket as `client.report` and into the Worker's log as "Client reported a failure", with the
+build's commit and the location. Each distinct failure is told once, ten at most per visit.
+
+## CI
+
+CI (`.github/workflows/ci.yml`) runs on the owner's machines through
+[runner-up](https://github.com/kunchenguid/runner-up): each job asks for the pool `denguinho-ci` and gets a fresh
+container of the CI image, `pi-superagent-ci:latest`. The pool's places are Docker containers on two machines: the
+server (x86-64), where runner-up's coordinator runs, and the `ci` Lima VM on Studio (arm64 Ubuntu), which the server
+reaches over SSH through Studio (`studio-ci` in the server's SSH config). Each machine builds its own image, for its
+own architecture. The image (`ci/runner/Dockerfile`) is GitHub's runner image
+with Node, pnpm, bun, the system libraries, rustup and Exact at `sandbox/EXACT_COMMIT` already installed, the lockfile's
+packages in pnpm's store, and main's web app built once, so Exact's build caches are warm. A job spends seconds on
+setup instead of minutes.
+
+`ci/runner/build.sh` builds the image from `origin/main` into the machine's Docker, and only when main moved. A
+systemd user timer on each runner machine runs it every 30 minutes. An image behind main costs time, never
+correctness: a job installs what the lockfile added, and sets Exact up itself when `sandbox/EXACT_COMMIT` names another
+commit. To try a change to the Dockerfile before it merges, run `ci/runner/build.sh <commit>` on the runner machine;
+the timer's next run puts main's image back.
+
+For pull requests that add or modify TypeScript source or test files, CI uses Vitest's import graph to select tests.
+An empty selection, an unavailable base, deletions, renames and changes outside those inputs run the full suite.
+Changes to repository documentation alone skip Vitest. Main always runs the full suite. The web app's tests run only when
+`scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
+balance the recorded case times in `app/test-times.json`. The longest tests go first, each to the emptiest shard.
+A new test counts as the average until `node scripts/app-test-times.mjs --missing` records its time. The recorder
+subtracts the build and runner startup paid once per shard.

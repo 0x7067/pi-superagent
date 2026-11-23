@@ -22,11 +22,11 @@ Worker beside it (`wrangler.sandboxes.jsonc`'s `env.verify`), so subagent tools 
    `ADMIN_TOKEN` (any value; without Access the Worker refuses every call that lacks it), a `PERSON_TOKEN_SECRET`
    (any value; device tokens and the web app need it) and the bot's `GITHUB_TOKEN`.
    Cloudflare credentials (`wrangler login` or `CLOUDFLARE_API_TOKEN`) let the remote R2 caches connect.
-2. Docker must give containers FUSE (see the README's "Run it locally"). On Linux that is rootless Docker:
+2. Docker must give containers FUSE (see "Run it locally" in docs/operations.md). On Linux that is rootless Docker:
    `DOCKER_HOST=unix:///run/user/$(id -u)/docker.sock pnpm dev` (the rootless daemon's socket; a terminal such as
    Rex can point `XDG_RUNTIME_DIR` elsewhere). The first start builds `sandbox/Dockerfile` (about four minutes);
    later starts take about 15 seconds. It runs through portless and prints its address,
-   `http://<branch>.pi-superagent.localhost:1355` in a worktree (README, "Run it locally"). The scripts here run in
+   `http://<branch>.pi-superagent.localhost:1355` in a worktree (docs/operations.md, "Run it locally"). The scripts here run in
    Node, which resolves that name only after `pnpm exec portless hosts sync`; without it, export `AGENT_URL` as the
    `Local:` address Vite prints. A recipe that runs two Workers side by side starts each with
    `PORTLESS=0 pnpm dev --port <n> --strictPort`. Build the web app for the address the browser uses:
