@@ -1523,6 +1523,8 @@ describe("chat application", () => {
               "subagent_result",
               "conversation_manage",
               "approval_rules",
+              // Every bot loads the extensions it writes (docs/adr/0003-extensions-and-laptops.md).
+              "load_extension",
               // A session with no repository runs its main conversation on the workspace's computer (ADR 0001).
               "codemode",
               "read",

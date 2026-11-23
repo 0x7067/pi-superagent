@@ -183,6 +183,7 @@ import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
 import { migrateApps, readApps, serversOf } from "./apps.ts";
+import { extensionToolsOf, liveBotExtensions, workerLoaderRunner } from "./extensions.ts";
 import { CATALOG } from "./catalog.ts";
 import {
   type Callback,
@@ -720,6 +721,8 @@ export class Session extends DurableObject<SessionEnv> {
       mainModel: modelRef(this.env.MAIN_MODEL),
       workerModel: modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
+      // The isolates the extensions a bot wrote run in, once their person approved the code (src/extensions.ts).
+      extensionRunner: workerLoaderRunner(this.env.LOADER),
       // Kept in storage, so a use an eviction came after is still read at the next look.
       computerUse: {
         mark: () => this.#computerUsed(),
@@ -827,6 +830,10 @@ export class Session extends DurableObject<SessionEnv> {
     // The apps' MCP tools are in the registry before any bot is configured or runs, built from the lists the
     // servers answered when they were added: no server is asked at a start.
     agent.mcp.refresh(serversOf(await readApps(harness, BACKGROUND_CONTEXT), CATALOG));
+    // So are the tools of the extensions the bots' person approved, each offered only to the bot that wrote it. A
+    // deleted bot's go with its conversation, removed above, so its names are free for another bot.
+    const approvedExtensions = await harness.commit(liveBotExtensions, BACKGROUND_CONTEXT);
+    agent.botExtensions.refresh(approvedExtensions);
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
     const conversations = await harness.commit(async (tx) => {
@@ -882,7 +889,8 @@ export class Session extends DurableObject<SessionEnv> {
           // A bot made from a template with an agent runs that agent: it is compared with it, not with the main agent.
           const template = personChats.get(id);
           if (template !== undefined) {
-            if (!agent.runsBotAgent(stored, template)) await agent.configureBot(tx, id, template);
+            if (!agent.runsBotAgent(stored, template, extensionToolsOf(approvedExtensions, id)))
+              await agent.configureBot(tx, id, template);
             continue;
           }
           const { model, tools, extensions } = stored;

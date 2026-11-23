@@ -2724,7 +2724,9 @@ const approvalHeading = (card: ApprovalCard): string =>
       ? "Question"
       : card.kind === "settings"
         ? "Change Auto Review"
-        : "Needs approval";
+        : card.kind === "extension"
+          ? "Needs approval · Extension"
+          : "Needs approval";
 
 /** What a Secure Form asks for, as its card and Needs you name it. */
 const formTitle = (form: SecureFormSummary): string =>
@@ -2754,6 +2756,22 @@ const needsOf = (
   })),
 ];
 
+/**
+ * The lines of the code a card asks the person to approve: whole, or as the change since they last approved it, each
+ * line marked by its first character (`+`, `-`, ` `, `⋯`).
+ */
+const codeLines = (
+  taskId: number,
+  code: ApprovalCard["code"],
+): Result<"follow">["decisions"][number]["code"] =>
+  code === undefined
+    ? []
+    : code.text.split("\n").map((text, index) => ({
+        key: `${taskId}-c${index}`,
+        mark: code.diff ? text.slice(0, 1) : "",
+        text,
+      }));
+
 /** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
 const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
   key: `a-${taskId}`,
@@ -2766,6 +2784,8 @@ const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decis
     label,
     value,
   })),
+  codeLabel: card.code === undefined ? "" : card.code.diff ? "Changes" : "Code",
+  code: codeLines(taskId, card.code),
   bodyLabel: card.body?.label ?? "",
   body: card.body?.text ?? "",
   editable: card.body !== undefined,
@@ -2774,9 +2794,11 @@ const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decis
   allowLabel:
     card.kind === "message" || card.kind === "question"
       ? "Send"
-      : card.offerAlways
-        ? "Allow once"
-        : "Allow",
+      : card.kind === "extension"
+        ? "Load"
+        : card.offerAlways
+          ? "Allow once"
+          : "Allow",
   denyLabel: card.kind === "message" ? "Discard" : card.kind === "question" ? "Skip" : "Deny",
   expiresAt: card.expiresAt ?? 0,
 });

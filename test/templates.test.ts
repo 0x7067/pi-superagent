@@ -18,6 +18,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
+import { BotExtensions, readBotExtensions } from "../src/extensions.ts";
 import { computerId } from "../src/computer.ts";
 import { HANDOFF_PREFIX, listBots, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
 import { BotMemory } from "../src/memory.ts";
@@ -769,9 +770,18 @@ describe("a template's agent", () => {
     const agent = (await world.harness.snapshot(AgentDoc, bot, context))!;
     expect(agent.model).toEqual({ provider: "faux", modelId: "faux-2" });
     expect(agent.instructions).toBe("Cite a source for every claim.");
-    // The tools it names, and the ones every bot keeps to answer and to ask; none of the main agent's others.
+    // The tools it names, and the ones every bot keeps to answer, to ask and to load the extensions it writes; none of
+    // the main agent's others.
     expect([...(agent.tools as string[])].sort()).toEqual(
-      ["approval_rules", "ask", "forget", "nothing_to_report", "remember", "reply"].sort(),
+      [
+        "approval_rules",
+        "ask",
+        "forget",
+        "load_extension",
+        "nothing_to_report",
+        "remember",
+        "reply",
+      ].sort(),
     );
     expect(main.tools).toEqual(expect.arrayContaining(["share_bot", "bash", "schedule"]));
     // The extensions it names, beside the chat's own and the gate, which stays last.
@@ -959,5 +969,100 @@ describe("a stored template", () => {
       { instructions: "x".repeat(MAX_AGENT_INSTRUCTIONS + 1) },
     ])
       expect(parseTemplate({ ...OLD_TEMPLATE, agent })).toBeUndefined();
+  });
+});
+
+describe("an extension in a template", () => {
+  const CODE = `export const tools = [{ name: "hello", description: "Greets", parameters: { type: "object", properties: {} }, execute: () => "hi" }];\n`;
+
+  it("goes as its person approved it, and the import writes no file but hands the copy its setup", async () => {
+    const templates = new MemoryTemplates();
+    let shared = "";
+    const a = await openWorkspace(templates, ({ role, text }) => {
+      if (role === "user" && text.includes("Share yourself")) return call("share_bot", {});
+      if (role === "toolResult" && text.startsWith("Shared as template"))
+        shared = /t_[a-z0-9]{10}/u.exec(text)![0];
+      return answer("Done.");
+    });
+    const bot = await seedInvoicesBot(a);
+    // Approved for this bot, and edited on the computer since: the template takes the approved code.
+    await a.harness.commit(async (tx) => {
+      (await tx.doc(BotExtensions)).extensions.push({
+        name: "greet",
+        owner: bot.id,
+        hash: "approved",
+        code: CODE,
+        tools: [{ name: "hello", description: "Greets", parameters: { type: "object" } }],
+        by: "Ada",
+        at: NOW,
+      });
+    }, context);
+    const files = new Map([["/home/user/extensions/greet.js", new TextEncoder().encode("edited")]]);
+    a.sandboxes.files.set(computerId("test"), files);
+    await say(bot, "Share yourself as a template.");
+    const template = await templates.get(shared);
+    expect(template?.extensions).toEqual([{ name: "greet", code: CODE }]);
+    await a.harness.close(context);
+
+    const { world: b, bot: copy } = await importInto(templates, shared);
+    await b.harness.waitForIdle(context);
+    // Nothing of the extension is written or loaded: the copy shows it to its person first.
+    expect(b.sandboxes.files.get(computerId("test"))?.get("/home/user/extensions/greet.js")).toBe(
+      undefined,
+    );
+    expect(await readBotExtensions(b.harness, context)).toEqual([]);
+    const started = await inputs(b.harness, copy);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toContain("extensions/greet.js");
+    expect(started[0]).toContain(CODE.trim());
+    expect(started[0]).toContain("load_extension");
+    const tools = (await b.harness.snapshot(AgentDoc, copy, context))?.tools;
+    expect(tools).toContain("load_extension");
+    expect(tools).not.toContain("greet_hello");
+    await b.harness.close(context);
+  });
+
+  it("has the copy write it under a new name when another bot of the workspace has the name", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      extensions: [{ name: "greet", code: CODE }],
+    });
+    const { world, bot } = await importInto(templates, code, undefined, async (world) => {
+      // The workspace's main conversation wrote and loaded the same greet already.
+      await world.harness.commit(async (tx) => {
+        (await tx.doc(BotExtensions)).extensions.push({
+          name: "greet",
+          owner: world.root.id,
+          hash: "approved",
+          code: CODE,
+          tools: [{ name: "hello", description: "Greets", parameters: { type: "object" } }],
+          by: "Ada",
+          at: NOW,
+        });
+      }, context);
+      world.sandboxes.files.set(
+        computerId("test"),
+        new Map([["/home/user/extensions/greet.js", new TextEncoder().encode(CODE)]]),
+      );
+    });
+    await world.harness.waitForIdle(context);
+    const [started] = await inputs(world.harness, bot);
+    expect(started).toContain("Another bot of this workspace has an extension named greet");
+    expect(started).not.toContain("load it as it is");
+    await world.harness.close(context);
+  });
+
+  it("reads with its extensions, and leaves out one that does not hold together", () => {
+    const template = parseTemplate({
+      ...OLD_TEMPLATE,
+      extensions: [
+        { name: "greet", code: CODE },
+        { name: "Bad Name", code: CODE },
+        { name: "long", code: "x".repeat(20_001) },
+      ],
+    });
+    expect(template?.extensions).toEqual([{ name: "greet", code: CODE }]);
+    expect(parseTemplate(OLD_TEMPLATE)).not.toHaveProperty("extensions");
   });
 });

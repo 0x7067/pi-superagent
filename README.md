@@ -245,6 +245,19 @@ so the call runs with exactly the arguments the person saw.
   app's `Approval rules` sheet (the `approval.rules` command, which refuses the same loosening changes with code
   `confirm` until the person confirms them in the platform's own alert), or with Always allow on a card. Ask first wins over Allow automatically. Auto Review is on by default.
 
+### Extensions a bot writes
+
+A bot can give itself a tool by writing `extensions/<name>.js` on the workspace's computer and calling
+`load_extension` ([ADR 0003](docs/adr/0003-extensions-and-laptops.md), [`src/extensions.ts`](src/extensions.ts)). The
+call parks on an extension card that shows the code, or the change since the person last approved it, with Load or
+Deny. The approval is pinned to the code's SHA-256: every call of the extension's tools reads the file again, and an
+edited file refuses to run until the person approves the change. The module runs in a Worker Loader isolate (the
+`LOADER` binding) with no network and no secrets, and acts only through the bot's own tools
+(`await tools.bash({ command })`), so the approvals gate applies to each call it makes; a call that needs the person's
+approval is refused there, since the extension cannot wait for an answer. Its tools, named `<extension>_<tool>`, belong
+to the bot that wrote it; subagents load none. A template carries the bot's extensions as approved, and an import
+writes no file: the copy's setup shows the code, and the bot writes and loads it once the importer agrees.
+
 ### The session supervises its own work
 
 The session's supervision is harness code, not a prompt: one durable supervisor task per session
@@ -1005,6 +1018,7 @@ build's commit and the location. Each distinct failure is told once, ten at most
 - [`src/slack.ts`](src/slack.ts): a bot in Slack: the Slack app's signing secret and answering bot, the signature check, a Slack thread's conversation, and the hook that posts its answers.
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
+- [`src/extensions.ts`](src/extensions.ts): extensions a bot writes: `load_extension`, the approved code pinned to its hash, and the Worker Loader isolate their tools run in.
 - [`src/computer.ts`](src/computer.ts), [`skills.ts`](src/skills.ts), [`memory.ts`](src/memory.ts), [`handoff.ts`](src/handoff.ts): the workspace's computer, skills, memory and handoffs between bots.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.

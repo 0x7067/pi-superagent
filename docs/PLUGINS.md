@@ -137,27 +137,34 @@ drains or cancels them deliberately instead of relying on removal to end them.
 
 ## Seam 3: plugins loaded at run time
 
+Built for one case, code a bot writes for itself, as tools only: [ADR 0003](adr/0003-extensions-and-laptops.md) and
+[`src/extensions.ts`](../src/extensions.ts). Its module comes from the bot's computer, and runs only once the person
+approved its exact content.
+
 The only way code can arrive after deploy. Recommended only for code someone else writes, where the alternative is
 running their module in the agent's isolate.
 
-- [`wrangler.jsonc`](../wrangler.jsonc) gains `"worker_loaders": [{ "binding": "LOADER" }]` — a binding, not a
-  Durable Object class, so no migration. The agent calls `LOADER.load({ compatibilityDate, mainModule, modules })`,
-  then `getEntrypoint()` and a function on it (workers-types `WorkerLoader.load`, `getEntrypoint`).
-- What is installed is still an `Extension`, in this repository: tools, sections and wraps are thin proxies that
-  pass JSON arguments into the loaded isolate and JSON results back. Tools cross as data — no closures, no classes,
-  no binding the caller did not hand over. `globalOutbound: null` denies the isolate the network, and `env` carries
-  only what the proxy passes.
+- [`wrangler.jsonc`](../wrangler.jsonc) has `"worker_loaders": [{ "binding": "LOADER" }]`, in production and in
+  the `verify` environment: a binding, not a Durable Object class, so no migration. The agent calls
+  `LOADER.get("extension-<hash>", () => ({ compatibilityDate, mainModule, modules, globalOutbound: null, env: {},
+  limits: { cpuMs } }))`, so one approved code is one isolate, then `getEntrypoint()` and its `describe` or `run`
+  (workers-types `WorkerLoader.get`, `getEntrypoint`).
+- What is installed is an `Extension` of this repository, `bot-extensions`: `load_extension`, and for each approved
+  extension its tools as thin proxies that pass JSON arguments into the isolate and its JSON result back. Only tools:
+  no sections, wraps or hooks. `globalOutbound: null` denies the isolate the network, and its `env` is empty. It
+  reaches the bot's own tools only through an `RpcTarget` bridge the proxy passes it, and each call there goes through
+  the bot's approvals.
 - No durable documents of its own. A document token needs a `kind` and a `version` the harness can trust for a
-  stored record, and a module that arrives at run time cannot be trusted with either; a plugin's state crosses as
-  data and is stored by a document the harness owns, or the plugin keeps nothing.
+  stored record, and a module that arrives at run time cannot be trusted with either. What the person approved, each
+  extension's code, hash, tools and owning bot, is in the session document `app.bot-extensions`, which the harness
+  owns.
 - No tasks. A task's phases receive `RunningTask` and `TaskRuntime`, and `commit()` takes a callback over the
   transaction — a closure, which cannot cross RPC, and which must exist at every invocation after a restart, when the
-  loaded isolate is long gone. Hooks are possible (`Extension.hooks` matches by task name and the handler is a proxy
-  call); tasks are not.
-- The sandbox cost, plainly: the plugin's module text must be fetched from somewhere the Worker can read (R2, or the
-  repository), a `load()` is a new isolate with its own cold start and memory, and both sit in the request path of
-  the person's next message. A plugin's slow start becomes the session's latency, and a plugin's leak becomes the
-  session's memory.
+  loaded isolate is long gone.
+- The sandbox cost, plainly: the module text is the bot's file `extensions/<name>.js` on its computer, read and
+  hashed at every call; a new hash is a new isolate with its own cold start and memory, in the request path of the
+  bot's tool call. A call is held to its CPU limit, but one that waits on nothing past that still holds the tool call
+  open until the request gives up.
 
 **What it proves.** Third-party code can contribute a tool without being able to read the session's storage, call
 another plugin, or open a Durable Object.
@@ -166,16 +173,20 @@ another plugin, or open a Durable Object.
 compatibility and size policy for what may be loaded, and a proxy layer whose failures have to be attributed to the
 plugin in the session's reports (`report(error, from)` takes an extension name).
 
-**What can break.** A loaded plugin that never returns holds a tool call open until the request gives up; a plugin
-updated without a version pin changes behaviour between two messages of one conversation; and the module text is a
-new deployment surface, so who may put code there is a policy question, not a code question.
+**What can break.** A loaded extension that waits on nothing holds a tool call open until the request gives up. An
+edit of its file changes nothing between two messages: each call checks the file's hash against the approved one and
+refuses until the person approves the change. The module text is a new deployment surface, and who may put code
+there is the person's approval of each extension and each change.
 
-**Proof.** An end-to-end check on `pnpm dev` with a fixture plugin that returns a fixed answer and one that throws;
-the first must appear in the tool list and answer, the second must be reported as an extension error with its name
-and leave the session working.
+**Proof.** `test/extensions.test.ts` loads, approves and runs extensions in the real Worker Loader of Vitest's
+workerd, a module that does not load and one that reaches for the network included; the `verify-pi-superagent`
+skill drives the real model through writing, approving and running one.
 
-**Rollback.** Remove the binding and the loader code and deploy; the plugins are no longer loadable and no stored
-state refers to them. Removing the binding is a `wrangler.jsonc` change with no migration.
+**Rollback.** A rollback of the deploy (`wrangler rollback` to the previous version) takes the binding away with that
+version, cleanly, since a binding is not a migration. The approval records stay: they are in the session document
+`app.bot-extensions`, which older code does not read, so the bots lose their extension tools and `load_extension`
+until a deploy with this code reads the same records again. The tool names stay in each bot's stored agent, where a
+registry without them offers nothing.
 
 ## Rules that keep it from becoming a mess
 

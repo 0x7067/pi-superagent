@@ -99,7 +99,8 @@ export type ActivityTask = TaskGraphNode & {
 
 /**
  * Why a call asks first. `question`: the bot asked the person something with `ask` (src/approvals.ts), and the answer
- * they type is the card's body.
+ * they type is the card's body. `extension`: the bot loads an extension it wrote (src/extensions.ts), and the card's
+ * `code` is the code the person approves, or its change since they last approved it.
  */
 export type ApprovalKind =
   | "message"
@@ -108,7 +109,8 @@ export type ApprovalKind =
   | "payment"
   | "settings"
   | "rule"
-  | "question";
+  | "question"
+  | "extension";
 
 /** What an outward call would do, as its approval card shows it. */
 export type ApprovalOperation = {
@@ -124,6 +126,8 @@ export type ApprovalOperation = {
    * is not among `inputs`.
    */
   readonly body?: { readonly field: string; readonly label: string; readonly text: string };
+  /** Code the person reads whole before they allow it: the file, or a line diff (`+ `, `- `, `  `, `⋯`) when `diff`. */
+  readonly code?: { readonly text: string; readonly diff: boolean };
 };
 
 /** The card of a parked call: what it would do, and what the person may answer. */
@@ -1432,6 +1436,7 @@ const APPROVAL_KINDS = new Set<string>([
   "settings",
   "rule",
   "question",
+  "extension",
 ]);
 
 /**
@@ -1470,6 +1475,13 @@ const approvalCard = (value: unknown): ApprovalCard | undefined => {
   ) {
     throw invalid();
   }
+  const code = value.code;
+  if (
+    code !== undefined &&
+    (!isRecord(code) || typeof code.text !== "string" || typeof code.diff !== "boolean")
+  ) {
+    throw invalid();
+  }
   return {
     kind: value.kind as ApprovalKind,
     action: value.action,
@@ -1484,6 +1496,11 @@ const approvalCard = (value: unknown): ApprovalCard | undefined => {
             label: (body as { label: string }).label,
             text: (body as { text: string }).text,
           },
+        }),
+    ...(code === undefined
+      ? {}
+      : {
+          code: { text: (code as { text: string }).text, diff: (code as { diff: boolean }).diff },
         }),
     tool: value.tool,
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),

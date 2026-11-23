@@ -117,6 +117,9 @@
 // Questions: s-question holds a question the main conversation's bot asked with `ask` (task 35, parked on the same
 // signal, its answer the decision's body) and the Secure Form of s-form, so Needs you lists both; the person's
 // workspaces are "Trip planning", where nothing waits, and "Taxes", where two things do.
+// Extensions: s-extension holds two `load_extension` calls of the main conversation's bot parked on the person's
+// approval (docs/adr/0003-extensions-and-laptops.md): a new extension, its code whole (task 37), and a changed one, its
+// change since the person last approved it (task 38). approval.decide drops the call it answers, as in s-approvals.
 // Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
 // every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
 // last one saved and whose it was.
@@ -2080,6 +2083,101 @@ const questionGraph = (): unknown => ({
   ),
 });
 
+/** s-extension's two extensions waiting for the person's approval, without the ones they answered. */
+const extensionGraph = (): unknown => {
+  const waiting = [37, 38].filter((id) => !decidedTasks.has(id));
+  return {
+    tasks: Object.fromEntries([
+      [
+        "36",
+        task(36, "pi.generation", 1, {
+          background: false,
+          state: { status: "waiting", phase: "tools", on: waiting, policy: "allSettled" },
+        }),
+      ],
+      ...(waiting.includes(37)
+        ? [
+            [
+              "37",
+              task(37, "pi.tool", 1, {
+                background: false,
+                owner: 36,
+                state: GATE,
+                approval: {
+                  kind: "extension",
+                  action: "load_extension",
+                  target: "extensions/standup.js",
+                  title: "Load the extension standup",
+                  inputs: [
+                    {
+                      label: "Tools",
+                      value: "standup_notes: Yesterday's merged pull requests, as standup notes",
+                    },
+                  ],
+                  code: {
+                    text: [
+                      "export const tools = [",
+                      "  {",
+                      '    name: "notes",',
+                      '    description: "Yesterday\'s merged pull requests, as standup notes",',
+                      '    parameters: { type: "object", properties: {} },',
+                      "    async execute(_args, { tools }) {",
+                      "      const list = await tools.bash({",
+                      '        command: "gh pr list --state merged --search merged:>=yesterday --json title",',
+                      "      });",
+                      '      return JSON.parse(list).map((pr) => `- ${pr.title}`).join("\\n");',
+                      "    },",
+                      "  },",
+                      "];",
+                    ].join("\n"),
+                    diff: false,
+                  },
+                  tool: "load_extension",
+                  offerAlways: false,
+                },
+              }),
+            ],
+          ]
+        : []),
+      ...(waiting.includes(38)
+        ? [
+            [
+              "38",
+              task(38, "pi.tool", 1, {
+                background: false,
+                owner: 36,
+                state: GATE,
+                approval: {
+                  kind: "extension",
+                  action: "load_extension",
+                  target: "extensions/triage.js",
+                  title: "Load the changed extension triage",
+                  inputs: [{ label: "Tools", value: "triage_label: Label an issue by its area" }],
+                  code: {
+                    text: [
+                      "⋯",
+                      "    async execute({ issue }, { tools }) {",
+                      "      const area = await guess(issue, tools);",
+                      "-     await tools.bash({ command: `gh issue edit ${issue} --add-label ${area}` });",
+                      '+     if (area === undefined) return "No area fits.";',
+                      "+     await tools.bash({ command: `gh issue edit ${issue} --add-label area:${area}` });",
+                      "      return `Labelled ${area}`;",
+                      "    },",
+                      "⋯",
+                    ].join("\n"),
+                    diff: true,
+                  },
+                  tool: "load_extension",
+                  offerAlways: false,
+                },
+              }),
+            ],
+          ]
+        : []),
+    ]),
+  };
+};
+
 /** The last runs of s-activity's routine, newest first: one that succeeded and one that failed, saying why. */
 const routineRuns = (): unknown[] => [
   { id: "sch0", at: 1_699_999_000_000, outcome: "succeeded" },
@@ -2370,6 +2468,7 @@ const sessionOf = (socket: Socket): unknown => ({
   ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
   ...(socket.data.id === "s-approvals" ? { activity: approvalGraph() } : {}),
   ...(socket.data.id === "s-question" ? { activity: questionGraph() } : {}),
+  ...(socket.data.id === "s-extension" ? { activity: extensionGraph() } : {}),
   ...(socket.data.id === "s-chats" || socket.data.id === "s-long-repo"
     ? { activity: approvalGraph([31]) }
     : {}),
@@ -2529,6 +2628,8 @@ const handle = (socket: Socket, raw: string): void => {
         send(each, { type: "session.activity", activity: approvalGraph() });
       else if (each.data.id === "s-question")
         send(each, { type: "session.activity", activity: questionGraph() });
+      else if (each.data.id === "s-extension")
+        send(each, { type: "session.activity", activity: extensionGraph() });
   } else if (command.type === "approval.rules") {
     // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
     // held until the person confirms it, and every answer carries the rules after it.

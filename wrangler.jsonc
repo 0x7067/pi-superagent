@@ -43,6 +43,9 @@
   "version_metadata": { "binding": "VERSION" },
   // Workers AI transcribes the voice notes a person records (src/voice.ts); the owner approved its spend.
   "ai": { "binding": "AI" },
+  // The isolates a bot's approved extensions run in (src/extensions.ts, docs/adr/0003-extensions-and-laptops.md): no
+  // network, no secrets, only the bot's own tools through the Session. A binding, not a Durable Object migration.
+  "worker_loaders": [{ "binding": "LOADER" }],
   "vars": {
     // <provider>/<model id>; DeepSeek V4.1 Flash runs through OpenRouter.
     "MAIN_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
@@ -137,6 +140,7 @@
       },
       "version_metadata": { "binding": "VERSION" },
       "ai": { "binding": "AI" },
+      "worker_loaders": [{ "binding": "LOADER" }],
       "vars": {
         "MAIN_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
         "WORKER_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",

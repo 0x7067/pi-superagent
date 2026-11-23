@@ -330,6 +330,7 @@ const indexesOf = (words: readonly string[], word: string): number[] =>
 
 const SEVERITY: Readonly<Record<OperationKind, number>> = {
   question: 0,
+  extension: 0,
   message: 1,
   action: 2,
   rule: 0,
@@ -491,7 +492,7 @@ export const parkedAtGate = (node: Pick<TaskGraphNode, "kind" | "state">): boole
  * The memo that holds a parked call's card: what the gate decided to show, kept with the call's task, so whatever shows
  * the question reads exactly that, and it goes with the task when the task ends.
  */
-const CARD_MEMO = "approvals.card";
+export const CARD_MEMO = "approvals.card";
 
 /** The rule Always allow saves for this card: the same tool, operation and target. */
 export const ruleFromCard = (card: ApprovalCard): Omit<ApprovalRule, "id" | "at" | "by"> => ({
@@ -579,8 +580,9 @@ export function approvalGate(options: ApprovalsOptions) {
   const outward = { ...OUTWARD, ...options.outward };
   return hook(ToolTask, {
     beforeTool: async (call, api, context) => {
-      // A question parks on its own (`ask`): its answer is its result, which no rule allows or denies.
-      if (call.name === ASK_TOOL_NAME) return undefined;
+      // A question parks on its own (`ask`): its answer is its result, which no rule allows or denies. So does loading
+      // an extension (src/extensions.ts), whose card shows its code: every load asks, whatever the rules say.
+      if (call.name === ASK_TOOL_NAME || call.name === LOAD_EXTENSION_TOOL_NAME) return undefined;
       // A decision binds the call it answered, whatever the rules say by the time the call wakes: a rule changed since
       // never runs a call the person denied, nor stops one they allowed.
       const decided = await api.readSignal(ApprovalDecision, DECISION_KEY, context);
@@ -788,6 +790,8 @@ export const approvalRulesTool: ToolRegistration = {
 
 /** The tool a bot asks its person a question with. */
 export const ASK_TOOL_NAME = "ask";
+/** The tool a bot loads an extension it wrote with, which parks on the person's approval of its code itself. */
+export const LOAD_EXTENSION_TOOL_NAME = "load_extension";
 /** The longest question: one concrete question, which a card shows whole. */
 export const MAX_QUESTION_CHARACTERS = 1_000;
 /** What the card calls the person's answer, the body they type. */
