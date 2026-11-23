@@ -3024,7 +3024,7 @@ component App
       else if pending(list)
         Gate(ident="list-screen", keys=keysUp)
           text "Loading…" color="text.secondary" testId="loading-list"
-      else if atEntry and (oldLink or pending(spaces) or pending(workspaceMade) or (not entered and spaces.state == "ok"))
+      else if atEntry and (oldLink or pending(spaces) or pending(workspaceMade) or pending(workspaceOpened) or (not entered and spaces.state == "ok"))
         Gate(ident="entry-screen", keys=keysUp)
           text "Opening your bots…" color="text.secondary" testId="entry-loading"
       else if atEntry or noRepo

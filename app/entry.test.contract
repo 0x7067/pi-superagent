@@ -90,6 +90,24 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-b"
 
+test "the root shows that it is opening the workspace until it lands there, not the list of workspaces"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  // A slow Worker: the workspace's Main is not known yet.
+  request POST "/test/mode" {"primary": "hold"}
+  reload
+  clock until state spaces.state == "ok" within 15000
+  clock +50
+  expect state atEntry == true
+  expect tree has "entry-loading"
+  expect tree missing "no-repo-screen"
+  expect tree missing "workspace-ws-a"
+  request POST "/test/mode" {"primary": "ok"}
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-a"
+
 test "a reload of Connect another device opens it again over the person's workspace"
   at "/device"
   size 1280x840

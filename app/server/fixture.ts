@@ -25,12 +25,14 @@
 //                                    Revoking the iPhone refuses the fixture's token, as POST /test/revoke-phone does.
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool,
-//                    "workspaceDelete": string, "devices": string, "frameAncestors": string}
+//                    "workspaceDelete": string, "devices": string, "frameAncestors": string, "primary": string}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
 //        frameAncestors: the `frame-ancestors` an embedded page's grant is served with ("" for none, and again at each
 //          scenario), for a native host, whose frame of the page is not under the web app's origin: the Worker's
 //          `'self' exact.invalid` (src/pages.ts, `pageHeaders`) there proves the app still draws it.
 //        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
+//        primary: how GET /api/workspaces/<id>/primary-bot answers, which the app asks before it opens a workspace:
+//          "ok", or "hold" (it waits until "ok" again, as a slow Worker would).
 //        workspaceDelete: how DELETE /api/workspaces/<id> answers: "ok" (the workspace leaves the list) or "refused"
 //          (500 with the Worker's error).
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
@@ -404,7 +406,10 @@ const mode = {
   devices: "ok",
   computer: "ok",
   frameAncestors: "",
+  primary: "ok",
 };
+/** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
+let primaryHeld: (() => void)[] = [];
 /** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
 const EMPTY_ANSWER_NUDGE =
   "Your last turn ended with no words for the person and no tool call, so they saw nothing. Carry on: call the tool " +
@@ -883,6 +888,11 @@ function selectScenario(scenario: string) {
       { id: "ws-trip", title: "Trip planning" },
       { id: "ws-taxes", title: "Taxes", pending: 2 },
     );
+  // s-entry-held: one workspace, which a slow Worker has not opened yet (its Main is not known), for the picture of `/`
+  // while it opens; scripts/app-shot.mjs waits for a live chat, so it is taken with `exact-build.mjs shot` directly.
+  mode.primary = scenario === "s-entry-held" ? "hold" : "ok";
+  if (scenario === "s-entry-held")
+    workspaces.splice(0, workspaces.length, { id: "ws-a", title: "New workspace" });
   apps.forms =
     mode.scenario === "s-form" || mode.scenario === "s-question"
       ? [
@@ -3146,7 +3156,12 @@ const server = Bun.serve<Data>({
             workspaceDelete?: string;
             devices?: string;
             frameAncestors?: string;
+            primary?: string;
           }) => {
+            if (body.primary !== undefined) {
+              mode.primary = body.primary;
+              if (mode.primary === "ok") for (const release of primaryHeld.splice(0)) release();
+            }
             if (body.devices !== undefined) mode.devices = body.devices;
             if (body.voice !== undefined) mode.voice = body.voice;
             if (body.workspaceDelete !== undefined) mode.workspaceDelete = body.workspaceDelete;
@@ -3470,8 +3485,11 @@ const server = Bun.serve<Data>({
       return json({ error: "Not found" }, 404);
     if (space !== null && space[2] === "/primary-bot") {
       const scope = space[1]!;
-      if (request.method === "GET")
-        return json({ conversationId: workspacePrimaryBots.get(scope) ?? 1 });
+      if (request.method === "GET") {
+        const answer = () => json({ conversationId: workspacePrimaryBots.get(scope) ?? 1 });
+        if (mode.primary !== "hold") return answer();
+        return new Promise<void>((release) => primaryHeld.push(release)).then(answer);
+      }
       if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
       return request.json().then(({ conversationId }) => {
         const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
