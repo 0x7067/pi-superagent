@@ -187,6 +187,7 @@ test("the device token goes over https, or plain http only to this machine", asy
   assert.equal(insecure("https://agent.example"), undefined);
   assert.equal(insecure("http://localhost:8798"), undefined);
   assert.equal(insecure("http://127.0.0.1:8798"), undefined);
+  assert.equal(insecure("http://pi-superagent.localhost:1355"), undefined);
   assert.match(insecure("http://agent.example"), /https/u);
   assert.match(insecure("http://127.0.0.1.example"), /https/u);
   const lines = [];

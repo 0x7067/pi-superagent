@@ -4396,7 +4396,9 @@ component App
                         text l.name font-weight=500 overflow-wrap="anywhere" testId=`machine-laptop-name-${l.name}`
                         text l.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`machine-laptop-detail-${l.name}`
                     if machineLaptops.length == 0
-                      text (pending(machineRead) ? "Looking for your machines…" : "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs, then PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>" + (scopeId == "" ? "" : " --workspace " + scopeId.slice(3)) + ". Bots then work there with its own sign-ins, each step after you approve it.") font-size=13 color="text.tertiary" overflow-wrap="anywhere" testId="machine-laptops-empty"
+                      text (pending(machineRead) ? "Looking for your machines…" : "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs and run the command below. Bots then work there with its own sign-ins, each step after you approve it.") font-size=13 color="text.tertiary" overflow-wrap="anywhere" testId="machine-laptops-empty"
+                      if not pending(machineRead)
+                        text ("PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>" + (scopeId == "" ? "" : " --workspace " + scopeId.slice(3))) user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="machine-laptops-command"
                     if laptopLink.available
                       row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-this-mac"
                         column flex=1 min-width=0 gap=2

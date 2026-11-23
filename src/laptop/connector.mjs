@@ -229,8 +229,12 @@ export const socketUrl = (base, workspace) => {
   return url.href;
 };
 
+/** This machine's own names: `*.localhost` too, which `pnpm dev`'s portless address uses (RFC 6761). */
 const loopback = (host) =>
-  host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/u.test(host);
+  host === "localhost" ||
+  host.endsWith(".localhost") ||
+  host === "[::1]" ||
+  /^127\.\d+\.\d+\.\d+$/u.test(host);
 
 /** Why a workspace's address cannot carry the device token, if it cannot: plain HTTP leaves this machine only in https. */
 export const insecure = (base) => {
@@ -245,7 +249,11 @@ const tokenRefused = async (address, token) => {
   const url = new URL(address);
   url.protocol = url.protocol === "ws:" ? "http:" : "https:";
   try {
-    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    // A probe that hangs must not hold up the next dial.
+    const response = await fetch(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    });
     await response.body?.cancel();
     return response.status === 401 || response.status === 403
       ? `HTTP ${response.status}: sign this device in again`

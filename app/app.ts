@@ -657,7 +657,7 @@ let input = "";
 for await (const chunk of process.stdin) input += chunk;
 const { url, token, workspace } = JSON.parse(input);
 const target = new URL(url);
-const loopback = target.hostname === "localhost" || target.hostname === "[::1]" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(target.hostname);
+const loopback = target.hostname === "localhost" || target.hostname.endsWith(".localhost") || target.hostname === "[::1]" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(target.hostname);
 if (target.protocol === "http:" && !loopback) {
   console.error("The device token goes over https only: use the workspace's https:// address.");
   process.exit(2);
