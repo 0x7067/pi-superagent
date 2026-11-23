@@ -7,7 +7,7 @@ export interface DetachedProcesses {
   running(handle: string): Promise<boolean>;
   /** Publishes files written asynchronously by a detached process, for a replicated workspace view. */
   refresh?(): Promise<void>;
-  /** Interpreter for command files (Linux uses Bash; Nimbus provides sh). */
+  /** Interpreter for command files (Nimbus provides sh). */
   shell?: string;
 }
 

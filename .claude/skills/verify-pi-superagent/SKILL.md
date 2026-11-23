@@ -53,7 +53,8 @@ local `env.verify` recipe.
 Use local verification for legacy single-repository and device-token checks.
 
 Deploy `pnpm sandboxes:deploy:verify --pin` first when its code or pinned image changed, then
-`pnpm run deploy:verify`. The agent deploy reads the existing Ravn policy and audience through the Cloudflare
+`pnpm run deploy:verify`, then `pnpm sandboxes:deploy:verify --pin` again, which deletes a class the agent has just
+stopped binding. The agent deploy reads the existing Ravn policy and audience through the Cloudflare
 CLI profile `ravn`. It checks the staging Worker target and serves personal workspaces without a repository.
 
 Drive the first-run flow through [features/onboarding.md](features/onboarding.md). Clean up only the workspace the

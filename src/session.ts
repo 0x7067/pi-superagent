@@ -92,14 +92,7 @@ import {
 } from "./settings.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { forkFromApp, MadeForks } from "./fork.ts";
-import { retiredWork, retireWorkItems } from "./retired-work.ts";
-import {
-  countLinuxAssignments,
-  eraseLinuxSandboxes,
-  LINUX_RETIRED,
-  type LinuxErasure,
-  type LinuxSandboxCount,
-} from "./linux-erasure.ts";
+import { retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
 import {
   deleteTemplatesFrom,
   instanceDirectory,
@@ -107,7 +100,6 @@ import {
   templateStore,
   workspaceDirectory,
 } from "./session-index.ts";
-import type { LinuxSandbox } from "./sandbox/linux.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
@@ -337,8 +329,6 @@ const computerLine = (
  * Once it is written the session opens nothing again; it goes last, with the rest of the storage (`eraseWorkspace`).
  */
 const ERASURE = "workspace-erasure";
-/** Set once the session's pass found no Linux sandbox left to destroy (src/linux-erasure.ts): later opens skip it. */
-const LINUX_SANDBOXES_ERASED = "linux-sandboxes-erased";
 /** What a deleted workspace answers, and the reason its sockets close with. */
 const ERASED = "This workspace was deleted";
 type Erasure = {
@@ -487,8 +477,7 @@ const conversationSummary = (
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-type SessionEnv = Omit<Env, "LINUX_SANDBOX" | "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
-  readonly LINUX_SANDBOX: DurableObjectNamespace<LinuxSandbox>;
+type SessionEnv = Omit<Env, "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
   readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
   /**
@@ -548,11 +537,6 @@ export class Session extends DurableObject<SessionEnv> {
    * point refuses, and nothing this object still holds in memory writes to its storage again.
    */
   #erased = false;
-  /**
-   * The open's pass over the retired Linux sandboxes, which a read of what remains waits for: what it did, `undefined`
-   * when an earlier open already found none left, or the error that stopped it.
-   */
-  #linuxErasure: Promise<LinuxErasure | Error | undefined> = Promise.resolve(undefined);
   /** The erasure under way, which a second request for it joins. */
   #erasure: Promise<void> | undefined;
   #repositoryReset: { id: string; pending: Promise<boolean> } | undefined;
@@ -570,11 +554,6 @@ export class Session extends DurableObject<SessionEnv> {
   #workspace: WorkspaceId | undefined;
   /** A retired shared instance's id: such a session opens only to be erased (`SessionIndex.retireInstances`). */
   #retiredInstance: string | undefined;
-  /**
-   * The Linux sandboxes the stored work-item document names, read as the session opened: an erasure records them with
-   * the rest it releases, since the document that names them goes with the storage.
-   */
-  #workItemLinux: readonly string[] = [];
   /** The origin a person reached this session at last; absent until one does. */
   #origin: string | undefined;
 
@@ -667,8 +646,7 @@ export class Session extends DurableObject<SessionEnv> {
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
     // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
-    const retired = await retiredWork(storage, BACKGROUND_CONTEXT);
-    this.#workItemLinux = retired.linuxSandboxes;
+    const retired = await retiredWorkConversations(storage, BACKGROUND_CONTEXT);
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -809,12 +787,9 @@ export class Session extends DurableObject<SessionEnv> {
     // The work items left the core with the coding agent: what is still live of them is stopped, and the
     // conversations they ran in become history (src/retired-work.ts). First, before any call below can resume the
     // scheduler, so nothing of theirs runs again.
-    const retiredItems = await retireWorkItems(harness, retired.conversations, BACKGROUND_CONTEXT);
-    if (retiredItems.aborted > 0 || retiredItems.stopped > 0 || retiredItems.closed > 0)
-      console.log(JSON.stringify({ message: "Retired the work items", ...retiredItems }));
-    // The Linux sandboxes those items ran in are destroyed behind the open, which waits for none of them
-    // (src/linux-erasure.ts).
-    this.#linuxErasure = this.#eraseLinuxSandboxes(harness, retired.linuxSandboxes);
+    const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
+    if (retiredWork.aborted > 0 || retiredWork.stopped > 0 || retiredWork.closed > 0)
+      console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
     // A workspace being deleted reports nothing: a report is a submission, which would start its work again.
     if (requested.length > 0 && !this.#deletionBegun) {
       await harness.commit(async (tx) => {
@@ -1159,61 +1134,6 @@ export class Session extends DurableObject<SessionEnv> {
   /** The sandboxes: the sandbox Worker's NimbusSession objects, bound by `script_name`. */
   #sandboxProvider(): SandboxProvider {
     return nimbusSandboxes(Nimbus.fromEnv({ ...this.env }, NIMBUS_CONFIG), this.env.NIMBUS_SESSION);
-  }
-
-  /** Destroys a retired Linux sandbox: its container stops and its files go. Nothing opens one any more. */
-  #destroyLinuxSandbox(id: string, reason: string): Promise<void> {
-    return this.env.LINUX_SANDBOX.getByName(id).destroy(reason);
-  }
-
-  /** The pass that destroys the Linux sandboxes this session's records name; done for good once it found none left. */
-  async #eraseLinuxSandboxes(
-    harness: Harness,
-    named: readonly string[],
-  ): Promise<LinuxErasure | Error | undefined> {
-    try {
-      if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) === true) return undefined;
-      const erasure = await eraseLinuxSandboxes(
-        harness,
-        named,
-        (id) => this.#destroyLinuxSandbox(id, LINUX_RETIRED),
-        BACKGROUND_CONTEXT,
-        (id, error) => reportError(`Destroying the Linux sandbox ${id} failed`, error),
-      );
-      console.log(
-        JSON.stringify({
-          message: "Erased the Linux sandboxes",
-          session: this.ctx.id.name ?? this.ctx.id.toString(),
-          ...erasure,
-        }),
-      );
-      if (erasure.failed === 0 && erasure.remaining === 0)
-        await this.ctx.storage.put(LINUX_SANDBOXES_ERASED, true);
-      return erasure;
-    } catch (error) {
-      // The next open runs the pass again.
-      reportError("Erasing the Linux sandboxes failed", error);
-      return error instanceof Error ? error : new Error(String(error));
-    }
-  }
-
-  /**
-   * How many records of this session still name a Linux sandbox, once the pass this open started has run: what the
-   * pass left (its assignments, and the work-item document's sandboxes it could not destroy), and what a workspace
-   * being erased has still to release. A pass that failed is an error, never a count. `GET /api/linux-sandboxes` sums it over every
-   * session; the `LinuxSandbox` class is deleted only once that is 0.
-   */
-  async linuxSandboxes(): Promise<LinuxSandboxCount> {
-    const erasure = await this.ctx.storage.get<Erasure>(ERASURE);
-    const releasing = (erasure?.sandboxes ?? []).filter(({ kind }) => kind === "linux").length;
-    if (this.#erased) return { remaining: releasing };
-    const pass = await this.#linuxErasure;
-    if (pass instanceof Error) throw new Error(`The Linux sandboxes' pass failed: ${pass.message}`);
-    return {
-      remaining:
-        releasing +
-        (pass?.remaining ?? (await countLinuxAssignments(this.#harness, BACKGROUND_CONTEXT))),
-    };
   }
 
   /**
@@ -1940,9 +1860,9 @@ export class Session extends DurableObject<SessionEnv> {
     await this.#reach.settled();
     const key = this.ctx.id.toString();
     const sandboxes = this.#sandboxProvider();
+    // A Linux sandbox went with its class, and its storage with it: there is nothing of it to release.
     for (const { id, kind } of erasure.sandboxes)
-      if (kind === "linux") await this.#destroyLinuxSandbox(id, ERASED);
-      else await sandboxes(id).destroy(ERASED);
+      if (kind !== "linux") await sandboxes(id).destroy(ERASED);
     await sandboxes(computerId(key)).destroy(ERASED);
     // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
     await this.env.BROWSER.getByName(computerId(key)).reset();
@@ -1999,9 +1919,9 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
-   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in and the
-   * Linux sandboxes the stored work items name (the shared computer is found by its name), and the templates its bots
-   * shared, which the store may not know came from here when they were shared before it recorded a template's source.
+   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in (the
+   * shared computer is found by its name), and the templates its bots shared, which the store may not know came from
+   * here when they were shared before it recorded a template's source.
    */
   async #heldOutside(): Promise<Erasure> {
     const conversations = await this.#harness.commit(async (tx) => {
@@ -2023,10 +1943,6 @@ export class Session extends DurableObject<SessionEnv> {
       const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
       if (shared !== undefined) templates.add(shared);
     }
-    // A work item's sandbox whose conversation is gone is named by the work-item document alone, until the open's pass
-    // has destroyed every one: then nothing of the retired Linux service is needed to erase the workspace.
-    if ((await this.ctx.storage.get<boolean>(LINUX_SANDBOXES_ERASED)) !== true)
-      for (const id of this.#workItemLinux) if (!sandboxes.has(id)) sandboxes.set(id, "linux");
     return {
       sandboxes: [...sandboxes].map(([id, kind]) => ({ id, kind })),
       templates: [...templates],

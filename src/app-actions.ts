@@ -99,6 +99,15 @@ function tokenHosts(app: InstalledApp, catalog: readonly CatalogEntry[]): string
 }
 
 /**
+ * The scope a server's credentials sign: its origin and path. A signer's scope ignores the query and a trailing slash
+ * (`specificity` in src/connectors.ts), so two URLs that differ only there are one server.
+ */
+function signingScope(url: string): string {
+  const parsed = new URL(url);
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/u, "")}`;
+}
+
+/**
  * Refuses a second app at a server another app already reaches: its headers or token would sign the other's requests,
  * since a header signer names no account. A second account of the same server is **Add Another Account** on its app.
  */
@@ -109,11 +118,14 @@ function refuseSameServer(
 ): void {
   // A server on the workspace's computer takes no credential, so two apps may reach one.
   if (computerPort(new URL(url)) !== undefined) return;
-  const same = existing.find((app) => serverUrl(app, catalog) === url);
-  if (same !== undefined)
-    throw new McpRefusal(
-      `${same.title} already connects to ${url}; add another account to it instead of a second connector`,
-    );
+  const scope = signingScope(url);
+  for (const app of existing) {
+    const other = serverUrl(app, catalog);
+    if (other !== undefined && signingScope(other) === scope)
+      throw new McpRefusal(
+        `${app.title} already connects to ${other}; add another account to it instead of a second connector`,
+      );
+  }
 }
 
 /** The names taken by the workspace's apps and the catalog, so a custom connector's tools never share a prefix. */

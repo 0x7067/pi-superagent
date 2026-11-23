@@ -61,7 +61,6 @@ export default defineConfig({
         // destroyed and its browser reset: they start nothing.
         durableObjects: {
           NIMBUS_SESSION: { className: "NimbusSession", scriptName: "nimbus-unavailable" },
-          LINUX_SANDBOX: { className: "LinuxSandbox", scriptName: "nimbus-unavailable" },
           CODEMODE_SANDBOX: { className: "CodemodeSandbox", scriptName: "nimbus-unavailable" },
           BROWSER: { className: "BrowserComputer", scriptName: "nimbus-unavailable" },
         },
@@ -72,7 +71,6 @@ export default defineConfig({
             compatibilityDate: "2026-09-23",
             durableObjects: {
               NIMBUS_SESSION: "NimbusSession",
-              LINUX_SANDBOX: "LinuxSandbox",
               CODEMODE_SANDBOX: "CodemodeSandbox",
               BROWSER: "BrowserComputer",
             },
@@ -86,21 +84,6 @@ export default defineConfig({
                   if (await this.ctx.storage.get("unavailable")) throw new Error("Nimbus is unavailable");
                   await this.ctx.storage.put("destroyed", options?.reason ?? "");
                   return { destroyed: true };
-                }
-                destroyed() {
-                  return this.ctx.storage.get("destroyed");
-                }
-                async unavailable(on) {
-                  await this.ctx.storage.put("unavailable", on);
-                }
-              }
-              export class LinuxSandbox extends DurableObject {
-                fetch() {
-                  return new Response("The Linux sandbox is not available in tests", { status: 503 });
-                }
-                async destroy(reason) {
-                  if (await this.ctx.storage.get("unavailable")) throw new Error("The Linux sandbox is unavailable");
-                  await this.ctx.storage.put("destroyed", [...((await this.ctx.storage.get("destroyed")) ?? []), reason]);
                 }
                 destroyed() {
                   return this.ctx.storage.get("destroyed");

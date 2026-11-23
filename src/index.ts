@@ -11,7 +11,6 @@ import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { routeEmail } from "./email-route.ts";
-import { linuxSandboxReport } from "./linux-erasure.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi, appsRoute } from "./workspace-apps.ts";
 import { oauthCall, oauthRoute } from "./oauth-routes.ts";
@@ -21,7 +20,7 @@ import { conversationFromLink } from "./client/conversation-link.ts";
 
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
-// The sandboxes (LinuxSandbox, NimbusSession) are another Worker: src/sandboxes.ts.
+// The sandboxes (NimbusSession, BrowserComputer) are another Worker: src/sandboxes.ts.
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -154,17 +153,6 @@ export default {
       return reset
         ? json({ reset: true }, 200, { "Cache-Control": "no-store" })
         : json({ error: "Another repository reset is in progress" }, 409);
-    }
-
-    // How many records still name a retired Linux sandbox, in every session (src/linux-erasure.ts): the check before the
-    // `LinuxSandbox` class is deleted. It opens every session, so only the admin token may ask.
-    if (url.pathname === "/api/linux-sandboxes") {
-      if (request.method !== "GET") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
-      }
-      if (authorization.via !== "token" && authorization.via !== "off")
-        return json({ error: "Only the admin token reads this" }, 403);
-      return json(await linuxSandboxReport(env), 200);
     }
 
     // A bot template's preview, by the link a bot shares (src/templates.ts): everything the template holds, which is

@@ -18,8 +18,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Whether the images for this commit's sandbox/ and browser/ are already in Cloudflare's registry. They are unless
-  # one of those directories changed, and only then does the deploy need Docker.
+  # Whether the image for this commit's browser/ is already in Cloudflare's registry. It is unless that directory
+  # changed, and only then does the deploy need Docker.
   sandbox:
     if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     runs-on: denguinho-ci
@@ -40,7 +40,7 @@ jobs:
           pushed=$(node scripts/pin-sandbox-image.mjs --check)
           echo "pushed=$pushed" >> "$GITHUB_OUTPUT"
 
-  # Builds and pushes the images whose directory changed, on the pool `denguinho-vm`: a fresh Ubuntu virtual
+  # Builds and pushes the image when its directory changed, on the pool `denguinho-vm`: a fresh Ubuntu virtual
   # machine (runner-up, KVM), the one place with a Docker daemon, which starts without Docker, its Buildx plugin and
   # libatomic (pnpm's executable links it).
   sandbox-image:
@@ -156,7 +156,8 @@ jobs:
           console.error(`Deploy check failed: ${failure.message}`);
           process.exit(1);
           JS
-      # Restore the bindings and container setup after the agent transfers the classes.
+      # Restore the bindings and container setup after the agent transfers the classes, and delete a class the agent
+      # stopped binding (scripts/deploy-sandboxes.mjs).
       - run: node scripts/deploy-sandboxes.mjs --pin
       # A version that fails the check is taken out again, so the agent stays reachable to fix what broke it. The job
       # still fails. Cloudflare refuses a rollback across a Durable Object class change, and a rollback leaves the

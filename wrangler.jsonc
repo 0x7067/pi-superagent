@@ -13,12 +13,6 @@
         "class_name": "Session",
       },
       {
-        // The Linux sandbox, in the sandbox Worker (wrangler.sandboxes.jsonc).
-        "name": "LINUX_SANDBOX",
-        "class_name": "LinuxSandbox",
-        "script_name": "pi-superagent-sandboxes",
-      },
-      {
         "name": "CODEMODE_SANDBOX",
         "class_name": "CodemodeSandbox",
         "script_name": "pi-superagent-sandboxes",
@@ -73,7 +67,8 @@
       "type": "durable-object",
       "storage": "sqlite",
     },
-    // The sandboxes moved to the sandbox Worker, with their storage: it deploys first, expecting them.
+    // The sandboxes moved to the sandbox Worker, with their storage: it deploys first, expecting them. LinuxSandbox's
+    // namespace was deleted there since; its tombstone here is stale and goes once a deploy lists it as safe to remove.
     "LinuxSandbox": {
       "type": "durable-object",
       "state": "transferred",
@@ -107,11 +102,6 @@
       "durable_objects": {
         "bindings": [
           { "name": "SESSIONS", "class_name": "Session" },
-          {
-            "name": "LINUX_SANDBOX",
-            "class_name": "LinuxSandbox",
-            "script_name": "pi-superagent-sandboxes-verify",
-          },
           { "name": "SESSION_INDEX", "class_name": "SessionIndex" },
           {
             "name": "CODEMODE_SANDBOX",
