@@ -837,7 +837,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     personChats,
     mainModel: defaultAgent.model,
     workerModel,
-    mainTools: mainAgent.tools.map((tool) => tool.name),
+    // With the laptop tools, so a conversation stored before them gains them when the session next starts.
+    mainTools: [...mainAgent.tools, ...laptop.tools].map((tool) => tool.name),
     mainExtensions: mainAgent.extensions.map((extension) => extension.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,

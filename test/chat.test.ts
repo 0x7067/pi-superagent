@@ -1669,6 +1669,31 @@ describe("chat application", () => {
     expect(after.sandbox).toMatchObject({ id: after.mainSandbox!.id, shared: true });
   });
 
+  it("gives the main conversation an earlier deployment configured the laptop tools, and only those, last", async () => {
+    const sessionId = uniqueName("main-laptop-tools");
+    const before = await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
+      await harness.root(BACKGROUND_CONTEXT);
+      return harness.commit(async (tx) => {
+        const agent = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
+        agent.tools = (agent.tools as string[]).filter((name) => !name.startsWith("laptop_"));
+        return [...agent.tools];
+      }, BACKGROUND_CONTEXT);
+    });
+    expect(before).not.toContain("laptop_bash");
+
+    // The Session opens again, as it does after a deploy.
+    const after = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
+    );
+    expect(after?.tools).toEqual([
+      ...before,
+      "laptop_bash",
+      "laptop_read",
+      "laptop_write",
+      "laptop_edit",
+    ]);
+  });
+
   it("gives a chat an extension the main agent gained even when its tools are the same", async () => {
     const sessionId = uniqueName("chat-extension-change");
     const { chat, before, main } = await seedSession(
