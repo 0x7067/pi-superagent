@@ -8,11 +8,12 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { AgentDoc, type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApprovalRules, type ApprovalRule, parkedApprovals } from "../src/approvals.ts";
 import { createAgent } from "../src/chat.ts";
+import { enableTools } from "../src/mcp.ts";
 import worker from "../src/index.ts";
 import type { Laptops } from "../src/laptop/hub.ts";
 import { LAPTOP_PROTOCOL, type LaptopMachine } from "../src/laptop/protocol.ts";
@@ -304,6 +305,23 @@ describe("a bot on the person's laptop", () => {
     expect(redeclared[0]).toEqual(expect.arrayContaining([...laptopTools, "reply"]));
     expect(redeclared[1]?.toSorted()).toEqual(laptopTools);
     expect(redeclared[2]?.toSorted()).toEqual(laptopTools);
+    await world.harness.close(context);
+  });
+
+  it("keeps the laptop tools last when a tool is enabled for a bot later", async () => {
+    const world = await openWorkspace(new Machines(), () => say("Noted."));
+    await (await world.main.submit({ type: "input", content: "Hello" }, context)).wait(context);
+    // As an MCP server added later, or an extension a bot's person approved, enables its tools in the stored agent.
+    await world.harness.commit((tx) => enableTools(tx, world.main.id, ["acme_lookup"]), context);
+    const tools = (await world.harness.snapshot(AgentDoc, world.main.id, context))!
+      .tools as string[];
+    expect(tools.slice(-5)).toEqual([
+      "acme_lookup",
+      "laptop_bash",
+      "laptop_read",
+      "laptop_write",
+      "laptop_edit",
+    ]);
     await world.harness.close(context);
   });
 
