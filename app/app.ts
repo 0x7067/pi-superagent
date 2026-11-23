@@ -1,6 +1,7 @@
 // The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
 // reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
 import { Lexer, type Token, type Tokens, walkTokens } from "marked";
+import { type Child, type ChildEvent, processStatus, spawn } from "@exact/child-process";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
@@ -25,6 +26,7 @@ import { TranscriptRanges, type TranscriptRead } from "@earendil-works/pi-durabl
 import {
   activePhraseOf,
   type CapsuleToolInput,
+  stepPlace,
   stepVerb,
   summarizeWorkCapsule,
   toolTarget,
@@ -90,8 +92,9 @@ const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
 const socketOrigin = origin.replace(/^http/, "ws");
 const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid";
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
-// The microphone records a voice note into app:/tmp, which the upload reads from disk (src/voice-route.ts).
-export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data\ndevice.microphone purpose.microphone`;
+// The microphone records a voice note into app:/tmp, which the upload reads from disk (src/voice-route.ts). On a Mac the
+// app starts the laptop connector under Node from the person's PATH (`connectLaptop`).
+export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data\ndevice.microphone purpose.microphone\nprocess.spawn path:node`;
 
 type PendingPage = { readonly conversationId: number; readonly read: TranscriptRead };
 
@@ -526,7 +529,23 @@ const emptyMachine = (error = ""): MachineView => ({
   notice: "",
   unrestored: "",
   serversDown: "",
+  laptops: [],
 });
+
+/** The person's machines connected now, as the sheet lists them: the name bots pick, then its OS, shell and home. */
+const laptopsOf = (value: unknown): MachineView["laptops"] =>
+  Array.isArray(value)
+    ? value.flatMap((each) => {
+        const machine =
+          typeof each === "object" && each !== null ? (each as Record<string, unknown>) : {};
+        const name = textOf(machine.name);
+        if (name === "") return [];
+        const detail = [textOf(machine.os), textOf(machine.shell), textOf(machine.home)]
+          .filter((part) => part !== "")
+          .join(" · ");
+        return [{ name, detail }];
+      })
+    : [];
 
 /** Bytes as src/computer.ts says them: `4.1 GB`, `730.0 MB`, `12 KB`. */
 const sizeWords = (bytes: number): string =>
@@ -558,6 +577,7 @@ const machineOf = (body: unknown, notice = ""): MachineView => {
     notice,
     unrestored: "",
     serversDown: "",
+    laptops: laptopsOf(record.laptops),
   };
 };
 
@@ -620,6 +640,107 @@ const controlMachine = async (
   } catch {
     return emptyMachine("Could not reach the session.");
   }
+};
+
+/** What this Mac's connector is doing, as the sheet says it. */
+type LaptopLinkView = Result<"connectLaptop">;
+
+/**
+ * The laptop connector as the Mac app runs it (ADR 0003): Node from the person's PATH fetches the workspace's own
+ * src/laptop/connector.mjs with the device token and runs it, so the CLI and the app are one connector speaking one
+ * protocol. The settings go in on stdin, never in an argument or the environment, and the child keeps the app's own
+ * environment: nothing of the workspace's reaches what it runs. A drop restarts it; a refusal (exit 1) or a usage
+ * error (exit 2) stops it until the person turns it on again.
+ */
+const CONNECTOR_BOOT = `
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const { url, token, workspace } = JSON.parse(input);
+const target = new URL(url);
+const loopback = target.hostname === "localhost" || target.hostname.endsWith(".localhost") || target.hostname === "[::1]" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(target.hostname);
+if (target.protocol === "http:" && !loopback) {
+  console.error("The device token goes over https only: use the workspace's https:// address.");
+  process.exit(2);
+}
+let source;
+try {
+  const response = await fetch(new URL("/api/devices/laptop.mjs", url), { headers: { Authorization: "Bearer " + token } });
+  if (!response.ok) {
+    console.error("The workspace refused the connector: HTTP " + response.status + ".");
+    process.exit(response.status === 401 || response.status === 403 ? 1 : 3);
+  }
+  source = await response.text();
+} catch (error) {
+  console.error("Could not reach the workspace: " + (error?.cause?.code ?? error?.message ?? error) + ".");
+  process.exit(3);
+}
+const connector = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+await connector.main(workspace ? [url, "--workspace", workspace] : [url], { ...process.env, PI_SUPERAGENT_TOKEN: token });
+`;
+
+/** The last thing the running connector said, kept across its events. */
+let laptopSaid: { state: string; line: string } = { state: "connecting", line: "" };
+
+const laptopEvent = (
+  settings: { url: string; token: string; workspace: string },
+  event: ChildEvent,
+  child: Child,
+): LaptopLinkView => {
+  const text = (data: string | ArrayBuffer) =>
+    (typeof data === "string" ? data : new TextDecoder().decode(data)).trim();
+  switch (event.type) {
+    case "spawn":
+      child.write(`${JSON.stringify(settings)}\n`);
+      child.end();
+      laptopSaid = { state: "connecting", line: "" };
+      break;
+    case "stdout": {
+      const said = text(event.data);
+      const connected = /Connected to \S+ as ([^\s]+)\./u.exec(said);
+      if (connected !== null)
+        laptopSaid = { state: "connected", line: `Connected as ${connected[1]}.` };
+      else if (said.startsWith("Disconnected")) laptopSaid = { state: "connecting", line: said };
+      else if (said.startsWith("The workspace refused"))
+        laptopSaid = { state: "stopped", line: said };
+      break;
+    }
+    case "stderr": {
+      const said = text(event.data).split("\n").at(-1) ?? "";
+      if (said !== "") laptopSaid = { ...laptopSaid, line: said };
+      break;
+    }
+    case "exit":
+      laptopSaid =
+        event.code === 1 || event.code === 2
+          ? { state: "stopped", line: laptopSaid.line || "The connector stopped." }
+          : { state: "connecting", line: laptopSaid.line };
+      break;
+    case "error":
+      laptopSaid = {
+        state: "failed",
+        line: `Could not start Node ${event.message ? `(${event.message})` : ""}: install Node 22 or newer.`,
+      };
+      break;
+    default:
+      break;
+  }
+  return { available: true, ...laptopSaid };
+};
+
+/** Starts this Mac's connector while the person keeps it on; elsewhere, says it cannot. */
+const connectLaptop = (
+  on: boolean,
+  token: string,
+  scope: string,
+): LaptopLinkView | Promise<LaptopLinkView> => {
+  if (!processStatus().available) return { available: false, state: "off", line: "" };
+  if (!on || token === "") return { available: true, state: "off", line: "" };
+  const settings = { url: origin, token, workspace: scope.startsWith("ws:") ? scope.slice(3) : "" };
+  return spawn("path:node", ["--input-type=module", "-e", CONNECTOR_BOOT], {
+    encoding: "utf8",
+    exactRestart: { when: "always", delay: 1000, maxDelay: 30_000, preventExitStatus: [1, 2] },
+    exactStream: (event, child) => laptopEvent(settings, event, child),
+  });
 };
 
 /** The workspace's webhook routines as a bot's details list them (src/trigger-routes.ts): never a key. */
@@ -2277,6 +2398,8 @@ const messagesOf = (
   // The turn the person's last input opened, and what its entries did: the footer's label is built from these.
   let turnId = 0;
   const turnWork = new Map<number, CapsuleToolInput[]>();
+  // Each row's own work, step by step, as its capsule draws it.
+  const rowWork = new Map<number, CapsuleToolInput[]>();
   const turnDrawn = new Set<number>();
   // A failure the run reported belongs to the turn it stopped: the last one, whose footer carries it.
   const failingTurn =
@@ -2396,6 +2519,8 @@ const messagesOf = (
         key: `${row.id}-${idx}-${execution.callId}`,
         idx,
         verb: stepVerb(execution.name, execution.status, summary),
+        // Where it ran, once the turn's work is read: a laptop's step names its machine.
+        where: "",
         lines: linesOf(`t-${row.id}-${idx}`, outParagraphs),
         photos: photosOf(`t-${row.id}-${idx}`, shown),
         diagnostics: execDiags.map((d, dIdx) => ({ key: `${dIdx}`, ...d })),
@@ -2404,6 +2529,7 @@ const messagesOf = (
       });
     }
     turnWork.set(turnId, [...(turnWork.get(turnId) ?? []), ...capsuleInputs]);
+    rowWork.set(row.id, capsuleInputs);
     // A row that stays readable and draws a capsule already tells the turn's work: the footer would repeat it.
     if (capsuleInputs.length > 0 && (carriesWords(row) || row.turn !== undefined))
       turnDrawn.add(turnId);
@@ -2493,6 +2619,15 @@ const messagesOf = (
   const folded = new Set(
     messages.filter((message) => message.workOnly).map((message) => message.turnId),
   );
+  for (const message of messages) {
+    // A step names where it ran when any of its turn's work ran on a laptop (ADR 0003).
+    const inputs = rowWork.get(message.id) ?? [];
+    const work = turnWork.get(message.turnId) ?? inputs;
+    message.tools.forEach((tool, index) => {
+      const input = inputs[index];
+      if (input !== undefined) tool.where = stepPlace(input, work);
+    });
+  }
   for (const message of messages) {
     if (!message.turnEnd) continue;
     const inputs = turnWork.get(message.turnId);
@@ -3229,6 +3364,7 @@ const follow = (
 };
 
 const sources: Sources = {
+  connectLaptop: ([on, token, scope]) => connectLaptop(on, token, scope),
   listSessions: ([token, scope]) => listSessions(token, scope),
   listWorkspaces: ([token]) => listWorkspaces(token),
   createWorkspace: ([token]) => createWorkspace(token),

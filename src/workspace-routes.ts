@@ -7,6 +7,7 @@ import { grantRedirect } from "./pages.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { spendRoute } from "./spend-route.ts";
 import { computerAction, computerRoute } from "./computer-route.ts";
+import { laptopRoute } from "./laptop/route.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi } from "./workspace-apps.ts";
 import {
@@ -161,6 +162,11 @@ export async function workspaceApi(
       ? reply({ error: "No signed-in identity" }, 404)
       : reply({ username }, 200);
   }
+  // A person's own machine, connected as a computer of the workspace (ADR 0003): only a device token opens it.
+  if (operation === `sessions/${REPO_SESSION_ID}/laptop`)
+    return laptopRoute(request, authorization, () =>
+      session.fetch(withVerifiedIdentity(request, authorization)),
+    );
   if (operation === `sessions/${REPO_SESSION_ID}` && request.method === "GET") {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return reply({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });

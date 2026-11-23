@@ -96,6 +96,8 @@ shape Execution
   diagnostics: Diagnostic[]
   summary: string
   reason: string
+  // Where the step ran when its turn used one of the person's own machines: "on ada-mbp", "on the cloud computer".
+  where: string
   // The images the step's result carries: a screenshot, or what a script showed with image().
   photos: Photo[]
 
@@ -487,6 +489,21 @@ shape Machine
   notice: string
   unrestored: string
   serversDown: string
+  laptops: Laptop[]
+
+// One of the person's own machines connected to the workspace (ADR 0003): the name bots pick it by, and its OS, shell
+// and home folder in one line.
+shape Laptop
+  name: string
+  detail: string
+
+// This Mac as a computer of the workspace (ADR 0003): whether this build can start the connector at all (macOS and
+// Linux can; the web and phones cannot), and what the connector it started says: "off", "connecting", "connected",
+// "stopped" (the workspace refused it) or "failed" (it could not start), with its own line about it.
+shape LaptopLink
+  available: bool
+  state: string
+  line: string
 
 // One account of an app (src/workspace-apps.ts): its label, whose it is as the provider names them, and whether its
 // token works ("connected") or the provider refused it ("disconnected").
@@ -723,6 +740,9 @@ component App
   state username = "" persist
   state lastNeeds = 0 persist
   state folded = false persist
+  // Whether this Mac runs the laptop connector, and for which workspace: it reconnects at every launch until turned off.
+  state laptopOn = false persist
+  state laptopScope = "" persist
   state tokenDraft = ""
   state nameDraft = ""
   state nameError = ""
@@ -874,6 +894,7 @@ component App
   state machineUnrestored = ""
   state machineServersDown = ""
   state machineAsked = ""
+  state machineLaptops: Laptop[] = []
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""
@@ -1105,6 +1126,9 @@ component App
   resource time = exactTime() as shape Time
   resource page = exactPage() as shape Page
   resource viewport = exactViewport() as shape Viewport
+  resource laptopLink = connectLaptop(laptopOn, token, laptopScope) as shape LaptopLink
+  // The connector runs for one workspace: the sheet of another offers to move it there rather than to stop it.
+  derive laptopHere = laptopOn and laptopScope == scopeId
   derive onWeb = page.navigationType != ""
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
   resource live = follow(openId, token, who, attempt, linked) when started and not atEntry and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
@@ -1962,6 +1986,7 @@ component App
     machineTotal = ""
     machinePercent = 0
     machineRunning = ""
+    machineLaptops = []
     if not pending(machineRead)
       send machineRead = readMachine(token, scopeId)
   // The sheet reads the computer as it opens, from the menu or a reload of its address, and again while an action runs.
@@ -1973,6 +1998,7 @@ component App
       case some(r)
         machineError = r.ok ? "" : r.error
         machineRunning = r.running
+        machineLaptops = r.laptops
         if r.used != ""
           machineUsed = r.used
           machineTotal = r.total
@@ -1981,6 +2007,11 @@ component App
           machineNotice = r.notice
       case none
         machineError = ""
+  // This Mac connects to the workspace the sheet shows, moving from another, or stops: the connector runs under the
+  // person's own user.
+  action toggleLaptop
+    laptopOn = not laptopHere
+    laptopScope = scopeId
   // Recover and Reset each ask first, in the platform's own alert, naming what the action ends or erases.
   action askMachine(v: string)
     machineAsked = v
@@ -2004,6 +2035,8 @@ component App
           machineNotice = r.notice
         machineUnrestored = r.unrestored
         machineServersDown = r.serversDown
+        if r.ok
+          machineLaptops = r.laptops
       case none
         machineError = ""
   action openRules
@@ -4350,6 +4383,29 @@ component App
                       text "Erases the computer: every file, installed tool and server on it goes, and it starts empty but for your saved skills. The MCP servers you added by command are started again. Try Recover first." font-size=12 color="text.secondary"
                     button press=askMachine("reset") disabled=(machineRunning != "" or pending(machineChanged)) buttonStyle="bordered" destructive=true testId="machine-reset-button"
                       text "Reset"
+                  // The person's own machines (ADR 0003): bots use one for what only it has, by name, and every call there
+                  // waits for the person unless an Auto Review rule allows it.
+                  column gap=8 padding-top=8 testId="machine-laptops"
+                    row gap=8 align-items="center"
+                      text "Your machines" font-weight=600 flex=1
+                      if not pending(machineRead)
+                        button press=loadMachine buttonStyle="borderless" aria-label="Look again" testId="machine-laptops-refresh"
+                          text "Look again" font-size=13
+                    for l in machineLaptops key=l.name
+                      column gap=2 padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`machine-laptop-${l.name}`
+                        text l.name font-weight=500 overflow-wrap="anywhere" testId=`machine-laptop-name-${l.name}`
+                        text l.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`machine-laptop-detail-${l.name}`
+                    if machineLaptops.length == 0
+                      text (pending(machineRead) ? "Looking for your machines…" : "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs and run the command below. Bots then work there with its own sign-ins, each step after you approve it.") font-size=13 color="text.tertiary" overflow-wrap="anywhere" testId="machine-laptops-empty"
+                      if not pending(machineRead)
+                        text ("PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>" + (scopeId == "" ? "" : " --workspace " + scopeId.slice(3))) user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="machine-laptops-command"
+                    if laptopLink.available
+                      row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-this-mac"
+                        column flex=1 min-width=0 gap=2
+                          text "This Mac" font-weight=500
+                          text (not laptopHere ? (laptopOn ? "Connected to another of your workspaces. Connect moves this Mac here." : "Bots can use this Mac's files, apps and sign-ins, each time after you approve.") : (laptopLink.line != "" ? laptopLink.line : "Connecting…")) font-size=12 color=(laptopHere and (laptopLink.state == "stopped" or laptopLink.state == "failed") ? "signal.fail" : "text.secondary") overflow-wrap="anywhere" testId="machine-this-mac-line"
+                        button press=toggleLaptop buttonStyle=(laptopHere ? "bordered" : "bordered-prominent") aria-pressed=laptopHere testId="machine-this-mac-toggle"
+                          text (laptopHere ? "Disconnect" : "Connect")
 
           // Connect apps (docs/adr/0002-connectors.md, Grok Bot's Plugins): the apps the workspace added, the catalog to
           // add more from, and a custom connector. Every bot of the workspace uses them; each credential stays sealed in
@@ -5099,6 +5155,8 @@ component Step
             text (x.summary != "" ? x.summary : "Arguments") font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" line-clamp=1 testId=`tool-summary-${mid}-${x.idx}`
         else
           text x.summary font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${x.idx}`
+        if x.where != ""
+          text x.where font-size=12 flex-shrink=0 white-space="nowrap" color="text.tertiary" testId=`tool-where-${mid}-${x.idx}`
         if x.status != "completed"
           text x.statusLabel font-size=12 flex-shrink=0 white-space="nowrap" color=(x.status == "failed" ? "signal.fail" : "text.secondary") testId=`tool-status-${mid}-${x.idx}`
       if argsOpen

@@ -1,4 +1,5 @@
 import { type ConversationId, defineExtension, section, type Tx } from "@earendil-works/pi-durable";
+import type { LaptopMachine } from "./laptop/protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { SandboxAssignment } from "./subagents.ts";
 
@@ -190,6 +191,8 @@ export type ComputerView = {
   readonly disk?: DiskUsage;
   readonly running?: ComputerAction;
   readonly error?: string;
+  /** The person's own machines connected beside the computer now (ADR 0003): name, OS, shell and home folder. */
+  readonly laptops?: readonly LaptopMachine[];
 };
 
 const errorText = (error: unknown): string =>

@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@exact/child-process':
+        specifier: file:.exact/checkout/packages/child-process
+        version: file:.exact/checkout/packages/child-process
       '@exact/media-capture':
         specifier: file:.exact/checkout/packages/media-capture
         version: file:.exact/checkout/packages/media-capture
@@ -16,6 +19,9 @@ importers:
         version: file:.exact/checkout/packages/recording(@exact/media-capture@file:.exact/checkout/packages/media-capture)
 
 packages:
+
+  '@exact/child-process@file:.exact/checkout/packages/child-process':
+    resolution: {directory: .exact/checkout/packages/child-process, type: directory}
 
   '@exact/media-capture@file:.exact/checkout/packages/media-capture':
     resolution: {directory: .exact/checkout/packages/media-capture, type: directory}
@@ -29,6 +35,8 @@ packages:
         optional: true
 
 snapshots:
+
+  '@exact/child-process@file:.exact/checkout/packages/child-process': {}
 
   '@exact/media-capture@file:.exact/checkout/packages/media-capture': {}
 

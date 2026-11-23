@@ -30,6 +30,8 @@ import {
   IDENTITY_HEADER,
 } from "./auth.ts";
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
+import { LaptopHub, type Laptops } from "./laptop/hub.ts";
+import { LAPTOP_PING, LAPTOP_PONG } from "./laptop/protocol.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
@@ -587,7 +589,17 @@ export class Session extends DurableObject<SessionEnv> {
 
   constructor(ctx: DurableObjectState, env: SessionEnv) {
     super(ctx, env);
+    // A connected machine's keep-alive is answered without waking the session (src/laptop/protocol.ts).
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(LAPTOP_PING, LAPTOP_PONG));
     void ctx.blockConcurrencyWhile(() => this.#initialize());
+  }
+
+  /** The person's own machines connected to this workspace (ADR 0003). */
+  readonly #laptops = new LaptopHub(this.ctx);
+
+  /** The connected machines, as the workspace's bots reach them. */
+  get laptops(): Laptops {
+    return this.#laptops;
   }
 
   async #initialize(): Promise<void> {
@@ -736,6 +748,7 @@ export class Session extends DurableObject<SessionEnv> {
       // Unique per session and valid as a Nimbus sandbox id component.
       sessionKey: this.ctx.id.toString(),
       sandboxes: reached,
+      laptops: this.#laptops,
       pages: this.#pages,
       // The computer's browser half, one per workspace like the Nimbus computer, named after the same session key.
       browser: {
@@ -1084,7 +1097,9 @@ export class Session extends DurableObject<SessionEnv> {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 
-    await this.#noteOrigin(request.url);
+    // A laptop may dial in over a forward of its own, so only a client's socket says where people reach the session.
+    const laptop = new URL(request.url).pathname.endsWith("/laptop");
+    if (!laptop) await this.#noteOrigin(request.url);
     const query = new URL(request.url).searchParams;
     const from = query.get("fromEntryId");
     const fromEntryId = from === null ? undefined : Number(from);
@@ -1097,6 +1112,23 @@ export class Session extends DurableObject<SessionEnv> {
 
     // A socket opened with a device token carries its id, so revoking that device closes it (`closeDevice`).
     const device = request.headers.get(DEVICE_HEADER);
+    // A person's own machine dials in with its device token (src/laptop/connector.mjs): it is a computer of the
+    // workspace, not a client of its chats, so it hears none of their events.
+    if (laptop) {
+      const person = request.headers.get(IDENTITY_HEADER);
+      if (device === null || device === "" || person === null || person === "")
+        return json({ error: "A laptop connects with a device token" }, 403);
+      this.#laptops.accept(server, [deviceTag(device)], person);
+      if (
+        !(await deviceDirectory(this.env).deviceSignedIn(
+          device,
+          Date.now(),
+          deviceIssuedAt(request),
+        ))
+      )
+        server.close(1008, DEVICE_SIGNED_OUT);
+      return new Response(null, { status: 101, webSocket: client });
+    }
     this.ctx.acceptWebSocket(server, device === null || device === "" ? [] : [deviceTag(device)]);
     // A cached web client that missed the reset cannot safely replay its outbox. Force it to reload.
     if (
@@ -1270,7 +1302,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** The computer as Settings → Computer shows it: its disk, and a recovery or reset under way. */
   async computerView(): Promise<ComputerView> {
-    return this.#computer.view();
+    return { ...(await this.#computer.view()), laptops: this.#laptops.machines() };
   }
 
   /**
@@ -1984,6 +2016,10 @@ export class Session extends DurableObject<SessionEnv> {
       socket.close(1000, ERASED);
       return;
     }
+    if (this.#laptops.owns(socket)) {
+      this.#laptops.message(socket, message);
+      return;
+    }
     try {
       await this.#connectionOperations.run(socket, () => this.#processMessage(socket, message));
     } catch (error) {
@@ -2047,6 +2083,11 @@ export class Session extends DurableObject<SessionEnv> {
     reason: string,
     _wasClean: boolean,
   ): Promise<void> {
+    if (this.#laptops.owns(socket)) {
+      this.#laptops.closed(socket);
+      reciprocateClose(socket, code, reason);
+      return;
+    }
     try {
       await this.#connectionOperations.run(socket, async () => {
         this.#setTyping(socket, false);
@@ -2060,6 +2101,10 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   override async webSocketError(socket: WebSocket, error: unknown): Promise<void> {
+    if (this.#laptops.owns(socket)) {
+      this.#laptops.closed(socket);
+      return;
+    }
     try {
       await this.#connectionOperations.run(socket, async () => {
         reportError("Session WebSocket failed", error);
@@ -3110,10 +3155,13 @@ export class Session extends DurableObject<SessionEnv> {
     }
   }
 
+  /** The apps' open sockets: a connected machine's is not one, and hears none of their events. */
   #connections(): WebSocket[] {
     return this.ctx
       .getWebSockets()
-      .filter((socket) => socket.readyState === WebSocket.READY_STATE_OPEN);
+      .filter(
+        (socket) => socket.readyState === WebSocket.READY_STATE_OPEN && !this.#laptops.owns(socket),
+      );
   }
 
   #broadcast(event: ServerEvent): void {

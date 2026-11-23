@@ -64,6 +64,8 @@
 // one waiting.
 // s-new is a workspace just made: its Main's conversation holds nothing yet.
 // s-zone holds three user and assistant entries at 2023-11-04 20:00, 2023-11-14 22:15 and 2023-11-15 00:10 UTC.
+// s-laptop holds a turn that ran one command on the person's laptop and one on the cloud computer, and its /api/machine
+// lists two connected machines; s-laptop-no-disk lists them beside a computer that did not answer.
 // s-dupe holds one assistant entry whose two tool calls share an id. s-group holds two assistant entries that call tools
 // with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
 // holds a call, the assistant's own words and a second call, so each call stays an entry of its own.
@@ -186,17 +188,40 @@ const machine: { used: number; total: number; running: "" | "recover" | "reset" 
   running: "",
 };
 
+/** Two machines a person connected (src/laptop/connector.mjs), as their hellos named them. */
+const LAPTOPS = [
+  {
+    name: "ada-mbp",
+    os: "macOS 15.1 (arm64)",
+    shell: "/bin/zsh",
+    home: "/Users/ada",
+    connectedAt: 1_700_000_000_000,
+  },
+  {
+    name: "studio",
+    os: "Linux 6.8.0 (x64)",
+    shell: "/bin/bash",
+    home: "/home/ada",
+    connectedAt: 1_700_000_000_000,
+  },
+];
+
 /** The Worker's /api/machine, from memory: a recovery ends two commands, a reset empties the disk. */
 async function machineAnswer(request: Request, path: string): Promise<Response> {
   const action = path === "/api/machine" ? "" : path.slice("/api/machine/".length);
   if (action === "") {
     if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+    // s-laptop-no-disk: the cloud computer does not answer, and the person's machines are connected all the same.
+    if (mode.scenario === "s-laptop-no-disk")
+      return json({ error: "The computer did not answer.", laptops: LAPTOPS });
     return json(
       machine.running === "reset"
         ? { running: "reset" }
         : {
             disk: { used: machine.used, total: machine.total },
             ...(machine.running === "" ? {} : { running: machine.running }),
+            // s-laptop: the person's own machines connected now, as src/laptop/hub.ts lists them.
+            laptops: mode.scenario === "s-laptop" ? LAPTOPS : [],
           },
     );
   }
@@ -1594,6 +1619,22 @@ const view = (socket: Socket, conversationId: number): unknown => {
         { id: "same", name: "read", arguments: { path: "a.txt" } },
         { id: "same", name: "read", arguments: { path: "b.txt" } },
       ]),
+    ];
+  }
+  if (socket.data.id === "s-laptop" && conversationId === 1) {
+    // The bot checked the person's own sign-in on their laptop and the repository on the cloud computer (ADR 0003).
+    const local = {
+      id: "local",
+      name: "laptop_bash",
+      arguments: { machine: "ada-mbp", command: "gh auth status" },
+    };
+    const cloud = { id: "cloud", name: "bash", arguments: { command: "git status" } };
+    entries = [
+      user(2, 1, "Am I signed in to GitHub on my laptop?"),
+      requesting(3, "Checking both.", [local, cloud]),
+      resulting(4, local, "Logged in to github.com as ada"),
+      resulting(5, cloud, "On branch main"),
+      assistant(6, 1, "Yes: your laptop is signed in to GitHub as ada."),
     ];
   }
   if (socket.data.id === "s-group" && conversationId === 1) {

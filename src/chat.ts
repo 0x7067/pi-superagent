@@ -23,6 +23,7 @@ import {
   type HarnessOptions,
   type Tx,
   type ConversationId,
+  type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals, OUTWARD } from "./approvals.ts";
 import { createWorkflows } from "./workflows.ts";
@@ -66,6 +67,8 @@ import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { assignComputer, type ComputerUse, computerExtension, computerId } from "./computer.ts";
+import type { Laptops } from "./laptop/hub.ts";
+import { createLaptopExtension } from "./laptop/tools.ts";
 import { skillsExtension, skillTools } from "./skills.ts";
 import { createPagesExtension, type PageStore } from "./pages.ts";
 import { type BrowserToolsOptions, createBrowserExtension, loginBrowser } from "./browser.ts";
@@ -172,6 +175,11 @@ export type AgentConfig = {
   readonly sandboxes: SandboxProvider | undefined;
   /** The workspace's browser, beside its computer; without it the computer has none. */
   readonly browser?: BrowserToolsOptions;
+  /**
+   * The person's own machines connected to the workspace (ADR 0003), which every bot may use beside the cloud computer
+   * and no subagent does; absent, none is ever connected.
+   */
+  readonly laptops?: Laptops;
   /** Where worker scripts run, separate from the coding tools' workspace. */
   readonly codemodeSandbox?: CodemodeSandboxBase;
   /** Minimum time between progress reports delivered per subagent. */
@@ -306,9 +314,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
           context,
         );
   };
+  // The person's own machines: their tools ask at the gate for every call, reads included.
+  const laptop = createLaptopExtension(() => config.laptops);
   const approvals = createApprovals({
     person,
-    outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
+    outward: { ...emailOutward, ...connectorOutward, ...mcpOutward, ...laptop.outward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
   // Skill workflows (src/workflows.ts) run on code mode, read-only against the same outward tools the gate knows.
@@ -534,6 +544,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const browser = config.browser === undefined ? undefined : createBrowserExtension(config.browser);
   if (browser !== undefined) registry.install(browser.extension);
   registry.install(email.extension);
+  registry.install(laptop.extension);
   const slack = createSlackExtension({
     box: () => secrets,
     ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
@@ -600,6 +611,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     personChats.extension,
     deployedVersionExtension,
     repositoryStateExtension,
+    laptop.extension,
     subagents.parent,
     ...(lifecycle === undefined ? [] : [lifecycle.extension]),
   ];
@@ -641,6 +653,15 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       botExtensions.tool,
     ],
   };
+  // The tools whose declarations change while the workspace runs, last: the MCP servers' as they are installed, a bot's
+  // approved extensions', then the laptops', whose description lists the machines connected now. pi-durable re-declares
+  // a changed tool at the end of the list, so with these last a machine that connects or leaves re-declares the four
+  // laptop tools, not all of them.
+  const changingTools = (extensionTools: readonly ToolRegistration[] = []) => [
+    ...mcp.tools(),
+    ...extensionTools,
+    ...laptop.tools,
+  ];
   /** The main agent on the workspace's computer: every conversation a person talks to. */
   const mainAgent = hasComputer
     ? {
@@ -659,7 +680,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     // keeps the tools of the extensions its person approved for it.
     await configure(tx, id, {
       ...mainAgent,
-      tools: [...mainAgent.tools, ...mcp.tools(), ...(await botExtensions.toolsOf(tx, id))],
+      tools: [...mainAgent.tools, ...changingTools(await botExtensions.toolsOf(tx, id))],
     });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
@@ -671,6 +692,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     botExtensions.extension().name,
     guardExtension.name,
     approvals.extension.name,
+    // Every bot may use the person's machines, whatever its template names (ADR 0003).
+    laptop.extension.name,
     // The hook that keeps a skill's workflow read-only goes wherever its hidden tool can.
     ...(workflows === undefined ? [] : [workflows.extension.name]),
   ]);
@@ -687,7 +710,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
    * template names, in the main agent's order, with the workspace's apps' tools as every bot has them, and the
    * template's model and instructions.
    */
-  const botAgent = (agent: BotAgent) => {
+  const botAgent = (agent: BotAgent, extensionTools: readonly ToolRegistration[] = []) => {
     const named = (list: readonly string[] | undefined, name: string, kept: Set<string>) =>
       list === undefined || kept.has(name) || list.includes(name);
     return {
@@ -695,9 +718,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       extensions: mainAgent.extensions.filter(({ name }) =>
         named(agent.extensions, name, keptExtensions),
       ),
+      // Every bot may use the person's machines, whatever its template names (ADR 0003).
       tools: [
         ...mainAgent.tools.filter(({ name }) => named(agent.tools, name, keptTools)),
-        ...mcp.tools(),
+        ...changingTools(extensionTools),
       ],
       instructions: agent.instructions,
     };
@@ -714,10 +738,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     return tools.map(({ name }) => name).filter((name) => brought.has(name));
   };
   const configureBot = async (tx: Tx, id: ConversationId, agent: BotAgent): Promise<void> => {
-    const { instructions, ...chosen } = botAgent(agent);
+    const { instructions, ...chosen } = botAgent(agent, await botExtensions.toolsOf(tx, id));
     await configure(tx, id, {
       ...chosen,
-      tools: [...chosen.tools, ...(await botExtensions.toolsOf(tx, id))],
       thinkingLevel: mainAgent.thinkingLevel,
       instructions: instructions ?? null,
     });
@@ -730,7 +753,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     const extensions = unknown(agent.extensions, [...mainAgent.extensions, mcp.extension()]);
     if (extensions.length > 0)
       return `this workspace has no extension named ${extensions.join(", ")}`;
-    const tools = unknown(agent.tools, [...mainAgent.tools, ...mcp.tools()]);
+    const tools = unknown(agent.tools, [...mainAgent.tools, ...changingTools()]);
     if (tools.length > 0) return `this workspace has no tool named ${tools.join(", ")}`;
     if (agent.model !== undefined) {
       const { provider, modelId } = modelRef(agent.model);
@@ -814,7 +837,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     personChats,
     mainModel: defaultAgent.model,
     workerModel,
-    mainTools: mainAgent.tools.map((tool) => tool.name),
+    // With the laptop tools, so a conversation stored before them gains them when the session next starts.
+    mainTools: [...mainAgent.tools, ...laptop.tools].map((tool) => tool.name),
     mainExtensions: mainAgent.extensions.map((extension) => extension.name),
     mainThinking: defaultAgent.thinkingLevel,
     upgradeIdleWorker: coding.upgradeIdle,

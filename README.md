@@ -883,6 +883,40 @@ domain (Email Service's Email Sending, a Workers Paid beta) with a `send_email` 
 (`"send_email": [{ "name": "EMAIL" }]`). Without `EMAIL_DOMAIN` no workspace has an address and no bot is told of
 email.
 
+## Your own machines
+
+A person can connect their own laptops and desktops to a workspace as more computers beside its cloud computer
+(ADR 0003). Each one opens a single outbound WebSocket to the workspace with a device token and listens on no port.
+The workspace asks over that socket, and the connector runs what it asks as the person's own user, in their login
+shell and with their files and sign-ins.
+
+- **Connect.** Make a device token (**Devices** in the workspace menu), then on the machine, with Node 22 or newer:
+
+  ```sh
+  curl -fsS -H "Authorization: Bearer $TOKEN" "$AGENT_URL/api/devices/laptop.mjs" -o laptop.mjs
+  PI_SUPERAGENT_TOKEN=$TOKEN node laptop.mjs "$AGENT_URL" [--workspace <id>] [--name <name>]
+  ```
+
+  It joins the repository's workspace unless `--workspace` names another, and it takes the host name unless `--name`
+  gives one. It reconnects after a drop and stops when the workspace refuses it, as when the device is revoked. On a
+  Mac, the app runs the same connector: **Settings → Computer → This Mac → Connect**.
+
+- **What a bot sees.** Every bot of the workspace, Main included, gets `laptop_bash`, `laptop_read`, `laptop_write`
+  and `laptop_edit`. Their description lists the machines connected now, each with its OS, shell and home folder, and
+  the rule for choosing: the laptop for what only the laptop has (local files, local sign-ins, local apps), the cloud
+  computer for everything else. A subagent gets none of them.
+- **Every call is approved.** A call on a laptop, a read included, waits in the inbox until the person allows it,
+  unless an Auto Review rule allows that command or path (`laptop_bash` with the command, `laptop_read` and the others
+  with the absolute path). With Auto Review turned off, calls run without asking, as every other gated tool does.
+- **Nothing of the workspace's goes there.** A call carries what to run and where, never an environment. Commands
+  get the machine's own environment and the person's own logins, without the connector's token.
+- **Offline.** A call to a machine that is not connected ends at once with a result that says so and lists the
+  machines that are. The bot does what it can on the cloud computer and tells the person in one line what waits.
+- **Where it ran.** A step that ran on a laptop says which, and when a turn used one, its steps on the cloud computer
+  say so too. **Settings → Computer** lists the machines connected now.
+
+[`src/laptop/`](src/laptop) holds the protocol, the connector, the Session's side and the tools.
+
 ## Connected apps, MCP servers and the vault
 
 A workspace keeps the credentials its bots work with, and every bot of the workspace uses them, as Grok Bot's apps
@@ -1019,6 +1053,7 @@ build's commit and the location. Each distinct failure is told once, ten at most
 - [`src/fetch.ts`](src/fetch.ts): the `fetch_url` tool: one public URL over HTTPS, read as data, never acted on.
 - [`src/guard.ts`](src/guard.ts): the command denylist.
 - [`src/extensions.ts`](src/extensions.ts): extensions a bot writes: `load_extension`, the approved code pinned to its hash, and the Worker Loader isolate their tools run in.
+- [`src/laptop/`](src/laptop): the person's own machines as computers of the workspace: the connector they run, its protocol, the Session's hub and the bots' tools.
 - [`src/computer.ts`](src/computer.ts), [`skills.ts`](src/skills.ts), [`memory.ts`](src/memory.ts), [`handoff.ts`](src/handoff.ts): the workspace's computer, skills, memory and handoffs between bots.
 - [`src/auth.ts`](src/auth.ts): who may call the chat API.
 - [`src/session.ts`](src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.

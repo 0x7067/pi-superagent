@@ -770,13 +770,17 @@ describe("a template's agent", () => {
     const agent = (await world.harness.snapshot(AgentDoc, bot, context))!;
     expect(agent.model).toEqual({ provider: "faux", modelId: "faux-2" });
     expect(agent.instructions).toBe("Cite a source for every claim.");
-    // The tools it names, and the ones every bot keeps to answer, to ask and to load the extensions it writes; none of
-    // the main agent's others.
+    // The tools it names, the ones every bot keeps to answer, to ask and to load the extensions it writes, and the
+    // person's machines, which every bot may use (ADR 0003); none of the main agent's others.
     expect([...(agent.tools as string[])].sort()).toEqual(
       [
         "approval_rules",
         "ask",
         "forget",
+        "laptop_bash",
+        "laptop_edit",
+        "laptop_read",
+        "laptop_write",
         "load_extension",
         "nothing_to_report",
         "remember",
