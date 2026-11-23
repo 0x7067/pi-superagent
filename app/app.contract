@@ -1127,6 +1127,8 @@ component App
   resource page = exactPage() as shape Page
   resource viewport = exactViewport() as shape Viewport
   resource laptopLink = connectLaptop(laptopOn, token, laptopScope) as shape LaptopLink
+  // The connector runs for one workspace: the sheet of another offers to move it there rather than to stop it.
+  derive laptopHere = laptopOn and laptopScope == scopeId
   derive onWeb = page.navigationType != ""
   derive today = formatDate(time.epochAtZero + clock, time.utcOffset, "iso")
   resource live = follow(openId, token, who, attempt, linked) when started and not atEntry and who != "" and not pending(list) and list.state == "ok" as shape Live else empty()
@@ -1996,8 +1998,7 @@ component App
       case some(r)
         machineError = r.ok ? "" : r.error
         machineRunning = r.running
-        if r.ok
-          machineLaptops = r.laptops
+        machineLaptops = r.laptops
         if r.used != ""
           machineUsed = r.used
           machineTotal = r.total
@@ -2006,10 +2007,11 @@ component App
           machineNotice = r.notice
       case none
         machineError = ""
-  // This Mac connects to the workspace the sheet shows, or stops: the connector runs under the person's own user.
+  // This Mac connects to the workspace the sheet shows, moving from another, or stops: the connector runs under the
+  // person's own user.
   action toggleLaptop
+    laptopOn = not laptopHere
     laptopScope = scopeId
-    laptopOn = not laptopOn
   // Recover and Reset each ask first, in the platform's own alert, naming what the action ends or erases.
   action askMachine(v: string)
     machineAsked = v
@@ -4394,14 +4396,14 @@ component App
                         text l.name font-weight=500 overflow-wrap="anywhere" testId=`machine-laptop-name-${l.name}`
                         text l.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`machine-laptop-detail-${l.name}`
                     if machineLaptops.length == 0
-                      text (pending(machineRead) ? "Looking for your machines…" : "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs, then PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>. Bots then work there with its own sign-ins, each step after you approve it.") font-size=13 color="text.tertiary" overflow-wrap="anywhere" testId="machine-laptops-empty"
+                      text (pending(machineRead) ? "Looking for your machines…" : "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs, then PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>" + (scopeId == "" ? "" : " --workspace " + scopeId.slice(3)) + ". Bots then work there with its own sign-ins, each step after you approve it.") font-size=13 color="text.tertiary" overflow-wrap="anywhere" testId="machine-laptops-empty"
                     if laptopLink.available
                       row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-this-mac"
                         column flex=1 min-width=0 gap=2
                           text "This Mac" font-weight=500
-                          text (laptopLink.line != "" ? laptopLink.line : laptopOn ? "Connecting…" : "Bots can use this Mac's files, apps and sign-ins, each time after you approve.") font-size=12 color=(laptopLink.state == "stopped" or laptopLink.state == "failed" ? "signal.fail" : "text.secondary") overflow-wrap="anywhere" testId="machine-this-mac-line"
-                        button press=toggleLaptop buttonStyle=(laptopOn ? "bordered" : "bordered-prominent") aria-pressed=laptopOn testId="machine-this-mac-toggle"
-                          text (laptopOn ? "Disconnect" : "Connect")
+                          text (not laptopHere ? (laptopOn ? "Connected to another of your workspaces. Connect moves this Mac here." : "Bots can use this Mac's files, apps and sign-ins, each time after you approve.") : (laptopLink.line != "" ? laptopLink.line : "Connecting…")) font-size=12 color=(laptopHere and (laptopLink.state == "stopped" or laptopLink.state == "failed") ? "signal.fail" : "text.secondary") overflow-wrap="anywhere" testId="machine-this-mac-line"
+                        button press=toggleLaptop buttonStyle=(laptopHere ? "bordered" : "bordered-prominent") aria-pressed=laptopHere testId="machine-this-mac-toggle"
+                          text (laptopHere ? "Disconnect" : "Connect")
 
           // Connect apps (docs/adr/0002-connectors.md, Grok Bot's Plugins): the apps the workspace added, the catalog to
           // add more from, and a custom connector. Every bot of the workspace uses them; each credential stays sealed in

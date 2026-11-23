@@ -120,12 +120,17 @@ export class LaptopHub implements Laptops {
       return;
     }
     const { type: _type, version: _version, ...hello } = frame;
-    // The newest socket of a name is the machine: one it left behind, as on a network change, stops counting.
+    // The newest socket of a name is the machine: one it left behind, as on a network change, stops counting. A
+    // connector that still holds that socket is another one of the same name, which would dial again and take the name
+    // back after a plain close: it is refused instead, and says why.
     for (const other of this.#ctx.getWebSockets(LAPTOP_TAG)) {
       if (other !== socket && attachmentOf(other)?.machine?.name === hello.name) {
         this.#fail(other, hello.name);
         try {
-          other.close(1000, "The machine connected again");
+          other.close(
+            1008,
+            "Another connector took this machine's name: start this one with --name",
+          );
         } catch {
           // Already closed.
         }

@@ -2,6 +2,7 @@
 // runs and with which environment, and when it stops dialing. Its workspace here is a WebSocket server on this machine.
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import {
   commandEnvironment,
   connect,
   createHandler,
+  insecure,
   machineName,
   PROTOCOL,
   socketUrl,
@@ -169,4 +171,77 @@ test("the connector says hello with its token, answers calls, and stops when the
   assert.ok(seen.result.value.stdout.endsWith("hi\n"));
   assert.ok(lines.some((line) => line.includes("Connected") && line.includes("ada-mbp")));
   assert.ok(lines.some((line) => line.includes("ran: echo hi")));
+});
+
+test("a character a command writes across two chunks comes back whole", async () => {
+  const handle = createHandler({ env: { ...process.env, SHELL: "/bin/sh" } });
+  const result = await handle({
+    op: "exec",
+    command: "printf '\\303'; sleep 0.2; printf '\\251\\n'",
+    cwd: tmpdir(),
+  });
+  assert.equal(result.stdout.split("\n").at(-2), "é");
+});
+
+test("the device token goes over https, or plain http only to this machine", async () => {
+  assert.equal(insecure("https://agent.example"), undefined);
+  assert.equal(insecure("http://localhost:8798"), undefined);
+  assert.equal(insecure("http://127.0.0.1:8798"), undefined);
+  assert.match(insecure("http://agent.example"), /https/u);
+  assert.match(insecure("http://127.0.0.1.example"), /https/u);
+  const lines = [];
+  const reason = await connect({
+    url: "http://agent.example",
+    token: "pst_device",
+    log: (line) => lines.push(line),
+  });
+  assert.match(reason, /https/u);
+});
+
+test(
+  "a token the workspace refuses at the handshake stops the connector",
+  { timeout: 10_000 },
+  async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(401, { "content-type": "application/json" });
+      response.end('{"error":"This device was signed out"}');
+    });
+    server.on("upgrade", (_request, socket) => {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+    });
+    server.listen(0);
+    await once(server, "listening");
+    const lines = [];
+    const reason = await connect({
+      url: `http://127.0.0.1:${server.address().port}`,
+      token: "pst_revoked",
+      log: (line) => lines.push(line),
+    });
+    server.close();
+    assert.match(reason, /401/u);
+    assert.ok(!lines.some((line) => line.startsWith("Disconnected")));
+  },
+);
+
+test("a workspace that stops answering pings is dialed again", { timeout: 10_000 }, async () => {
+  const server = new WebSocketServer({ port: 0 });
+  await once(server, "listening");
+  let dials = 0;
+  server.on("connection", (socket) => {
+    dials += 1;
+    // The first socket hears the hello and then nothing, as one a sleep left behind; the second is refused to end.
+    if (dials === 2) socket.close(1008, "enough");
+  });
+  const lines = [];
+  const reason = await connect({
+    url: `http://127.0.0.1:${server.address().port}`,
+    token: "pst_device",
+    log: (line) => lines.push(line),
+    pingEveryMs: 50,
+    quietAfterMs: 200,
+  });
+  server.close();
+  assert.equal(reason, "enough");
+  assert.equal(dials, 2);
+  assert.ok(lines.some((line) => line.includes("stopped answering")));
 });

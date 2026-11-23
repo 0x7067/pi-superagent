@@ -409,10 +409,13 @@ describe("a machine's socket", () => {
   const session = () => bindings.SESSIONS.getByName(workspaceSessionName(workspace));
 
   /** The machine's end of a socket it opened: the frames it got, and a way to answer each call. */
-  async function dial(answer: (frame: Frame) => unknown = () => null) {
-    const response = await fetchWorker(path(), {
-      headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` },
-    });
+  async function dial(answer: (frame: Frame) => unknown = () => null, origin = ORIGIN) {
+    const response = await worker.fetch(
+      new Request(origin + path(), {
+        headers: { Upgrade: "websocket", Authorization: `Bearer ${token}` },
+      }),
+      served as Parameters<typeof worker.fetch>[1],
+    );
     expect(response.status).toBe(101);
     const socket = response.webSocket!;
     const frames: Frame[] = [];
@@ -516,6 +519,37 @@ describe("a machine's socket", () => {
         await runInDurableObject(session(), (instance: Session) => instance.laptops.machines()),
       ).toEqual([]),
     );
+  });
+
+  it("keeps the newest connector of a name, and refuses the one it replaced so that one does not dial back", async () => {
+    const first = await dial();
+    first.socket.send(hello("ada-mbp"));
+    await first.welcomed;
+    const second = await dial();
+    second.socket.send(hello("ada-mbp"));
+    await second.welcomed;
+    expect(await first.closed).toEqual({
+      code: 1008,
+      reason: "Another connector took this machine's name: start this one with --name",
+    });
+    expect(
+      await runInDurableObject(session(), (instance: Session) =>
+        instance.laptops.machines().map(({ name }) => name),
+      ),
+    ).toEqual(["ada-mbp"]);
+    second.socket.close(1000, "test complete");
+  });
+
+  it("leaves the address links are made on alone when a machine dials in over a forward of its own", async () => {
+    const machine = await dial(() => null, "http://localhost:8798");
+    machine.socket.send(hello("ada-mbp"));
+    await machine.welcomed;
+    expect(
+      await runInDurableObject(session(), (_instance: Session, state) =>
+        state.storage.get<string>("public-origin"),
+      ),
+    ).not.toBe("http://localhost:8798");
+    machine.socket.close(1000, "test complete");
   });
 
   it("refuses a connector of another protocol with a line that names both", async () => {

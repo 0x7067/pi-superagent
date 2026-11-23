@@ -70,3 +70,33 @@ test "with no machine connected, Settings → Computer says how to connect one"
   clock data
   expect tree missing "machine-laptop-ada-mbp"
   expect tree has "machine-laptops-empty"
+  expect text "machine-laptops-empty" == "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs, then PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>. Bots then work there with its own sign-ins, each step after you approve it."
+
+test "in a workspace of the person's own, the way to connect a machine names that workspace"
+  time-zone "UTC"
+  locale "en-US"
+  at "/ws/ws-laptop/machine"
+  size 1280x840
+  request POST "/api/workspaces" {"id": "ws-laptop"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock data
+  expect text "machine-laptops-empty" == "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs, then PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address> --workspace ws-laptop. Bots then work there with its own sign-ins, each step after you approve it."
+
+test "the person's machines stay listed when the cloud computer does not answer"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-laptop-no-disk"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  expect text "machine-error" == "The computer did not answer."
+  expect text "machine-laptop-name-ada-mbp" == "ada-mbp"
+  expect tree missing "machine-laptops-empty"

@@ -22,6 +22,8 @@ import { realpathSync } from "node:fs";
 
 export const PROTOCOL = 1;
 const PING_EVERY_MS = 20_000;
+/** As long as the workspace waits before it counts this machine offline (src/laptop/protocol.ts). */
+const QUIET_AFTER_MS = 65_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 /** How long a finished command's result is kept for the workspace to read again, as after its restart. */
@@ -93,6 +95,9 @@ export const run = (command, cwd, timeoutMs, env = commandEnvironment()) =>
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    // A character may span two chunks: the streams decode across them.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk) => (stdout = capped(stdout + chunk)));
     child.stderr.on("data", (chunk) => (stderr = capped(stderr + chunk)));
     const timer =
@@ -224,24 +229,92 @@ export const socketUrl = (base, workspace) => {
   return url.href;
 };
 
+const loopback = (host) =>
+  host === "localhost" || host === "[::1]" || /^127\.\d+\.\d+\.\d+$/u.test(host);
+
+/** Why a workspace's address cannot carry the device token, if it cannot: plain HTTP leaves this machine only in https. */
+export const insecure = (base) => {
+  const url = new URL(base);
+  return url.protocol === "http:" && !loopback(url.hostname)
+    ? `The device token goes over https only: use the workspace's https:// address, or a forward to localhost`
+    : undefined;
+};
+
+/** Whether the workspace refuses the token itself, which a failed WebSocket handshake does not say. */
+const tokenRefused = async (address, token) => {
+  const url = new URL(address);
+  url.protocol = url.protocol === "ws:" ? "http:" : "https:";
+  try {
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    await response.body?.cancel();
+    return response.status === 401 || response.status === 403
+      ? `HTTP ${response.status}: sign this device in again`
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
- * Keeps this machine connected until the workspace refuses it: it dials again after a drop, waiting longer each time
- * up to half a minute. Resolves with the reason it stopped.
+ * Keeps this machine connected until the workspace refuses it: it dials again after a drop, or when the workspace has
+ * not answered its pings for as long as the workspace waits before it counts the machine offline, waiting longer each
+ * time up to half a minute. Resolves with the reason it stopped.
  */
-export function connect({ url, token, workspace, name, log = console.log }) {
+export function connect({
+  url,
+  token,
+  workspace,
+  name,
+  log = console.log,
+  pingEveryMs = PING_EVERY_MS,
+  quietAfterMs = QUIET_AFTER_MS,
+}) {
   const handle = createHandler({ log: (line) => log(`  ${line}`) });
+  const refusal = insecure(url);
+  if (refusal !== undefined) {
+    log(`${refusal}.`);
+    return Promise.resolve(refusal);
+  }
   const address = socketUrl(url, workspace);
   let delay = 1000;
   return new Promise((stopped) => {
     const dial = () => {
       const socket = new WebSocket(address, { headers: { Authorization: `Bearer ${token}` } });
       let pinger;
+      let opened = false;
+      let over = false;
+      let heard = Date.now();
+      const refused = (reason) => {
+        over = true;
+        clearInterval(pinger);
+        log(`The workspace refused this machine: ${reason}.`);
+        stopped(reason);
+      };
+      const again = (why) => {
+        if (over) return;
+        over = true;
+        clearInterval(pinger);
+        log(`Disconnected${why ? ` (${why})` : ""}; connecting again in ${delay / 1000} s.`);
+        setTimeout(dial, delay);
+        delay = Math.min(delay * 2, 30_000);
+      };
       socket.addEventListener("open", () => {
+        opened = true;
         delay = 1000;
+        heard = Date.now();
         socket.send(JSON.stringify(hello(name)));
-        pinger = setInterval(() => socket.send('{"type":"ping"}'), PING_EVERY_MS);
+        pinger = setInterval(() => {
+          // A socket that went silent, as across a sleep or a network change, may never say it closed.
+          if (Date.now() - heard > quietAfterMs) {
+            again("the workspace stopped answering");
+            socket.close();
+            return;
+          }
+          socket.send('{"type":"ping"}');
+        }, pingEveryMs);
       });
       socket.addEventListener("message", async (event) => {
+        heard = Date.now();
         let frame;
         try {
           frame = JSON.parse(String(event.data));
@@ -265,19 +338,15 @@ export function connect({ url, token, workspace, name, log = console.log }) {
           );
         }
       });
-      socket.addEventListener("close", (event) => {
-        clearInterval(pinger);
-        // The workspace refused this machine: a revoked device, another protocol. Dialing again would not help.
-        if (event.code === 1008) {
-          log(`The workspace refused this machine: ${event.reason || "signed out"}.`);
-          stopped(event.reason || "refused");
-          return;
-        }
-        log(
-          `Disconnected${event.reason ? ` (${event.reason})` : ""}; connecting again in ${delay / 1000} s.`,
-        );
-        setTimeout(dial, delay);
-        delay = Math.min(delay * 2, 30_000);
+      socket.addEventListener("close", async (event) => {
+        if (over) return;
+        // The workspace refused this machine: a revoked device, another protocol, another connector of its name.
+        // Dialing again would not help.
+        if (event.code === 1008) return refused(event.reason || "signed out");
+        // A handshake the workspace answered with 401 or 403 fails like a network drop: the token says which it was.
+        const why = opened ? undefined : await tokenRefused(address, token);
+        if (why !== undefined) return refused(why);
+        again(event.reason);
       });
       // A failed dial also closes the socket, which dials again.
       socket.addEventListener("error", () => {});

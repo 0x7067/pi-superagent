@@ -1097,7 +1097,9 @@ export class Session extends DurableObject<SessionEnv> {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 
-    await this.#noteOrigin(request.url);
+    // A laptop may dial in over a forward of its own, so only a client's socket says where people reach the session.
+    const laptop = new URL(request.url).pathname.endsWith("/laptop");
+    if (!laptop) await this.#noteOrigin(request.url);
     const query = new URL(request.url).searchParams;
     const from = query.get("fromEntryId");
     const fromEntryId = from === null ? undefined : Number(from);
@@ -1112,7 +1114,7 @@ export class Session extends DurableObject<SessionEnv> {
     const device = request.headers.get(DEVICE_HEADER);
     // A person's own machine dials in with its device token (src/laptop/connector.mjs): it is a computer of the
     // workspace, not a client of its chats, so it hears none of their events.
-    if (new URL(request.url).pathname.endsWith("/laptop")) {
+    if (laptop) {
       const person = request.headers.get(IDENTITY_HEADER);
       if (device === null || device === "" || person === null || person === "")
         return json({ error: "A laptop connects with a device token" }, 403);
