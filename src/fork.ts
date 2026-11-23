@@ -10,6 +10,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { inheritComputer } from "./computer.ts";
+import { BotExtensions, extensionToolsOf } from "./extensions.ts";
 import { Anchor, BACKGROUND } from "./subagents.ts";
 
 /**
@@ -113,7 +114,11 @@ async function forkInTx(
   // the parent gained since (a deploy's, say) reaches the fork too.
   // A document is a live proxy: copy its JSON value.
   const current = JSON.parse(JSON.stringify(await tx.doc(AgentDoc, parent))) as object;
-  Object.assign(await tx.doc(AgentDoc, fork.id), current);
+  const agent = await tx.doc(AgentDoc, fork.id);
+  Object.assign(agent, current);
+  // Except the tools of the parent's extensions: each belongs to the bot that wrote it (docs/adr/0003-extensions-and-laptops.md).
+  const own = new Set(extensionToolsOf((await tx.doc(BotExtensions)).extensions, parent));
+  if (Array.isArray(agent.tools)) agent.tools = agent.tools.filter((tool) => !own.has(tool));
   await inheritComputer(tx, parent, fork.id);
   const made = await tx.doc(ConversationForks, requestId, null);
   made.conversationId = fork.id;

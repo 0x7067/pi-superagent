@@ -16,6 +16,7 @@ import {
   EXTENSION_NAME,
   extensionPath,
   MAX_EXTENSION_CHARACTERS,
+  readBotExtensions,
 } from "./extensions.ts";
 import { claimSend, handoffInput } from "./handoff.ts";
 import { addNote, BotMemory, MAX_BOT_NOTES } from "./memory.ts";
@@ -419,6 +420,8 @@ async function onboardingOf(
   code: string,
   template: BotTemplate,
   notAdded: readonly string[],
+  /** The names of the extensions another bot of the workspace has: a name is the workspace's. */
+  taken: ReadonlySet<string>,
   now: number,
   env: ExecutionEnv | undefined,
   context: Context,
@@ -470,8 +473,10 @@ async function onboardingOf(
   for (const extension of extensions) {
     const path = extensionPath(extension.name);
     const file = await readExtension(env, extension.name, context);
-    const where =
-      file === undefined
+    const where = taken.has(extension.name)
+      ? `Another bot of this workspace has an extension named ${extension.name}: write this one under another ` +
+        "name, extensions/<new name>.js, and load that; its tools are then named <new name>_<tool>."
+      : file === undefined
         ? `${path} is free: write it there.`
         : file === extension.code
           ? `${path} already holds this same code: load it as it is.`
@@ -895,7 +900,12 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
       if (made.onboarding !== undefined) {
         const bot = await api.conversation(made.id as ConversationId, context);
         if (bot !== undefined) {
-          const message = await onboardingOf(code, template, skipped, now, api.env, context);
+          const taken = new Set(
+            (await readBotExtensions(api, context))
+              .filter(({ owner }) => owner !== made.id)
+              .map(({ name }) => name),
+          );
+          const message = await onboardingOf(code, template, skipped, taken, now, api.env, context);
           const from = await botName(access.harness(), api.conversationId, context);
           await bot.submit(handoffInput(from, api, made.onboarding, message), context);
         }

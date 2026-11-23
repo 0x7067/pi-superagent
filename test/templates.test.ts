@@ -1022,6 +1022,37 @@ describe("an extension in a template", () => {
     await b.harness.close(context);
   });
 
+  it("has the copy write it under a new name when another bot of the workspace has the name", async () => {
+    const templates = new MemoryTemplates();
+    const code = await templates.put({
+      ...OLD_TEMPLATE,
+      extensions: [{ name: "greet", code: CODE }],
+    });
+    const { world, bot } = await importInto(templates, code, undefined, async (world) => {
+      // The workspace's main conversation wrote and loaded the same greet already.
+      await world.harness.commit(async (tx) => {
+        (await tx.doc(BotExtensions)).extensions.push({
+          name: "greet",
+          owner: world.root.id,
+          hash: "approved",
+          code: CODE,
+          tools: [{ name: "hello", description: "Greets", parameters: { type: "object" } }],
+          by: "Ada",
+          at: NOW,
+        });
+      }, context);
+      world.sandboxes.files.set(
+        computerId("test"),
+        new Map([["/home/user/extensions/greet.js", new TextEncoder().encode(CODE)]]),
+      );
+    });
+    await world.harness.waitForIdle(context);
+    const [started] = await inputs(world.harness, bot);
+    expect(started).toContain("Another bot of this workspace has an extension named greet");
+    expect(started).not.toContain("load it as it is");
+    await world.harness.close(context);
+  });
+
   it("reads with its extensions, and leaves out one that does not hold together", () => {
     const template = parseTemplate({
       ...OLD_TEMPLATE,

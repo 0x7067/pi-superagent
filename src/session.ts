@@ -183,7 +183,7 @@ import { secretBox } from "./secrets.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
 import { migrateApps, readApps, serversOf } from "./apps.ts";
-import { extensionToolsOf, readBotExtensions, workerLoaderRunner } from "./extensions.ts";
+import { extensionToolsOf, liveBotExtensions, workerLoaderRunner } from "./extensions.ts";
 import { CATALOG } from "./catalog.ts";
 import {
   type Callback,
@@ -830,8 +830,9 @@ export class Session extends DurableObject<SessionEnv> {
     // The apps' MCP tools are in the registry before any bot is configured or runs, built from the lists the
     // servers answered when they were added: no server is asked at a start.
     agent.mcp.refresh(serversOf(await readApps(harness, BACKGROUND_CONTEXT), CATALOG));
-    // So are the tools of the extensions the bots' person approved, each offered only to the bot that wrote it.
-    const approvedExtensions = await readBotExtensions(harness, BACKGROUND_CONTEXT);
+    // So are the tools of the extensions the bots' person approved, each offered only to the bot that wrote it. A
+    // deleted bot's go with its conversation, removed above, so its names are free for another bot.
+    const approvedExtensions = await harness.commit(liveBotExtensions, BACKGROUND_CONTEXT);
     agent.botExtensions.refresh(approvedExtensions);
 
     // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.

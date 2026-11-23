@@ -99,6 +99,30 @@ test "an extension's card shows its code, or its change, and Load answers that c
   clock until state live.decisions.length == 0 within 15000
   expect tree missing "approval"
 
+// On a short screen, a phone on its side, the card stays within the chat above the composer: its code scrolls in a
+// pane of its own and Load and Deny stay in view below it.
+test "an extension's card fits a short screen with its code scrolling and Load in view"
+  at "/repo/chat/1"
+  size 844x390
+  request POST "/test/mode" {"scenario": "s-extension"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Load the extension standup"
+  expect layout "decision-box" height <= 250
+  expect layout "approval-code" height <= 110
+  expect layout "approval-title" height == 22
+  expect text "approval-code-37-c0" == "export const tools = ["
+  expect text "approval-code-37-c12" == "];"
+  tap "approval-allow"
+  request GET "/test/decided/37/allow"
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Load the changed extension triage"
+  expect layout "decision-box" height <= 250
+  tap "approval-deny"
+  request GET "/test/decided/38/deny"
+  clock until state live.decisions.length == 0 within 15000
+
 test "the approval rules sheet adds an Ask first rule at once, and confirms an Allow rule, a removal and Auto Review off"
   at "/repo"
   size 1280x840

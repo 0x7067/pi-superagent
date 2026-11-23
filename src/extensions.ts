@@ -84,6 +84,16 @@ export async function readBotExtensions(
   return [...((await reader.snapshot(BotExtensions, context))?.extensions ?? [])];
 }
 
+/** The approved extensions, with those of a bot that is gone forgotten, as the session reads them on open. */
+export async function liveBotExtensions(tx: Tx): Promise<ApprovedExtension[]> {
+  const state = await tx.doc(BotExtensions);
+  for (const each of [...state.extensions]) {
+    if ((await tx.conversation(each.owner as ConversationId)) === undefined)
+      state.extensions.splice(state.extensions.indexOf(each), 1);
+  }
+  return JSON.parse(JSON.stringify(state.extensions)) as ApprovedExtension[];
+}
+
 /** The name a tool of `extension` has among the bot's tools. */
 export const extensionToolName = (extension: string, tool: string): string =>
   `${extension}_${tool}`;
@@ -470,13 +480,12 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
         tools = `it does not load: ${error instanceof Error ? error.message : String(error)}`;
       }
       if (typeof tools === "string") return refused(`Not loaded: ${tools}.`);
-      const names = tools.map((tool) => extensionToolName(name, tool.name));
-      const taken = api.registry
-        .tools()
-        .filter(
-          ({ extension, tool }) => extension.name !== BOT_EXTENSIONS && names.includes(tool.name),
-        )
-        .map(({ tool }) => tool.name);
+      const taken = clashes(
+        api,
+        name,
+        tools.map((tool) => extensionToolName(name, tool.name)),
+        all,
+      );
       if (taken.length > 0)
         return refused(`Not loaded: this workspace already has a tool named ${taken.join(", ")}.`);
       await api.memo<PendingLoad>(PENDING_MEMO, { hash, code, tools }, context);
@@ -538,6 +547,9 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
       const index = state.extensions.findIndex((each) => each.name === name);
       const before = state.extensions[index];
       if (before !== undefined && before.owner !== owner) return { taken: true as const };
+      // Another card may have been approved meanwhile with a tool of the same name.
+      const clash = clashes(api, name, names, state.extensions);
+      if (clash.length > 0) return { clash };
       const record: ApprovedExtension = {
         name,
         owner,
@@ -558,6 +570,11 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
     if ("taken" in outcome)
       return refused(
         `Not loaded: another bot of this workspace took the name ${name} meanwhile. Choose another name.`,
+      );
+    if (outcome.approved === undefined)
+      return refused(
+        `Not loaded: this workspace has a tool named ${(outcome.clash ?? []).join(", ")} by now. Rename the tool and ` +
+          "load it again.",
       );
     refresh(outcome.approved);
     return text(
@@ -587,6 +604,30 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
       return (installed.tools ?? []).filter((tool) => names.has(tool.name));
     },
   };
+}
+
+/**
+ * The names among `names`, the tools extension `name` would give its bot, that are already a tool's: a tool the
+ * workspace registers, load_extension, or a tool of another approved extension. The same extension's own previous
+ * tools are not a clash, since its new ones replace them.
+ */
+function clashes(
+  api: Pick<ToolExecutionApi, "registry">,
+  name: string,
+  names: readonly string[],
+  approved: readonly ApprovedExtension[],
+): string[] {
+  const others = new Set([
+    LOAD_EXTENSION_TOOL_NAME,
+    ...api.registry
+      .tools()
+      .filter(({ extension }) => extension.name !== BOT_EXTENSIONS)
+      .map(({ tool }) => tool.name),
+    ...approved
+      .filter((each) => each.name !== name)
+      .flatMap((each) => each.tools.map((tool) => extensionToolName(each.name, tool.name))),
+  ]);
+  return names.filter((each) => others.has(each));
 }
 
 /** A nested call's error, as an extension's code reads it. */

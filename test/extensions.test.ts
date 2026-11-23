@@ -25,7 +25,14 @@ import {
 } from "../src/approvals.ts";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
-import { lineDiff, readBotExtensions, workerLoaderRunner } from "../src/extensions.ts";
+import {
+  BotExtensions,
+  lineDiff,
+  liveBotExtensions,
+  readBotExtensions,
+  workerLoaderRunner,
+} from "../src/extensions.ts";
+import { forkFromApp } from "../src/fork.ts";
 import { createChat } from "../src/person-chat.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 
@@ -269,6 +276,91 @@ describe("extensions a bot writes", () => {
       text: expect.stringContaining("another bot of this workspace has an extension named greet"),
     });
     expect(await world.harness.commit((tx) => parkedApprovals(tx, bot.id), context)).toEqual([]);
+  });
+
+  it("refuses a tool name another tool already has, load_extension or another extension's", async () => {
+    const world = await openWorkspace();
+    const one = (tool: string) =>
+      `export const tools = [{ name: "${tool}", description: "Lists", parameters: { type: "object", properties: {} }, execute: () => "listed" }];\n`;
+    world.putFile("extensions/sales_reports.js", one("list"));
+    await sayAndDecide(world, world.root, 'call load_extension {"name":"sales_reports"}', "allow");
+    // sales_reports_list again, from the extension sales's tool reports_list.
+    world.putFile("extensions/sales.js", one("reports_list"));
+    world.putFile("extensions/load.js", one("extension"));
+
+    await say(world.root, 'call load_extension {"name":"sales"}');
+    expect((await world.results(world.root)).at(-1)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("sales_reports_list"),
+    });
+    await say(world.root, 'call load_extension {"name":"load"}');
+    expect((await world.results(world.root)).at(-1)).toMatchObject({
+      isError: true,
+      text: expect.stringContaining("load_extension"),
+    });
+
+    expect(await world.harness.commit((tx) => parkedApprovals(tx, world.root.id), context)).toEqual(
+      [],
+    );
+    expect((await readBotExtensions(world.harness, context)).map(({ name }) => name)).toEqual([
+      "sales_reports",
+    ]);
+    // The same extension's own tools are no clash: a change that keeps them loads.
+    world.putFile("extensions/sales_reports.js", one("list").replace('"listed"', '"all listed"'));
+    await sayAndDecide(world, world.root, 'call load_extension {"name":"sales_reports"}', "allow");
+    expect(await world.toolsOf(world.root.id)).toContain("sales_reports_list");
+  });
+
+  it("leaves a bot's extension tools out of a conversation forked from it", async () => {
+    const world = await openWorkspace();
+    world.putFile("extensions/greet.js", GREET);
+    await sayAndDecide(world, world.root, 'call load_extension {"name":"greet"}', "allow");
+    const page = await world.harness.commit(
+      (tx) => tx.scanEntries({ conversationId: world.root.id, order: "ascending" }, 50),
+      context,
+    );
+    const said = page.items.find((entry) => entry.kind !== "pi.tool-result")!;
+
+    const { conversationId } = await forkFromApp(
+      world.harness,
+      { conversationId: world.root.id, entryId: said.id, direction: "Try again.", by: "Ada" },
+      context,
+    );
+
+    expect(await world.toolsOf(conversationId)).toContain("load_extension");
+    expect(await world.toolsOf(conversationId)).not.toContain("greet_hello");
+    expect(await world.toolsOf(world.root.id)).toContain("greet_hello");
+    await world.harness.waitForIdle(context);
+  });
+
+  it("forgets a deleted bot's extensions when the session opens, so another bot may take the name", async () => {
+    const world = await openWorkspace();
+    world.putFile("extensions/greet.js", GREET);
+    // Approved for a bot whose conversation the restart after its deletion removed.
+    await world.harness.commit(async (tx) => {
+      (await tx.doc(BotExtensions)).extensions.push({
+        name: "greet",
+        owner: 999,
+        hash: "approved",
+        code: GREET,
+        tools: [{ name: "hello", description: "Greets", parameters: { type: "object" } }],
+        by: "Ada",
+        at: NOW,
+      });
+    }, context);
+
+    const live = await world.harness.commit(liveBotExtensions, context);
+    world.agent.botExtensions.refresh(live);
+
+    expect(live).toEqual([]);
+    expect(await readBotExtensions(world.harness, context)).toEqual([]);
+    const parked = await sayAndDecide(
+      world,
+      world.root,
+      'call load_extension {"name":"greet"}',
+      "allow",
+    );
+    expect(parked.card.title).toBe("Load the extension greet");
   });
 
   it("runs with no network", async () => {
