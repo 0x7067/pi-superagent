@@ -92,6 +92,8 @@ function provider(options: ProviderOptions = {}, now: () => number) {
   const seen = {
     registrations: [] as Record<string, unknown>[],
     documents: 0,
+    /** Every request to the MCP server's host, whatever its path, so a refused probe still counts. */
+    probes: 0,
     authorizations: [] as URLSearchParams[],
     tokens: [] as URLSearchParams[],
     revoked: [] as URLSearchParams[],
@@ -126,6 +128,7 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       return Response.json(clientDocument(ORIGIN));
     }
     if (url.host === "mcp.docs.example") {
+      seen.probes++;
       const metadataPath =
         options.advertisedMetadata === true
           ? "/discovery/metadata"

@@ -227,8 +227,11 @@ if (
       names.split(",").map((script) => script.trim()),
     ),
   );
-  const agent = name.replace(/-sandboxes(?=-|$)/, "");
-  if (bound.size > 0 && [...bound].every((script) => script === agent)) {
+  // The agent is the Worker this one's SESSIONS binding names, whatever either Worker is called.
+  const agent = config.durable_objects?.bindings?.find(
+    (binding) => binding.name === "SESSIONS",
+  )?.script_name;
+  if (agent !== undefined && bound.size > 0 && [...bound].every((script) => script === agent)) {
     console.log(
       `${name}: ${agent} still binds ${deleting.join(", ")}; its deploy drops the binding: run this again after it`,
     );

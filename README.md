@@ -418,6 +418,7 @@ binds its classes.
 ```sh
 pnpm sandboxes:deploy                                                                            # the sandboxes
 pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                                      # the agent and its web app
+pnpm sandboxes:deploy                                                                            # again: retires what the agent stopped binding
 ```
 
 `pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of what
