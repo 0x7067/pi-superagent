@@ -1,4 +1,4 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { envApiKeyAuth } from "@earendil-works/pi-ai";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
@@ -26,6 +26,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals, OUTWARD } from "./approvals.ts";
 import { createWorkflows } from "./workflows.ts";
+import {
+  type BotExtensionsRegistry,
+  botExtensionsRegistry,
+  type ExtensionRunner,
+} from "./extensions.ts";
 import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
@@ -219,6 +224,8 @@ export type AgentConfig = {
   readonly fetch?: FetchLike;
   /** How the session reaches MCP servers; absent, the MCP SDK over {@link fetch}, signed by the connectors. */
   readonly mcp?: McpPort;
+  /** Where the extensions bots write run (src/extensions.ts); absent, a bot loads none. */
+  readonly extensionRunner?: ExtensionRunner;
 };
 
 export type Agent = {
@@ -250,8 +257,11 @@ export type Agent = {
   configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
   /** Gives a bot the agent its template names (src/templates.ts), on the workspace's computer as every bot is. */
   configureBot(tx: Tx, conversationId: ConversationId, agent: BotAgent): Promise<void>;
-  /** Whether a bot's stored agent is the one its template names: the session configures it again when it is not. */
-  runsBotAgent(stored: AgentState, agent: BotAgent): boolean;
+  /**
+   * Whether a bot's stored agent is the one its template names, with `extensionTools`, the tools its approved
+   * extensions give it: the session configures it again when it is not.
+   */
+  runsBotAgent(stored: AgentState, agent: BotAgent, extensionTools?: readonly string[]): boolean;
   /** Names of the tools a Slack thread's conversation gets. */
   readonly slackThreadTools: readonly string[];
   /** Names the session after its first request, once. */
@@ -260,6 +270,8 @@ export type Agent = {
   readonly personChats: PersonChatTitles;
   /** The workspace's MCP servers in the registry: replaced in place when the list changes. */
   readonly mcp: McpRegistry;
+  /** The extensions the workspace's bots wrote and their person approved, in the registry (src/extensions.ts). */
+  readonly botExtensions: BotExtensionsRegistry;
   /** How the session reaches MCP servers. */
   readonly mcpPort: () => McpPort;
   /** The box the workspace's credentials are sealed in. */
@@ -282,19 +294,20 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   // The gate every conversation passes last. Who is in a run is read through the session's Harness: a hook reads only
   // documents, and the submissions of a run are not one. Without a Harness nobody is, and an approval expires.
   // A routine's run, an email or a fired trigger is background work, whoever's identity it carries.
+  const person = async (conversationId: ConversationId, context: Context) => {
+    const harness = config.harness?.();
+    return harness === undefined
+      ? undefined
+      : harness.commit(
+          async (tx) =>
+            (await answersBackgroundTurn(tx, conversationId))
+              ? undefined
+              : personOfTurn(tx, conversationId),
+          context,
+        );
+  };
   const approvals = createApprovals({
-    person: async (conversationId, context) => {
-      const harness = config.harness?.();
-      return harness === undefined
-        ? undefined
-        : harness.commit(
-            async (tx) =>
-              (await answersBackgroundTurn(tx, conversationId))
-                ? undefined
-                : personOfTurn(tx, conversationId),
-            context,
-          );
-    },
+    person,
     outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
@@ -537,6 +550,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   registry.install(toolSearch);
   // Installed empty here; the session installs it again with its servers once its storage is open.
   const mcp = mcpRegistry(registry, mcpPort);
+  // Installed with no approved extension; the session installs it again with the approved ones once its storage is open.
+  const botExtensions = botExtensionsRegistry({
+    registry,
+    runner: () => config.extensionRunner,
+    person,
+  });
   registry.install(subagents.parent);
   for (const extension of coding.extensions) registry.install(extension);
   if (workflows !== undefined) registry.install(workflows.extension);
@@ -573,6 +592,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     vault.extension,
     toolSearch,
     mcp.extension(),
+    botExtensions.extension(),
     email.extension,
     groups.extension,
     templates.extension,
@@ -618,6 +638,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
       approvals.tool,
+      botExtensions.tool,
     ],
   };
   /** The main agent on the workspace's computer: every conversation a person talks to. */
@@ -634,8 +655,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     tx: Tx,
     id: ConversationId = ROOT_CONVERSATION_ID,
   ): Promise<void> => {
-    // Every bot gets the MCP servers' tools as they are installed now; a change of the list enables its new ones.
-    await configure(tx, id, { ...mainAgent, tools: [...mainAgent.tools, ...mcp.tools()] });
+    // Every bot gets the MCP servers' tools as they are installed now; a change of the list enables its new ones. A bot
+    // keeps the tools of the extensions its person approved for it.
+    await configure(tx, id, {
+      ...mainAgent,
+      tools: [...mainAgent.tools, ...mcp.tools(), ...(await botExtensions.toolsOf(tx, id))],
+    });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
   // What a template cannot take from a bot: the chat's reply, sections and hooks, the workspace's apps, the computer's
@@ -643,6 +668,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const keptExtensions = new Set([
     chatExtension.name,
     mcp.extension().name,
+    botExtensions.extension().name,
     guardExtension.name,
     approvals.extension.name,
     // The hook that keeps a skill's workflow read-only goes wherever its hidden tool can.
@@ -653,6 +679,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     nothingToReportTool.name,
     approvals.ask.name,
     approvals.tool.name,
+    botExtensions.tool.name,
     ...(workflows === undefined ? [] : [workflows.tool.name]),
   ]);
   /**
@@ -690,6 +717,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     const { instructions, ...chosen } = botAgent(agent);
     await configure(tx, id, {
       ...chosen,
+      tools: [...chosen.tools, ...(await botExtensions.toolsOf(tx, id))],
       thinkingLevel: mainAgent.thinkingLevel,
       instructions: instructions ?? null,
     });
@@ -712,9 +740,13 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     }
     return undefined;
   };
-  const runsBotAgent = (stored: AgentState, agent: BotAgent): boolean => {
+  const runsBotAgent = (
+    stored: AgentState,
+    agent: BotAgent,
+    extensionTools: readonly string[] = [],
+  ): boolean => {
     const wanted = botAgent(agent);
-    const tools = new Set(wanted.tools.map(({ name }) => name));
+    const tools = new Set([...wanted.tools.map(({ name }) => name), ...extensionTools]);
     const extensions = wanted.extensions.map(({ name }) => name);
     return (
       stored.model?.provider === wanted.model.provider &&
@@ -793,6 +825,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     runsBotAgent,
     slackThreadTools: slackTools.map((tool) => tool.name),
     mcp,
+    botExtensions,
     mcpPort,
     secrets,
     tokens,

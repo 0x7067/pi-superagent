@@ -137,6 +137,10 @@ drains or cancels them deliberately instead of relying on removal to end them.
 
 ## Seam 3: plugins loaded at run time
 
+Built for one case, code a bot writes for itself, as tools only: [ADR 0003](adr/0003-extensions-and-laptops.md) and
+[`src/extensions.ts`](../src/extensions.ts). Its module comes from the bot's computer, and runs only once the person
+approved its exact content.
+
 The only way code can arrive after deploy. Recommended only for code someone else writes, where the alternative is
 running their module in the agent's isolate.
 

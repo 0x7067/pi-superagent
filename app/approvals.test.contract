@@ -67,6 +67,38 @@ test "Needs you lists each parked call first and opens its card"
   expect tree has "attention-strip"
   expect text "row-title-1" == "Main"
 
+// An extension a bot wrote loads only once the person approves its code (docs/adr/0003-extensions-and-laptops.md): the
+// card shows the code whole, or for a changed one the change since they last approved it, and Load or Deny.
+test "an extension's card shows its code, or its change, and Load answers that call"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-extension"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-heading" == "Needs approval · Extension"
+  expect text "approval-title" == "Load the extension standup"
+  expect text "approval-input-37-0" == "standup_notes: Yesterday's merged pull requests, as standup notes"
+  expect text "approval-code-label" == "Code"
+  expect text "approval-code-37-c0" == "export const tools = ["
+  expect text "approval-code-37-c12" == "];"
+  expect text "approval-allow" == "Load"
+  expect text "approval-deny" == "Deny"
+  expect tree missing "approval-always"
+  expect tree missing "approval-body"
+  tap "decision-next"
+  expect text "approval-title" == "Load the changed extension triage"
+  expect text "approval-code-label" == "Changes"
+  expect text "approval-code-38-c0" == "⋯"
+  expect text "approval-code-38-c4" == "+     if (area === undefined) return \"No area fits.\";"
+  tap "approval-allow"
+  request GET "/test/decided/38/allow"
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Load the extension standup"
+  tap "approval-deny"
+  request GET "/test/decided/37/deny"
+  clock until state live.decisions.length == 0 within 15000
+  expect tree missing "approval"
+
 test "the approval rules sheet adds an Ask first rule at once, and confirms an Allow rule, a removal and Auto Review off"
   at "/repo"
   size 1280x840
