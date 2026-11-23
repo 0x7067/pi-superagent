@@ -16,6 +16,7 @@ import { appsApi, appsRoute } from "./workspace-apps.ts";
 import { oauthCall, oauthRoute } from "./oauth-routes.ts";
 import { workspaceApi, workspaceRoute } from "./workspace-routes.ts";
 import { devicesApi, devicesRoute } from "./device-routes.ts";
+import { connectorScript, LAPTOP_CONNECTOR_PATH, laptopRoute } from "./laptop/route.ts";
 import { conversationFromLink } from "./client/conversation-link.ts";
 
 export { Session } from "./session.ts";
@@ -224,6 +225,9 @@ export default {
       return json(issued, 200, { "Cache-Control": "no-store" });
     }
 
+    // The laptop connector itself, which the CLI and the Mac app run (src/laptop/connector.mjs).
+    if (url.pathname === LAPTOP_CONNECTOR_PATH) return connectorScript(request);
+
     // The device tokens a person holds, listed and revoked one by one (src/device-routes.ts).
     const devices = devicesRoute.exec(url.pathname);
     if (devices !== null) {
@@ -351,6 +355,13 @@ export default {
       );
     }
 
+    // A person's own machine, connected as a computer of the repository's workspace (ADR 0003).
+    if (url.pathname === `/api/sessions/${REPO_SESSION_ID}/laptop`) {
+      if (env.GITHUB_REPO === "") return json({ error: "No such session" }, 404);
+      return laptopRoute(request, authorization, () =>
+        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(verified),
+      );
+    }
     const sessionMatch = sessionSocketRoute.exec(url.pathname);
     if (sessionMatch !== null) {
       if (request.method !== "GET") {

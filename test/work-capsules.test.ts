@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activePhraseOf,
+  stepPlace,
   stepVerb,
   summarizeWorkCapsule,
   toolTarget,
@@ -87,5 +88,34 @@ describe("work capsules", () => {
       ]),
     ).toBe("Checked work items, completed quiet check");
     expect(toolTarget({ command: "pnpm lint\n--fix" })).toBe("pnpm lint");
+  });
+
+  it("says where work ran when any of it ran on the person's laptop", () => {
+    const laptop = {
+      name: "laptop_bash",
+      status: "completed" as const,
+      args: { machine: "ada-mbp", command: "gh auth status" },
+    };
+    const cloud = { name: "bash", status: "completed" as const, args: { command: "git status" } };
+    const read = {
+      name: "laptop_read",
+      status: "completed" as const,
+      args: { machine: "ada-mbp", path: "~/notes.txt" },
+    };
+    expect(stepVerb(laptop.name, laptop.status, "gh auth status")).toBe("Ran");
+    expect(stepVerb(read.name, read.status, "~/notes.txt")).toBe("Read");
+    expect(stepVerb("laptop_write", "running", "~/a.txt")).toBe("Writing");
+    expect(summarizeWorkCapsule([laptop, read])).toBe("Read 1 file, ran 1 command on ada-mbp");
+    expect(summarizeWorkCapsule([laptop, cloud])).toBe(
+      "Ran 2 commands on ada-mbp and the cloud computer",
+    );
+    expect(stepPlace(laptop, [laptop, cloud])).toBe("on ada-mbp");
+    expect(stepPlace(cloud, [laptop, cloud])).toBe("on the cloud computer");
+    // Work that ran only on the cloud computer says nothing of where: that is where everything runs.
+    expect(stepPlace(cloud, [cloud])).toBe("");
+    expect(summarizeWorkCapsule([cloud])).toBe("Ran 1 command");
+    expect(activePhraseOf([{ ...laptop, status: "running" }])).toBe(
+      "Running gh auth status on ada-mbp…",
+    );
   });
 });

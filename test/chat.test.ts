@@ -1522,6 +1522,10 @@ describe("chat application", () => {
               "subagent_stop",
               "subagent_result",
               "conversation_manage",
+              "laptop_bash",
+              "laptop_read",
+              "laptop_write",
+              "laptop_edit",
               "approval_rules",
               // Every bot loads the extensions it writes (docs/adr/0003-extensions-and-laptops.md).
               "load_extension",

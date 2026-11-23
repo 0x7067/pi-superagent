@@ -66,6 +66,8 @@ import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
 import { assignComputer, type ComputerUse, computerExtension, computerId } from "./computer.ts";
+import type { Laptops } from "./laptop/hub.ts";
+import { createLaptopExtension } from "./laptop/tools.ts";
 import { skillsExtension, skillTools } from "./skills.ts";
 import { createPagesExtension, type PageStore } from "./pages.ts";
 import { type BrowserToolsOptions, createBrowserExtension, loginBrowser } from "./browser.ts";
@@ -172,6 +174,11 @@ export type AgentConfig = {
   readonly sandboxes: SandboxProvider | undefined;
   /** The workspace's browser, beside its computer; without it the computer has none. */
   readonly browser?: BrowserToolsOptions;
+  /**
+   * The person's own machines connected to the workspace (ADR 0003), which every bot may use beside the cloud computer
+   * and no subagent does; absent, none is ever connected.
+   */
+  readonly laptops?: Laptops;
   /** Where worker scripts run, separate from the coding tools' workspace. */
   readonly codemodeSandbox?: CodemodeSandboxBase;
   /** Minimum time between progress reports delivered per subagent. */
@@ -306,9 +313,11 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
           context,
         );
   };
+  // The person's own machines: their tools ask at the gate for every call, reads included.
+  const laptop = createLaptopExtension(() => config.laptops);
   const approvals = createApprovals({
     person,
-    outward: { ...emailOutward, ...connectorOutward, ...mcpOutward },
+    outward: { ...emailOutward, ...connectorOutward, ...mcpOutward, ...laptop.outward },
   });
   const coding = createWorkerCoding(config.codemodeSandbox, approvals.extension);
   // Skill workflows (src/workflows.ts) run on code mode, read-only against the same outward tools the gate knows.
@@ -534,6 +543,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const browser = config.browser === undefined ? undefined : createBrowserExtension(config.browser);
   if (browser !== undefined) registry.install(browser.extension);
   registry.install(email.extension);
+  registry.install(laptop.extension);
   const slack = createSlackExtension({
     box: () => secrets,
     ...(config.fetch === undefined ? {} : { fetch: config.fetch }),
@@ -600,6 +610,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     personChats.extension,
     deployedVersionExtension,
     repositoryStateExtension,
+    laptop.extension,
     subagents.parent,
     ...(lifecycle === undefined ? [] : [lifecycle.extension]),
   ];
@@ -637,6 +648,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...stateTools,
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
+      ...laptop.tools,
       approvals.tool,
       botExtensions.tool,
     ],
@@ -671,6 +683,8 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     botExtensions.extension().name,
     guardExtension.name,
     approvals.extension.name,
+    // Every bot may use the person's machines, whatever its template names (ADR 0003).
+    laptop.extension.name,
     // The hook that keeps a skill's workflow read-only goes wherever its hidden tool can.
     ...(workflows === undefined ? [] : [workflows.extension.name]),
   ]);
@@ -680,6 +694,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     approvals.ask.name,
     approvals.tool.name,
     botExtensions.tool.name,
+    ...laptop.tools.map(({ name }) => name),
     ...(workflows === undefined ? [] : [workflows.tool.name]),
   ]);
   /**

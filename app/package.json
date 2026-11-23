@@ -7,6 +7,7 @@
     "start": "node ../scripts/exact-build.mjs exact serve dist"
   },
   "dependencies": {
+    "@exact/child-process": "file:.exact/checkout/packages/child-process",
     "@exact/media-capture": "file:.exact/checkout/packages/media-capture",
     "@exact/recording": "file:.exact/checkout/packages/recording"
   }

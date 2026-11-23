@@ -156,7 +156,49 @@ const humanizeIdentifier = (name: string): string => name.replace(/_/g, " ").tri
 
 type Category = "read" | "edit" | "test" | "check" | "command" | "search" | "internal" | "other";
 
+/** A laptop tool is the cloud computer's tool of the same name run on the person's own machine (src/laptop/tools.ts). */
+const LAPTOP_PREFIX = "laptop_";
+const CLOUD_TOOLS = new Set(["bash", "read", "write", "edit"]);
+const laptopOf = (tool: { readonly name: string; readonly args: Record<string, unknown> }) =>
+  tool.name.startsWith(LAPTOP_PREFIX) && CLOUD_TOOLS.has(tool.name.slice(LAPTOP_PREFIX.length))
+    ? typeof tool.args.machine === "string" && tool.args.machine !== ""
+      ? tool.args.machine
+      : "a laptop"
+    : undefined;
+/** The cloud computer's tool a laptop tool runs, or the name itself. */
+const computerTool = (name: string): string =>
+  name.startsWith(LAPTOP_PREFIX) && CLOUD_TOOLS.has(name.slice(LAPTOP_PREFIX.length))
+    ? name.slice(LAPTOP_PREFIX.length)
+    : name;
+
+/**
+ * Where one step ran, as its row says it: `on ada-mbp` for a laptop's, and `on the cloud computer` for the cloud
+ * computer's when the same work also ran on a laptop. Work that ran only on the cloud computer says nothing: that is
+ * where everything runs unless a laptop is named.
+ */
+export function stepPlace(
+  tool: { readonly name: string; readonly args: Record<string, unknown> },
+  tools: readonly { readonly name: string; readonly args: Record<string, unknown> }[],
+): string {
+  const machine = laptopOf(tool);
+  if (machine !== undefined) return `on ${machine}`;
+  return CLOUD_TOOLS.has(tool.name) && tools.some((each) => laptopOf(each) !== undefined)
+    ? "on the cloud computer"
+    : "";
+}
+
+/** Where a capsule's work ran, when any of it ran on a laptop: `on ada-mbp and the cloud computer`. */
+const placesOf = (tools: readonly CapsuleToolInput[]): string => {
+  const machines = [...new Set(tools.flatMap((tool) => laptopOf(tool) ?? []))];
+  if (machines.length === 0) return "";
+  const places = tools.some((tool) => CLOUD_TOOLS.has(tool.name))
+    ? [...machines, "the cloud computer"]
+    : machines;
+  return `on ${places.length === 1 ? places[0] : `${places.slice(0, -1).join(", ")} and ${places.at(-1)}`}`;
+};
+
 const classify = (name: string, target: string): Category => {
+  name = computerTool(name);
   if (name === "read" || name === "repository_file") return "read";
   if (name === "edit" || name === "write") return "edit";
   if (name === "search_conversations" || name === "search_history") return "search";
@@ -179,7 +221,13 @@ export function stepVerb(name: string, status: ToolDisplayStatus, target = ""): 
     case "read":
       return active ? "Reading" : "Read";
     case "edit":
-      return name === "write" ? (active ? "Writing" : "Wrote") : active ? "Editing" : "Edited";
+      return computerTool(name) === "write"
+        ? active
+          ? "Writing"
+          : "Wrote"
+        : active
+          ? "Editing"
+          : "Edited";
     case "test":
       return active ? "Running tests" : "Ran tests";
     case "check":
@@ -239,7 +287,10 @@ export function activePhraseOf(tools: readonly CapsuleToolInput[]): string {
   const current =
     tools.find((tool) => tool.status === "running") ??
     tools.find((tool) => tool.status === "waiting");
-  return current === undefined ? "" : activePhrase(current, toolTarget(current.args));
+  if (current === undefined) return "";
+  const phrase = activePhrase(current, toolTarget(current.args));
+  const machine = laptopOf(current);
+  return machine === undefined ? phrase : `${phrase.replace(/…$/u, "")} on ${machine}…`;
 }
 
 export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string {
@@ -317,6 +368,8 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
       : capitalize(parts.slice(0, 3).join(", ")) +
         (parts.length > 3 ? ` +${parts.length - 3}` : "");
 
+  const places = placesOf(tools);
+  const placed = places === "" ? summary : `${summary} ${places}`;
   const failed = tools.filter((tool) => tool.status === "failed").length;
-  return failed > 0 ? `${summary} (${failed} failed)` : summary;
+  return failed > 0 ? `${placed} (${failed} failed)` : placed;
 }

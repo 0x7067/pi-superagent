@@ -1,0 +1,72 @@
+// The person's own machines as computers of the workspace (ADR 0003): a step that ran on one says so in the chat, and
+// Settings → Computer lists the machines connected now. The fixture's s-laptop scenario holds a turn with one command on
+// the laptop ada-mbp and one on the cloud computer, and its /api/machine lists ada-mbp and studio as connected.
+
+test "a turn that used the person's laptop says where each command ran"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-laptop"}
+  reload
+  clock settle
+  clock until state live.entries.1.id == 3 within 15000
+  expect state live.entries.1.toolsLabel == "Ran 2 commands on ada-mbp and the cloud computer"
+  tap "fold-3"
+  expect text "tool-verb-3-0" == "Ran"
+  expect text "tool-summary-3-0" == "gh auth status"
+  expect text "tool-where-3-0" == "on ada-mbp"
+  expect text "tool-summary-3-1" == "git status"
+  expect text "tool-where-3-1" == "on the cloud computer"
+
+test "work that ran only on the cloud computer says nothing of where"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-gh"}
+  reload
+  clock settle
+  clock until state live.entries.length == 2 within 15000
+  expect state live.entries.1.toolsLabel == "Ran gh, checked CI runs"
+  tap "fold-3"
+  expect tree has "tool-3-0"
+  expect tree missing "tool-where-3-0"
+  expect tree missing "tool-where-3-1"
+
+test "Settings → Computer lists the person's connected machines by the name bots use, with their OS, shell and home"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-laptop"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  expect tree has "machine-laptops"
+  expect text "machine-laptop-name-ada-mbp" == "ada-mbp"
+  expect text "machine-laptop-detail-ada-mbp" == "macOS 15.1 (arm64) · /bin/zsh · /Users/ada"
+  expect text "machine-laptop-name-studio" == "studio"
+  expect text "machine-laptop-detail-studio" == "Linux 6.8.0 (x64) · /bin/bash · /home/ada"
+  expect tree missing "machine-laptops-empty"
+  // The web cannot run the connector, so it offers no "This Mac".
+  expect tree missing "machine-this-mac"
+
+test "with no machine connected, Settings → Computer says how to connect one"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo/chat/1"
+  size 1280x840
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "workspace-menu-button"
+  tap "menu-machine"
+  clock settle
+  clock data
+  expect tree missing "machine-laptop-ada-mbp"
+  expect tree has "machine-laptops-empty"
