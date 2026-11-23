@@ -281,6 +281,32 @@ describe("a bot on the person's laptop", () => {
     await world.harness.close(context);
   });
 
+  it("re-declares only the laptop tools when a machine connects or leaves", async () => {
+    const laptops = new Machines();
+    const redeclared: string[][] = [];
+    const world = await openWorkspace(laptops, (_last, messages) => {
+      const newest = messages.findLast(
+        (message) => message.role === "system" && (message.toolsAdded?.length ?? 0) > 0,
+      );
+      redeclared.push(
+        newest?.role === "system" ? (newest.toolsAdded ?? []).map(({ name }) => name) : [],
+      );
+      return say("Noted.");
+    });
+    await (await world.main.submit({ type: "input", content: "Hello" }, context)).wait(context);
+    laptops.connected = [machine("ada-mbp")];
+    await (await world.main.submit({ type: "input", content: "Again" }, context)).wait(context);
+    laptops.connected = [];
+    await (await world.main.submit({ type: "input", content: "Once more" }, context)).wait(context);
+    const laptopTools = ["laptop_bash", "laptop_edit", "laptop_read", "laptop_write"];
+    expect(redeclared).toHaveLength(3);
+    // The first request declares every tool; each change of the machines only the four whose description lists them.
+    expect(redeclared[0]).toEqual(expect.arrayContaining([...laptopTools, "reply"]));
+    expect(redeclared[1]?.toSorted()).toEqual(laptopTools);
+    expect(redeclared[2]?.toSorted()).toEqual(laptopTools);
+    await world.harness.close(context);
+  });
+
   it("is the main agent's, never a subagent's", async () => {
     const laptops = new Machines();
     laptops.connected = [machine("ada-mbp")];

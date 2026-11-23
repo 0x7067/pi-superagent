@@ -1522,10 +1522,6 @@ describe("chat application", () => {
               "subagent_stop",
               "subagent_result",
               "conversation_manage",
-              "laptop_bash",
-              "laptop_read",
-              "laptop_write",
-              "laptop_edit",
               "approval_rules",
               // Every bot loads the extensions it writes (docs/adr/0003-extensions-and-laptops.md).
               "load_extension",
@@ -1551,6 +1547,11 @@ describe("chat application", () => {
               "browser_tab",
               "browser_take_over",
               "browser_restart",
+              // The person's machines, last: their description changes as machines connect and leave (ADR 0003).
+              "laptop_bash",
+              "laptop_read",
+              "laptop_write",
+              "laptop_edit",
             ],
           },
         },

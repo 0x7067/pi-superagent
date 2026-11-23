@@ -34,6 +34,17 @@ export type LaptopToolName = keyof typeof LAPTOP_TOOLS;
 
 export const isLaptopTool = (name: string): name is LaptopToolName => name in LAPTOP_TOOLS;
 
+/**
+ * Adds a tool to a bot's stored tool list before the laptop tools, which stay last: their description changes as
+ * machines connect and leave, and pi-durable re-declares every tool when a changed one is not at the end of the list.
+ */
+export function enableBeforeLaptopTools(tools: string[], name: string): void {
+  if (tools.includes(name)) return;
+  const at = tools.findIndex(isLaptopTool);
+  if (at < 0) tools.push(name);
+  else tools.splice(at, 0, name);
+}
+
 /** A path as the machine reads it: `~` is its home folder, and a relative path starts there. */
 export const laptopPath = (home: string, path: string): string =>
   resolvePosixPath(

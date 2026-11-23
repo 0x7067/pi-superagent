@@ -23,6 +23,7 @@ import {
   type HarnessOptions,
   type Tx,
   type ConversationId,
+  type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals, OUTWARD } from "./approvals.ts";
 import { createWorkflows } from "./workflows.ts";
@@ -648,11 +649,19 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ...stateTools,
       ...subagents.parentTools,
       ...(lifecycle === undefined ? [] : [lifecycle.tool]),
-      ...laptop.tools,
       approvals.tool,
       botExtensions.tool,
     ],
   };
+  // The tools whose declarations change while the workspace runs, last: the MCP servers' as they are installed, a bot's
+  // approved extensions', then the laptops', whose description lists the machines connected now. pi-durable re-declares
+  // a changed tool at the end of the list, so with these last a machine that connects or leaves re-declares the four
+  // laptop tools, not all of them.
+  const changingTools = (extensionTools: readonly ToolRegistration[] = []) => [
+    ...mcp.tools(),
+    ...extensionTools,
+    ...laptop.tools,
+  ];
   /** The main agent on the workspace's computer: every conversation a person talks to. */
   const mainAgent = hasComputer
     ? {
@@ -671,7 +680,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     // keeps the tools of the extensions its person approved for it.
     await configure(tx, id, {
       ...mainAgent,
-      tools: [...mainAgent.tools, ...mcp.tools(), ...(await botExtensions.toolsOf(tx, id))],
+      tools: [...mainAgent.tools, ...changingTools(await botExtensions.toolsOf(tx, id))],
     });
     if (hasComputer) await assignComputer(tx, id, sessionKey);
   };
@@ -694,7 +703,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     approvals.ask.name,
     approvals.tool.name,
     botExtensions.tool.name,
-    ...laptop.tools.map(({ name }) => name),
     ...(workflows === undefined ? [] : [workflows.tool.name]),
   ]);
   /**
@@ -702,7 +710,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
    * template names, in the main agent's order, with the workspace's apps' tools as every bot has them, and the
    * template's model and instructions.
    */
-  const botAgent = (agent: BotAgent) => {
+  const botAgent = (agent: BotAgent, extensionTools: readonly ToolRegistration[] = []) => {
     const named = (list: readonly string[] | undefined, name: string, kept: Set<string>) =>
       list === undefined || kept.has(name) || list.includes(name);
     return {
@@ -710,9 +718,10 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       extensions: mainAgent.extensions.filter(({ name }) =>
         named(agent.extensions, name, keptExtensions),
       ),
+      // Every bot may use the person's machines, whatever its template names (ADR 0003).
       tools: [
         ...mainAgent.tools.filter(({ name }) => named(agent.tools, name, keptTools)),
-        ...mcp.tools(),
+        ...changingTools(extensionTools),
       ],
       instructions: agent.instructions,
     };
@@ -729,10 +738,9 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     return tools.map(({ name }) => name).filter((name) => brought.has(name));
   };
   const configureBot = async (tx: Tx, id: ConversationId, agent: BotAgent): Promise<void> => {
-    const { instructions, ...chosen } = botAgent(agent);
+    const { instructions, ...chosen } = botAgent(agent, await botExtensions.toolsOf(tx, id));
     await configure(tx, id, {
       ...chosen,
-      tools: [...chosen.tools, ...(await botExtensions.toolsOf(tx, id))],
       thinkingLevel: mainAgent.thinkingLevel,
       instructions: instructions ?? null,
     });
@@ -745,7 +753,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     const extensions = unknown(agent.extensions, [...mainAgent.extensions, mcp.extension()]);
     if (extensions.length > 0)
       return `this workspace has no extension named ${extensions.join(", ")}`;
-    const tools = unknown(agent.tools, [...mainAgent.tools, ...mcp.tools()]);
+    const tools = unknown(agent.tools, [...mainAgent.tools, ...changingTools()]);
     if (tools.length > 0) return `this workspace has no tool named ${tools.join(", ")}`;
     if (agent.model !== undefined) {
       const { provider, modelId } = modelRef(agent.model);

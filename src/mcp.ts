@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { connectorHost, type FetchLike, scrubbedDeep } from "./connectors.ts";
 import type { Outward } from "./approvals.ts";
+import { enableBeforeLaptopTools } from "./laptop/tools.ts";
 import type { SandboxPort, SandboxServers } from "./sandbox/port.ts";
 import MCP_BRIDGE from "./mcp-bridge.mjs?raw";
 
@@ -525,7 +526,7 @@ export async function enableTools(
 ): Promise<void> {
   const agent = await tx.doc(AgentDoc, conversationId);
   if (!Array.isArray(agent.tools)) return;
-  for (const name of names) if (!agent.tools.includes(name)) agent.tools.push(name);
+  for (const name of names) enableBeforeLaptopTools(agent.tools, name);
 }
 
 /** The port of the workspace's computer a URL names: `http://localhost:<port>/…`. */

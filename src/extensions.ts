@@ -24,6 +24,7 @@ import {
   NOT_APPROVED,
 } from "./approvals.ts";
 import type { ApprovalCard } from "./protocol.ts";
+import { enableBeforeLaptopTools } from "./laptop/tools.ts";
 
 /**
  * Extensions a bot writes (docs/adr/0003-extensions-and-laptops.md): a JavaScript module on the workspace's computer,
@@ -657,5 +658,5 @@ async function enable(
     const at = agent.tools.indexOf(name);
     if (at >= 0) agent.tools.splice(at, 1);
   }
-  for (const name of names) if (!agent.tools.includes(name)) agent.tools.push(name);
+  for (const name of names) enableBeforeLaptopTools(agent.tools, name);
 }
