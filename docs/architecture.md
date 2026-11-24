@@ -534,6 +534,7 @@ plain words, and it costs nothing.
 - [`src/computer.ts`](../src/computer.ts), [`skills.ts`](../src/skills.ts), [`memory.ts`](../src/memory.ts), [`handoff.ts`](../src/handoff.ts): the workspace's computer, skills, memory and handoffs between bots.
 - [`src/auth.ts`](../src/auth.ts): who may call the chat API.
 - [`src/session.ts`](../src/session.ts): the Durable Object hosting the harness, WebSockets and alarms.
+- [`src/session/`](../src/session): the Session's features, one module each: the app's commands of chats, schedules, the Library, drafts, approvals and prompts, and the settings, triggers, email and computer calls. [`host.ts`](../src/session/host.ts) is what they reach of the Session, and only `session.ts` imports them.
 - [`src/activity.ts`](../src/activity.ts): tags each live task with the conversation it works for, so the Activity sheet can tell one row per piece of work.
 - [`src/session-index.ts`](../src/session-index.ts): the Durable Object that remembers when the session was used, the directory of workspaces, and the erasure of the retired shared instances.
 - [`src/sandboxes.ts`](../src/sandboxes.ts): the sandbox Worker's entry: the Nimbus and browser classes the agent binds by `script_name`.
