@@ -2632,11 +2632,21 @@ component App
       listAnswer = n.key
       answered = answered.concat([n.key])
       send decided = decideApproval(openId, n.taskId, decision, "", false)
+  // The keyboard's focus goes on to what waits next, where the answer was given: the next call's own answer, in the
+  // list or on the card, else the composer (not on a phone, where it would raise the keyboard).
   action afterDecided
     let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
     if refused != ""
       answered = answered.filter(a => a != approvalAnswering)
       approvalError = refused
+    else
+      let nextNeed = match filteredNeeds.at(0) { case some(n) => n.quick ? `need-allow-${n.key}` : `need-${n.key}`, case none => "" }
+      let nextCard = match pinned.at(0) { case some(d) => d.question ? "approval-body" : "approval-allow", case none => "" }
+      let next = listAnswer != "" ? nextNeed : nextCard
+      if next != ""
+        focus(next)
+      else if not phone
+        focus("composer")
     approvalAnswering = ""
   // A bot shared as a template, as Grok Bot's Share does: the bot builds the template and posts its code in its own
   // chat (https://docs.x.ai/grok-bot/bots#share-a-bot), so the person sees what it holds before passing it on.
@@ -3166,14 +3176,14 @@ component App
                   column width="100%" min-width=0 overflow="hidden" padding="2px 8px 6px 4px" testId="header-title"
                     text repoShort font-size=30 font-weight=700 line-height="36px" letter-spacing="-0.025em" line-clamp=1 role="heading" aria-level=1 testId="repo-name"
                 if not onWeb
-                  input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(phone ? 36 : 30) margin-top=(phone ? 0 : 8) padding="0 10px" border-radius=(phone ? "radius.card" : "radius.control") border-width=0 background-color="surface.chip" color="text.primary" font-size=(phone ? 17 : 13) outline="none" testId="search-input"
+                  input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(phone ? 44 : 30) margin-top=(phone ? 0 : 8) padding="0 10px" border-radius=(phone ? "radius.card" : "radius.control") border-width=0 background-color="surface.chip" color="text.primary" font-size=(phone ? 17 : 13) outline="none" testId="search-input"
               // Search is a filled field with no frame of its own: the fill sets it apart from the sidebar.
               if onWeb
                 row padding=(phone ? "4px 16px 14px" : "4px 12px 14px") background-color="surface.sidebar"
                   row position="relative" width="100%" align-items="center" border-radius=(phone ? "radius.card" : "radius.control") background-color="surface.chip"
                     row position="absolute" left=(phone ? 10 : 9) pointer-events="none" color="text.tertiary" align-items="center" justify-content="center" aria-hidden=true
                       Icon(kind="search", size=(phone ? 16 : 13))
-                    input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(phone ? 36 : 30) padding=(phone ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(phone ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(phone ? 17 : 13) outline="none" testId="search-input"
+                    input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(phone ? 44 : 30) padding=(phone ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(phone ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(phone ? 17 : 13) outline="none" testId="search-input"
                       ::placeholder
                         color="text.tertiary"
                       :focus-visible
@@ -3819,8 +3829,8 @@ component App
                                 for i, n in d.inputs key=i.key
                                   if n == 0 or approvalMore == d.identity
                                     column gap=2
-                                      if d.inputs.length > 1
-                                        text i.label font-size=11 font-weight=600 color="text.tertiary"
+                                      if d.inputs.length > 1 or d.editable
+                                        text i.label font-size=11 font-weight=600 color="text.tertiary" testId=`approval-label-${i.key}`
                                       if n == 0
                                         text i.value font-size=(phone ? 16 : 15) line-height="22px" color="text.primary" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`
                                       else
@@ -3837,7 +3847,10 @@ component App
                             if d.editable
                               column gap=4
                                 text d.bodyLabel font-size=11 font-weight=600 color="text.tertiary"
-                                textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="10px 13px" border-radius="radius.card" border-width=0 background-color="surface.proof" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" testId="approval-body"
+                                textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
+                                  :focus-visible
+                                    border-color="focus.ring"
+                                    box-shadow="shadow.ring"
                             if d.expiresAt != 0
                               row gap=4 align-items="center" font-size=12 color="text.tertiary" testId="approval-expiry"
                                 text "Background work. Not done unless answered by"
@@ -3853,7 +3866,7 @@ component App
                                 :hover
                                   background-color="surface.hover"
                                 text d.denyLabel
-                              button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" flex=1 min-height=44 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=16 font-weight=600 transition="background-color 140ms ease" testId="approval-allow"
+                              button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" flex=1 min-height=44 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=16 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
                                 :hover
                                   background-color="fill.accent-hover"
                                 text d.allowLabel
@@ -3861,7 +3874,7 @@ component App
                               row align-items="center" justify-content="space-between" gap=8
                                 if d.inputs.length > 1
                                   button press=toggleApprovalMore(d.identity) appearance="none" display="flex" align-items="center" gap=4 min-height=44 padding="0 4px" font-size=14 color="text.secondary" aria-expanded=(approvalMore == d.identity) testId="approval-more"
-                                    text (approvalMore == d.identity ? "Hide details" : (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? "Show command" : "Show details"))
+                                    text (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? (approvalMore == d.identity ? "Hide command" : "Show command") : (approvalMore == d.identity ? "Hide details" : "Show details"))
                                 else
                                   row
                                 if d.offerAlways
@@ -3874,7 +3887,7 @@ component App
                                 :hover
                                   background-color="surface.hover"
                                   color="text.primary"
-                                text (approvalMore == d.identity ? "Hide details" : (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? "Show command" : "Show details"))
+                                text (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? (approvalMore == d.identity ? "Hide command" : "Show command") : (approvalMore == d.identity ? "Hide details" : "Show details"))
                                 Icon(kind=(approvalMore == d.identity ? "chevron-down" : "chevron-right"), size=10)
                             row flex=1
                             button press=decide(d, "deny") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-deny"
@@ -3887,7 +3900,7 @@ component App
                                 :hover
                                   background-color="surface.hover"
                                 text "Always allow"
-                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=30 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" testId="approval-allow"
+                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=30 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
                               :hover
                                 background-color="fill.accent-hover"
                               text d.allowLabel
@@ -3912,7 +3925,7 @@ component App
 
                     if not forking
                       // The composer is lifted off the page as the approval card is: no rule, a soft shadow.
-                      column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? (dragging ? "surface.highlight" : "surface.card") : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") transition="background-color 140ms ease" padding=(phone ? "3px 4px 3px 4px" : "5px 6px 5px 6px") gap=6 testId="composer-bar"
+                      column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? (dragging ? "surface.highlight" : "surface.card") : "transparent") box-shadow=(onWeb ? (composing ? "shadow.focus" : "shadow.lift") : "none") transition="background-color 140ms ease, box-shadow 140ms ease" padding=(phone ? "3px 4px 3px 4px" : "5px 6px 5px 6px") gap=6 testId="composer-bar"
                         // The quote this reply answers, inside the composer, above the person's draft.
                         if quoteAuthor != ""
                           row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
@@ -3938,8 +3951,8 @@ component App
                         if voiceError != ""
                           text voiceError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="voice-error"
                         if recordingVoice or pending(voiceSaved) or pending(voiceSent)
-                          row gap=8 align-items="center" min-height=38 testId="voice-recording"
-                            button press=discardVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Discard the voice note" testId="voice-discard"
+                          row gap=8 align-items="center" min-height=(phone ? 44 : 38) testId="voice-recording"
+                            button press=discardVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Discard the voice note" testId="voice-discard"
                               :hover
                                 background-color="surface.hover"
                                 color="text.primary"
@@ -3947,24 +3960,24 @@ component App
                             row flex=1 min-width=0 gap=8 align-items="center" padding="0 2px" aria-live="polite"
                               row width=8 height=8 border-radius="radius.pill" background-color=(recordingVoice ? "signal.fail" : "text.tertiary") flex-shrink=0 aria-hidden=true
                               text (recordingVoice ? `Recording ${voiceElapsed}` : "Sending the voice note…") font-size=14 color="text.primary" font-variant-numeric="tabular-nums" testId="voice-status"
-                            button press=sendVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(recordingVoice ? "fill.accent" : "surface.chip") color=(recordingVoice ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send the voice note" testId="voice-send"
+                            button press=sendVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(recordingVoice ? "fill.accent" : "surface.chip") color=(recordingVoice ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send the voice note" testId="voice-send"
                               Icon(kind="up", size=17)
                         else
                           row gap=8 align-items="flex-end"
-                            button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
+                            button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
                               :hover
                                 background-color="surface.hover"
                                 color="text.primary"
                               Icon(kind="plus", size=18)
-                            textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding="8px 2px" line-height="22px" testId="composer" id="composer"
+                            textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=pending(submitted) flex=1 min-width=0 border-width=0 background-color="transparent" padding=(phone ? "11px 2px" : "8px 2px") line-height="22px" testId="composer" id="composer"
                               ::placeholder
                                 color="text.tertiary"
-                            button press=recordVoice disabled=(not canSend or voiceBusy) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Record a voice note" testId="voice-record"
+                            button press=recordVoice disabled=(not canSend or voiceBusy) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Record a voice note" testId="voice-record"
                               :hover
                                 background-color="surface.hover"
                                 color="text.primary"
                               Icon(kind="mic", size=17)
-                            button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=38 height=38 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
+                            button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
                               Icon(kind="up", size=17)
                     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"
 
@@ -5188,7 +5201,7 @@ component NeedRow
     deny: action
   view
     column gap=(phone ? 8 : 6) padding=(phone ? "12px 16px" : "8px 10px 10px") border-top-width=(first ? 0 : 1) border-top-style="solid" border-top-color="line.hair" testId=`need-row-${n.key}`
-      button press=open appearance="none" width="100%" text-align="left" display="flex" flex-direction="column" gap=2 padding=0 background-color="transparent" testId=`need-${n.key}`
+      button press=open appearance="none" width="100%" text-align="left" display="flex" flex-direction="column" gap=2 padding=0 background-color="transparent" id=`need-${n.key}` testId=`need-${n.key}`
         text n.sentence width="100%" font-size=(phone ? 16 : 13) font-weight=600 line-height=(phone ? "21px" : "18px") letter-spacing="-0.01em" color="text.primary" line-clamp=2 testId=`need-text-${n.key}`
         text needSub(n, bot) width="100%" font-size=(phone ? 14 : 12) line-height=(phone ? "19px" : "16px") color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
       if n.quick
@@ -5207,7 +5220,7 @@ component QuickButton
     phone: bool
     ident: string
   view
-    button press=press disabled=busy appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) padding=0 background-color="transparent" testId=ident
+    button press=press disabled=busy appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) padding=0 background-color="transparent" id=ident testId=ident
       row align-items="center" height=(phone ? 34 : 28) padding=(go ? (phone ? "0 18px" : "0 12px") : (phone ? "0 10px" : "0 8px")) border-radius="radius.pill" background-color=(go ? "signal.wait-soft" : "transparent") font-size=(phone ? 15 : 13) font-weight=(go ? 600 : 500) color=(go ? "signal.wait" : "text.secondary") opacity=(busy ? 0.6 : 1)
         text label
 

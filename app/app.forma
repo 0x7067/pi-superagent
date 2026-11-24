@@ -38,6 +38,8 @@ theme
   shade.rim = light-dark(rgba(16, 36, 28, 0.06), rgba(255, 255, 255, 0.06))
   shadow.lift: box-shadow = 0 0 0 1px shade.rim, 0 2px 4px shade.low, 0 12px 32px shade.lift
   shadow.low: box-shadow = 0 1px 2px shade.low
+  shadow.focus: box-shadow = 0 0 0 2px focus.ring, 0 2px 4px shade.low, 0 12px 32px shade.lift
+  shadow.ring: box-shadow = 0 0 0 1px focus.ring
   radius.tag: length = 4px
   radius.row: length = 6px
   radius.control: length = 6px

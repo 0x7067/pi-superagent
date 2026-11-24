@@ -248,6 +248,8 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
   expect text "turn-failure-reason-15" == "the model request failed"
   expect tree missing "turn-time-15"
   expect tree missing "fold-16"
+  // The last turn's caption sits at the transcript's foot: the person scrolls it out from under the composer.
+  tap "transcript" wheel 0 300
   tap "turn-toggle-15"
   expect tree has "fold-16"
 
