@@ -47,6 +47,7 @@ shape Viewport
   height: number
   pointer: string
   keyboardHeight: number
+  prefersReducedMotion: bool
 
 shape Identity
   name: string
@@ -720,6 +721,8 @@ fn botJobs(): StarterTask[] = [
 
 // The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
 fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
+// What each picture is called where a person picks one: the mark has no words of its own.
+fn pictureName(p: string): string = match ["Robot", "Fox", "Owl", "Octopus", "Bee", "Sprout", "Telescope", "Books", "Compass", "Tools", "Palette", "Chart"].at(botPictures().indexOf(p)) { case some(n) => n, case none => "Robot" }
 
 // A scope is "" for the repository's workspace (under `/repo`) and `ws:<uuid>` for a workspace a person created.
 fn routeView(name: string): string = name.startsWith("repo") ? name.slice(4).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
@@ -992,6 +995,8 @@ component App
   // The message of the approval card a person is editing, and which card it is.
   state approvalEdit = ""
   state approvalEditFor = ""
+  // The approval card whose further inputs (the command that carries its draft) a person opened.
+  state approvalMore = ""
   state approvalAnswering = ""
   state approvalError = ""
   // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
@@ -1149,6 +1154,8 @@ component App
   resource time = exactTime() as shape Time
   resource page = exactPage() as shape Page
   resource viewport = exactViewport() as shape Viewport
+  // The person asks for less motion: a running ring stands still.
+  derive calm = viewport.prefersReducedMotion
   resource laptopLink = connectLaptop(laptopOn, token, laptopScope) as shape LaptopLink
   // The connector runs for one workspace: the sheet of another offers to move it there rather than to stop it.
   derive laptopHere = laptopOn and laptopScope == scopeId
@@ -1280,7 +1287,7 @@ component App
   derive pinned = availableDecisions.slice(decisionIndex, decisionIndex + 1)
   // One Secure Form at a time, the bot's that is open: a form per step, as the bot asks for them.
   derive activeForms = live.forms.filter(f => f.conversation == live.active).slice(0, 1)
-  derive composerPlaceholder = live.active == 1 or live.chat ? "Message the agent…" : `Message ${live.activeTitle}…`
+  derive composerPlaceholder = live.chat or live.activeTitle == "" ? "Message the agent" : `Message ${live.activeTitle}`
   // A fork: the message it is taken from, and the direction its field wants before anything runs.
   derive forking = forkAt != 0
   derive forkHeading = `Fork from message ${forkAt}`
@@ -2583,6 +2590,8 @@ component App
   action editApproval(identity: string, v: string)
     approvalEditFor = identity
     approvalEdit = v
+  action toggleApprovalMore(identity: string)
+    approvalMore = approvalMore == identity ? "" : identity
   // The answer leaves the card at once; the session's graph drops the call as it runs, expires or ends. A refusal brings
   // the card back with the Worker's words.
   action decide(d: Decision, decision: string)
@@ -3326,7 +3335,8 @@ component App
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" box-sizing="border-box" padding-right=panelRoom background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
-              header display="flex" align-items="center" gap=8 padding=(phone ? "4px 16px" : "8px 16px") background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+              // The bot's name, quiet, on the page's own fill: the chat needs no rule under it.
+              header display="flex" align-items="center" gap=8 min-height=(phone ? 44 : 52) box-sizing="border-box" padding=(phone ? "0 8px 0 12px" : "0 12px 0 18px") background-color="surface.page"
                 if sidebarHidden
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
                 // The bot's name opens its details, as the ⓘ beside it does.
@@ -3335,18 +3345,18 @@ component App
                     :hover
                       background-color="surface.hover"
                     if activePicture != ""
-                      text activePicture font-size=17 flex-shrink=0 aria-hidden=true
-                    text live.activeTitle font-size=17 font-weight=600 line-clamp=1 role="heading" aria-level=2 min-width=0 testId="conversation-heading"
+                      BotMark(picture=activePicture, size=(phone ? 26 : 22), ident="conversation-picture")
+                    text live.activeTitle font-size=(phone ? 17 : 15) font-weight=600 letter-spacing="-0.015em" line-clamp=1 role="heading" aria-level=2 min-width=0 testId="conversation-heading"
                 if lost and (not wide or sidebarHidden)
                   LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
-                button press=toggleDetails appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" background-color=(panelShown ? "surface.selected" : "transparent") color=(panelShown ? "fill.accent" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation details" aria-pressed=panelShown testId="info-toggle"
+                button press=toggleDetails appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" background-color=(panelShown ? "surface.selected" : "transparent") color=(panelShown ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation details" aria-pressed=panelShown testId="info-toggle"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
-                  Icon(kind="info", size=16)
+                  Icon(kind="info", size=(phone ? 20 : 16))
               // Slim secondary status strip only while a config override is in force.
               if statusStripOn
-                row gap=12 flex-wrap="wrap" align-items="center" padding="6px 16px" background-color="surface.well" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" font-size=13 animation="fadein 175ms ease both" testId="status-strip"
+                row gap=12 flex-wrap="wrap" align-items="center" padding="6px 18px" background-color="surface.proof" font-size=13 animation="fadein 175ms ease both" testId="status-strip"
                   // A config override is in force: which keys, who set it, since when, and the action that clears it.
                   if live.configKeys != ""
                     row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
@@ -3361,11 +3371,12 @@ component App
                       button press=openConfig buttonStyle="glass" align-self="center" min-height=24 testId="config-override-open"
                         text "Edit"
               column flex=1 min-height=0 position="relative"
-                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding="18px 20px 0" scroll-padding-bottom=(scrollRoom)
-                  column gap=18 width="100%" min-height="100%" max-width="48rem" margin="0 auto"
+                scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding=(phone ? "12px 16px 0" : "20px 24px 0") scroll-padding-bottom=(scrollRoom)
+                  // One reading column: the person's words in a soft bubble on the right, the bot's on the page.
+                  column gap=(phone ? 20 : 24) width="100%" min-height="100%" max-width=(phone ? "100%" : 680) margin="0 auto" font-size=(phone ? 17 : 15)
                     if live.error != ""
-                      row padding="8px 12px" border-radius="radius.card" background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
-                        text live.error color="signal.fail" font-size=13 testId="live-error"
+                      row padding="10px 14px" border-radius="radius.card" background-color="surface.proof"
+                        text live.error color="text.primary" font-size=13 testId="live-error"
                     if live.status != "" and not live.loaded
                       text "Loading conversation…" color="text.secondary" testId="loading-conversation"
                     if live.earlier
@@ -3373,18 +3384,18 @@ component App
                         text "Load earlier messages"
                     // Main introduces the workspace. A focused bot starts by asking what job to take on.
                     if emptyChat and personalFirstChat
-                      column gap=12 padding="8px 14px 24px" testId="welcome"
+                      column gap=12 padding="8px 0 24px" testId="welcome"
                         if live.active == 1
                           text "Main" font-size=13 font-weight=600 color="text.secondary"
-                          text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height="25px" color="text.primary"
+                          text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height=(phone ? "25px" : "24px") color="text.primary"
                         else
                           text live.activeTitle font-size=13 font-weight=600 color="text.secondary"
-                          text "Tell me what you want me to handle, what I should use, and when I should ask you to review." line-height="25px" color="text.primary"
+                          text "Tell me what you want me to handle, what I should use, and when I should ask you to review." line-height=(phone ? "25px" : "24px") color="text.primary"
                         if message.trim() == ""
                           column gap=8
                             text (live.active == 1 ? "What would you like help with?" : "What should I help with most?") font-size=15 font-weight=600 color="text.primary" role="heading" aria-level=2
                             for t, i in (live.active == 1 ? starterTasks() : botJobs()) key=t.title
-                              button press=useStarter(t.prompt) appearance="none" text-align="start" min-height=44 padding="8px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" color="text.primary" testId=`starter-${i}`
+                              button press=useStarter(t.prompt) appearance="none" text-align="start" min-height=44 padding="10px 14px" border-radius="radius.card" background-color="surface.proof" color="text.primary" transition="background-color 140ms ease" testId=`starter-${i}`
                                 :hover
                                   background-color="surface.hover"
                                 column gap=3
@@ -3409,60 +3420,63 @@ component App
                         if (m.role == "assistant" or m.role == "note") and m.at != 0 and (m.prevAt == 0 or m.at - m.prevAt > 900000 or formatDate(m.at, time.utcOffset, "iso") != formatDate(m.prevAt, time.utcOffset, "iso"))
                           row justify-content="center" font-size=12 color="text.tertiary" padding="2px 0" testId=`divider-${m.id}`
                             Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`divider-date-${m.id}`, timeId=`divider-time-${m.id}`, seconds=false)
+                        // The person's words carry no name, picture or time of their own: a quiet stamp opens a stretch
+                        // of the thread (the first message, a pause of over 15 minutes, a new day), and ⋯ tells the exact time.
+                        if m.role == "user" and m.at != 0 and (m.prevAt == 0 or m.at - m.prevAt > 900000 or formatDate(m.at, time.utcOffset, "iso") != formatDate(m.prevAt, time.utcOffset, "iso"))
+                          row justify-content="center" font-size=12 color="text.tertiary" padding="2px 0" testId=`stamp-${m.id}`
+                            Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                         if m.role == "user"
-                          // Speaker blocks keep your messages on the right and teammates’ messages on the left.
-                          column gap=6 align-self=(m.mine ? "flex-end" : "flex-start") box-sizing="border-box" min-width=(phone ? "12rem" : "14.5rem") max-width=(phone ? "88%" : "80%") background-color=(m.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color=(m.mine ? "line.mine" : "line.hair") border-radius="radius.control" padding="10px 14px" testId=`bubble-${m.id}`
-                            row gap=8 align-items="center"
-                              Monogram(initial=(m.mine ? initialOf(who) : m.initial), mine=m.mine)
-                              if m.mine
-                                text "You" font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0 testId=`speaker-you-${m.id}`
-                              else
-                                text m.author font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0 testId=`author-${m.id}`
-                              if m.at != 0
-                                row font-size=12 color="text.tertiary"
-                                  Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
-                            // The quote a reply answers: quiet type on a hairline, above the person's own words.
-                            if m.quoteAuthor != ""
-                              column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair" testId=`quote-${m.id}`
-                                text `Quoted from ${m.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`quote-author-${m.id}`
-                                text m.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`quote-text-${m.id}`
-                            if m.voice != ""
-                              row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`voice-${m.id}`
-                                Icon(kind="mic", size=13)
-                                text `Voice note · ${m.voice}` testId=`voice-label-${m.id}`
-                            // Sent from an embedded page: the page wrote these words, which the bot reads as the page's.
-                            if m.fromPage != ""
-                              row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`from-page-${m.id}`
-                                Icon(kind="external", size=12)
-                                text `From the page · ${m.fromPage}` min-width=0 line-clamp=1 testId=`from-page-label-${m.id}`
-                            if m.photos.length > 0
-                              row gap=8 flex-wrap="wrap"
-                                for ph in m.photos key=ph.key
-                                  button press=openLightbox(ph.src) appearance="none" padding=0 max-width="100%" border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
-                                    image ph.src max-width="min(100%, 20rem)" max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
-                            for p in m.lines key=p.key
-                              text p.text user-select="text" line-height="23px" color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
+                          // Your words in a soft bubble on the right; a teammate's on the left, under their name.
+                          column gap=4 align-self=(m.mine ? "flex-end" : "flex-start") align-items=(m.mine ? "flex-end" : "flex-start") max-width=(phone ? "86%" : "76%") min-width=0
+                            if not m.mine
+                              text m.author font-size=12 font-weight=600 color="text.secondary" padding="0 4px" testId=`author-${m.id}`
+                            column gap=6 box-sizing="border-box" max-width="100%" background-color=(m.mine ? "surface.mine" : "surface.proof") border-radius="radius.float" padding=(phone ? "10px 15px" : "9px 15px") testId=`bubble-${m.id}`
+                              // The quote a reply answers: quiet type on a hairline, above the person's own words.
+                              if m.quoteAuthor != ""
+                                column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.strong" testId=`quote-${m.id}`
+                                  text `Quoted from ${m.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`quote-author-${m.id}`
+                                  text m.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`quote-text-${m.id}`
+                              if m.voice != ""
+                                row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`voice-${m.id}`
+                                  Icon(kind="mic", size=13)
+                                  text `Voice note · ${m.voice}` testId=`voice-label-${m.id}`
+                              // Sent from an embedded page: the page wrote these words, which the bot reads as the page's.
+                              if m.fromPage != ""
+                                row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`from-page-${m.id}`
+                                  Icon(kind="external", size=12)
+                                  text `From the page · ${m.fromPage}` min-width=0 line-clamp=1 testId=`from-page-label-${m.id}`
+                              if m.photos.length > 0
+                                row gap=8 flex-wrap="wrap"
+                                  for ph in m.photos key=ph.key
+                                    button press=openLightbox(ph.src) appearance="none" padding=0 max-width="100%" border-radius="radius.card" overflow="hidden" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
+                                      image ph.src max-width="min(100%, 20rem)" max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
+                              for p in m.lines key=p.key
+                                text p.text user-select="text" line-height=(phone ? "23px" : "22px") color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
+                            // Quote and ⋯ sit under the bubble, small and quiet, until a pointer or a finger reaches them.
                             if m.lines.length > 0
-                              row align-self=(m.mine ? "flex-end" : "flex-start") gap=2 align-items="center" margin="0 0 -2px 0" testId=`reply-actions-${m.id}`
-                                button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote reply" testId=`quote-reply-${m.id}`
+                              row gap=0 align-items="center" margin=(m.mine ? "0 -6px 0 0" : "0 0 0 -6px") testId=`reply-actions-${m.id}`
+                                button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" justify-content="center" min-width=(phone ? 44 : 26) min-height=(phone ? 44 : 26) padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" opacity=0.7 transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
                                   :hover
                                     opacity=1
-                                    background-color="surface.well"
-                                  Icon(kind="reply", size=12)
-                                  text "Quote reply"
+                                    color="text.primary"
+                                    background-color="surface.hover"
+                                  Icon(kind="reply", size=13)
                                 if m.forkable
-                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 34 : 26) min-height=(phone ? 34 : 26) padding="0 6px" border-radius="radius.pill" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 44 : 26) min-height=(phone ? 44 : 26) padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") opacity=(revealed == m.id ? 1 : 0.7) transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
                                     :hover
-                                      background-color="surface.well"
+                                      opacity=1
+                                      background-color="surface.hover"
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
                             if selShown and selEntry == m.id
                               SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.mine ? who : m.author)), dismiss=clearSelection, hold=holdSelection)
                         if m.role == "note"
-                          // Background work milestone: compact callout line aligned on the reading spine.
-                          row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color=(m.detail == "failed" ? "signal.fail-soft" : "surface.well") border-width=1 border-style="solid" border-color=(m.detail == "failed" ? "signal.fail" : "line.hair") font-size=13 color=(m.detail == "failed" ? "signal.fail" : "text.secondary")
+                          // Background work milestone: one quiet line on the proof fill; only the word Failed is red.
+                          row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 color="text.secondary"
                             Icon(kind=(m.detail == "failed" ? "x" : (m.detail == "ready" ? "pr" : "arrow")), size=14)
-                            text m.label font-weight=600 color=(m.detail == "failed" ? "signal.fail" : "text.primary") line-clamp=1 min-width=0 testId=`note-source-${m.id}`
+                            text m.label font-weight=600 color="text.primary" line-clamp=1 min-width=0 testId=`note-source-${m.id}`
+                            if m.detail == "failed"
+                              text "Failed" font-weight=600 color="signal.fail" testId=`note-failed-${m.id}`
                             for p in m.lines key=p.key
                               if m.detail == "ready" and m.url != "" and p.idx == 0
                                 link href=m.url color="fill.accent" font-weight=500 text-decoration="underline" testId=`text-${m.id}-${p.idx}`
@@ -3470,18 +3484,18 @@ component App
                               else
                                 text p.text overflow-wrap="break-word" min-width=0 testId=`text-${m.id}-${p.idx}`
                         if m.role != "user" and m.role != "note" and m.label != ""
-                          column gap=8 padding="0 14px" testId=`prose-${m.id}`
+                          column gap=10 testId=`prose-${m.id}`
                             // In a group chat, each answer wears the name and picture of the bot that gave it.
                             if m.role == "assistant" and m.speakerName != ""
                               row align-items="center" gap=8 testId=`speaker-${m.id}`
-                                text m.speakerPicture font-size=18 line-height="22px" aria-hidden=true testId=`speaker-picture-${m.id}`
+                                BotMark(picture=m.speakerPicture, size=22, ident=`speaker-picture-${m.id}`)
                                 text m.speakerName font-size=13 font-weight=600 color="text.primary" testId=`speaker-name-${m.id}`
                                 if m.at != 0
                                   row font-size=12 color="text.tertiary"
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
                             if m.role != "assistant"
                               row align-items="center" gap=8
-                                text m.label font-size=12 font-weight=600 color="text.secondary" padding="2px 8px" border-radius="radius.pill" background-color="surface.chip" testId=`role-${m.id}`
+                                text m.label font-size=11 font-weight=600 color="text.tertiary" padding="2px 8px" border-radius="radius.pill" background-color="surface.chip" testId=`role-${m.id}`
                                 if m.at != 0
                                   row font-size=12 color="text.tertiary"
                                     Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
@@ -3490,36 +3504,40 @@ component App
                                 ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id), viewImage=openLightbox, copied=(copiedCode == `text-${m.id}-${block.idx}`), copy=copyCode)
                             else
                               for p in m.lines key=p.key
-                                text p.text user-select="text" line-height="23px" color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
+                                text p.text user-select="text" line-height=(phone ? "25px" : "24px") color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             for d in m.diagnostics key=d.key
-                              text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" testId=`diag-${m.id}-${d.key}`
+                              text `${d.severity}: ${d.message}` font-size=12 color="text.tertiary" testId=`diag-${m.id}-${d.key}`
+                            // Copy, Quote reply and ⋯: small and quiet under the reply, at full strength only under a pointer.
                             if m.role == "assistant" and m.text != ""
-                              row align-self="flex-start" margin-left=-7 gap=2 align-items="center"
-                                button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "fill.accent" : "text.tertiary") opacity=(copiedReply == m.id ? 1 : 0.72) transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
+                              row align-self="flex-start" margin="-4px 0 0 -8px" gap=0 align-items="center"
+                                button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "text.primary" : "text.tertiary") opacity=(copiedReply == m.id ? 1 : 0.7) transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
                                   :hover
                                     opacity=1
-                                    background-color="surface.well"
+                                    color="text.primary"
+                                    background-color="surface.hover"
                                   Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
                                   text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
-                                button press=quoteReply((m.speakerName != "" ? m.speakerName : "Agent"), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 24) padding="0 7px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.72 transition="opacity 140ms ease, background-color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                                button press=quoteReply((m.speakerName != "" ? m.speakerName : "Agent"), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.7 transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
                                   :hover
                                     opacity=1
-                                    background-color="surface.well"
+                                    color="text.primary"
+                                    background-color="surface.hover"
                                   Icon(kind="reply", size=12)
                                   text "Quote reply"
                                 if m.forkable
-                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 34 : 26) min-height=(phone ? 34 : 26) padding="0 6px" border-radius="radius.pill" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.well" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 44 : 26) min-height=(phone ? 44 : 26) padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") opacity=(revealed == m.id ? 1 : 0.7) transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
                                     :hover
-                                      background-color="surface.well"
+                                      opacity=1
+                                      background-color="surface.hover"
                                       color="text.primary"
                                     Icon(kind="ellipsis", size=13)
                             if selShown and selEntry == m.id
                               SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.speakerName != "" ? m.speakerName : "Agent")), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
-                          WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
+                          WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, still=calm, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         // Each trigger the bot made: its URL, and the key the bot never sees, with the one button that copies it.
                         for t in m.triggers key=t.card
-                          column gap=8 padding="10px 14px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`trigger-${t.card}`
+                          column gap=8 padding="12px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 testId=`trigger-${t.card}`
                             text "Event trigger" font-size=12 font-weight=600 color="text.secondary"
                             column gap=2
                               text "URL" font-size=11 font-weight=600 color="text.tertiary"
@@ -3542,7 +3560,7 @@ component App
                         for em in m.embeds key=em.card
                           for lib in live.library.filter(l => l.id == em.item and l.embed) key=`${lib.id} ${lib.version}`
                             column gap=0 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" overflow="hidden" background-color="surface.card" testId=`embed-${em.card}`
-                              row gap=8 align-items="center" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" background-color="surface.well"
+                              row gap=8 align-items="center" padding="8px 12px" background-color="surface.proof"
                                 text lib.title flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId=`embed-title-${em.card}`
                                 link href=lib.open target="_blank" display="flex" align-items="center" gap=4 min-height=(phone ? 44 : 28) font-size=12 font-weight=500 color="text.secondary" aria-label=`Open ${lib.title} in a tab` testId=`embed-open-${em.card}`
                                   text "Open"
@@ -3552,7 +3570,7 @@ component App
                               else
                                 column height=(phone ? 320 : 400) background-color="surface.page"
                               if proposalCard == em.card and proposalLive
-                                row gap=10 align-items="center" flex-wrap="wrap" padding="10px 12px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="signal.wait-soft" font-size=13 role="status" testId=`embed-proposal-${em.card}`
+                                row gap=10 align-items="center" flex-wrap="wrap" padding="10px 12px" background-color="surface.proof" font-size=13 role="status" testId=`embed-proposal-${em.card}`
                                   column flex=1 min-width="10rem" gap=2
                                     if proposalTooLong
                                       text "Too long to send: a page may send at most 4,000 characters." role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
@@ -3567,7 +3585,7 @@ component App
                                     button press=sendProposal(lib.conversationId) disabled=pending(pageSent) appearance="none" min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label=`Send the page's message to ${lib.bot}` testId=`embed-send-${em.card}`
                                       text "Send"
                         for a in m.connectCards key=a.app
-                          row gap=10 align-items="center" flex-wrap="wrap" padding="11px 14px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" testId=`connect-card-${m.id}-${a.app}`
+                          row gap=10 align-items="center" flex-wrap="wrap" padding="12px 14px" border-radius="radius.card" background-color="surface.proof" testId=`connect-card-${m.id}-${a.app}`
                             AppTile(title=a.title)
                             column flex=1 min-width="9rem" gap=3
                               text a.title font-size=14 font-weight=600 color="text.primary"
@@ -3576,7 +3594,7 @@ component App
                               text "Connect"
                         // The bot handed the person its browser's screen: one button opens it, beside what to do there.
                         if m.takeOver
-                          row gap=10 align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" font-size=13 testId=`take-over-${m.id}`
+                          row gap=10 align-items="center" flex-wrap="wrap" padding="10px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 testId=`take-over-${m.id}`
                             text (m.takeOverReason != "" ? m.takeOverReason : "Use the browser's screen") flex=1 min-width=0 color="text.primary" overflow-wrap="break-word" testId=`take-over-reason-${m.id}`
                             // On a wide web window the screen opens here, in the chat's details; a phone and the native app
                             // open the take-over page, the same screen in a tab of its own.
@@ -3588,19 +3606,19 @@ component App
                                 text "Take over"
                                 Icon(kind="external", size=12)
                         for r in m.relays key=r.key
-                          row gap=6 align-items="center" flex-wrap="wrap" padding="0 14px" color="text.secondary" font-size=13 testId=`relay-${m.id}-${r.idx}`
+                          row gap=6 align-items="center" flex-wrap="wrap" color="text.tertiary" font-size=12 testId=`relay-${m.id}-${r.idx}`
                             Icon(kind="arrow", size=12)
                             text "Messaged"
                             text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
                         // The row a message's own tap reveals: its exact time, and the fork it offers.
                         if revealed == m.id
-                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" padding="0 14px" animation="fadein 175ms ease both" testId=`message-more-${m.id}`
+                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" margin-top=-8 animation="fadein 175ms ease both" testId=`message-more-${m.id}`
                             if m.at != 0
                               row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
                                 Icon(kind="clock", size=11)
                                 Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
                             if m.forkable
-                              button press=startFork(m.id, m.text) appearance="none" retainFocus=true min-height=26 padding="0 10px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.hair" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId=`fork-message-${m.id}`
+                              button press=startFork(m.id, m.text) appearance="none" retainFocus=true min-height=(phone ? 44 : 26) padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId=`fork-message-${m.id}`
                                 :hover
                                   background-color="surface.hover"
                                   color="text.primary"
@@ -3611,18 +3629,21 @@ component App
                         if m.turnEnd and not m.turnRunning
                           column gap=3 testId=`turn-${m.id}`
                             if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
-                              row gap=12 align-items="center" flex-wrap="wrap" padding="2px 14px 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
+                              row gap=12 align-items="center" flex-wrap="wrap" padding="2px 0 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
                                 if m.turnFailureRaw != ""
-                                  text m.turnFailureRaw color="signal.fail" font-size=12 line-height="18px" testId=`turn-failure-raw-${m.id}`
+                                  text m.turnFailureRaw color="text.secondary" font-family="Ioskeley Mono" font-size=12 line-height="18px" overflow-wrap="anywhere" testId=`turn-failure-raw-${m.id}`
                                 if m.turnCost != ""
                                   text m.turnCost font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-cost-${m.id}`
                                 if m.turnTokens != ""
                                   text m.turnTokens font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-tokens-${m.id}`
-                            row gap=10 align-items="center" flex-wrap="wrap" padding="2px 14px 0" testId=`turn-footer-${m.id}`
+                            row gap=10 align-items="center" flex-wrap="wrap" margin-top=-6 testId=`turn-footer-${m.id}`
+                              // The one red word in the thread; why it failed stays in the product's quiet voice beside it.
                               if m.turnFailed
-                                row gap=6 align-items="center" color="signal.fail" testId=`turn-failure-${m.id}`
-                                  Icon(kind="x", size=12)
-                                  text (m.turnFailure != "" ? m.turnFailure : "This turn failed") font-size=12 font-weight=500
+                                row gap=6 align-items="center" font-size=12 testId=`turn-failure-${m.id}`
+                                  text "Failed" font-weight=600 color="signal.fail"
+                                  if m.turnFailure != ""
+                                    text "·" color="text.tertiary" aria-hidden=true
+                                    text m.turnFailure color="text.secondary" testId=`turn-failure-reason-${m.id}`
                               else if m.turnDuration != ""
                                 text `Completed in ${m.turnDuration}` font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-time-${m.id}`
                               // The label speaks for a turn whose work nothing else draws; a reply's own capsule
@@ -3639,50 +3660,52 @@ component App
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
                         text "Load missing messages"
-                    // Queued messages in their speaker card at 68% opacity (You on right, teammates on left).
+                    // Queued messages wait in their bubble at 68% opacity, marked Queued (yours on the right, a teammate's
+                    // on the left under their name).
                     for q in live.queued key=q.key
-                      column gap=6 align-self=(q.mine ? "flex-end" : "flex-start") box-sizing="border-box" min-width=(phone ? "12rem" : "14.5rem") max-width=(phone ? "88%" : "80%") background-color=(q.mine ? "surface.mine" : "surface.well") border-width=1 border-style="solid" border-color=(q.mine ? "line.mine" : "line.hair") border-radius=(q.mine ? "16px 16px 6px 16px" : "16px 16px 16px 6px") padding="10px 14px" opacity=0.68 transition="opacity 175ms ease" aria-label="Queued" testId=`queued-${q.key}`
-                        row gap=8 align-items="center"
-                          Monogram(initial=(q.mine ? initialOf(who) : q.initial), mine=q.mine)
-                          if q.mine
-                            text "You" font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0
-                          else
-                            text q.author font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0 testId=`queued-author-${q.key}`
-                          text "Queued" font-size=11 font-weight=600 color="text.secondary" padding="2px 8px" border-radius="radius.pill" background-color="surface.chip"
-                        if q.quoteAuthor != ""
-                          column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair" testId=`queued-quote-${q.key}`
-                            text `Quoted from ${q.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`queued-quote-author-${q.key}`
-                            text q.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`queued-quote-text-${q.key}`
-                        if q.photos.length > 0
-                          row gap=8 flex-wrap="wrap"
-                            for ph in q.photos key=ph.key
-                              image ph.src max-width=280 max-height=200 width="auto" height="auto" border-radius="radius.card" object-fit="contain" aria-label="Attached image" testId=`queued-photo-${q.key}-${ph.idx}`
-                        for p in q.lines key=p.key
-                          text p.text line-height="23px" overflow-wrap="break-word" testId=`queued-text-${q.key}-${p.idx}`
+                      column gap=4 align-self=(q.mine ? "flex-end" : "flex-start") align-items=(q.mine ? "flex-end" : "flex-start") max-width=(phone ? "86%" : "76%") min-width=0 opacity=0.68 transition="opacity 175ms ease" aria-label="Queued" testId=`queued-${q.key}`
+                        if not q.mine
+                          text q.author font-size=12 font-weight=600 color="text.secondary" padding="0 4px" testId=`queued-author-${q.key}`
+                        column gap=6 box-sizing="border-box" max-width="100%" background-color=(q.mine ? "surface.mine" : "surface.proof") border-radius="radius.float" padding=(phone ? "10px 15px" : "9px 15px")
+                          if q.quoteAuthor != ""
+                            column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.strong" testId=`queued-quote-${q.key}`
+                              text `Quoted from ${q.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`queued-quote-author-${q.key}`
+                              text q.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`queued-quote-text-${q.key}`
+                          if q.photos.length > 0
+                            row gap=8 flex-wrap="wrap"
+                              for ph in q.photos key=ph.key
+                                image ph.src max-width=280 max-height=200 width="auto" height="auto" border-radius="radius.card" object-fit="contain" aria-label="Attached image" testId=`queued-photo-${q.key}-${ph.idx}`
+                          for p in q.lines key=p.key
+                            text p.text line-height=(phone ? "23px" : "22px") overflow-wrap="break-word" testId=`queued-text-${q.key}-${p.idx}`
+                        text "Queued" font-size=11 font-weight=600 color="text.tertiary" padding="0 4px"
                     // Streaming reply in open editorial prose aligned on the reading spine.
                     if live.responding
-                      column gap=6 padding="0 14px" testId="live-message"
+                      column gap=10 testId="live-message"
                         if live.liveText != ""
                           for block in live.liveBlocks key=block.idx
                             ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=markSelection(0), viewImage=openLightbox, copied=(copiedCode == (block.idx == 0 ? "live-text" : `live-text-${block.idx}`)), copy=copyCode)
                         // What the turn is doing and for how long: one quiet line that updates in place. Nothing
                         // announces the wait, and the words are the capsule's own.
-                        text runningLine font-size=13 color="text.secondary" testId="live-status"
+                        row gap=8 align-items="center" font-size=13 color="text.tertiary"
+                          Ring(still=calm)
+                          text runningLine testId="live-status"
                         if live.retrying != ""
-                          text `Retrying: ${live.retrying}` color="text.secondary" font-size=12 testId="live-retry"
+                          text `Retrying: ${live.retrying}` color="text.tertiary" font-size=12 testId="live-retry"
                     if live.compacting != ""
-                      text live.compacting color="text.secondary" font-size=12 padding="0 14px" testId="compacting"
+                      text live.compacting color="text.tertiary" font-size=12 testId="compacting"
+                    // A failure outside any turn: the one red word, and what failed in the product's quiet voice.
                     if live.failure != ""
-                      row padding="8px 14px" border-radius="radius.card" background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail"
-                        text live.failure role="alert" color="signal.fail" font-size=13 testId="failure"
+                      row gap=8 align-items="baseline" flex-wrap="wrap" padding="10px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 role="alert"
+                        text "Failed" font-weight=600 color="signal.fail"
+                        text live.failure color="text.primary" overflow-wrap="anywhere" min-width=0 testId="failure"
                     row id="transcript-end" flex-shrink=0 height=(endRoom)
 
                 // Soft bottom fade scrim so scrolling prose melts cleanly beneath the floating Liquid Glass controls.
                 row position="absolute" left=0 right=0 bottom=0 height=(fadeRoom) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
 
-                // Floating Liquid Glass stack: Jump-to-Latest pill, Decision Card, and Single-Row Pill Composer.
-                column position="absolute" left=0 right=0 bottom=(stackFoot) z-index=1 padding="0 16px" align-items="center" pointer-events="none" resize=floatResized
-                  column width="100%" max-width="48rem" gap=8 align-items="stretch" glassGroup=10
+                // The floating stack: Jump to latest, what waits on the person, and the composer, lifted off the page.
+                column position="absolute" left=0 right=0 bottom=(stackFoot) z-index=1 padding=(phone ? "0 12px" : "0 24px") align-items="center" pointer-events="none" resize=floatResized
+                  column width="100%" max-width=(phone ? "100%" : 680) gap=(phone ? 10 : 12) align-items="stretch" glassGroup=10
                     if not nearEnd and live.entries.length > 0
                       row justify-content="center" pointer-events="auto" animation="fadein 175ms ease both"
                         button press=jumpToLatest buttonStyle="glass" min-height=34 testId="jump-latest"
@@ -3690,104 +3713,155 @@ component App
                     // A Secure Form the open bot waits on: masked fields whose values go to the Worker over HTTPS, straight to
                     // the vault or a connected app, never into the chat or the bot's view.
                     for f in activeForms key=f.id
-                      column pointer-events="auto" gap=8 padding="12px 16px" border-radius=(onWeb ? "radius.control" : "radius.float") border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") animation="fadein 410ms ease both" testId="secure-form"
-                        text "Secure form" font-size=12 font-weight=600 color="signal.wait" testId="secure-form-heading"
-                        text (f.kind == "login" ? `Sign-in for ${f.host}` : f.label) font-weight=600 testId="secure-form-title"
+                      column pointer-events="auto" gap=8 padding=(phone ? 16 : 18) border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") animation="fadein 410ms ease both" testId="secure-form"
+                        row gap=7 align-items="center"
+                          row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
+                          text "Secure form" font-size=12 font-weight=600 color="signal.wait" testId="secure-form-heading"
+                        text (f.kind == "login" ? `Sign-in for ${f.host}` : f.label) font-size=17 font-weight=600 letter-spacing="-0.02em" testId="secure-form-title"
                         text f.reason font-size=13 color="text.secondary" testId="secure-form-reason"
                         if f.kind == "login"
-                          input value=formFirst input=editFormFirst placeholder="Username or email" aria-label="Username or email" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-username"
-                          input value=formSecond input=editFormSecond type="password" placeholder="Password" aria-label="Password" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-password"
-                          input value=formThird input=editFormThird type="password" placeholder="One-time code seed (optional)" aria-label="One-time code seed" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-totp"
+                          input value=formFirst input=editFormFirst placeholder="Username or email" aria-label="Username or email" min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-username"
+                          input value=formSecond input=editFormSecond type="password" placeholder="Password" aria-label="Password" min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-password"
+                          input value=formThird input=editFormThird type="password" placeholder="One-time code seed (optional)" aria-label="One-time code seed" min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-totp"
                         else
-                          input value=formSecond input=editFormSecond type="password" placeholder=f.label aria-label=f.label min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="secure-form-value"
+                          input value=formSecond input=editFormSecond type="password" placeholder=f.label aria-label=f.label min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-value"
                         text `Never shown to your bot. Kept for ${f.host} in this workspace.` font-size=12 color="text.tertiary" testId="secure-form-note"
                         if formError != ""
                           text formError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="secure-form-error"
-                        row gap=8 align-items="center" flex-wrap="wrap"
-                          button press=submitForm(f.id, f.kind) buttonStyle="bordered-prominent" disabled=(formSecond == "") testId="secure-form-save"
-                            text "Save securely"
-                          button press=declineForm(f.id) buttonStyle="bordered" testId="secure-form-decline"
+                        row gap=8 align-items="center" justify-content="flex-end" flex-wrap="wrap"
+                          button press=declineForm(f.id) appearance="none" min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="secure-form-decline"
+                            :hover
+                              background-color="surface.hover"
+                              color="text.primary"
                             text "Decline"
+                          button press=submitForm(f.id, f.kind) disabled=(formSecond == "") appearance="none" min-height=(phone ? 44 : 32) padding="0 16px" border-radius="radius.pill" background-color=(formSecond == "" ? "surface.chip" : "fill.accent") color=(formSecond == "" ? "text.tertiary" : "ink.on-accent") font-size=13 font-weight=600 transition="background-color 140ms ease, color 140ms ease" testId="secure-form-save"
+                            text "Save securely"
+                    // The call that waits on the person, lifted above the composer: what it is, what it would send in a
+                    // proof inset, and its answers, Allow once the one filled button.
                     for d in pinned key=d.key
-                      column pointer-events="auto" border-radius=(onWeb ? "radius.control" : "radius.float") border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") overflow="hidden" max-height=(decisionRoom) animation="fadein 410ms ease both" testId="decision-box"
+                      column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") overflow="hidden" max-height=(decisionRoom) animation="fadein 410ms ease both" testId="decision-box"
                         column min-height=0 flex-shrink=1 overflow="auto" testId="approval"
-                          column gap=10 padding="12px 16px 0" flex-shrink=0
-                            row gap=8 align-items="center" width="100%"
+                          column gap=10 padding=(phone ? "16px 16px 0" : "16px 18px 0") flex-shrink=0
+                            row gap=7 align-items="center" width="100%"
+                              row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
                               text d.heading font-size=12 font-weight=600 color="signal.wait" flex=1 testId="approval-heading"
                               if availableDecisions.length > 1
-                                row gap=4 align-items="center" testId="decision-stepper"
-                                  button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Previous" testId="decision-prev"
+                                row gap=0 align-items="center" margin-right=-6 testId="decision-stepper"
+                                  button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=(phone ? 36 : 26) height=(phone ? 36 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Previous" testId="decision-prev"
                                     :hover
                                       background-color="surface.hover"
+                                      color="text.primary"
                                     Icon(kind="chevron-left", size=12)
-                                  text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.secondary" testId="decision-step-count"
-                                  button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=26 height=26 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" aria-label="Next" testId="decision-next"
+                                  text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId="decision-step-count"
+                                  button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=(phone ? 36 : 26) height=(phone ? 36 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Next" testId="decision-next"
                                     :hover
                                       background-color="surface.hover"
+                                      color="text.primary"
                                     Icon(kind="chevron-right", size=12)
                             // A question is read whole: the person answers it from this card alone.
                             if d.question
-                              text d.title font-size=15 font-weight=600 line-height="22px" white-space="pre-wrap" overflow-wrap="anywhere" max-height=220 overflow="auto" testId="approval-title"
+                              text d.title font-size=17 font-weight=600 letter-spacing="-0.02em" line-height="22px" white-space="pre-wrap" overflow-wrap="anywhere" max-height=220 overflow="auto" margin-top=-4 testId="approval-title"
                             else
-                              text d.title font-size=15 font-weight=600 line-height="22px" line-clamp=3 testId="approval-title"
+                              text d.title font-size=17 font-weight=600 letter-spacing="-0.02em" line-height="22px" line-clamp=3 margin-top=-4 testId="approval-title"
+                            // What it would send, in a proof inset: the first input is the draft, read at reading size; the
+                            // rest (the command that carries it) one tap further, under Show command.
                             if d.inputs.length > 0
-                              column gap=4 max-height=160 overflow="auto" testId="approval-inputs"
-                                for i in d.inputs key=i.key
-                                  column gap=1
-                                    text i.label font-size=11 font-weight=600 color="text.tertiary"
-                                    text i.value font-size=13 color="text.primary" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=4 testId=`approval-input-${i.key}`
+                              column gap=8 max-height=200 overflow="auto" padding=(phone ? "10px 13px" : "11px 14px") border-radius="radius.card" background-color="surface.proof" testId="approval-inputs"
+                                for i, n in d.inputs key=i.key
+                                  if n == 0 or approvalMore == d.identity
+                                    column gap=2
+                                      if d.inputs.length > 1
+                                        text i.label font-size=11 font-weight=600 color="text.tertiary"
+                                      if n == 0
+                                        text i.value font-size=(phone ? 16 : 15) line-height="22px" color="text.primary" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`
+                                      else
+                                        text i.value font-size=12 line-height="18px" color="text.secondary" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`
                             // The code is read whole, not clamped: the person approves exactly what it says.
                             if d.code.length > 0
                               column gap=4
                                 text d.codeLabel font-size=11 font-weight=600 color="text.tertiary" testId="approval-code-label"
-                                column max-height=(codeRoom) overflow="auto" padding="6px 8px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" testId="approval-code"
+                                column max-height=(codeRoom) overflow="auto" padding="7px 12px" border-radius="radius.card" background-color="surface.proof" testId="approval-code"
                                   for c in d.code key=c.key
-                                    text c.text font-size=12 line-height="17px" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" color=(c.mark == "+" ? "signal.ok" : (c.mark == "-" ? "signal.fail" : (c.mark == "⋯" ? "text.tertiary" : "text.primary"))) testId=`approval-code-${c.key}`
+                                    text c.text font-size=12 line-height="18px" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" color=(c.mark == "+" ? "signal.ok" : (c.mark == "-" ? "signal.fail" : (c.mark == "⋯" ? "text.tertiary" : "text.primary"))) testId=`approval-code-${c.key}`
                             if d.editable
                               column gap=4
                                 text d.bodyLabel font-size=11 font-weight=600 color="text.tertiary"
-                                textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=38 padding="8px 10px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=14 line-height="20px" testId="approval-body"
+                                textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="10px 13px" border-radius="radius.card" border-width=0 background-color="surface.proof" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" testId="approval-body"
                             if d.expiresAt != 0
-                              row gap=4 align-items="center" font-size=12 color="text.secondary" testId="approval-expiry"
+                              row gap=4 align-items="center" font-size=12 color="text.tertiary" testId="approval-expiry"
                                 text "Background work. Not done unless answered by"
                                 Stamp(at=d.expiresAt, day=today, offset=time.utcOffset, dateId="approval-expiry-date", timeId="approval-expiry-time", seconds=false)
                             if approvalError != ""
                               text approvalError role="alert" font-size=12 color="signal.fail" testId="approval-error"
-                        // The answers stay below what scrolls, always in view.
-                        row gap=8 align-items="center" justify-content="flex-end" flex-wrap="wrap" flex-shrink=0 padding="10px 16px 12px"
-                          button press=decide(d, "deny") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-deny"
-                            :hover
-                              background-color="surface.hover"
-                            text d.denyLabel
-                          if d.offerAlways
-                            button press=decide(d, "always") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-always"
+                        // The answers stay below what scrolls, always in view. On a phone, Deny and the filled answer
+                        // share the width at 44 points, with Show command and Always allow quiet under them.
+                        if phone
+                          column gap=6 flex-shrink=0 padding="14px 16px 10px"
+                            row gap=8
+                              button press=decide(d, "deny") disabled=(live.status != "live" or pending(decided)) appearance="none" flex=1 min-height=44 padding="0 14px" border-radius="radius.pill" background-color="surface.chip" font-size=16 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-deny"
+                                :hover
+                                  background-color="surface.hover"
+                                text d.denyLabel
+                              button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" flex=1 min-height=44 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=16 font-weight=600 transition="background-color 140ms ease" testId="approval-allow"
+                                :hover
+                                  background-color="fill.accent-hover"
+                                text d.allowLabel
+                            if d.inputs.length > 1 or d.offerAlways
+                              row align-items="center" justify-content="space-between" gap=8
+                                if d.inputs.length > 1
+                                  button press=toggleApprovalMore(d.identity) appearance="none" display="flex" align-items="center" gap=4 min-height=44 padding="0 4px" font-size=14 color="text.secondary" aria-expanded=(approvalMore == d.identity) testId="approval-more"
+                                    text (approvalMore == d.identity ? "Hide details" : (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? "Show command" : "Show details"))
+                                else
+                                  row
+                                if d.offerAlways
+                                  button press=decide(d, "always") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=44 padding="0 4px" font-size=14 color="text.secondary" testId="approval-always"
+                                    text "Always allow"
+                        else
+                          row gap=6 align-items="center" flex-wrap="wrap" flex-shrink=0 padding="14px 18px 16px"
+                            if d.inputs.length > 1
+                              button press=toggleApprovalMore(d.identity) appearance="none" display="flex" align-items="center" gap=4 min-height=28 margin-left=-6 padding="0 6px" border-radius="radius.row" font-size=13 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(approvalMore == d.identity) testId="approval-more"
+                                :hover
+                                  background-color="surface.hover"
+                                  color="text.primary"
+                                text (approvalMore == d.identity ? "Hide details" : (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? "Show command" : "Show details"))
+                                Icon(kind=(approvalMore == d.identity ? "chevron-down" : "chevron-right"), size=10)
+                            row flex=1
+                            button press=decide(d, "deny") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-deny"
                               :hover
                                 background-color="surface.hover"
-                              text "Always allow"
-                          button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="approval-allow"
-                            text d.allowLabel
+                                color="text.primary"
+                              text d.denyLabel
+                            if d.offerAlways
+                              button press=decide(d, "always") disabled=(live.status != "live" or pending(decided)) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-always"
+                                :hover
+                                  background-color="surface.hover"
+                                text "Always allow"
+                            button press=decide(d, "allow") disabled=(live.status != "live" or pending(decided) or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=30 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" testId="approval-allow"
+                              :hover
+                                background-color="fill.accent-hover"
+                              text d.allowLabel
                     // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
                     if forking
-                      column pointer-events="auto" border-radius="radius.float" border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="shadow.lift" padding="12px 14px" gap=8 animation="fadein 410ms ease both" testId="fork-box"
-                        row gap=8 align-items="center" width="100%"
+                      column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") padding=(phone ? 16 : "14px 16px") gap=8 animation="fadein 410ms ease both" testId="fork-box"
+                        row gap=8 align-items="center" width="100%" color="text.secondary"
                           Icon(kind="branch", size=14)
                           text forkHeading flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId="fork-heading"
-                        text forkExcerpt font-size=12 color="text.secondary" line-clamp=2 testId="fork-excerpt"
-                        textarea value=forkDirection input=editForkDirection rows=2 field-sizing="content" max-height=120 maxlength=4000 placeholder="What should be different?" aria-label="What should be different" outline="none" width="100%" box-sizing="border-box" min-height=38 padding="8px 10px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" font-size=14 line-height="20px" testId="fork-direction" id="fork-field"
+                        text forkExcerpt font-size=12 color="text.tertiary" line-clamp=2 testId="fork-excerpt"
+                        textarea value=forkDirection input=editForkDirection rows=2 field-sizing="content" max-height=120 maxlength=4000 placeholder="What should be different?" aria-label="What should be different" outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="10px 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" testId="fork-direction" id="fork-field"
                           ::placeholder
                             color="text.tertiary"
-                        row gap=8 align-items="center" justify-content="flex-end" width="100%"
-                          button press=cancelFork appearance="none" min-height=34 padding="0 12px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="fork-cancel"
+                        row gap=6 align-items="center" justify-content="flex-end" width="100%"
+                          button press=cancelFork appearance="none" min-height=(phone ? 44 : 30) padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="fork-cancel"
                             :hover
                               background-color="surface.hover"
                               color="text.primary"
                             text "Cancel"
-                          button press=submitFork disabled=(not forkSendable) appearance="none" min-height=34 padding="0 16px" border-radius="radius.pill" background-color=(forkSendable ? "fill.accent" : "surface.chip") color=(forkSendable ? "ink.on-accent" : "text.tertiary") font-size=13 font-weight=600 transition="background-color 140ms ease, color 140ms ease" testId="fork-go"
+                          button press=submitFork disabled=(not forkSendable) appearance="none" min-height=(phone ? 44 : 30) padding="0 14px" border-radius="radius.pill" background-color=(forkSendable ? "fill.accent" : "surface.chip") color=(forkSendable ? "ink.on-accent" : "text.tertiary") font-size=13 font-weight=600 transition="background-color 140ms ease, color 140ms ease" testId="fork-go"
                             text "Fork from here"
 
                     if not forking
-                      // The web composer stands on the page while native uses the system material.
-                      column pointer-events="auto" border-radius=(onWeb ? "radius.card" : "radius.float") border-width=1 border-style="solid" border-color=(dragging ? "fill.accent" : (composing ? "line.strong" : "line.hair")) transition="border-color 140ms ease" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") padding="6px 8px 6px 10px" gap=6 testId="composer-bar"
+                      // The composer is lifted off the page as the approval card is: no rule, a soft shadow.
+                      column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? (dragging ? "surface.highlight" : "surface.card") : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") transition="background-color 140ms ease" padding=(phone ? "3px 4px 3px 4px" : "5px 6px 5px 6px") gap=6 testId="composer-bar"
                         // The quote this reply answers, inside the composer, above the person's draft.
                         if quoteAuthor != ""
                           row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
@@ -3804,7 +3878,7 @@ component App
                         if shots.length > 0
                           row gap=8 align-items="center" flex-wrap="wrap" padding="4px 6px 0" testId="shots"
                             for a, i in shots key=a.path
-                              row gap=6 align-items="center" background-color="surface.well" border-radius="radius.card" padding="4px 6px 4px 4px" border-width=1 border-style="solid" border-color="line.hair" testId=`shot-${i}`
+                              row gap=6 align-items="center" background-color="surface.proof" border-radius="radius.card" padding="4px 6px 4px 4px" testId=`shot-${i}`
                                 image a.path width=36 height=36 border-radius="radius.control" object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
                                 button press=removeShot(a.path) disabled=pending(submitted) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 border-radius="radius.pill" color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
                                   Icon(kind="x", size=12)
@@ -3847,7 +3921,7 @@ component App
               // computer. Beside the chat on a wide window, over its trailing edge where the window is narrower, and a
               // full-height sheet on a phone. Closed, it takes no space.
               if panelShown
-                column position="absolute" top=0 right=0 bottom=0 box-sizing="border-box" width=(panelSheet ? "100%" : 340) z-index=2 display="flex" flex-direction="column" background-color="surface.sidebar" border-left-width=(panelSheet ? 0 : 1) border-left-style="solid" border-left-color="line.hair" box-shadow=(panelInline or panelSheet ? "none" : "shadow.lift") role="complementary" aria-label="Conversation details" testId="details-panel"
+                column position="absolute" top=0 right=0 bottom=0 box-sizing="border-box" width=(panelSheet ? "100%" : 340) z-index=2 display="flex" flex-direction="column" background-color="surface.sidebar" box-shadow=(panelInline or panelSheet ? "none" : "shadow.lift") role="complementary" aria-label="Conversation details" testId="details-panel"
                   row align-items="center" justify-content="flex-end" gap=4 padding="8px 10px 0" flex-shrink=0
                     // A bot of the person's own is shared as a template another workspace can import.
                     if activeOwn
@@ -3867,17 +3941,21 @@ component App
                       // person's own.
                       column align-items="center" gap=4 padding-top=2 testId="details-identity"
                         if activeOwn
-                          button popovertarget="details-pictures" appearance="none" width=64 height=64 border-radius="radius.sheet" background-color="surface.chip" display="flex" align-items="center" justify-content="center" margin-bottom=6 transition="background-color 140ms ease" aria-label="Change picture" testId="details-picture"
+                          button popovertarget="details-pictures" appearance="none" padding=0 margin-bottom=6 border-radius="radius.sheet" background-color="transparent" transition="opacity 140ms ease" aria-label=`Change picture: ${pictureName(activePicture)}` testId="details-picture"
                             :hover
-                              background-color="surface.hover"
-                            text activePicture font-size=34 line-height="64px"
-                          column id="details-pictures" popover="auto" role="menu" aria-label="Picture"
+                              opacity=0.8
+                            BotMark(picture=activePicture, size=64, ident="details-picture-mark")
+                          // The twelve marks as tiles: a tap wears one, under the same picture string the bot keeps.
+                          row id="details-pictures" popover="auto" role="menu" aria-label="Picture" display="grid" grid-template-columns="repeat(4, auto)" gap=6 padding=10 border-radius="radius.sheet" box-shadow="shadow.lift" background-color="surface.card"
                             for p in botPictures() key=p
-                              button press=setChatPicture(live.active, p) popovertarget="details-pictures" popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=17 testId=`details-picture-${p}`
-                                text p
+                              button press=setChatPicture(live.active, p) popovertarget="details-pictures" popovertargetaction="hide" role="menuitemradio" aria-checked=(p == activePicture) appearance="none" width=(phone ? 48 : 40) height=(phone ? 48 : 40) padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" background-color=(p == activePicture ? "surface.selected" : "surface.chip") color=(p == activePicture ? "text.primary" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label=pictureName(p) title=pictureName(p) testId=`details-picture-${p}`
+                                :hover
+                                  background-color="surface.hover"
+                                  color="text.primary"
+                                BotGlyph(picture=p, size=(phone ? 26 : 22))
                         else if activePicture != ""
-                          row width=64 height=64 border-radius="radius.sheet" background-color="surface.chip" align-items="center" justify-content="center" margin-bottom=6 testId="details-picture"
-                            text activePicture font-size=34 line-height="64px"
+                          row margin-bottom=6 testId="details-picture"
+                            BotMark(picture=activePicture, size=64, ident="details-picture-mark")
                         if activeOwn
                           button press=askChatName(live.active, live.activeTitle) appearance="none" max-width="100%" padding="2px 8px" border-radius="radius.control" transition="background-color 140ms ease" aria-label=`Rename ${live.activeTitle}` testId="details-name"
                             :hover
@@ -3890,7 +3968,7 @@ component App
                             text (activeRole != "" ? activeRole : "Add a label") line-clamp=1
                         else
                           text live.activeTitle font-size=19 font-weight=600 color="text.primary" text-align="center" line-clamp=2 overflow-wrap="anywhere" testId="details-name"
-                      row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" testId="details-tabs"
+                      row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.chip" testId="details-tabs"
                         for t in ["details", "library", "computer"] key=t
                           button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "shadow.low" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
                             :hover
@@ -3907,10 +3985,9 @@ component App
                           if botScheds.length == 0 and botHooks.length == 0
                             text "Routines are tasks this bot runs on a schedule, or when its webhook is called. Ask it in chat to set one up." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="routines-empty"
                           for s in botScheds key=s.routine
-                            button press=openRoutine(`s:${s.routine}`) appearance="none" box-sizing="border-box" width="100%" display="flex" align-items="center" gap=10 padding="9px 10px" border-radius="radius.row" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" text-align="left" transition="background-color 140ms ease, border-color 140ms ease" testId=`routine-${s.routine}`
+                            button press=openRoutine(`s:${s.routine}`) appearance="none" box-sizing="border-box" width="100%" display="flex" align-items="center" gap=10 padding="9px 10px" border-radius="radius.row" background-color="surface.card" text-align="left" transition="background-color 140ms ease" testId=`routine-${s.routine}`
                               :hover
                                 background-color="surface.card-hover"
-                                border-color="line.strong"
                               row width=28 height=28 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                                 Icon(kind="clock", size=14)
                               column flex=1 min-width=0 gap=1
@@ -3918,10 +3995,9 @@ component App
                                 text (s.paused ? "Paused" : (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence)) font-size=12 color=(s.paused ? "signal.wait" : "text.secondary") line-clamp=1 testId=`routine-when-${s.routine}`
                               Icon(kind="chevron-right", size=12)
                           for h in botHooks key=h.id
-                            button press=openRoutine(`h:${h.id}`) appearance="none" box-sizing="border-box" width="100%" display="flex" align-items="center" gap=10 padding="9px 10px" border-radius="radius.row" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" text-align="left" transition="background-color 140ms ease, border-color 140ms ease" testId=`routine-hook-${h.id}`
+                            button press=openRoutine(`h:${h.id}`) appearance="none" box-sizing="border-box" width="100%" display="flex" align-items="center" gap=10 padding="9px 10px" border-radius="radius.row" background-color="surface.card" text-align="left" transition="background-color 140ms ease" testId=`routine-hook-${h.id}`
                               :hover
                                 background-color="surface.card-hover"
-                                border-color="line.strong"
                               row width=28 height=28 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                                 Icon(kind="webhook", size=14)
                               column flex=1 min-width=0 gap=1
@@ -3986,7 +4062,7 @@ component App
                                 text "When to run" font-size=11 font-weight=600 color="text.tertiary"
                                 text "When its webhook is called" font-size=13 color="text.primary" testId="routine-cadence"
                               // How a sender calls it: the URL, which a tap copies, and the header that carries its key.
-                              column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="routine-webhook"
+                              column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.proof" testId="routine-webhook"
                                 text "Webhook" font-size=12 font-weight=600 color="text.secondary"
                                 column gap=2
                                   text "POST to" font-size=11 font-weight=600 color="text.tertiary"
@@ -4011,7 +4087,7 @@ component App
                           if botLibrary.length == 0
                             text "Pages and files this bot makes appear here. Ask it for a report, a dashboard or a file." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="details-library-empty"
                           for l in botLibrary key=l.id
-                            row gap=10 align-items="center" padding="8px 10px" border-radius="radius.row" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair" testId=`details-library-${l.id}`
+                            row gap=10 align-items="center" padding="8px 10px" border-radius="radius.row" background-color="surface.card" testId=`details-library-${l.id}`
                               link href=l.open target="_blank" display="flex" flex=1 min-width=0 gap=10 align-items="center" color="text.primary" aria-label=`Open ${l.title}` testId=`details-library-open-${l.id}`
                                 row width=28 height=28 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                                   Icon(kind=l.kind, size=14)
@@ -4030,15 +4106,15 @@ component App
                       if detailsTab == "computer" and not activeGroup
                         column gap=10 testId="details-computer"
                           if screenHere
-                            button press=openComputer appearance="none" box-sizing="border-box" width="100%" padding=0 border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" aspect-ratio="16 / 10" display="flex" align-items="center" justify-content="center" transition="border-color 140ms ease" aria-label=`Open ${live.activeTitle}'s screen` testId="computer-preview"
+                            button press=openComputer appearance="none" box-sizing="border-box" width="100%" padding=0 border-radius="radius.card" overflow="hidden" background-color="surface.proof" aspect-ratio="16 / 10" display="flex" align-items="center" justify-content="center" transition="opacity 140ms ease" aria-label=`Open ${live.activeTitle}'s screen` testId="computer-preview"
                               :hover
-                                border-color="line.strong"
+                                opacity=0.92
                               if stillSrc != ""
                                 image stillSrc width="100%" height="100%" object-fit="cover" display="block" aria-label=`${live.activeTitle}'s screen` testId="computer-still"
                               else
                                 text (stillSeen ? "Nothing on the screen yet. It shows here once the bot browses." : "Looking at the screen…") font-size=12 line-height="17px" color="text.secondary" text-align="center" padding="0 20px" testId="computer-still-empty"
                           else
-                            column box-sizing="border-box" width="100%" border-radius="radius.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" aspect-ratio="16 / 10" align-items="center" justify-content="center" testId="computer-preview"
+                            column box-sizing="border-box" width="100%" border-radius="radius.card" overflow="hidden" background-color="surface.proof" aspect-ratio="16 / 10" align-items="center" justify-content="center" testId="computer-preview"
                               if stillSrc != ""
                                 image stillSrc width="100%" height="100%" object-fit="cover" display="block" aria-label=`${live.activeTitle}'s screen` testId="computer-still"
                               else
@@ -4048,7 +4124,7 @@ component App
                             button press=openComputer appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-open"
                               Icon(kind="monitor", size=14)
                               text "Open computer"
-                            button press=teachFromPanel disabled=(teachAt != 0) appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach"
+                            button press=teachFromPanel disabled=(teachAt != 0) appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach"
                               :hover
                                 background-color="surface.hover"
                               text "Teach a task"
@@ -4066,7 +4142,7 @@ component App
                   row align-items="center" gap=8 flex-wrap="wrap" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0
                     row gap=8 align-items="center" flex=1 min-width=0
                       if activePicture != ""
-                        text activePicture font-size=17
+                        BotMark(picture=activePicture, size=22, ident="computer-live-picture")
                       text `${live.activeTitle}'s screen` font-size=15 font-weight=600 line-clamp=1 min-width=0 role="heading" aria-level=2 testId="computer-live-title"
                       text (teaching ? "Recording" : (inControl ? "You're in control" : "Watching")) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
                     if not teaching and not teachAsking and not teachElsewhere and screenReady
@@ -4690,7 +4766,7 @@ component App
             column gap=4
               for r in groupCandidates key=r.id
                 button press=pickPrimaryBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 background-color=(primaryPick == r.id ? "surface.selected" : "transparent") aria-pressed=(primaryPick == r.id) testId=`primary-choice-${r.id}`
-                  text r.picture aria-hidden=true
+                  BotMark(picture=r.picture, size=24, ident=`primary-picture-${r.id}`)
                   text r.title min-width=0 overflow-wrap="anywhere"
           if primaryError != ""
             text primaryError role="alert" color="signal.fail" font-size=13 testId="primary-error"
@@ -4715,7 +4791,7 @@ component App
                 column gap=4
                   for r in groupCandidates key=r.id
                     button press=startWithBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 testId=`picker-bot-${r.id}`
-                      text r.picture
+                      BotMark(picture=r.picture, size=24, ident=`picker-picture-${r.id}`)
                       text r.title
           text "Create a bot" font-size=(focusedBotSetup ? 17 : 14) font-weight=600 role="heading" aria-level=(focusedBotSetup ? 2 : 3)
           input value=newBotDraft input=editNewBot submit=createBot placeholder="Name" aria-label="Bot name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-bot-input"
@@ -4734,7 +4810,7 @@ component App
           column gap=4
             for r in groupCandidates key=r.id
               button press=toggleGroupBot(r.id) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=44 padding="0 12px" border-radius="radius.row" background-color=(groupPick.includes(`|${r.id}|`) ? "surface.selected" : "transparent") aria-pressed=groupPick.includes(`|${r.id}|`) testId=`new-group-bot-${r.id}`
-                text r.picture font-size=17
+                BotMark(picture=r.picture, size=24, ident=`new-group-picture-${r.id}`)
                 text r.title flex=1 min-width=0 text-align="left" font-size=14 line-clamp=1
                 if groupPick.includes(`|${r.id}|`)
                   Icon(kind="check", size=14)
@@ -4862,21 +4938,21 @@ component ReplyContent
                   td padding="9px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair"
                     text cell.text markup="markdown" overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
     if block.kind == "code"
-      column min-width=0 max-width="100%" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" background-color="surface.well" overflow="hidden"
-        row align-items="center" justify-content="space-between" gap=8 padding="1px 10px 1px 14px" background-color="surface.chip"
-          text (block.detail == "" ? "Code" : block.detail) font-family="Ioskeley Mono" font-size=12 color="text.secondary" min-width=0 overflow-wrap="anywhere" testId=`${node}-language`
-          button press=copy(node, block.text) appearance="none" display="flex" gap=6 align-items="center" min-height=44 padding="0 6px" color=(copied ? "fill.accent" : "text.primary") background-color="transparent" testId=`${node}-copy`
+      column min-width=0 max-width="100%" border-radius="radius.card" background-color="surface.proof" overflow="hidden"
+        row align-items="center" justify-content="space-between" gap=8 padding="1px 8px 0 14px"
+          text (block.detail == "" ? "Code" : block.detail) font-family="Ioskeley Mono" font-size=11 color="text.tertiary" min-width=0 overflow-wrap="anywhere" testId=`${node}-language`
+          button press=copy(node, block.text) appearance="none" display="flex" gap=6 align-items="center" min-height=36 padding="0 6px" color=(copied ? "text.primary" : "text.secondary") background-color="transparent" testId=`${node}-copy`
             Icon(kind=(copied ? "check" : "copy"), size=14)
             text (copied ? "Copied" : "Copy code") font-size=12 aria-live="polite" testId=`${node}-copy-label`
-        text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" padding="12px 14px" selectionchange=selectBlock testId=node
+        text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" padding="2px 14px 13px" selectionchange=selectBlock testId=node
     if block.kind == "image"
       column align-items="flex-start" gap=5 min-width=0
-        button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
+        button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" background-color="surface.proof" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
           image block.url max-width="100%" max-height="24rem" width="auto" height="auto" object-fit="contain" display="block" aria-label=block.text
         if block.text != ""
           text block.text font-size=13 color="text.secondary" overflow-wrap="anywhere" testId=`${node}-caption`
     if block.kind == "external-image"
-      button press=viewImage(block.url) appearance="none" display="flex" text-align="start" align-items="center" align-self="stretch" min-height=52 padding="8px 12px" gap=10 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
+      button press=viewImage(block.url) appearance="none" display="flex" text-align="start" align-items="center" align-self="stretch" min-height=52 padding="8px 12px" gap=10 border-radius="radius.card" background-color="surface.proof" color="text.primary" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
         :hover
           background-color="surface.hover"
         Icon(kind="photo", size=18)
@@ -4885,7 +4961,7 @@ component ReplyContent
           text block.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
         Icon(kind="arrow", size=16)
     if block.kind == "video" or block.kind == "audio"
-      column gap=8 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
+      column gap=8 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.proof" border-radius="radius.card" testId=node
         text (block.text != "" ? block.text : (block.kind == "video" ? "Video" : "Audio")) font-size=14 font-weight=600 overflow-wrap="anywhere"
         if block.detail == "" or mediaSource == block.url
           if block.kind == "video"
@@ -4899,7 +4975,7 @@ component ReplyContent
           text (block.detail == "" ? "Open original" : `Open on ${block.detail}`) overflow-wrap="anywhere"
           Icon(kind="external", size=12)
     if block.kind == "file" or block.kind == "link"
-      link href=block.url target="_blank" rel="noopener noreferrer" display="flex" align-items="center" gap=10 min-height=52 padding="8px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" background-color="surface.well" color="text.primary" text-decoration="none" testId=node
+      link href=block.url target="_blank" rel="noopener noreferrer" display="flex" align-items="center" gap=10 min-height=52 padding="8px 12px" border-radius="radius.card" background-color="surface.proof" color="text.primary" text-decoration="none" testId=node
         :hover
           background-color="surface.hover"
         Icon(kind=block.kind, size=18)
@@ -4983,7 +5059,7 @@ component SelectionQuote
     hold: action
   view
     // Anchored to the reply, not to the selection's rectangles: iOS reports none, and one anchor serves every host.
-    row gap=8 align-items="center" align-self="stretch" max-width="100%" box-sizing="border-box" padding="6px 8px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`selection-quote-${entry}`
+    row gap=8 align-items="center" align-self="stretch" max-width="100%" box-sizing="border-box" padding="6px 8px" border-radius="radius.control" background-color="surface.card" box-shadow="shadow.lift" testId=`selection-quote-${entry}`
       text quoteExcerpt(text) font-size=12 line-height="17px" color="text.secondary" flex=1 min-width=0 line-clamp=2 overflow-wrap="break-word" testId=`selection-text-${entry}`
       button pointerdown=hold press=quote appearance="none" display="flex" align-items="center" gap=5 min-height=(compact ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="surface.chip" font-size=12 font-weight=600 color="text.primary" aria-label="Quote selected text" testId=`selection-use-${entry}`
         Icon(kind="reply", size=12)
@@ -5087,17 +5163,82 @@ component Skeleton
       row width=22 height=22 flex-shrink=0 border-radius="radius.row" background-color="surface.chip"
       row height=11 width="55%" border-radius="radius.pill" background-color="surface.chip"
 
-// A bot's tile: its picture where it wears one, else its initial, on a quiet square.
+// A bot's picture as the person chose it, drawn as a line pictogram on a quiet tile: the stored picture string stays
+// its identity, and only its drawing is the app's (.impeccable/bot-marks.md). A picture outside the set, or none,
+// draws the robot.
+component BotMark
+  props
+    picture: string
+    size: number
+    ident: string
+  derive glyph = size <= 24 ? size - 6 : (size >= 48 ? size / 2 + 4 : size * 0.6)
+  view
+    row width=size height=size border-radius=(size >= 40 ? "radius.sheet" : "radius.row") background-color="surface.chip" color="text.secondary" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true testId=ident
+      BotGlyph(picture=picture, size=glyph)
+
+// The pictograms themselves, in the Icon component's line on its 16-point grid.
+component BotGlyph
+  props
+    picture: string
+    size: number
+  derive known = botPictures().includes(picture) or picture == "👥"
+  view
+    svg width=size height=size viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width=1.35 stroke-linecap="round" stroke-linejoin="round" flex-shrink=0 aria-hidden=true
+      if picture == "🤖" or not known
+        rect x=3 y=5.5 width=10 height=7.5 rx=2
+        path d="M8 5.5V3"
+        circle cx=8 cy=2.4 r=0.9 fill="currentColor" stroke="none"
+        circle cx=6 cy=9.2 r=0.9 fill="currentColor" stroke="none"
+        circle cx=10 cy=9.2 r=0.9 fill="currentColor" stroke="none"
+      if picture == "🦊"
+        path d="M2.8 2.8 5.6 6h4.8l2.8-3.2-.7 6.2L8 13.2 3.5 9z"
+        circle cx=6.3 cy=8.4 r=0.8 fill="currentColor" stroke="none"
+        circle cx=9.7 cy=8.4 r=0.8 fill="currentColor" stroke="none"
+      if picture == "🦉"
+        path d="M4 3.5 5.6 5h4.8L12 3.5V10a4 4 0 0 1-8 0z"
+        circle cx=6.4 cy=8 r=1.4
+        circle cx=9.6 cy=8 r=1.4
+      if picture == "🐙"
+        path d="M3.6 8.3a4.4 4.4 0 0 1 8.8 0"
+        path d="M3.6 8.3c0 2.6-.6 3.8-1.3 5M6.4 8.6v4.9M9.6 8.6v4.9M12.4 8.3c0 2.6.6 3.8 1.3 5"
+      if picture == "🐝"
+        ellipse cx=8 cy=9.6 rx=3.1 ry=3.9
+        path d="M5.1 8.6h5.8M5.3 11h5.4"
+        ellipse cx=5.2 cy=4.6 rx=2 ry=1.3
+        ellipse cx=10.8 cy=4.6 rx=2 ry=1.3
+      if picture == "🌱"
+        path d="M8 13.8V7.2"
+        path d="M8 8.4C8 5.6 6.2 3.8 3 3.8c0 3 1.9 4.6 5 4.6zM8 7.2c0-2.6 1.8-4.2 5-4.2 0 2.8-1.9 4.2-5 4.2z"
+      if picture == "🔭"
+        path d="m3 9.6 8.6-5 1.6 2.8-8.6 5z"
+        path d="m8.3 9.4-2.6 4.6M8.3 9.4l2.6 4.6"
+      if picture == "📚"
+        path d="M8 4.6C6.5 3.6 4.6 3.1 2.6 3.3v9.4c2-.2 3.9.3 5.4 1.3 1.5-1 3.4-1.5 5.4-1.3V3.3c-2-.2-3.9.3-5.4 1.3zM8 4.6V14"
+      if picture == "🧭"
+        circle cx=8 cy=8 r=5.6
+        path d="M10.6 5.4 9 9 5.4 10.6 7 7z"
+      if picture == "🛠️"
+        path d="M10.6 2.6a3 3 0 0 0-2.7 4.2L3 11.7a1.35 1.35 0 0 0 1.9 1.9l4.9-4.9a3 3 0 0 0 4.2-2.7l-1.9 1.1-1.7-1.7 1.1-1.9z"
+      if picture == "🎨"
+        path d="M8 2.5a5.5 5.5 0 0 0 0 11c1 0 1.3-.7 1-1.5-.4-1 .2-1.8 1.2-1.8h1.6a1.9 1.9 0 0 0 1.7-2.2C13 5 10.8 2.5 8 2.5z"
+        circle cx=5.3 cy=7.6 r=0.8 fill="currentColor" stroke="none"
+        circle cx=7.4 cy=5.2 r=0.8 fill="currentColor" stroke="none"
+        circle cx=10.3 cy=5.6 r=0.8 fill="currentColor" stroke="none"
+      if picture == "📈"
+        path d="M2.5 13.5h11M3.5 11l3-3.6 2.6 2L13 4.6M10.4 4.6H13v2.5"
+      if picture == "👥"
+        circle cx=6 cy=5.5 r=2.2
+        path d="M2.2 13a3.8 3.8 0 0 1 7.6 0"
+        circle cx=11 cy=6 r=1.8
+        path d="M10.6 9.4a3.2 3.2 0 0 1 3.4 3.6"
+
+// A bot's tile in a list: its mark on a quiet square.
 component BotTile
   props
     r: Row
     phone: bool
   view
-    row width=(phone ? 28 : 22) height=(phone ? 28 : 22) border-radius="radius.row" background-color="surface.chip" color="text.secondary" align-items="center" justify-content="center" flex-shrink=0 aria-hidden=true
-      if r.picture != ""
-        text r.picture font-size=(phone ? 16 : 13) line-height=(phone ? "28px" : "22px") testId=`row-picture-${r.id}`
-      else
-        text initialOf(r.title) font-size=(phone ? 13 : 11) font-weight=600
+    BotMark(picture=r.picture, size=(phone ? 28 : 22), ident=`row-picture-${r.id}`)
 
 // A row of a bot that is not the person's to change (Main, a fork): the row alone, which opens its chat.
 component BotLink
@@ -5207,8 +5348,10 @@ component ChatRow
             text "›" aria-hidden=true
           column id=`chat-pictures-${r.id}` popover="auto" role="menu" aria-label=`Picture for ${r.title}` position-area="right span-bottom"
             for p in botPictures() key=p
-              button press=picture(p) popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=17 testId=`chat-picture-${r.id}-${p}`
-                text p
+              button press=picture(p) popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" display="flex" align-items="center" gap=10 min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 aria-checked=(p == r.picture) role="menuitemradio" testId=`chat-picture-${r.id}-${p}`
+                row color="text.secondary"
+                  BotGlyph(picture=p, size=16)
+                text pictureName(p)
         // A bot shared as a template another workspace can import; a group is no bot to share.
         if not r.group
           button press=share popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-share-${r.id}`
@@ -5239,33 +5382,34 @@ component WorkCapsule
     tall: bool
     open: bool
     full: bool
+    still: bool
     toggle: action
     showAll: action
   derive failed = tools.filter(x => x.status == "failed")
   derive hidden = open and not full and tools.length > 6
   view
+    // The work under a reply is a quiet grey caption: a small ring while it runs, and only the word Failed in red when
+    // a step failed. Opened, the steps read in a proof panel, the tool evidence the reply rests on.
     column gap=6 padding="0 14px" testId=`tools-${mid}`
-      button press=toggle aria-expanded=open appearance="none" align-self="stretch" min-height=(tall ? 38 : 30) padding="0 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" transition="background-color 140ms ease, border-color 140ms ease" testId=`fold-${mid}`
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) margin-left=-8 padding="0 8px" border-radius="radius.control" background-color="transparent" transition="background-color 140ms ease, color 140ms ease" testId=`fold-${mid}`
         :hover
           background-color="surface.hover"
-          border-color="line.strong"
-        row gap=7 align-items="center" color="text.secondary" font-size=13 font-weight=500
+        row gap=7 align-items="center" color="text.secondary" font-size=13
           if running
-            Spin()
-          else if hasFail
-            row color="signal.fail" align-items="center" justify-content="center"
-              Icon(kind="x", size=12)
-          else
-            Icon(kind="check", size=12)
-          text label color=(hasFail ? "text.primary" : "text.secondary")
-          Icon(kind=(open ? "chevron-down" : "chevron-right"), size=12)
+            Ring(still=still)
+          text label color="text.secondary"
+          if hasFail
+            text "Failed" font-weight=600 color="signal.fail" testId=`fold-failed-${mid}`
+          Icon(kind=(open ? "chevron-down" : "chevron-right"), size=11)
       if open or failed.length > 0
-        column gap=6 margin-left=10 padding-left=12 border-left-width=1 border-left-style="solid" border-left-color="line.hair" animation="fadein 175ms ease both" id=`timeline-${mid}`
+        column gap=6 padding="10px 12px 11px" border-radius="radius.card" background-color="surface.proof" animation="fadein 175ms ease both" id=`timeline-${mid}`
           for x in tools key=x.key
             if x.status == "failed" or (open and (full or x.idx < 6))
               Step(mid=mid, x=x, open=open)
           if hidden
-            button press=showAll appearance="none" align-self="flex-start" min-height=(tall ? 38 : 28) padding="0 10px" border-radius="radius.control" font-size=12 font-weight=500 color="fill.accent" testId=`more-${mid}`
+            button press=showAll appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) font-size=12 font-weight=500 color="text.secondary" testId=`more-${mid}`
+              :hover
+                color="text.primary"
               text `Show all ${callsNoun(tools.length)}`
 
 component Step
@@ -5277,14 +5421,14 @@ component Step
   action toggleArgs
     argsOpen = not argsOpen
   view
-    column gap=3 padding=(x.status == "failed" ? "6px 10px" : "2px 0") border-radius=(x.status == "failed" ? "radius.control" : 0) background-color=(x.status == "failed" ? "signal.fail-soft" : "transparent") testId=`tool-${mid}-${x.idx}`
+    column gap=3 padding="2px 0" testId=`tool-${mid}-${x.idx}`
       row gap=8 align-items="center" min-height=22
-        row color=(x.status == "failed" ? "signal.fail" : "text.secondary") align-items="center" justify-content="center"
+        row color="text.tertiary" align-items="center" justify-content="center"
           Icon(kind=(x.status == "failed" ? "x" : (x.status == "completed" ? "check" : "pause")), size=12)
         if x.verb != x.name
-          text x.verb font-size=12 font-weight=600 flex-shrink=0 color=(x.status == "failed" ? "signal.fail" : "text.primary") testId=`tool-verb-${mid}-${x.idx}`
+          text x.verb font-size=12 font-weight=600 flex-shrink=0 color="text.primary" testId=`tool-verb-${mid}-${x.idx}`
         if open or x.verb == x.name
-          text x.name font-family="Ioskeley Mono" font-size=12 font-weight=(x.verb == x.name ? 600 : 400) color=(x.verb == x.name ? (x.status == "failed" ? "signal.fail" : "text.primary") : "text.tertiary") flex-shrink=0 testId=`tool-name-${mid}-${x.idx}`
+          text x.name font-family="Ioskeley Mono" font-size=12 font-weight=(x.verb == x.name ? 600 : 400) color=(x.verb == x.name ? "text.primary" : "text.tertiary") flex-shrink=0 testId=`tool-name-${mid}-${x.idx}`
         if x.hasArgs
           button press=toggleArgs aria-expanded=argsOpen appearance="none" flex=1 min-width=0 text-align="left" testId=`part-${mid}-${x.idx}-args`
             text (x.summary != "" ? x.summary : "Arguments") font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" line-clamp=1 testId=`tool-summary-${mid}-${x.idx}`
@@ -5293,17 +5437,17 @@ component Step
         if x.where != ""
           text x.where font-size=12 flex-shrink=0 white-space="nowrap" color="text.tertiary" testId=`tool-where-${mid}-${x.idx}`
         if x.status != "completed"
-          text x.statusLabel font-size=12 flex-shrink=0 white-space="nowrap" color=(x.status == "failed" ? "signal.fail" : "text.secondary") testId=`tool-status-${mid}-${x.idx}`
+          text x.statusLabel font-size=12 font-weight=(x.status == "failed" ? 600 : 400) flex-shrink=0 white-space="nowrap" color=(x.status == "failed" ? "signal.fail" : "text.secondary") testId=`tool-status-${mid}-${x.idx}`
       if argsOpen
-        text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" padding="6px 10px" border-radius="radius.control" background-color="surface.well" testId=`part-${mid}-${x.idx}-args-body`
+        text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" padding="2px 0 2px 20px" testId=`part-${mid}-${x.idx}-args-body`
       for q in x.lines key=q.key
-        text q.text font-family="Ioskeley Mono" font-size=12 line-height="18px" color=(x.status == "failed" ? "signal.fail" : "text.secondary") padding-left=20 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${x.idx}-${q.idx}`
+        text q.text font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" padding-left=20 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${x.idx}-${q.idx}`
       // What the bot saw, the person sees: the images the step's result carries, as a script's image() or a screenshot
       // gave them to the model.
       if x.photos.length > 0
         row flex-wrap="wrap" gap=8 padding-left=20
           for ph in x.photos key=ph.key
-            image ph.src max-width=320 max-height=240 width="auto" height="auto" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" object-fit="contain" display="block" aria-label="Image the step showed" testId=`tool-photo-${mid}-${x.idx}-${ph.idx}`
+            image ph.src max-width=320 max-height=240 width="auto" height="auto" border-radius="radius.card" object-fit="contain" display="block" aria-label="Image the step showed" testId=`tool-photo-${mid}-${x.idx}-${ph.idx}`
       if open and x.details != ""
         Part(tid=`part-${mid}-${x.idx}-details`, title="Details", body=x.details)
       if open and x.nested != ""
@@ -5321,10 +5465,12 @@ component Part
     open = not open
   view
     column gap=4 padding-left=20
-      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=28 font-size=12 font-weight=500 color="fill.accent" testId=tid
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=28 font-size=12 font-weight=500 color="text.secondary" testId=tid
+        :hover
+          color="text.primary"
         text title
       if open
-        text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 color="text.secondary" padding="6px 10px" border-radius="radius.control" background-color="surface.well" testId=`${tid}-body`
+        text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" testId=`${tid}-body`
 
 component WorkRow
   props
@@ -5337,11 +5483,11 @@ component WorkRow
       row width=30 height=30 align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
         Icon(kind=w.kind, size=16)
       column flex=1 min-width=0 gap=2
-        text w.title font-weight=600 line-clamp=1 color="text.primary" testId=`work-title-${w.id}`
+        text w.title font-weight=600 line-height="18px" line-clamp=1 color="text.primary" testId=`work-title-${w.id}`
         // The line holds one line of words (two for why work stopped, which a person must read) plus the next-look
         // time: a row is the same height in every state, so what a row says never moves the rows below it.
         row gap=4 align-items="center" height=(w.section == "stuck" ? 32 : 16) overflow="hidden" font-size=12 color=(w.section == "stuck" ? "signal.fail" : "text.secondary")
-          text w.doing flex-shrink=1 min-width=0 line-clamp=(w.section == "stuck" ? 2 : 1) testId=`work-doing-${w.id}`
+          text w.doing line-height="16px" flex-shrink=1 min-width=0 line-clamp=(w.section == "stuck" ? 2 : 1) testId=`work-doing-${w.id}`
           if w.wakeAt != 0
             row gap=4 align-items="center" flex-shrink=0
               // A phone has no room for the words and the date: the clock says what the time is for.
@@ -5374,6 +5520,13 @@ component Stamp
         time datetime=at format="time-medium" testId=timeId
       else if timed or iso == day
         time datetime=at format="time-short" testId=timeId
+
+// A turn at work, in the thread: a small grey ring, still where the person asks for less motion.
+component Ring
+  props
+    still: bool
+  view
+    row width=11 height=11 flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation=(still ? "none" : "turn 900ms linear infinite") aria-label="Running" role="img"
 
 component Spin
   view

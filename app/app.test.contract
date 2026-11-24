@@ -24,7 +24,8 @@ test "a session shows its editorial transcript from a snapshot and streamed even
   reload
   clock settle
   clock until state live.entries.2.text == "Streamed reply." within 15000
-  expect text "speaker-you-2" == "You"
+  expect tree has "bubble-2"
+  expect tree missing "author-2"
   expect text "text-2-0" == "Hello agent"
   expect tree missing "role-2"
   expect text "text-3-0" == "Hello, I am here."
@@ -198,7 +199,8 @@ test "a failed run says so in its turn's footer, in crimson, and keeps the model
   clock until state live.entries.1.turnFailed == true within 15000
   // The failure belongs to the turn it stopped: the banner is left for a failure with no turn to own it.
   expect tree missing "failure"
-  expect text "turn-failure-3" == "This turn failed — the model request failed"
+  expect tree has "turn-failure-3"
+  expect text "turn-failure-reason-3" == "the model request failed"
   expect tree missing "turn-failure-raw-3"
   tap "turn-toggle-3"
   expect text "turn-failure-raw-3" == "Run failed: The model request failed: quota exceeded"
@@ -240,7 +242,8 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
   expect tree has "fold-8"
   expect tree has "relay-12-0"
   expect tree missing "failure"
-  expect text "turn-failure-15" == "This turn failed — the model request failed"
+  expect tree has "turn-failure-15"
+  expect text "turn-failure-reason-15" == "the model request failed"
   expect tree missing "turn-time-15"
   expect tree missing "fold-16"
   tap "turn-toggle-15"
@@ -259,7 +262,7 @@ test "a submitted prompt is sent, shown in the viewer's speaker card, and clears
   tap "send"
   clock until state live.entries.3.text == "Please review the change" within 15000
   expect text "text-101-0" == "Please review the change"
-  expect text "speaker-you-101" == "You"
+  expect tree has "bubble-101"
   expect tree missing "author-101"
   expect text "composer" == ""
   expect disabled "send"
@@ -950,9 +953,9 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   expect state live.work.4.id == 7
   expect state live.work.5.id == 9
   // Every row is one height on a phone, the next-look time on a waiting row included, and a status line is one line.
-  expect layout "work-1" height == 61
-  expect layout "work-7" height == 61
-  expect layout "work-9" height == 61
+  expect layout "work-1" height == 58
+  expect layout "work-7" height == 58
+  expect layout "work-9" height == 58
   expect layout "work-doing-9" height == 16
   // An update that changes nothing a person sees draws nothing: no row is built or evaluated again.
   perf
@@ -960,7 +963,7 @@ test "a busy session's Activity sheet keeps every row's place and height while t
     clock settle
   expect perf built "WorkRow" == 0
   expect perf evaluated "WorkRow" == 0
-  expect layout "work-9" height == 61
+  expect layout "work-9" height == 58
   expect state live.work.5.id == 9
   // A row whose words change keeps its place and its height, and nothing below it moves.
   perf
@@ -968,22 +971,22 @@ test "a busy session's Activity sheet keeps every row's place and height while t
     clock settle
   expect perf built "WorkRow" == 0
   expect text "work-doing-5" == "Thinking"
-  expect layout "work-5" height == 61
+  expect layout "work-5" height == 58
   expect state live.work.1.id == 5
   expect state live.work.3.id == 8
-  expect layout "work-8" height == 61
+  expect layout "work-8" height == 58
   // A row that goes to sleep moves to Waiting once, and its next-look time takes no more room than its words did.
   request POST "/test/activity" {"tasks": "busy", "step": 4}
   clock settle
   expect text "work-doing-5" == "Waiting to try again"
-  expect layout "work-5" height == 61
+  expect layout "work-5" height == 58
   expect layout "work-doing-5" height == 16
   expect state live.work.0.id == 1
   expect state live.work.1.id == 6
   expect state live.work.2.id == 8
   expect state live.work.3.id == 5
-  expect layout "work-1" height == 61
-  expect layout "work-6" height == 61
+  expect layout "work-1" height == 58
+  expect layout "work-6" height == 58
   // A new piece of work takes the end of its section, and the rows already there keep their height.
   request POST "/test/activity" {"tasks": "busy", "step": 5}
   clock settle
@@ -994,13 +997,13 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   expect state live.work.3.id == 10
   expect state live.work.4.id == 5
   expect text "work-title-10" == "Subagent: read the tests"
-  expect layout "work-10" height == 61
-  expect layout "work-1" height == 61
+  expect layout "work-10" height == 58
+  expect layout "work-1" height == 58
   // The same holds with the sheet wide, where the words and the next-look time share one line.
   resize 1280x840
   clock settle
-  expect layout "work-1" height == 59
-  expect layout "work-9" height == 59
+  expect layout "work-1" height == 58
+  expect layout "work-9" height == 58
   expect text "work-doing-5" == "Waiting to try again"
   expect state live.work.3.id == 10
 
@@ -1026,7 +1029,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   expect tree missing "activity-empty"
   expect tree has "background-pulse"
   expect text "pulse-label" == "Subagent: search the docs"
-  expect layout "work-7" height == 61
+  expect layout "work-7" height == 58
   expect layout "background-pulse" height == 44
   // Past the grace both let go: the empty line appears once, and an idle foot takes no space.
   clock +1600

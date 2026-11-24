@@ -2368,12 +2368,13 @@ const durationLabel = (ms: number): string => {
 };
 
 /**
- * The neutral sentence a turn's failure takes: the category the run reported, in the product's own voice. The raw
- * provider text stays one tap inside the turn's disclosure, so the footer never shouts a model's error at a reader.
+ * Why a turn failed, after the footer's one red word "Failed": the category the run reported, in the product's own
+ * voice ("the model request failed"). The raw provider text stays one tap inside the turn's disclosure, so the
+ * footer never shouts a model's error at a reader.
  */
 const failureHeadline = (message: string): string => {
   const head = (message.split(": ")[0] ?? message).trim();
-  return `This turn failed — ${head.charAt(0).toLowerCase()}${head.slice(1)}`;
+  return `${head.charAt(0).toLowerCase()}${head.slice(1)}`;
 };
 
 const messagesOf = (

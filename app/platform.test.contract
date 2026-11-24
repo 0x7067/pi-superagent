@@ -18,24 +18,24 @@ test "a keyboard inset lifts the composer and the transcript's end above the key
   reload
   clock settle
   clock until state live.entries.2.text == "Streamed reply." within 15000
-  // The phone's whole height, less the header above the transcript: 844 - 53.
-  expect layout "transcript" height == 791
-  expect layout "composer-bar" height == 52
+  // The phone's whole height, less the header above the transcript: 844 - 45.
+  expect layout "transcript" height == 799
+  expect layout "composer-bar" height == 44
   expect state nearEnd == true
   // The keys take 336 of the 844 points: the viewport ends at their top, and so does the transcript.
   resize 390x508
   clock settle
-  expect layout "transcript" height == 455
+  expect layout "transcript" height == 463
   // The composer is still drawn, at its own size, inside the shorter pane: the floating stack sits on the pane's
   // bottom edge, so the whole of it is above the keys.
-  expect layout "composer-bar" height == 52
+  expect layout "composer-bar" height == 44
   expect tree has "composer"
   expect state nearEnd == true
   // Hidden again: the layout comes back to the point.
   resize 390x844
   clock settle
-  expect layout "transcript" height == 791
-  expect layout "composer-bar" height == 52
+  expect layout "transcript" height == 799
+  expect layout "composer-bar" height == 44
   expect state nearEnd == true
 
 test "a rotation reflows the transcript and keeps its end in view"
@@ -45,18 +45,18 @@ test "a rotation reflows the transcript and keeps its end in view"
   reload
   clock settle
   clock until state live.entries.2.text == "Streamed reply." within 15000
-  expect layout "transcript" height == 791
+  expect layout "transcript" height == 799
   expect state nearEnd == true
   // Turned onto its side: 844 by 390, the transcript between the header and the composer's row.
   resize 844x390
   clock settle
-  expect layout "transcript" height == 339.25
+  expect layout "transcript" height == 338
   expect state nearEnd == true
   expect tree has "composer"
   // Back upright, with the layout it started on to the point.
   resize 390x844
   clock settle
-  expect layout "transcript" height == 791
+  expect layout "transcript" height == 799
   expect state nearEnd == true
 
 test "a socket that never delivers stops being live, shows Reconnecting, and the session comes back"

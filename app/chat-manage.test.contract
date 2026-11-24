@@ -423,7 +423,8 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   clock +10
   // Main, the primary bot, leads the list in its own picture.
   expect text "row-title-1" == "Main"
-  expect text "row-picture-1" == "🤖"
+  expect tree has "row-picture-1"
+  expect state live.rows.0.picture == "🤖"
   tap "new-bot"
   clock settle
   expect text "new-bot-hint" == "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message."
@@ -441,7 +442,8 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   back
   clock settle
   expect text "row-title-40" == "Researcher"
-  expect text "row-picture-40" == "🧭"
+  expect tree has "row-picture-40"
+  expect state live.rows.1.picture == "🧭"
   // Its picture is one of the set, chosen from its row's own menu.
   tap "row-actions-40"
   clock settle
@@ -450,7 +452,7 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   tap "chat-picture-40-🔭"
   clock until state live.rows.1.picture == "🔭" within 15000
   clock settle
-  expect text "row-picture-40" == "🔭"
+  expect tree has "row-picture-40"
   // Cancelling the prompt makes no bot.
   tap "new-bot"
   clock settle

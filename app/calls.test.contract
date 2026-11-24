@@ -242,7 +242,7 @@ test "editorial thread: You sits in a speaker card on the right, teammates on th
   clock until state live.entries.length == 3 within 15000
   expect text "text-2-0" == "Please pass the dependency bump on."
   expect state live.entries.0.mine == true
-  expect text "speaker-you-2" == "You"
+  expect tree has "bubble-2"
   expect tree missing "author-2"
   expect text "author-3" == "lena"
   expect text "text-3-0" == "I can take the review after lunch."
@@ -337,9 +337,9 @@ test "the host's nudge after an empty answer reads as a quiet system line, not a
   expect text "role-4" == "System"
   expect text "text-4-0" == "The bot's turn ended with nothing to show, so it was asked to carry on."
   expect tree missing "bubble-4"
-  expect tree missing "speaker-you-4"
   // The person's own message is theirs, and the answer the nudge brought is the agent's.
-  expect text "speaker-you-2" == "You"
+  expect tree has "bubble-2"
+  expect tree missing "author-2"
   expect text "text-5-0" == "The plan ships the retry on Friday."
 
 // What a script showed with image() reached the model in its result; the person sees it in the same step, so a bot
