@@ -541,6 +541,10 @@ plain words, and it costs nothing.
 - [`src/sandbox/browser.ts`](../src/sandbox/browser.ts), [`browser-core.ts`](../src/sandbox/browser-core.ts): the workspace's browser Durable Object and its logic. [`browser/Dockerfile`](../browser/Dockerfile) is its image; [`src/browser.ts`](../src/browser.ts) holds the bots' tools and the take-over page.
 - [`src/protocol.ts`](../src/protocol.ts): the commands, summaries and limits the Worker and the app share.
 - [`src/client/`](../src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
+- [`app/app.contract`](../app/app.contract): the web app's root: its routes, the gates before a workspace opens, the stack of screens, and the state several screens share, which it `provide`s.
+- [`app/screens/`](../app/screens): one file per screen, a component the root shows, with the state, derives, actions and tasks only that screen uses: the home list, the chat (whose regions are the composer, the approval card, the details panel and the computer), Activity, the Library, the settings screens and the dialogs. [`shapes.contract`](../app/screens/shapes.contract) holds the shapes and fns several files need, [`parts.contract`](../app/screens/parts.contract) the leaf components.
+- [`app/app.ts`](../app/app.ts), [`app/data/`](../app/data): the app's sources, what reaches the Worker. `app.ts` keeps the session's socket and the sources several screens use; each `app/data/<feature>.ts` holds one feature's, gathered into `sources`.
+- [`app/server/`](../app/server): the fixed backend the app's tests and pictures run against, one `features/<feature>.ts` per feature.
 - [`src/identity.ts`](../src/identity.ts), [`request-ids.ts`](../src/request-ids.ts), [`serial.ts`](../src/serial.ts): a person's name, the host's request ids and a per-key queue.
 - [`vite.config.ts`](../vite.config.ts): builds the agent Worker with the web app. [`vite.sandboxes.config.ts`](../vite.sandboxes.config.ts): builds the sandbox Worker with Nimbus's runtime assets and keeps Nimbus's startup.
 - [`docs/PLUGINS.md`](PLUGINS.md): the plan for plugins, in three seams, and what would be refused.
