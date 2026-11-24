@@ -195,6 +195,8 @@ shape Message
   // The bot that said it in a group chat, by name and picture; "" for anything else.
   speakerName: string
   speakerPicture: string
+  // What a quote of it takes: a reply's words without their Markdown, a person's words as they wrote them.
+  quoteBody: string
   tools: Execution[]
   toolsRunning: bool
   toolsFailed: bool
@@ -1236,6 +1238,8 @@ component App
   derive panelRoom = panelInline and detailsOpen ? 340 : 0
   // The open bot as its row shows it: its picture and label, and whether it is a bot of the person's own to change.
   derive activeRows = live.rows.concat(live.archivedRows).filter(r => r.id == live.active)
+  // Who a quoted reply is from: the bot that said it in a group, else the bot of this chat.
+  derive replyName = live.activeTitle != "" ? live.activeTitle : "Agent"
   derive activePicture = match activeRows.at(0) { case some(r) => r.picture, case none => "" }
   derive activeRole = match activeRows.at(0) { case some(r) => r.label, case none => "" }
   derive activeOwn = match activeRows.at(0) { case some(r) => r.manageable and not r.group, case none => false }
@@ -3542,7 +3546,7 @@ component App
                             for d in m.diagnostics key=d.key
                               text `${d.severity}: ${d.message}` font-size=12 color="text.tertiary" testId=`diag-${m.id}-${d.key}`
                             if selShown and selEntry == m.id
-                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.speakerName != "" ? m.speakerName : "Agent")), dismiss=clearSelection, hold=holdSelection)
+                              SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.speakerName != "" ? m.speakerName : replyName)), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
                           WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, still=calm, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
                         // Each trigger the bot made: its URL, and the key the bot never sees, with the one button that copies it.
@@ -3637,14 +3641,14 @@ component App
                                     background-color="surface.hover"
                                   Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
                                   text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
-                                button press=quoteReply((m.speakerName != "" ? m.speakerName : "Agent"), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                                button press=quoteReply((m.speakerName != "" ? m.speakerName : replyName), m.quoteBody) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
                                   :hover
                                     color="text.primary"
                                     background-color="surface.hover"
                                   Icon(kind="reply", size=12)
                                   text "Quote reply"
                               else
-                                button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
+                                button press=quoteReply((m.mine ? who : m.author), m.quoteBody) appearance="none" display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
                                   :hover
                                     color="text.primary"
                                     background-color="surface.hover"
@@ -3664,7 +3668,7 @@ component App
                                 Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
                                 text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
                             if phone and m.lines.length > 0
-                              button press=quoteReply((m.role == "user" ? (m.mine ? who : m.author) : (m.speakerName != "" ? m.speakerName : "Agent")), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=44 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.secondary" aria-label=(m.role == "user" ? "Quote reply" : "Quote agent reply") testId=`quote-reply-${m.id}`
+                              button press=quoteReply((m.role == "user" ? (m.mine ? who : m.author) : (m.speakerName != "" ? m.speakerName : replyName)), m.quoteBody) appearance="none" display="flex" align-items="center" gap=5 min-height=44 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.secondary" aria-label=(m.role == "user" ? "Quote reply" : "Quote agent reply") testId=`quote-reply-${m.id}`
                                 Icon(kind="reply", size=12)
                                 text "Quote reply"
                             if m.at != 0 and not phone

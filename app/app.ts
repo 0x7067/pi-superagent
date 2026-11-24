@@ -31,7 +31,7 @@ import {
   summarizeWorkCapsule,
   toolTarget,
 } from "./shared/client/work-capsules.ts";
-import { readMarkdown } from "./shared/said.ts";
+import { plainText, readMarkdown } from "./shared/said.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
   completeImageBytes,
@@ -2572,6 +2572,7 @@ const messagesOf = (
       author,
       speakerName: row.speaker?.name ?? "",
       speakerPicture: row.speaker?.picture ?? "",
+      quoteBody: role === "assistant" ? quotablePlain(row.text) : paragraphs.join("\n\n"),
       initial: initialChar(author === "" ? who : author),
       mine: role === "user" && (author === "" || author === who),
       tools,
@@ -3000,6 +3001,13 @@ const canonicalZone = (timezone: string | undefined): string => {
     return timezone;
   }
 };
+
+/**
+ * A reply's words as a quote takes them: its Markdown read as the chat draws it, without marks, and without its note
+ * references ("[^source]"), which the chat draws as numbers a quote cannot follow.
+ */
+const quotablePlain = (markdown: string): string =>
+  plainText(markdown.replace(/(?<!\])\[\^[^\]\s]+\](?!:)/gu, ""));
 
 /** How a run went, in the words its row shows: a failed run says why. */
 const runLabelOf = (run: ScheduledRun): string =>

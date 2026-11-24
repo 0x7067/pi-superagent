@@ -67,4 +67,17 @@ test "a selected table cell can be quoted"
   expect tree has "selection-quote-3"
   expect state selText == "Obsidian"
   tap "selection-use-3"
-  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-author" == "Quoted from Main"
+  expect text "quote-draft-text" == "Obsidian"
+
+// A quote takes a reply's words as the chat shows them, without their Markdown, and names the bot that said them.
+test "quoting a rich reply quotes its plain words"
+  at "/chat/1"
+  request POST "/test/mode" {"scenario": "s-rich-reply"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "message-actions-3"
+  tap "quote-reply-3"
+  expect text "quote-draft-author" == "Quoted from Main"
+  expect text "quote-draft-text" == "Three ways to take notes The offline choice depends on your workflow. See the guide or closing bracket ] syntax. App Price Offline use Export Obsidian Free Local files Markdown Notion Free tier…"
