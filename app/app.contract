@@ -3354,6 +3354,10 @@ component App
               header display="flex" align-items="center" gap=8 min-height=(phone ? 44 : 52) box-sizing="border-box" padding=(phone ? "0 8px 0 12px" : "0 12px 0 18px") background-color="surface.page" border-bottom-width=0
                 if sidebarHidden
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
+                // A phone's chat goes back to the bot list, and its Back says so.
+                if phone
+                  button id="back" press=back testId="chat-back"
+                    text "Bots"
                 // The bot's name opens its details, as the ⓘ beside it does.
                 row flex=1 min-width=0
                   button press=toggleDetails appearance="none" display="flex" align-items="center" gap=8 max-width="100%" min-height=(phone ? 44 : 32) margin-left=-6 padding="0 8px 0 6px" border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`${live.activeTitle}: conversation details` aria-expanded=panelShown testId="details-toggle-name"
@@ -3417,10 +3421,14 @@ component App
                                   text t.title font-weight=600
                                   text t.outcome font-size=13 color="text.secondary"
                             row gap=8 flex-wrap="wrap"
-                              button press=focusStarterComposer buttonStyle="glass" min-height=44 testId="starter-own"
+                              button press=focusStarterComposer appearance="none" min-height=(phone ? 44 : 32) padding=(phone ? "0 16px" : "0 14px") border-radius="radius.pill" background-color="surface.chip" color="text.primary" font-size=(phone ? 15 : 13) font-weight=500 transition="background-color 140ms ease" testId="starter-own"
+                                :hover
+                                  background-color="surface.hover"
                                 text "Type your own answer"
                               if live.active == 1
-                                button press=newBot(true) disabled=(live.status != "live" or pending(made)) buttonStyle="glass" min-height=44 testId="starter-bot"
+                                button press=newBot(true) disabled=(live.status != "live" or pending(made)) appearance="none" min-height=(phone ? 44 : 32) padding=(phone ? "0 16px" : "0 14px") border-radius="radius.pill" background-color="surface.chip" color="text.primary" font-size=(phone ? 15 : 13) font-weight=500 transition="background-color 140ms ease" testId="starter-bot"
+                                  :hover
+                                    background-color="surface.hover"
                                   text "Set up a focused bot"
                     else if emptyChat
                       column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
@@ -3782,14 +3790,14 @@ component App
                               row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
                               text d.heading font-size=12 font-weight=600 color="signal.wait" flex=1 testId="approval-heading"
                               if availableDecisions.length > 1
-                                row gap=0 align-items="center" margin-right=-6 testId="decision-stepper"
-                                  button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=(phone ? 36 : 26) height=(phone ? 36 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Previous" testId="decision-prev"
+                                row gap=0 align-items="center" margin=(phone ? "-11px -14px -11px 0" : "0 -6px 0 0") testId="decision-stepper"
+                                  button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=(phone ? 44 : 26) height=(phone ? 44 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Previous" testId="decision-prev"
                                     :hover
                                       background-color="surface.hover"
                                       color="text.primary"
                                     Icon(kind="chevron-left", size=12)
                                   text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId="decision-step-count"
-                                  button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=(phone ? 36 : 26) height=(phone ? 36 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Next" testId="decision-next"
+                                  button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=(phone ? 44 : 26) height=(phone ? 44 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Next" testId="decision-next"
                                     :hover
                                       background-color="surface.hover"
                                       color="text.primary"
