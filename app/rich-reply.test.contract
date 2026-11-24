@@ -78,7 +78,7 @@ test "quoting a rich reply quotes its plain words"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "message-actions-3"
+  tap "message-3" contextmenu
   tap "quote-reply-3"
   expect text "quote-draft-author" == "Quoted from Main"
   expect text "quote-draft-text" == "Three ways to take notes The offline choice depends on your workflow. See the guide or closing bracket ] syntax. App Price Offline use Export Obsidian Free Local files Markdown Notion Free tier…"

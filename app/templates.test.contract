@@ -17,8 +17,8 @@ test "Share as template asks the bot in its own chat, and Import a bot asks Main
   clock until state live.active == 40 within 15000
   clock settle
   // Main is the workspace's own bot and shares nothing; a bot a person keeps shares itself from its row's menu.
-  expect tree missing "row-actions-1"
-  tap "row-actions-40"
+  expect tree missing "row-swipe-1"
+  tap "conversation-40" contextmenu
   clock settle
   expect text "chat-share-40" == "Share as template"
   tap "chat-share-40"

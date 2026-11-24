@@ -10,9 +10,9 @@ test "Settings → Computer shows the disk, and Recover and Reset each ask first
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  expect text "menu-machine" == "Computer settings"
-  tap "menu-machine"
+  tap "settings-button"
+  clock settle
+  tap "settings-machine"
   clock settle
   clock data
   expect tree has "machine-screen"
@@ -58,8 +58,9 @@ test "a computer that is almost full says so beside its disk"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-machine"
+  tap "settings-button"
+  clock settle
+  tap "settings-machine"
   clock settle
   clock data
   expect text "machine-disk-used" == "9.3 GB of 10.0 GB used · 93%"
@@ -74,8 +75,9 @@ test "a reset under way says so in place of the disk, holds both actions, and sh
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-machine"
+  tap "settings-button"
+  clock settle
+  tap "settings-machine"
   clock settle
   clock data
   expect text "machine-running" == "Resetting the computer…"
@@ -111,8 +113,9 @@ test "a reset that could not put everything back names the skills and servers to
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-machine"
+  tap "settings-button"
+  clock settle
+  tap "settings-machine"
   clock settle
   clock data
   tap "machine-reset-button"
@@ -135,8 +138,9 @@ test "a reset's outcome stays with its sheet: opening the sheet again starts fro
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-machine"
+  tap "settings-button"
+  clock settle
+  tap "settings-machine"
   clock settle
   clock data
   tap "machine-reset-button"
@@ -147,8 +151,9 @@ test "a reset's outcome stays with its sheet: opening the sheet again starts fro
   expect text "machine-unrestored" == "weekly-summary"
   tap "machine-close"
   clock settle
-  tap "workspace-menu-button"
-  tap "menu-machine"
+  tap "settings-button"
+  clock settle
+  tap "settings-machine"
   clock settle
   clock data
   clock settle

@@ -1,8 +1,8 @@
 // covers: dialogs home chats
-// The four things a person may do to a chat they started: rename it, archive it, pin it, delete it. Each lives in
-// the row's own menu — the platform's own pull-down — and each is the platform's own alert where it asks: the name in
-// a field, and the deletion behind a confirmation that names what goes. None of them reaches the main chat or a work
-// item's conversation, which belong to the session and to the item.
+// The four things a person may do to a chat they started: rename it, hide it, pin it, delete it. Each lives in the
+// row's own menu — the platform's own, opened by a long press (a right click here) or the row's swipe — and each is
+// the platform's own alert where it asks: the name in a field, and the deletion behind a confirmation that names what
+// goes. None of them reaches the main chat or a work item's conversation, which belong to the session and to the item.
 
 test "a phone's chat row asks for its four actions in the platform's own menu, at a finger's target"
   at "/repo"
@@ -13,9 +13,11 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   clock until state live.status == "live" within 15000
   clock +10
   // The main chat and a work item's conversation are not the person's chat: neither carries the row's actions.
-  expect tree missing "row-actions-1"
-  expect tree missing "row-actions-2"
-  expect tree missing "row-actions-3"
+  expect tree missing "row-swipe-1"
+  expect tree missing "row-swipe-2"
+  expect tree missing "row-swipe-3"
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -25,16 +27,14 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   tap "send"
   clock until state live.rows.1.title == "Retry the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
-  // A finger gets the platform's 44-point target, and the four verbs wait in the row's own menu.
-  expect layout "row-actions-40" width == 44
-  expect layout "row-actions-40" height == 44
-  tap "row-actions-40"
+  // The four verbs wait in the row's own menu, each at a finger's 44-point target.
+  tap "conversation-40" contextmenu
   clock settle
   expect text "chat-rename-40" == "Rename"
   expect text "chat-pin-40" == "Pin"
-  expect text "chat-archive-40" == "Hide from sidebar"
+  expect text "chat-archive-40" == "Hide from lists"
   expect text "chat-delete-40" == "Delete"
   expect layout "chat-delete-40" height == 44
   // The platform's own confirmation names the chat and its transcript, and cancelling leaves it alone.
@@ -45,16 +45,14 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   clock settle
   expect tree has "row-title-40"
   request GET "/test/received/conversation.manage/0"
-  // The same four at a wide window's quieter 24 points.
+  // The same four in a wide window's sidebar.
   resize 1280x840
   clock settle
-  expect layout "row-actions-40" width == 24
-  expect layout "row-actions-40" height == 24
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   expect text "chat-rename-40" == "Rename"
   expect text "chat-pin-40" == "Pin"
-  expect text "chat-archive-40" == "Hide from sidebar"
+  expect text "chat-archive-40" == "Hide from lists"
   expect text "chat-delete-40" == "Delete"
 
 test "a chat is renamed where its row is, and the person's name wins over the agent's"
@@ -65,6 +63,8 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -75,10 +75,10 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock until state live.rows.1.title == "Retry the deploy" within 15000
   clock settle
   expect text "conversation-heading" == "Retry the deploy"
-  back
+  tap "all-chip"
   clock settle
   // The platform's own prompt, holding the name the row shows now.
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-rename-40"
   clock settle
@@ -101,11 +101,11 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   expect text "text-102-0" == "And keep the old logs"
   expect state live.rows.1.title == "Deploys"
-  back
+  tap "all-chip"
   clock settle
   expect text "row-title-40" == "Deploys"
   // Cancelling the prompt changes nothing.
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-rename-40"
   clock settle
@@ -114,7 +114,7 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   expect state live.rows.1.title == "Deploys"
   // Empty words clear the person's name, and the chat is the agent's to name again from the next message.
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-rename-40"
   clock settle
@@ -131,13 +131,13 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
   expect text "conversation-heading" == "Tidy the deploy"
-  back
+  tap "all-chip"
   clock settle
   expect text "row-title-40" == "Tidy the deploy"
   // A wide window renames the same way, in the row's own menu.
   resize 1280x840
   clock settle
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-rename-40"
   clock settle
@@ -153,7 +153,7 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   expect text "conversation-heading" == "Deploys again"
 
-test "archiving a chat takes its row into the Archived fold, and it still opens and answers at its address"
+test "hiding a chat takes its row out of the sections into All bots, and it still opens and answers at its address"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
@@ -161,6 +161,8 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -170,28 +172,25 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   tap "send"
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-archive-40"
   clock until state live.archivedCount == 1 within 15000
   clock settle
-  // Out of the active list, into a section of its own, folded like Done and keeping its rows' room.
+  // Out of the sections, and listed only under All bots, where it says it is hidden.
   expect state live.rows.length == 1
-  expect tree has "archived"
-  expect text "archived-toggle" == "Hidden bots (1)"
-  expect state archivedRoom == 44
   expect tree missing "row-title-40"
-  expect tree has "archived-room"
-  tap "archived-toggle"
+  tap "all-bots"
   clock settle
-  expect tree missing "archived-room"
-  expect text "row-title-40" == "Tidy the deploy"
+  expect text "az-title-40" == "Tidy the deploy"
+  expect text "az-claim-40" == "Hidden"
   // The chat is the same chat: its address opens it, and it still answers.
-  tap "conversation-40"
+  tap "az-40"
   clock until state live.active == 40 within 15000
   clock settle
+  expect tree missing "bots-screen"
   expect text "conversation-heading" == "Tidy the deploy"
   expect enabled "composer"
   type "composer" "Are you still there?"
@@ -200,34 +199,40 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   clock until state live.entries.length == 3 within 15000
   clock settle
   expect text "text-102-0" == "Are you still there?"
-  back
+  tap "all-chip"
   clock settle
-  expect text "archived-toggle" == "Hidden bots (1)"
-  // Unarchiving restores the row to the active list, and the fold goes with its last row.
-  tap "row-actions-40"
+  // Showing it again restores the row to the sections.
+  tap "all-bots"
   clock settle
-  tap "chat-unarchive-40"
+  tap "az-40" contextmenu
+  clock settle
+  expect text "az-chat-unarchive-40" == "Show in lists"
+  tap "az-chat-unarchive-40"
   clock until state live.archivedCount == 0 within 15000
   clock settle
-  expect tree missing "archived"
+  back
+  clock settle
   expect text "row-title-40" == "Tidy the deploy"
   expect state live.rows.length == 2
-  // A wide window archives and unarchives the same way. The fold is still open, so the row it holds is on screen.
+  // A wide window hides and shows the same way, from the sidebar's row and from All bots.
   resize 1280x840
   clock settle
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-archive-40"
   clock until state live.archivedCount == 1 within 15000
   clock settle
-  expect state archivedRoom == 32
-  expect text "row-title-40" == "Tidy the deploy"
-  tap "row-actions-40"
+  expect tree missing "row-title-40"
+  tap "all-bots"
   clock settle
-  tap "chat-unarchive-40"
+  expect text "az-claim-40" == "Hidden"
+  tap "az-40" contextmenu
+  clock settle
+  tap "az-chat-unarchive-40"
   clock until state live.archivedCount == 0 within 15000
   clock settle
-  expect tree missing "archived"
+  back
+  clock settle
   expect text "row-title-40" == "Tidy the deploy"
 
 test "pinning sorts a chat above the rest, in the order pinned, and unpinning puts it back"
@@ -238,6 +243,8 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -247,7 +254,7 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   tap "send"
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -258,13 +265,13 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   tap "send"
   clock until state live.rows.1.title == "Trim the image" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   // Newest first among the chats that are not pinned, below the main chat.
   expect state live.rows.0.id == 1
   expect state live.rows.1.id == 41
   expect state live.rows.2.id == 40
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-pin-40"
   clock until state live.rows.1.id == 40 within 15000
@@ -273,7 +280,7 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   // The main chat still leads: a pin moves only the chats.
   expect text "row-title-1" == "Main"
   // Pinning the other chat puts it after the first: the order pinned, not the order of the ids.
-  tap "row-actions-41"
+  tap "conversation-41" contextmenu
   clock settle
   tap "chat-pin-41"
   clock until state live.rows.2.id == 41 within 15000
@@ -281,7 +288,7 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   expect state live.rows.1.id == 40
   // The menu says Unpin for a chat that is pinned, and unpinning restores the place its id gives it: newest first,
   // below the one that is still pinned.
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   expect text "chat-unpin-40" == "Unpin"
   tap "chat-unpin-40"
@@ -291,14 +298,14 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   // A wide window pins the same way: 41 was pinned first, so it leads the pinned pair.
   resize 1280x840
   clock settle
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-pin-40"
   clock settle
   clock until state live.rows.2.id == 40 within 15000
   clock settle
   expect state live.rows.1.id == 41
-  expect tree has "row-actions-40"
+  expect tree has "row-swipe-40"
 
 test "deleting a chat asks first, names what goes, and takes the row away for good"
   at "/repo"
@@ -308,6 +315,8 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -317,10 +326,10 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   tap "send"
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   // Nothing is deleted without the person's own confirmation.
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-delete-40"
   clock settle
@@ -329,7 +338,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   expect tree has "row-title-40"
   request GET "/test/received/conversation.manage/0"
   // The confirmation deletes it: the row goes, and nothing lists it again.
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-delete-40"
   clock settle
@@ -337,7 +346,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   clock until state live.rows.length == 1 within 15000
   clock settle
   expect tree missing "row-title-40"
-  expect tree missing "row-actions-40"
+  expect tree missing "row-swipe-40"
   request GET "/test/received/conversation.manage/1"
   // The chat stays gone when the app opens again.
   reload
@@ -358,7 +367,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   tap "send"
   clock until state live.rows.1.title == "Trim the image" within 15000
   clock settle
-  tap "row-actions-41"
+  tap "conversation-41" contextmenu
   clock settle
   tap "chat-delete-41"
   clock settle
@@ -366,7 +375,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   tap "chat-delete-confirm"
   clock until state live.rows.length == 1 within 15000
   clock settle
-  expect tree missing "row-actions-41"
+  expect tree missing "row-swipe-41"
 
 test "a chat a fork still reads cannot be removed, and the platform's own alert says why"
   at "/repo"
@@ -376,6 +385,8 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -386,7 +397,7 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
   // A conversation forked from one of this chat's messages reads the chat's history: the chat cannot go.
-  tap "message-actions-200"
+  tap "message-200" contextmenu
   clock settle
   tap "fork-message-200"
   clock until state forkAt == 200 within 15000
@@ -394,9 +405,9 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   tap "fork-go"
   clock until state live.active == 901 within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-delete-40"
   clock settle
@@ -412,7 +423,7 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   expect state chatError == ""
   // The chat is still there, still the person's own.
   expect text "row-title-40" == "Tidy the deploy"
-  expect tree has "row-actions-40"
+  expect tree has "row-swipe-40"
 
 test "New bot asks a name in the platform's own prompt, the bot wears a picture of its own, and its menu changes it"
   at "/repo"
@@ -424,8 +435,9 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   clock +10
   // Main, the primary bot, leads the list in its own picture.
   expect text "row-title-1" == "Main"
-  expect tree has "row-picture-1"
   expect state live.rows.0.picture == "🤖"
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   expect text "new-bot-hint" == "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message."
@@ -440,20 +452,18 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   clock until state live.entries.length == 1 within 15000
   clock settle
   expect state live.rows.1.title == "Researcher"
-  back
+  tap "all-chip"
   clock settle
   expect text "row-title-40" == "Researcher"
-  expect tree has "row-picture-40"
   expect state live.rows.1.picture == "🧭"
   // Its picture is one of the set, chosen from its row's own menu.
-  tap "row-actions-40"
+  tap "conversation-40" contextmenu
   clock settle
   tap "chat-picture-40"
   clock settle
   tap "chat-picture-40-🔭"
   clock until state live.rows.1.picture == "🔭" within 15000
   clock settle
-  expect tree has "row-picture-40"
   // Cancelling the prompt makes no bot.
   tap "new-bot"
   clock settle

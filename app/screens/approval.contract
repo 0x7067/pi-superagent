@@ -19,6 +19,10 @@ members App
     if decisionIndex + 1 < availableDecisions.length
       decisionCursor = decisionIndex + 1
       haptic("selection")
+  action pickDecision(k: number)
+    if k != decisionIndex and k < availableDecisions.length
+      decisionCursor = k
+      haptic("selection")
   action editApproval(identity: string, v: string)
     approvalEditFor = identity
     approvalEdit = v
@@ -32,9 +36,13 @@ members App
       haptic("impact-light")
       approvalError = ""
       approvalAnswering = d.identity
-      listAnswer = ""
+      let last = availableDecisions.length <= 1
       answered = answered.concat([d.identity])
       send decided = decideApproval(openId, d.taskId, decision, edited ? approvalEdit : d.body, edited)
+      // The card goes with its last answer, and the focus with it: to the composer on a wide window, to the open bot's
+      // pill under the chips, which raises no keyboard.
+      if last
+        focus(chipsOn ? "open-chip" : "composer")
 
 // An approval card over the composer: the call the gate parked, and the person's answer.
 component ApprovalCard
@@ -56,43 +64,39 @@ component ApprovalCard
     nextDecision: action
     onWeb: bool
     phone: bool
+    pickDecision: action
     prevDecision: action
     time: Time
     today: string
     toggleApprovalMore: action
   view
-    column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") overflow="hidden" max-height=(decisionRoom) animation="fadein 410ms ease both" testId="decision-box"
+    // A swipe across the card pages through the deck, as its dots do.
+    column pointer-events="auto" swipeleft=nextDecision swiperight=prevDecision touch-action="pan-y" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") overflow="hidden" max-height=(decisionRoom) animation="fadein 410ms ease both" role="group" aria-label=d.heading testId="decision-box"
       column min-height=0 flex-shrink=1 overflow="auto" testId="approval"
         column gap=10 padding=(phone ? "16px 16px 0" : "16px 18px 0") flex-shrink=0
+          // The deck's head: how many wait in this conversation and a dot per card to page by; the card's kind is its
+          // label for a screen reader, and its title says what it is.
           row gap=7 align-items="center" width="100%"
             row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
-            text d.heading font-size=12 font-weight=600 color="signal.wait" flex=1 testId="approval-heading"
+            text `${availableDecisions.length} waiting` font-size=12 font-weight=600 color="signal.wait" flex=1 font-variant-numeric="tabular-nums" testId="deck-count"
             if availableDecisions.length > 1
-              row gap=0 align-items="center" margin=(phone ? "-11px -14px -11px 0" : "0 -6px 0 0") testId="decision-stepper"
-                button press=prevDecision disabled=(decisionIndex == 0) appearance="none" width=(phone ? 44 : 26) height=(phone ? 44 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Previous" testId="decision-prev"
-                  :hover
-                    background-color="surface.hover"
-                    color="text.primary"
-                  Icon(kind="chevron-left", size=12)
-                text `${decisionIndex + 1} of ${availableDecisions.length}` font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId="decision-step-count"
-                button press=nextDecision disabled=(decisionIndex + 1 >= availableDecisions.length) appearance="none" width=(phone ? 44 : 26) height=(phone ? 44 : 26) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" aria-label="Next" testId="decision-next"
-                  :hover
-                    background-color="surface.hover"
-                    color="text.primary"
-                  Icon(kind="chevron-right", size=12)
+              row gap=0 align-items="center" margin=(phone ? "-14px -19px -14px 0" : "0 -4px 0 0") role="tablist" aria-label="Waiting calls" testId="decision-dots"
+                for k in range(availableDecisions.length) key=`dot-${k}`
+                  button press=pickDecision(k) appearance="none" display="flex" align-items="center" justify-content="center" width=(phone ? 44 : 16) height=(phone ? 44 : 20) padding=0 role="tab" aria-selected=(k == decisionIndex) aria-label=`Call ${k + 1} of ${availableDecisions.length}` testId=`decision-dot-${k}`
+                    row width=6 height=6 border-radius="radius.pill" background-color=(k == decisionIndex ? "text.secondary" : "line.strong")
           // A question is read whole: the person answers it from this card alone.
           if d.question
             text d.title font-size=17 font-weight=600 letter-spacing="-0.02em" line-height="22px" white-space="pre-wrap" overflow-wrap="anywhere" max-height=220 overflow="auto" margin-top=-4 testId="approval-title"
           else
             text d.title font-size=17 font-weight=600 letter-spacing="-0.02em" line-height="22px" line-clamp=3 margin-top=-4 testId="approval-title"
-          // What it would send, in a proof inset: the first input is the draft, read at reading size; the
-          // rest (the command that carries it) one tap further, under Show command.
+          // What it would send, in a proof inset: the first input is the draft, read at reading size with no label
+          // over it; the rest (the command that carries it) one tap further, under Show command, each named.
           if d.inputs.length > 0
             column gap=8 max-height=200 overflow="auto" padding=(phone ? "10px 13px" : "11px 14px") border-radius="radius.card" background-color="surface.proof" testId="approval-inputs"
               for i, n in d.inputs key=i.key
                 if n == 0 or approvalMore == d.identity
                   column gap=2
-                    if d.inputs.length > 1 or d.editable
+                    if n > 0 or d.editable
                       text i.label font-size=11 font-weight=600 color="text.tertiary" testId=`approval-label-${i.key}`
                     if n == 0
                       text i.value font-size=(phone ? 16 : 15) line-height="22px" color="text.primary" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`
@@ -106,11 +110,10 @@ component ApprovalCard
                 for c in d.code key=c.key
                   text c.text font-size=12 line-height="18px" class=Mono white-space="pre-wrap" overflow-wrap="anywhere" color=(c.mark == "+" ? "signal.ok" : (c.mark == "-" ? "signal.fail" : (c.mark == "⋯" ? "text.tertiary" : "text.primary"))) testId=`approval-code-${c.key}`
           // The draft it would send, which the person may change first: a framed field, apart from the
-          // read-only insets above.
+          // read-only insets above, which says what it is to a screen reader alone.
           if d.editable
             column gap=4
-              text d.bodyLabel font-size=11 font-weight=600 color="text.tertiary"
-              textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
+              textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) placeholder=d.bodyLabel rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
                 :focus-visible
                   border-color="focus.ring"
                   box-shadow="shadow.ring"
@@ -159,9 +162,10 @@ component ApprovalCard
               color="text.primary"
             text d.denyLabel
           if d.offerAlways
-            button press=decide(d, "always") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-always"
+            button press=decide(d, "always") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-always"
               :hover
                 background-color="surface.hover"
+                color="text.primary"
               text "Always allow"
           button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=30 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
             :hover

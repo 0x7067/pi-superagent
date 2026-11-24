@@ -95,9 +95,10 @@ test "a page removed from the Library takes its waiting proposal along, and anot
   clock settle
   clock until state live.loaded == true within 15000
   clock until state proposalText == "Mark step 2 done" within 15000
-  tap "workspace-menu-button"
+  tap "settings-button"
   clock settle
-  tap "menu-library"
+  clock settle
+  tap "settings-library"
   clock settle
   tap "library-p50" contextmenu
   clock settle
@@ -202,14 +203,15 @@ test "a reconnect after an open page's grant has expired draws the page again fr
 // later reconnect leaves it loaded although the grant the app was first given, before the page was on screen, has run
 // low.
 test "a page opened after a reconnect keeps its frame when the grant the app was first given runs low"
-  at "/repo"
-  size 390x844
+  at "/repo/bots"
+  size 1280x840
   request POST "/test/mode" {"scenario": "s-embed"}
   reload
   clock settle
   clock until state live.loaded == true within 15000
   clock settle
-  // The chat list is on screen: the app holds the page's first grant, and no frame is drawn from it.
+  // A wide window shows the list of every bot in place of a chat (a phone keeps the chat under it): the app holds
+  // the page's first grant, and no frame is drawn from it.
   request GET "/test/received/library.grant/1"
   expect tree missing "embed-frame-3-0"
   // Five hours on, a reconnect gives a fresh grant.
@@ -222,7 +224,7 @@ test "a page opened after a reconnect keeps its frame when the grant the app was
   clock settle
   request GET "/test/received/library.grant/2"
   // The chat opens and draws the page from that fresh grant.
-  tap "row-title-1"
+  tap "az-1"
   clock settle
   clock until state proposalText == "Mark step 2 done" within 15000
   clock settle
@@ -246,8 +248,8 @@ test "a page opened after a reconnect keeps its frame when the grant the app was
 // at hour 11.5 that grant has run low and it is drawn again from the grant minted then, not from the one of hour 8, so a
 // reconnect at hour 14.5 leaves it loaded.
 test "an open page drawn again after its grant ran low keeps the grant minted then through the next reconnect"
-  at "/repo"
-  size 390x844
+  at "/repo/bots"
+  size 1280x840
   request POST "/test/mode" {"scenario": "s-embed"}
   reload
   clock settle
@@ -263,7 +265,7 @@ test "an open page drawn again after its grant ran low keeps the grant minted th
   clock until state live.status == "live" within 15000
   clock settle
   request GET "/test/received/library.grant/2"
-  tap "row-title-1"
+  tap "az-1"
   clock settle
   clock until state proposalText == "Mark step 2 done" within 15000
   clock settle

@@ -79,12 +79,15 @@ export const view = (socket: Socket, conversationId: number): unknown => {
   let entries: unknown[] =
     conversationId === 2
       ? [
-          user(2, 2, "Question in the second conversation"),
-          assistant(3, 2, "Answer in the second conversation"),
+          user(2, 2, "Free the runner's disk before tonight's export."),
+          assistant(3, 2, "Cleared 38 GB of old build caches; the export has room now."),
         ]
       : conversationId > 2
         ? []
-        : [user(2, 1, "Hello agent"), assistant(3, 1, "Hello, I am here.")];
+        : [
+            user(2, 1, "Is the disk fix in?"),
+            assistant(3, 1, "Yes, it merged this morning in #212."),
+          ];
   // A conversation a fork made: the history up to its message, then the direction that opened it.
   const forked = forkedViews.get(conversationId);
   if (forked !== undefined) entries = forked;

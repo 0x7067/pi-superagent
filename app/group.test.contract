@@ -50,7 +50,7 @@ test "a group chat picks two to six bots, and a bot answers there in its own nam
   expect state live.entries.1.speakerName == "Main"
   expect state live.entries.1.speakerPicture == "🤖"
   // A group's row menu has no picture to change.
-  tap "row-actions-41"
+  tap "conversation-41" contextmenu
   clock settle
   expect tree missing "chat-picture-41"
   expect tree has "chat-rename-41"

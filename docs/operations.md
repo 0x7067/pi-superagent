@@ -203,7 +203,7 @@ The chat API refuses every request that carries neither a valid Cloudflare Acces
 admin token.
 
 A device token lets a script or app act as you without a browser sign-in. Sign in through Cloudflare Access,
-choose **Devices** in the workspace menu, then **Connect another device**, and paste the token into the client. A
+choose **Devices** in the settings, then **Connect another device**, and paste the token into the client. A
 token expires 90 days after it is issued, and a device token cannot create another one.
 
 Each token carries an id the Worker records when it issues it ([`src/devices.ts`](../src/devices.ts)): the **Devices**

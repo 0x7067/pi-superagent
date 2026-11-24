@@ -118,7 +118,7 @@ test "mobile routine controls keep a draft and offer Add without exposing deskto
   clock settle
   clock until state live.active == 40 within 15000
   type "composer" "Check the calendar on Monday."
-  tap "details-toggle-name"
+  tap "chip-40"
   clock settle
   tap "routine-sch-1"
   clock settle
@@ -185,7 +185,10 @@ test "a bot of the person's own takes a label from its details, and the main bot
   clock settle
   clock until state activeRole == "" within 15000
   expect text "details-label" == "Add a label"
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock settle
@@ -208,7 +211,10 @@ test "Library shows what this bot made, and another bot's things stay in that bo
   clock settle
   expect tree has "details-library-p24"
   expect tree missing "details-library-p31"
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock settle
@@ -299,7 +305,8 @@ test "a phone's take-over keeps the take-over page, and its details are a full-h
   clock settle
   // The phone opens the same live screen in a tab of its own: the take-over page, which the card links to.
   expect state screenHere == false
-  tap "details-toggle-name"
+  // On a phone the open bot's chip is its name, and it opens the details.
+  tap "chip-1"
   clock settle
   expect layout "details-panel" width == 390
   expect layout "details-close" width == 44
@@ -309,6 +316,14 @@ test "a phone's take-over keeps the take-over page, and its details are a full-h
   tap "details-close"
   clock settle
   expect tree missing "details-panel"
+  // Escape closes it too, as on a wide window's sheet.
+  tap "chip-1"
+  clock settle
+  expect tree has "details-panel"
+  type "root" key "Escape"
+  clock settle
+  expect tree missing "details-panel"
+  expect state live.active == 1
 
 test "Teach a task records on the bot's screen, and Stop & save hands the bot what the person showed, or Cancel drops it"
   at "/repo/chat/40"
@@ -401,7 +416,10 @@ test "a recording on one bot's screen keeps its controls in that bot's chat, and
   tap "teach-start"
   clock settle
   clock until state teaching == true within 15000
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock settle
@@ -462,7 +480,10 @@ test "a recording that reaches ten minutes while another chat is open goes to th
   tap "teach-start"
   clock settle
   clock until state teaching == true within 15000
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock +600000

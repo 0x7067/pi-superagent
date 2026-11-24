@@ -60,6 +60,7 @@
 //     server/features/config.ts         /api/config and /api/spend
 //     server/features/devices.ts        /api/tokens, /api/devices, POST /test/revoke-phone
 //     server/features/workspaces.ts     /api/workspaces and each workspace's Main
+//     server/features/many.ts           s-many's thirty bots in every state, POST /test/said {"id", "said"}
 //   and what they share in server/core.ts and server/entries.ts. This file keeps the server, its sign-in and router,
 //   and the session socket.
 import {
@@ -89,6 +90,7 @@ import { devicesFeature, phoneRevoked } from "./features/devices.ts";
 import { drafts, draftsFeature } from "./features/drafts.ts";
 import { fork } from "./features/fork.ts";
 import { pages } from "./features/library.ts";
+import { many } from "./features/many.ts";
 import { machine, machineFeature } from "./features/machine.ts";
 import { messages } from "./features/messages.ts";
 import { transcripts, view } from "./features/transcripts.ts";
@@ -115,6 +117,8 @@ features.push(
   config,
   devicesFeature,
   workspacesFeature,
+  // Last: s-many's chats and calls are answered here, in front of chats.ts and approvals.ts, which answer the rest.
+  many,
 );
 /** Each command's handler, by its type. */
 const commands = new Map(features.flatMap((feature) => Object.entries(feature.commands ?? {})));

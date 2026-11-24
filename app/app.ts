@@ -1123,6 +1123,8 @@ const workOf = (
     doing: unit.doing,
     section: unit.section,
     wakeAt: unit.wakeAt,
+    // A subagent's work folds under the conversation that started it.
+    parent: unit.role === "subagent" ? (summary?.owner?.conversationId ?? 0) : 0,
   };
 };
 
@@ -1317,6 +1319,7 @@ const needsOf = (
     preview: card.body?.text ?? card.inputs[0]?.value ?? "",
     quick: QUICK_KINDS.has(card.kind),
     draft: card.kind === "message",
+    at: card.askedAt ?? 0,
   })),
   ...forms.map((form) => ({
     key: `f-${form.id}`,
@@ -1328,6 +1331,7 @@ const needsOf = (
     preview: "",
     quick: false,
     draft: false,
+    at: form.askedAt,
   })),
 ];
 

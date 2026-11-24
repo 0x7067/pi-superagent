@@ -1,0 +1,109 @@
+use BackBar, Icon from "./parts.contract"
+use DeviceItem, Installed, Live, Rule, Sched, routeView from "./shapes.contract"
+
+members App
+  // The settings read what their rows count whenever they open, a reload on their own address included.
+  task settingsOpening when routeView(top(nav).name) == "settings" and not blocked key=`settings-${token}-${top(nav).id}`
+    after(1, readSettings)
+  action readSettings
+    loadDevices()
+    loadApps()
+    readRulesNow()
+
+// Everything the workspace is set up with, in a grouped list a person reaches from the gear: what the old workspace
+// menu held, each row with a count or a name where one helps.
+component SettingsScreen
+  inject
+    appsInstalled: Installed[]
+    askImport: action
+    askNewGroup: action
+    devicesList: DeviceItem[]
+    live: Live
+    openActivity: action
+    openApps: action
+    openConfig: action
+    openDevice: action
+    openLibrary: action
+    openMachine: action
+    openProfile: action
+    openRules: action
+    openVault: action
+    phone: bool
+    repoShort: string
+    rulesAllows: Rule[]
+    rulesAsks: Rule[]
+    scopeId: string
+    sheetScheduled: Sched[]
+    who: string
+    wide: bool
+  derive connected = appsInstalled.filter(a => a.status == "connected")
+  derive appsDetail = scopeId == "" ? repoShort : (match connected.at(0) { case some(a) => (connected.length > 1 ? `${a.title} +${connected.length - 1}` : a.title), case none => "" })
+  view
+    BackBar(title="Settings", ident="settings")
+    scroll id="settings-scroll" flex=1 min-height=0 padding="8px 16px 32px" background-color="surface.page"
+      column gap=22 max-width=(wide ? 560 : "100%") width="100%" margin="0 auto" testId="settings"
+        Group(title="Bots")
+          SettingsRow(icon="people", label="New group chat", detail="", press=askNewGroup, ident="settings-new-group", first=true)
+          SettingsRow(icon="download", label="Import a bot", detail="", press=askImport, ident="settings-import-bot", first=false)
+        Group(title="Work")
+          SettingsRow(icon="clock", label="Activity & schedules", detail=(sheetScheduled.length > 0 ? `${sheetScheduled.length} scheduled` : ""), press=openActivity, ident="settings-activity", first=true)
+          SettingsRow(icon="book", label="Library", detail="", press=openLibrary, ident="settings-library", first=false)
+        Group(title="Computer")
+          // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
+          if live.computerUrl != ""
+            link href=live.computerUrl target="_blank" box-sizing="border-box" display="flex" align-items="center" gap=12 min-height=44 padding="0 0 0 12px" color="text.primary" transition="background-color 140ms ease" testId="settings-computer"
+              :hover
+                background-color="surface.hover"
+              row width=22 flex-shrink=0 justify-content="center" color="text.secondary"
+                Icon(kind="monitor", size=17)
+              row flex=1 min-width=0 align-self="stretch" align-items="center" gap=8 padding="0 12px 0 0"
+                text "Screen" flex=1 font-size=(phone ? 17 : 14)
+                row color="text.tertiary"
+                  Icon(kind="external", size=12)
+          SettingsRow(icon="sliders", label="Computer settings", detail="", press=openMachine, ident="settings-machine", first=(live.computerUrl == ""))
+          SettingsRow(icon="phone", label="Devices", detail=(devicesList.length > 0 ? `${devicesList.length}` : ""), press=openDevice, ident="settings-devices", first=false)
+        Group(title="Access")
+          SettingsRow(icon="plug", label="Connect apps", detail=appsDetail, press=openApps, ident="settings-apps", first=true)
+          SettingsRow(icon="lock", label="Vault", detail="", press=openVault, ident="settings-vault", first=false)
+          SettingsRow(icon="shield", label="Approval rules", detail=(rulesAsks.length + rulesAllows.length > 0 ? `${rulesAsks.length + rulesAllows.length}` : ""), press=openRules, ident="settings-rules", first=false)
+        Group(title="")
+          SettingsRow(icon="doc", label="Workspace settings", detail="", press=openConfig, ident="settings-config", first=true)
+          SettingsRow(icon="person", label="Display name", detail=who, press=openProfile, ident="settings-profile", first=false)
+
+// A group of settings rows on a card, under a quiet heading of its own.
+component Group
+  props
+    title: string
+  inject
+    phone: bool
+  slot
+  view
+    column gap=6
+      if title != ""
+        text title font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" padding="0 12px" role="heading" aria-level=2
+      column border-radius="radius.sheet" background-color="surface.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair"
+        children
+
+// A settings row: its icon, its name, a detail at the trailing edge and a chevron; 44 points tall.
+component SettingsRow
+  props
+    icon: string
+    label: string
+    detail: string
+    press: action
+    ident: string
+    first: bool
+  inject
+    phone: bool
+  view
+    button press=press appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=12 width="100%" min-height=44 padding="0 0 0 12px" text-align="left" background-color="transparent" color="text.primary" transition="background-color 140ms ease" testId=ident
+      :hover
+        background-color="surface.hover"
+      row width=22 flex-shrink=0 justify-content="center" color="text.secondary"
+        Icon(kind=icon, size=17)
+      row flex=1 min-width=0 align-self="stretch" align-items="center" gap=8 padding="0 12px 0 0" border-top-width=(first ? 0 : 1) border-top-style="solid" border-top-color="line.hair"
+        text label flex=1 min-width=0 font-size=(phone ? 17 : 14) line-clamp=1
+        if detail != ""
+          text detail flex-shrink=1 min-width=0 max-width="50%" font-size=(phone ? 15 : 13) color="text.tertiary" line-clamp=1 testId=`${ident}-detail`
+        row color="text.tertiary"
+          Icon(kind="chevron-right", size=(phone ? 13 : 11))

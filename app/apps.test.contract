@@ -23,10 +23,15 @@ test "a Secure Form above the composer saves a key the bot never sees, and Conne
   clock settle
   // Answered, the form goes; the key became an app of its host, Connected.
   expect tree missing "secure-form"
-  tap "sidebar-connect-apps"
+  tap "settings-button"
+  clock settle
+  tap "settings-apps"
   clock settle
   clock data
   expect tree has "apps-screen"
+  // The row and the screen it opens say the same, and the workspace's repository is there, connected.
+  expect text "apps-title" == "Connect apps"
+  expect text "apps-repo-name" == "acme/web"
   expect text "plugin-installed-title-app_0000000000000001" == "Linear API key"
   expect text "plugin-installed-status-app_0000000000000001" == "Connected"
 
@@ -38,8 +43,9 @@ test "Plugins adds a catalog app, which needs auth until its sign-in in the brow
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-apps"
+  tap "settings-button"
+  clock settle
+  tap "settings-apps"
   clock settle
   clock data
   // Featured first; View all shows the rest of the catalog.
@@ -203,8 +209,9 @@ test "Settings → Vault saves and removes a login"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-vault"
+  tap "settings-button"
+  clock settle
+  tap "settings-vault"
   clock settle
   clock data
   expect tree has "vault-screen"

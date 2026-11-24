@@ -74,7 +74,7 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   file it made for the person with `save_result` ([`src/pages.ts`](../src/pages.ts)). A publish copies the files into the
   session's own SQLite ([`src/pages-store.ts`](../src/pages-store.ts)), so the page outlives the computer and a shared
   link shows what the bot published; publishing again with the item's id replaces it and keeps its link. The Library
-  (Library in the workspace menu) lists every item, newest first, with the bot that made it. Opening one goes through
+  (Library in the settings) lists every item, newest first, with the bot that made it. Opening one goes through
   `/api/pages/<id>` (the person's sign-in), which answers with a grant good for twelve hours on
   `/api/p/<workspace>/<grant>/`; a person who shares an item gets `/api/p/<workspace>/<token>/`, a 256-bit link
   anyone opens until they stop sharing it (a new share is a new link) or remove the item. Every file is served with
@@ -109,7 +109,7 @@ What a workspace kept of them is under [Sessions from before the coding agent le
   `/api/workspaces/<id>/computer/?chat=<id>`), where they watch the live screen, brought to the front on that bot's
   window, and use it to sign in, pass a CAPTCHA or a second factor; a list there brings another bot's screen to the
   front. The Worker proxies Voxl behind the app's own sign-in, and Voxl has no password to leak. The app shows that call as a `Take over` button
-  beside what the bot asks, and the workspace menu's `Open the computer's screen` opens the same page, on the open
+  beside what the bot asks, and the settings' `Screen` opens the same page, on the open
   chat's screen, at any time. The page also restarts the browser and signs it out of everything. The container's disk is ephemeral, so every stop closes Chrome over CDP (which writes its cookies)
   and keeps the profile, without caches, in the object's SQLite storage, and every start puts it back: sign-ins last
   across the 10-minute idle stop, restarts and days. A passkey stays on the person's own device and cannot be used
@@ -381,7 +381,7 @@ directory (`SessionIndex` `workspace-directory`) records whose it is, and anothe
 its own, kept in its storage: `maxDailySpend` and `record` (the mute), and nothing else; its triggers' URLs carry
 `?workspace=<id>`. It gets no GitHub client, and its prompt does not call any repository its own code: only the
 workspace of the repository the deployment is built from says that. The app opens one at `/ws/<id>/chat/1` and lists
-the person's workspaces, the repository's among them, in the workspace menu.
+the person's workspaces, the repository's among them, in the workspace switcher (the workspace's name at the head of `All`).
 
 `/` puts the person's own bots first, as Grok Bot's first launch does
 ([get started](https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot)): the app opens the workspace they had

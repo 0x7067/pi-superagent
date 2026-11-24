@@ -641,6 +641,7 @@ export function approvalGate(options: ApprovalsOptions) {
       const card: ApprovalCard = {
         ...reviewed.operation,
         tool: call.name,
+        askedAt: await memoOnce(api, "approvals.askedAt", async () => api.now(), context),
         ...(until === undefined ? {} : { expiresAt: until }),
         // Always allow saves an Allow rule, which an Ask first rule would overrule and a rule change cannot take.
         // Several writes have no one rule to save.
@@ -860,6 +861,7 @@ export function createAskTool(options: ApprovalsOptions): ToolRegistration {
         inputs: [],
         body: { ...ANSWER, text: "" },
         tool: ASK_TOOL_NAME,
+        askedAt: await api.memo("ask.askedAt", api.now(), context),
         ...(until === undefined ? {} : { expiresAt: until }),
         offerAlways: false,
       };

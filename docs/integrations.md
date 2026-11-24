@@ -190,7 +190,7 @@ A person can connect their own laptops and desktops to a workspace as more compu
 The workspace asks over that socket, and the connector runs what it asks as the person's own user, in their login
 shell and with their files and sign-ins.
 
-- **Connect.** Make a device token (**Devices** in the workspace menu), then on the machine, with Node 22 or newer:
+- **Connect.** Make a device token (**Devices** in the settings), then on the machine, with Node 22 or newer:
 
   ```sh
   curl -fsS -H "Authorization: Bearer $TOKEN" "$AGENT_URL/api/devices/laptop.mjs" -o laptop.mjs

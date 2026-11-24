@@ -55,6 +55,7 @@ const approvalGraph = (calls: readonly number[] = [31, 32]): unknown => ({
         owner: 30,
         state: GATE,
         approval: {
+          askedAt: 1_699_997_400_000,
           kind: "message",
           action: "gh pr comment",
           target: "#12",
@@ -79,6 +80,7 @@ const approvalGraph = (calls: readonly number[] = [31, 32]): unknown => ({
         owner: 30,
         state: { ...GATE, until: 1_700_003_600_000 },
         approval: {
+          askedAt: 1_699_999_200_000,
           kind: "message",
           action: "post_message",
           target: "#releases",
@@ -117,6 +119,7 @@ const questionGraph = (): unknown => ({
               owner: 34,
               state: GATE,
               approval: {
+                askedAt: 1_699_998_000_000,
                 kind: "question",
                 action: "ask",
                 title:
@@ -153,6 +156,7 @@ const extensionGraph = (): unknown => {
                 owner: 36,
                 state: GATE,
                 approval: {
+                  askedAt: 1_699_996_800_000,
                   kind: "extension",
                   action: "load_extension",
                   target: "extensions/standup.js",
@@ -197,6 +201,7 @@ const extensionGraph = (): unknown => {
                 owner: 36,
                 state: GATE,
                 approval: {
+                  askedAt: 1_699_997_100_000,
                   kind: "extension",
                   action: "load_extension",
                   target: "extensions/triage.js",

@@ -56,10 +56,10 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   // With nothing remembered, the newest.
   expect state scopeId == "ws:ws-b"
   expect state lastSpace == "ws-b"
-  // The workspace's own list, and its menu, reach the other one and the repository's.
-  back
+  // The workspace's name at the head of All opens the switcher, which reaches the other one and the repository's.
+  tap "all-chip"
   clock settle
-  tap "workspace-menu-button"
+  tap "header-title"
   expect tree has "workspace-repo"
   tap "menu-workspace-ws-a"
   clock settle
@@ -68,10 +68,11 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   expect state lastSpace == "ws-a"
   // The Delete button is reachable on a short phone; the root lists the remaining workspaces after deletion.
   resize 390x660
-  back
+  tap "all-chip"
   clock settle
-  tap "workspace-menu-button"
-  tap "menu-config"
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
   clock settle
   tap "workspace-delete"
   type "workspace-delete-input" "New workspace"
@@ -151,7 +152,7 @@ test "a repository reset discards the old conversation and a prompt the app had 
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
-  clock until state live.entries.2.text == "Streamed reply." within 15000
+  clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   request POST "/test/mode" {"deaf": true}
   type "composer" "Old request"
   tap "send"
@@ -237,34 +238,41 @@ test "replacing the primary bot changes the workspace's default and keeps explic
   tap "new-bot-create"
   clock until state live.active == 40 within 15000
   clock settle
-  back
+  // Replace primary bot is in Main's details: the chip that opens Main, then its pill.
+  tap "chip-1"
   clock settle
-  tap "workspace-menu-button"
-  tap "menu-primary-bot"
+  clock until state live.active == 1 within 15000
+  clock settle
+  tap "chip-1"
+  clock settle
+  tap "details-primary-bot"
   clock settle
   expect layout "primary-picker" width <= 390
   tap "primary-choice-40"
   tap "primary-confirm"
   clock until state live.primaryBot == 40 within 15000
   clock settle
-  tap "conversation-40"
+  tap "details-close"
+  clock settle
+  tap "chip-40"
   clock settle
   clock until state live.active == 40 within 15000
-  tap "details-toggle-name"
+  clock settle
+  tap "chip-40"
   clock settle
   expect text "details-primary" == "Primary bot"
   tap "details-close"
   clock settle
-  back
+  tap "all-chip"
   clock settle
-  tap "workspace-menu-button"
+  tap "header-title"
   tap "menu-new-workspace"
   clock settle
   clock until state spaceList.length == 2 within 15000
   clock until state live.status == "live" within 15000
-  back
+  tap "all-chip"
   clock settle
-  tap "workspace-menu-button"
+  tap "header-title"
   tap "menu-workspace-ws-primary"
   clock settle
   clock until state scopeId == "ws:ws-primary" within 15000
@@ -272,15 +280,29 @@ test "replacing the primary bot changes the workspace's default and keeps explic
   clock until state live.status == "live" within 15000
   clock settle
   clock until state live.active == 40 within 15000
-  back
+  tap "all-chip"
   clock settle
   tap "conversation-1"
   clock settle
   clock until state live.active == 1 within 15000
+  expect state live.primaryBot == 40
+  expect state routed == "1"
+
+
+// Loaded at its URL, as a reload does: a reload after one bot replaced another in place goes back to the first, on the
+// base revision too (Exact's web host), so the link is loaded rather than reached and reloaded.
+test "an explicit Main link keeps Main after the primary bot changes"
+  at "/ws/ws-primary/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-details", "served": false}
+  request POST "/api/workspaces" {"id": "ws-primary"}
+  request PUT "/api/workspaces/ws-primary/primary-bot" {"conversationId": 40}
   reload
   clock settle
-  clock until state live.status == "live" within 15000
-  expect state live.primaryBot == 40
+  clock until state live.primaryBot == 40 within 15000
+  clock until state live.active == 1 within 15000
+  clock settle
+  expect state routed == "1"
   expect state live.active == 1
 
 

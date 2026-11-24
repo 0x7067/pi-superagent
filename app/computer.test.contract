@@ -15,29 +15,29 @@ test "a bot's hand-over of the browser's screen shows a Take over button with wh
   // The hand-over waits for the person, so it stays in view when the turn folds its work away.
   expect tree has "take-over-3"
 
-test "the workspace menu opens the computer's screen"
+test "the settings open the computer's screen"
   at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
+  tap "settings-button"
   clock settle
-  expect text "menu-computer" == "Open the computer's screen"
-  // It is a menu item like the rest: their height, and a finger's 44 points on a phone.
-  expect layout "menu-computer" height == 30
-  expect layout "menu-library" height == 30
+  expect text "settings-computer" == "Screen"
+  // It is a row like the rest of the settings: their 44 points.
+  expect layout "settings-computer" height == 44
+  expect layout "settings-library" height == 44
 
-test "every item of the workspace menu is a finger's 44 points on a phone"
+test "every item of the workspace switcher is a finger's 44 points on a phone"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
+  tap "all-chip"
   clock settle
-  expect layout "menu-computer" height == 44
-  expect layout "menu-library" height == 44
+  tap "header-title"
+  clock settle
   expect layout "menu-new-workspace" height == 44

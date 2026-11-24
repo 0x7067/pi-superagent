@@ -10,10 +10,10 @@ test "the Library lists what the bots made, newest first, with the bot that made
   reload
   clock settle
   clock until state live.library.length == 3 within 15000
-  tap "workspace-menu-button"
+  tap "settings-button"
   clock settle
-  expect text "menu-library" == "Library"
-  tap "menu-library"
+  clock settle
+  tap "settings-library"
   clock settle
   expect tree has "library-screen"
   expect text "library-title" == "Library"

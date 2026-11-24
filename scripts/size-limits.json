@@ -13,7 +13,8 @@
       "approval.contract",
       "composer.contract",
       "computer.contract",
-      "details.contract"
+      "details.contract",
+      "switcher.contract"
     ]
   }
 }

@@ -520,6 +520,7 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
             ? { text: code, diff: false }
             : { text: lineDiff(current.code, code), diff: true },
         tool: LOAD_EXTENSION_TOOL_NAME,
+        askedAt: await api.memo("extensions.askedAt", api.now(), context),
         ...(until === undefined ? {} : { expiresAt: until }),
         offerAlways: false,
       };
