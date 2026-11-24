@@ -472,7 +472,7 @@ test "the settings reach everything the workspace menu held"
   clock settle
   expect tree has "settings-screen"
   expect text "settings-activity-detail" == "3 scheduled"
-  expect layout "settings-library" height == 44
+  expect layout "settings-library" height == 48
   tap "settings-activity"
   clock settle
   expect tree has "activity-screen"

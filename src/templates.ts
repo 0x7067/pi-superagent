@@ -19,6 +19,7 @@ import {
   readBotExtensions,
 } from "./extensions.ts";
 import { claimSend, handoffInput } from "./handoff.ts";
+import { fetchMarketplaceListing, marketplaceListing } from "./marketplace.ts";
 import { addNote, BotMemory, MAX_BOT_NOTES } from "./memory.ts";
 import { chatName, createChat, PersonChat, pictureOf } from "./person-chat.ts";
 import {
@@ -611,6 +612,14 @@ type ImportRecord = {
   onboarding?: number;
   notAdded?: string[];
 };
+// A retry uses the same public listing even if its creator edits it between skill writes.
+const MarketplaceSource = defineDoc<{ template?: string }>({
+  kind: "app.marketplace-source",
+  scope: "task",
+  version: 1,
+  initial: () => ({}),
+  checkpointWhen: () => false,
+});
 const TemplateImports = defineDoc<{ made: Record<string, ImportRecord> }>({
   kind: "app.template-imports",
   version: 1,
@@ -784,18 +793,45 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
       "routines, and nothing of anyone's history. No skill's workflow script is installed, no routine that runs " +
       "one is armed and no extension is written: the new bot shows the person each in its own chat and sets it up " +
       "once they agree. Use " +
-      "it when a person gives you a template's code or link.",
+      "it when a person gives you a template code, a shared link or an https://x.ai/bot/marketplace/bots/ listing URL. Marketplace routines and integrations are imported as setup notes.",
     parameters: obj({
       code: str({ minLength: 1, maxLength: 2_000, description: "The code or link" }),
     }),
     replay: "safe",
     execute: async ({ code: given }: { readonly code: string }, api, context) => {
-      const store = access.store();
-      if (store === undefined) return text("Not imported: this deployment keeps no templates.");
-      const code = templateCodeOf(given);
-      if (code === undefined) return text("Not imported: that is not a template's code or link.");
-      const template = await store.get(code);
-      if (template === undefined) return text(`Not imported: no template has code ${code}.`);
+      const listing = marketplaceListing(given);
+      const code = listing?.href ?? templateCodeOf(given);
+      if (!code)
+        return refused("Paste a workspace template code or the x.ai marketplace listing URL.");
+      let template: BotTemplate | undefined;
+      if (listing) {
+        try {
+          const saved = await api.snapshot(MarketplaceSource, api.taskId, context);
+          const source: BotTemplate = saved?.template
+            ? JSON.parse(saved.template)
+            : await fetchMarketplaceListing(listing);
+          template = parseTemplate(source);
+          if (
+            !template ||
+            template.skills.length !== source.skills.length ||
+            template.instructions.length !== source.instructions.length
+          )
+            return refused("This listing exceeds the workspace's template limits.");
+          if (!saved?.template)
+            await api.commit(async (tx) => {
+              (await tx.doc(MarketplaceSource, api.taskId)).template = JSON.stringify(source);
+            }, context);
+        } catch (error) {
+          return refused(
+            `Could not import the xAI listing. ${error instanceof Error ? error.message : "Try again."}`,
+          );
+        }
+      } else {
+        const store = access.store();
+        if (!store) return refused("This deployment keeps no workspace templates.");
+        template = await store.get(code);
+        if (!template) return refused(`Not imported: no template has code ${code}.`);
+      }
       const now = api.now();
       const carried = scriptsOf(template);
       // A rerun of a call that made its bot finds it below, past the checks and the claim it already passed.

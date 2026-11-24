@@ -8,7 +8,7 @@ component Gate
   view
     // A welcome card holds a field too: it centers in what the keys leave, not under them.
     column width="100%" height="100%" box-sizing="border-box" align-items="center" justify-content="center" overflow-y="auto" padding-top=`calc(var(--exact-safe-area-inset-top) + 24px)` padding-right=20 padding-bottom=`calc(var(--exact-safe-area-inset-bottom) + 24px + ${keys}px)` padding-left=20 background-color="surface.sidebar" testId=ident
-      column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius="radius.control" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair"
+      column gap=14 box-sizing="border-box" width="100%" max-width="24rem" padding="28px 24px" border-radius="radius.float" background-color="surface.card" border-width=1 border-style="solid" border-color="line.hair"
         children
 
 component SidebarToggle
@@ -280,15 +280,31 @@ component BackBar
     phone: bool
     sheetOpen: bool
   view
-    header display="flex" align-items="center" flex-shrink=0 min-height=(phone ? 52 : 48) padding="0 8px" background-color="surface.page" border-bottom-width=0
-      row width=88 flex-shrink=0
+    header display="flex" align-items="center" flex-shrink=0 min-height=(phone ? 52 : 48) padding="0 8px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      row width=(phone ? 66 : 88) flex-shrink=0
         button id="back" press=back appearance="none" display="flex" align-items="center" gap=2 min-height=44 padding="0 10px 0 4px" border-radius="radius.control" background-color="transparent" font-size=17 color="text.primary" transition="background-color 140ms ease" aria-label=(sheetOpen ? "Back to all bots" : "Back") testId=`${ident}-back`
           :hover
             background-color="surface.hover"
           Icon(kind="chevron-left", size=18)
           text (sheetOpen ? "Bots" : "Back")
       text title flex=1 min-width=0 font-size=17 font-weight=600 text-align="center" line-clamp=1 role="heading" aria-level=2 testId=`${ident}-title`
-      row width=88 flex-shrink=0 aria-hidden=true
+      row width=(phone ? 66 : 88) flex-shrink=0 aria-hidden=true
+
+// Every secondary sheet puts its heading and dismissal in the same place.
+component SheetHeader
+  props
+    title: string
+    ident: string
+    nested: bool
+  inject
+    back: action
+  view
+    header display="flex" align-items="center" gap=10 padding="6px 12px 6px 20px" min-height=52 box-sizing="border-box" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      text title flex=1 min-width=0 font-size=19 font-weight=600 letter-spacing="-0.02em" line-clamp=1 role="heading" aria-level=1 testId=`${ident}-title`
+      button id="back" press=back appearance="none" width=44 height=44 padding=0 display="flex" align-items="center" justify-content="center" border-radius="radius.pill" color="text.secondary" aria-label=(nested ? "Back to connected apps" : "Close") testId=`${ident}-close`
+        :hover
+          background-color="surface.hover"
+        Icon(kind=(nested ? "chevron-left" : "x"), size=17)
 
 // The connection lost and coming back, with a Retry that reconnects at once.
 component LostPill

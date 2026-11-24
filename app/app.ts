@@ -659,14 +659,12 @@ const clipped = (words: string, limit = 120): string => {
 };
 
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
-const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/;
+const HOST_REPORT = /^\[((?:subagent|superagent) [^\]\n]{0,200})\]\s*/;
 
 const eventOf = (
-  source: string,
+  label: string,
   said: string,
 ): { label: string; tone: "ready" | "failed" | ""; text: string; url: string } => {
-  const item = /^work item (\S+) "(.*)"$/.exec(source);
-  const label = item === null ? source : `${item[2]} (${item[1]})`;
   const ready = /^ready for review:\s*(https?:\/\/\S+)$/.exec(said);
   if (ready !== null) {
     return { label, tone: "ready", text: "Ready for review", url: ready[1] ?? "" };
@@ -906,7 +904,7 @@ const messagesOf = (
       } = execution;
       const args = recordOf(execution.args);
       if (isRelay(execution)) {
-        relayStrings.push(execution.name === "work_item_message" ? "worker" : "subagent");
+        relayStrings.push("subagent");
         continue;
       }
       if (execution.name === TAKE_OVER_TOOL && execution.status === "completed")
@@ -1186,6 +1184,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
     rows.push({
       id: main.id,
       kind: "chat",
+      treeRoot: 0,
+      branches: [],
       title: MAIN_BOT_NAME,
       phrase,
       searchText: `${MAIN_BOT_NAME} main chat bot ${phrase}`.toLowerCase(),
@@ -1217,6 +1217,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
     const row: Row = {
       id: chat.id,
       kind: "chat",
+      treeRoot: 0,
+      branches: [],
       title,
       phrase,
       searchText: `${title} ${chat.label ?? ""} ${phrase} chat bot`.toLowerCase(),
@@ -1240,6 +1242,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
     forks.push({
       id: conversation.id,
       kind: "fork",
+      treeRoot: 0,
+      branches: [],
       title,
       phrase,
       searchText: `${title} ${phrase}`.toLowerCase(),
@@ -1250,6 +1254,33 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       group: false,
       label: "",
     });
+  }
+  const children = new Map<number, Row[]>();
+  const byId = new Map(state.conversations.map((c) => [c.id, c]));
+  const visible = new Set([...rows, ...archived, ...forks].map((row) => row.id));
+  for (const fork of forks.toSorted((left, right) => left.id - right.id)) {
+    const source = byId.get(fork.id);
+    let parent = source?.forkParent ?? source?.owner?.conversationId;
+    // A subagent has no roster row. Attach its fork below the bot whose conversation owns it.
+    const visited = new Set<number>();
+    while (parent !== undefined && !visible.has(parent) && !visited.has(parent)) {
+      visited.add(parent);
+      parent = byId.get(parent)?.owner?.conversationId;
+    }
+    if (parent === undefined || !visible.has(parent)) continue;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(fork);
+    children.set(parent, siblings);
+  }
+  for (const root of [...rows, ...archived]) {
+    const pending = (children.get(root.id) ?? []).map((row) => ({ row, depth: 1 })).reverse();
+    while (pending.length) {
+      const { row, depth } = pending.pop()!;
+      row.treeRoot = root.id;
+      root.branches.push({ id: row.id, title: row.title, depth });
+      for (const child of (children.get(row.id) ?? []).slice().reverse())
+        pending.push({ row: child, depth: depth + 1 });
+    }
   }
   return { rows, forks, archivedRows: archived };
 };

@@ -253,7 +253,7 @@ component DetailsPanel
                   :hover
                     background-color="surface.hover"
                   text live.activeTitle font-size=19 font-weight=600 color="text.primary" text-align="center" line-clamp=2 overflow-wrap="anywhere"
-                button press=askLabel appearance="none" max-width="100%" min-height=(phone ? 36 : 24) padding="0 8px" border-radius="radius.control" font-size=13 color=(activeRole != "" ? "text.secondary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" testId="details-label"
+                button press=askLabel appearance="none" max-width="100%" min-height=(phone ? 44 : 24) padding="0 8px" border-radius="radius.control" font-size=13 color=(activeRole != "" ? "text.secondary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" testId="details-label"
                   :hover
                     background-color="surface.hover"
                     color="text.primary"
@@ -265,14 +265,14 @@ component DetailsPanel
                 text "Primary bot" font-size=12 color="text.tertiary" testId="details-primary"
                 // Main's details are where the workspace's primary bot is replaced by another of its bots.
                 if scopeId != "" and live.status == "live"
-                  button press=askPrimaryBot appearance="none" min-height=(phone ? 36 : 24) padding="0 8px" border-radius="radius.control" font-size=13 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="details-primary-bot"
+                  button press=askPrimaryBot appearance="none" min-height=(phone ? 44 : 24) padding="0 8px" border-radius="radius.control" font-size=13 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="details-primary-bot"
                     :hover
                       background-color="surface.hover"
                       color="text.primary"
                     text "Replace primary bot"
             row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.chip" testId="details-tabs"
               for t in ["details", "library", "computer"] key=t
-                button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "shadow.low" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
+                button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 44 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "shadow.low" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
                   :hover
                     color="text.primary"
                   text (t == "details" ? "Details" : (t == "library" ? "Library" : "Computer"))
@@ -402,7 +402,7 @@ component DetailsPanel
                         row font-size=12 color="text.secondary"
                           Stamp(at=l.at, day=today, offset=time.utcOffset, dateId=`details-library-date-${l.id}`, timeId=`details-library-time-${l.id}`, seconds=false)
                     if l.shared != ""
-                      button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=(phone ? 36 : 26) padding="0 9px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`details-library-copy-${l.id}`
+                      button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=(phone ? 44 : 26) padding="0 9px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`details-library-copy-${l.id}`
                         Icon(kind=(libraryCopied == l.id ? "check" : "link"), size=12)
                         text (libraryCopied == l.id ? "Copied" : "Shared")
             // A group has no screen of its own: each of its bots has one, in its own chat.

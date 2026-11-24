@@ -431,7 +431,7 @@ const gapBetween = (
 ): boolean => gaps.some((gap) => gap.after >= before && gap.upTo <= after);
 
 export const isRelay = ({ name, status }: ExecutionRow): boolean =>
-  (name === "work_item_message" || name === "subagent_message") && status !== "failed";
+  name === "subagent_message" && status !== "failed";
 
 /**
  * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes (a failure,

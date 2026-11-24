@@ -1,27 +1,14 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { ConversationId, Cursor, Harness, Storage, TaskId } from "@earendil-works/pi-durable";
+import {
+  ROOT_CONVERSATION_ID,
+  type ConversationId,
+  type Cursor,
+  type Harness,
+  type Storage,
+  type TaskId,
+} from "@earendil-works/pi-durable";
 import { SandboxAssignment } from "./subagents.ts";
-
-/**
- * What a session keeps of the work items after the coding agent left the core (ADR 0001, "The coding agent is
- * retired"). A session that ran work items before still holds their documents, their tasks and their conversations;
- * none of that code exists any more, so the session retires them as it opens:
- *
- * - every task of a retired kind that is still live is aborted. Its definition is gone, so pi-durable settles it
- *   `orphaned` and runs nothing of it; left alone it would stay blocked on its missing definition for good.
- * - the conversation each stored work item ran in, and the triage conversation, become history: they stay listed and
- *   readable, and a person's message there is refused, as one to any closed conversation is.
- * - a turn still live in one of them, a worker's run that a restart cut off, is aborted, and the inputs queued behind
- *   it are withdrawn: pi-durable would otherwise resume it, with the coding tools and the worker's sandbox, in a
- *   conversation that is history. Both settle `unanswered`, `aborted`.
- * - the documents stay where they are, read by nothing but this. Rewriting them would gain nothing and lose the record
- *   of what was done; a branch or pull request a work item left on GitHub is a person's to finish.
- *
- * Every step is idempotent: a session opened again finds nothing live and every conversation already marked. None of
- * them starts the scheduler: an abort only marks a task, and its abort handler runs once the session resumes, so it
- * runs before any of the work it stops could.
- */
 
 /** The task kinds the work-item machinery defined: its runs, its triage, its deliveries and its hand-back expiry. */
 export const RETIRED_TASK_KINDS = [
@@ -70,7 +57,7 @@ export async function retiredWorkConversations(
   const found = new Set<ConversationId>();
   for (const item of [...items, value.triage]) {
     const id = conversationOf(item);
-    if (id !== undefined) found.add(id);
+    if (id !== undefined && id !== ROOT_CONVERSATION_ID) found.add(id);
   }
   return [...found];
 }

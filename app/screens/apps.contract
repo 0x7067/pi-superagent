@@ -1,4 +1,4 @@
-use AppTile, Icon, Spin from "./parts.contract"
+use SheetHeader, AppTile, Icon, Spin from "./parts.contract"
 use AppItem, Apps, Installed, Live, Mono, Plugin, appStatusWord, routeView, scopePath from "./shapes.contract"
 
 members App
@@ -231,11 +231,7 @@ component AppsScreen
     toggleAllPlugins: action
     toggleCustom: action
   view
-    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
-      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="apps-close"
-        image "symbol:close"
-      text "Connect apps" font-size=17 font-weight=600 role="heading" aria-level=1 testId="apps-title"
-      row width=36
+    SheetHeader(title="Connect apps", ident="apps", nested=false)
     scroll flex=1 min-height=0
       column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
         text "Apps every bot of this workspace can use. You sign in with the app itself; the Worker keeps the token sealed and adds it on the way out, so bots never see it." font-size=14 color="text.secondary" testId="apps-caption"
@@ -351,11 +347,7 @@ component ConnectorScreen
     slackUrlCopied: bool
     toggleTool: action
   view
-    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
-      button id="back" press=back buttonStyle="glass" aria-label="Back" testId="plugin-close"
-        image "symbol:close"
-      text (match pluginPage.at(0) { case some(a) => a.title, case none => "Plugin" }) font-size=17 font-weight=600 role="heading" aria-level=1
-      row width=36
+    SheetHeader(title=(match pluginPage.at(0) { case some(a) => a.title, case none => "Plugin" }), ident="plugin", nested=true)
     scroll flex=1 min-height=0
       column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
         if appsError != ""
@@ -470,11 +462,7 @@ component VaultScreen
     saveLogin: action
     scopeId: string
   view
-    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
-      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="vault-close"
-        image "symbol:close"
-      text "Vault" font-size=17 font-weight=600 role="heading" aria-level=1
-      row width=36
+    SheetHeader(title="Vault", ident="vault", nested=false)
     scroll flex=1 min-height=0
       column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
         text "Logins the bots use to sign in to sites in the computer's browser. The Worker keeps each one sealed and types it in; bots never see the password." font-size=14 color="text.secondary" testId="vault-caption"

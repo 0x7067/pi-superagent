@@ -95,10 +95,10 @@ describe("work capsules", () => {
     ).toBe("Messaged subagent (1 failed)");
     expect(
       summarizeWorkCapsule([
-        { name: "work_items", status: "completed", args: {} },
+        { name: "subagent_list", status: "completed", args: {} },
         { name: "nothing_to_report", status: "completed", args: {} },
       ]),
-    ).toBe("Checked work items, completed quiet check");
+    ).toBe("Checked subagents, completed quiet check");
     expect(toolTarget({ command: "pnpm lint\n--fix" })).toBe("pnpm lint");
   });
 

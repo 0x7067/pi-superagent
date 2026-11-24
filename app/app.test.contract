@@ -814,18 +814,6 @@ test "a person without an Access identity is welcomed for a display name once, a
   expect tree missing "name-screen"
   expect state username == "Kim Lee"
 
-test "a control's hold reads as a quiet machine line in a retired work item's own conversation"
-  at "/repo/chat/8"
-  request POST "/test/mode" {"scenario": "s-work"}
-  reload
-  clock +1
-  clock +1
-  clock until state live.active == 8 within 15000
-  // The worker's conversation, history now, carries the one line its control wrote.
-  expect text "role-2" == "System"
-  expect text "text-2-0" == "On hold for ada until the product design is settled."
-  expect tree missing "bubble-2"
-
 test "Activity & schedules opens from the settings, and the sidebar names a failed bot and the work running"
   time-zone "UTC"
   locale "en-US"
@@ -1171,14 +1159,14 @@ test "a scheduled check that held its silence leaves its run and no message; the
   expect text "text-2-0" == "Check whether item c1 finished or failed"
   expect tree has "role-2"
   // The turn is done, so its work folds: the quiet check leaves the user's question and one summary line.
-  expect text "turn-label-2" == "Checked work items, completed quiet check"
+  expect text "turn-label-2" == "Checked subagents, completed quiet check"
   expect tree missing "fold-3"
   tap "turn-toggle-2"
   expect tree has "fold-3"
   tap "fold-3"
-  expect text "tool-name-3-0" == "work_items"
+  expect text "tool-name-3-0" == "subagent_list"
   expect text "tool-name-3-1" == "nothing_to_report"
-  expect state live.entries.1.toolsLabel == "Checked work items, completed quiet check"
+  expect state live.entries.1.toolsLabel == "Checked subagents, completed quiet check"
   expect text "tool-out-3-1-0" == "The scheduled instruction is complete; the person is told nothing."
   expect tree missing "text-5-0"
   expect tree missing "message-6"
@@ -1189,7 +1177,7 @@ test "a scheduled check that held its silence leaves its run and no message; the
   clock until state live.status == "live" within 15000
   expect text "text-2-0" == "Check whether item c1 finished or failed"
   // A reload settles the transcript back to its reading state: turns folded, the same words underneath.
-  expect text "turn-label-2" == "Checked work items, completed quiet check"
+  expect text "turn-label-2" == "Checked subagents, completed quiet check"
   expect tree missing "text-5-0"
   expect text "text-8-0" == "Nothing to report."
   tap "turn-toggle-2"

@@ -261,7 +261,7 @@ members App
     if focusMsg == id
       focusMsg = 0
   action startFork(id: number, text: string)
-    revealed = id
+    revealed = 0
     forkAt = id
     forkDirection = ""
     forkExcerpt = text
@@ -412,8 +412,8 @@ component ChatScreen
             :hover
               background-color="surface.hover"
             if activePicture != ""
-              BotMark(picture=activePicture, size=22, ident="conversation-picture")
-            text live.activeTitle font-size=15 font-weight=600 letter-spacing="-0.015em" line-clamp=1 role="heading" aria-level=2 min-width=0 testId="conversation-heading"
+              BotMark(picture=activePicture, size=28, ident="conversation-picture")
+            text live.activeTitle font-size=17 font-weight=600 letter-spacing="-0.015em" line-clamp=1 role="heading" aria-level=2 min-width=0 testId="conversation-heading"
         if lost and sidebarHidden
           LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
         button press=toggleDetails appearance="none" flex-shrink=0 width=32 height=32 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" background-color=(panelShown ? "surface.selected" : "transparent") color=(panelShown ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation details" aria-pressed=panelShown testId="info-toggle"
@@ -486,8 +486,9 @@ component ChatScreen
                                 text "Set up a focused bot"
                   else if emptyChat
                     column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
-                      text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
-                      text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
+                      BotMark(picture=activePicture, size=48, ident="empty-bot-picture")
+                      text live.activeTitle font-size=21 font-weight=600 color="text.primary"
+                      text "Send a message to start this conversation." font-size=14 color="text.secondary" text-align="center" testId="empty"
                   for m in visibleEntries key=m.id
                     column id=`message-${m.id}` contextmenu=holdMessage(m.id, (m.role == "user" and m.lines.length > 0) or (m.role == "assistant" and m.label != "" and m.text != "")) position="relative" gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" hover=hoverMessage(m.id) focusin=focusMessage(m.id) focusout=blurMessage(m.id) testId=`message-${m.id}`
                       if m.gapBefore != 0

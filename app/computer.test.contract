@@ -25,9 +25,9 @@ test "the settings open the computer's screen"
   tap "settings-button"
   clock settle
   expect text "settings-computer" == "Screen"
-  // It is a row like the rest of the settings: their 44 points.
-  expect layout "settings-computer" height == 44
-  expect layout "settings-library" height == 44
+  // It is a row like the rest of the settings: their 48 points.
+  expect layout "settings-computer" height == 48
+  expect layout "settings-library" height == 48
 
 test "every item of the workspace switcher is a finger's 44 points on a phone"
   at "/repo"

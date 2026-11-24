@@ -1,4 +1,4 @@
-use Icon, Spin, Stamp from "./parts.contract"
+use SheetHeader, Icon, Spin, Stamp from "./parts.contract"
 use Live, Sched, Time, Work, scopePath from "./shapes.contract"
 
 members App
@@ -46,10 +46,7 @@ component ActivityScreen
     waitingWork: Work[]
     workingWork: Work[]
   view
-    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
-      text "Activity & schedules" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1 testId="activity-title"
-      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="activity-close"
-        image "symbol:close"
+    SheetHeader(title="Activity & schedules", ident="activity", nested=false)
     scroll id="activity-list" flex=1 min-height=0 padding="12px 16px 24px"
       column gap=16 max-width="38rem" width="100%" margin="0 auto"
         if not live.activityLoaded and not lostImmediate
@@ -93,7 +90,7 @@ component ActivityScreen
                       Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
                 // A routine's own run history, folded under its row: each recent run, when it ended and how it went.
                 if s.runs.length > 0
-                  button press=toggleRuns(s.routine) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=30 padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(runsOpen == s.routine) testId=`runs-toggle-${s.id}`
+                  button press=toggleRuns(s.routine) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=(phone ? 44 : 30) padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(runsOpen == s.routine) testId=`runs-toggle-${s.id}`
                     :hover
                       background-color="surface.hover"
                       color="text.primary"

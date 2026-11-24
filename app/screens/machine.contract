@@ -1,3 +1,4 @@
+use SheetHeader from "./parts.contract"
 use Laptop, LaptopLink, Machine, Mono, routeView from "./shapes.contract"
 
 members App
@@ -114,11 +115,7 @@ component MachineScreen
     scopeId: string
     toggleLaptop: action
   view
-    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
-      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="machine-close"
-        image "symbol:close"
-      text "Computer" font-size=17 font-weight=600 role="heading" aria-level=1
-      row width=36
+    SheetHeader(title="Computer", ident="machine", nested=false)
     scroll flex=1 min-height=0
       column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
         text "The computer every bot of this workspace works on: its files, shell and servers. Conversations, the browser's sign-ins and connected apps are kept apart from it, and nothing here touches them." font-size=14 color="text.secondary" testId="machine-caption"

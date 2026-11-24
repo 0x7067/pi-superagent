@@ -1,6 +1,6 @@
 diff --git a/dist/harness/submission-checkpoint.d.ts b/dist/harness/submission-checkpoint.d.ts
 new file mode 100644
-index 0000000..7d624cf
+index 0000000000000000000000000000000000000000..7d624cf91d113cef6e1cc076bc9758d5fb4201ea
 --- /dev/null
 +++ b/dist/harness/submission-checkpoint.d.ts
 @@ -0,0 +1,7 @@
@@ -13,7 +13,7 @@ index 0000000..7d624cf
 +): Promise<SettledSubmissionRecord | undefined>;
 diff --git a/dist/harness/submission-checkpoint.js b/dist/harness/submission-checkpoint.js
 new file mode 100644
-index 0000000..0469a44
+index 0000000000000000000000000000000000000000..0469a44eef52304b7b4c8a978ffdbc205cec7cdb
 --- /dev/null
 +++ b/dist/harness/submission-checkpoint.js
 @@ -0,0 +1,21 @@
@@ -39,7 +39,7 @@ index 0000000..0469a44
 +    return settled;
 +}
 diff --git a/dist/harness/transcript.d.ts b/dist/harness/transcript.d.ts
-index d10161a..8e7761c 100644
+index d10161a26bed6ecb263f8887e44e4ac6fca811bb..8e7761cd5af6bebe17811bb211553ff5d177f849 100644
 --- a/dist/harness/transcript.d.ts
 +++ b/dist/harness/transcript.d.ts
 @@ -1,6 +1,6 @@
@@ -115,7 +115,7 @@ index d10161a..8e7761c 100644
 -//# sourceMappingURL=transcript.d.ts.map
 \ No newline at end of file
 diff --git a/dist/harness/transcript.js b/dist/harness/transcript.js
-index cd14816..847dda7 100644
+index cd14816d10b350d4f621bbfeb930466a1dd891b1..847dda76ee176dc53c9f354117d9e0fd3b4914ba 100644
 --- a/dist/harness/transcript.js
 +++ b/dist/harness/transcript.js
 @@ -11,13 +11,10 @@ const EARLIER = Object.freeze({ kind: "earlier" });
@@ -230,22 +230,8 @@ index cd14816..847dda7 100644
                  order: "ascending",
 -            };
 -            const page = await this.#load(query, this.#pageSize, context);
--            const newest = page.items.at(-1);
--            // No next page, or an empty one: nothing else is missing.
--            if (page.next === undefined || newest === undefined)
--                this.#cover(current.after, current.upTo - 1, page.items);
--            else
--                this.#cover(current.after, newest.id, page.items);
--            return this.#result();
--        });
--        this.#filling.set(key, filling);
--        const settled = () => {
--            if (this.#filling.get(key) === filling)
--                this.#filling.delete(key);
 +            },
-         };
--        filling.then(settled, settled);
--        return filling;
++        };
 +    }
 +    /** Apply the page using the bound it was requested for, not bounds guessed from the current view. */
 +    acceptPage(read, page) {
@@ -259,10 +245,22 @@ index cd14816..847dda7 100644
 +        }
 +        else {
 +            const { after, upTo } = read.gap;
-+            const newest = page.items.at(-1);
-+            if (page.next === undefined || newest === undefined)
+             const newest = page.items.at(-1);
+-            // No next page, or an empty one: nothing else is missing.
+             if (page.next === undefined || newest === undefined)
+-                this.#cover(current.after, current.upTo - 1, page.items);
 +                this.#cover(after, upTo - 1, page.items);
-+            else
+             else
+-                this.#cover(current.after, newest.id, page.items);
+-            return this.#result();
+-        });
+-        this.#filling.set(key, filling);
+-        const settled = () => {
+-            if (this.#filling.get(key) === filling)
+-                this.#filling.delete(key);
+-        };
+-        filling.then(settled, settled);
+-        return filling;
 +                this.#cover(after, newest.id, page.items);
 +        }
 +        return this.#result();
@@ -331,7 +329,7 @@ index cd14816..847dda7 100644
 -//# sourceMappingURL=transcript.js.map
 \ No newline at end of file
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 0131504..6d32c17 100644
+index 01315042a755c9225fd17cf5d31442e51c8afe81..6d32c172bec0d7a96f9b2166d4f5b6d94a79d982 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
 @@ -16,6 +16,7 @@ export type { BlockedReason } from "./harness/scheduler.ts";
@@ -343,7 +341,7 @@ index 0131504..6d32c17 100644
  export type { AfterFailedRun, AfterToolsDecision, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, HookTask, InputEntry, InputSubmissionDraft, ModelRef, NestedToolCall, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolNamespace, ToolPark, ToolRegistration, UserInput, Wake, Wrap, YieldDecision, } from "./harness/types.ts";
  export { UsageDoc, type UsageState } from "./harness/usage.ts";
 diff --git a/dist/index.js b/dist/index.js
-index 44f61db..a9f4e07 100644
+index 44f61dbb91df94b18dfffd7180be7be6aa185971..a9f4e0746a56b169356164c263dd946e6ac5f490 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -13,6 +13,7 @@ export { createRegistry } from "./harness/registry.js";
@@ -356,7 +354,7 @@ index 44f61db..a9f4e07 100644
  export { createSession } from "./session/session.js";
 diff --git a/dist/storage/sqlite/conversation-removal.js b/dist/storage/sqlite/conversation-removal.js
 new file mode 100644
-index 0000000..fc73ccd
+index 0000000000000000000000000000000000000000..fc73ccd9131aa9673c767c3b2f5c031cfade10f3
 --- /dev/null
 +++ b/dist/storage/sqlite/conversation-removal.js
 @@ -0,0 +1,67 @@
@@ -428,10 +426,10 @@ index 0000000..fc73ccd
 +    });
 +}
 diff --git a/dist/storage/sqlite/storage.d.ts b/dist/storage/sqlite/storage.d.ts
-index 22a6246..55c5c37 100644
+index 22a6246735be5cc1aeb56716f45602dbd6c5e088..cefe411c6de9b4dd5322d343cc23e74984ab0fd6 100644
 --- a/dist/storage/sqlite/storage.d.ts
 +++ b/dist/storage/sqlite/storage.d.ts
-@@ -20,6 +20,12 @@ export declare class SqliteStorage implements Storage {
+@@ -20,6 +20,14 @@ export declare class SqliteStorage implements Storage {
      private admittedReads;
      private readsDrained;
      private constructor();
@@ -441,11 +439,13 @@ index 22a6246..55c5c37 100644
 +        readonly stopped: readonly { readonly id: number; readonly conversationId: number; readonly kind: string; readonly status: string }[];
 +        readonly kept: readonly { readonly id: number; readonly reason: string }[];
 +    }>;
++    /** Purge retired definitions after removing their dependent conversations. */
++    purgeDefinitionsBeforeOpen(sessionDocuments: readonly string[], taskKinds: readonly string[]): Promise<void>;
      /** Initialize storage over an owned SQLite database facade. */
      static open(db: SqliteDatabase, options?: SqliteStorageOptions): Promise<SqliteStorage>;
      /**
 diff --git a/dist/storage/sqlite/storage.js b/dist/storage/sqlite/storage.js
-index 6d3a6eb..96e6d6d 100644
+index 6d3a6eb2d40b05510c08c02289d847ae13ce2ad9..48992a9fe03e89d6fe6da7eb92869130a8fa0f91 100644
 --- a/dist/storage/sqlite/storage.js
 +++ b/dist/storage/sqlite/storage.js
 @@ -6,6 +6,7 @@ import { CommitState, claimOf, PendingWrites, prepareDocumentActions } from "./c
@@ -456,7 +456,7 @@ index 6d3a6eb..96e6d6d 100644
  const cursorId = (cursor) => {
      const after = cursor?.after;
      if (after === undefined)
-@@ -65,6 +66,11 @@ export class SqliteStorage {
+@@ -65,6 +66,27 @@ export class SqliteStorage {
          this.schema = schema;
          this.nextId = nextId;
      }
@@ -465,11 +465,27 @@ index 6d3a6eb..96e6d6d 100644
 +        this.assertOpen();
 +        return removeConversations(this.db, this.schema.tables, requested, mode);
 +    }
++    /** Purge retired application definitions on unopened storage, including their document history. */
++    async purgeDefinitionsBeforeOpen(sessionDocuments, taskKinds) {
++        this.assertOpen();
++        const t = this.schema.tables;
++        const kinds = JSON.stringify(taskKinds.map(encodeIndexedString));
++        const docs = JSON.stringify(sessionDocuments.map(encodeIndexedString));
++        await this.db.transaction(async (tx) => {
++            const tasks = `SELECT id FROM ${t.tasks} WHERE kind IN (SELECT value FROM json_each(?))`;
++            const selected = `SELECT id FROM ${t.documents} WHERE
++                (scope_kind = 'session' AND kind IN (SELECT value FROM json_each(?))) OR
++                (scope_kind = 'task' AND owner_id IN (${tasks}))`;
++            await tx.run(`DELETE FROM ${t.documentRevisions} WHERE document_id IN (${selected})`, docs, kinds);
++            await tx.run(`DELETE FROM ${t.documents} WHERE id IN (${selected})`, docs, kinds);
++            await tx.run(`DELETE FROM ${t.tasks} WHERE id IN (${tasks})`, kinds);
++        });
++    }
      /** Initialize storage over an owned SQLite database facade. */
      static async open(db, options = {}) {
          try {
 diff --git a/dist/tools/bash.d.ts b/dist/tools/bash.d.ts
-index 87d05c5..4cdc207 100644
+index 87d05c5fab3b51c335df4451e90825ef0d2015e7..4cdc207b721749ce1338cf5c43d3d97e224dc639 100644
 --- a/dist/tools/bash.d.ts
 +++ b/dist/tools/bash.d.ts
 @@ -30,6 +30,10 @@ export type BashPrepare = (execution: BashExecution, api: ToolExecutionApi, cont
@@ -484,7 +500,7 @@ index 87d05c5..4cdc207 100644
  export interface PowerShellToolOptions {
      /** Lines run before each command. */
 diff --git a/dist/tools/bash.js b/dist/tools/bash.js
-index aeb7ebd..a84a198 100644
+index aeb7ebd14830be1888f94e22f6a282e081cef97d..a84a19886d44baec19825d82929e1cb248a6be9c 100644
 --- a/dist/tools/bash.js
 +++ b/dist/tools/bash.js
 @@ -105,10 +105,12 @@ export function createBashTool(options) {
@@ -503,7 +519,7 @@ index aeb7ebd..a84a198 100644
      });
  }
 diff --git a/dist/tools/read.d.ts b/dist/tools/read.d.ts
-index bd0e559..050fd81 100644
+index bd0e5597b775a3c1d8ccf271de96b669d2ac710a..050fd814fef5adbd25a2296be13ffcec274231e7 100644
 --- a/dist/tools/read.d.ts
 +++ b/dist/tools/read.d.ts
 @@ -20,6 +20,8 @@ export type ReadToolDetails = {
@@ -516,7 +532,7 @@ index bd0e559..050fd81 100644
  /**
   * Reads text files and images. Remarks about truncation, continuation, and image processing are diagnostics; the content
 diff --git a/dist/tools/read.js b/dist/tools/read.js
-index b87c269..f910ec0 100644
+index b87c2692791ca0aaf0966a08cde718aa0b8877f7..f910ec0c0313b36aaaf146d8925ecaf8416510b4 100644
 --- a/dist/tools/read.js
 +++ b/dist/tools/read.js
 @@ -1,5 +1,5 @@
@@ -566,7 +582,7 @@ index b87c269..f910ec0 100644
                          throw new Error(`${path} changed while it was read`);
                  }
 diff --git a/package.json b/package.json
-index deded43..8fed03a 100644
+index deded4390ac8e1ade04896920066e0392686dab1..8fed03ac2af4a382b148327f0550d105928d6977 100644
 --- a/package.json
 +++ b/package.json
 @@ -120,7 +120,17 @@

@@ -40,8 +40,8 @@ component SettingsScreen
   derive appsDetail = scopeId == "" ? repoShort : (match connected.at(0) { case some(a) => (connected.length > 1 ? `${a.title} +${connected.length - 1}` : a.title), case none => "" })
   view
     BackBar(title="Settings", ident="settings")
-    scroll id="settings-scroll" flex=1 min-height=0 padding="8px 16px 32px" background-color="surface.page"
-      column gap=22 max-width=(wide ? 560 : "100%") width="100%" margin="0 auto" testId="settings"
+    scroll id="settings-scroll" flex=1 min-height=0 padding="20px 16px 32px" background-color="surface.page"
+      column display="grid" grid-template-columns=(wide ? "repeat(auto-fit, minmax(260px, 1fr))" : "minmax(0, 1fr)") align-items="start" gap=22 max-width=(wide ? 800 : 560) width="100%" margin="0 auto" testId="settings"
         Group(title="Bots")
           SettingsRow(icon="people", label="New group chat", detail="", press=askNewGroup, ident="settings-new-group", first=true)
           SettingsRow(icon="download", label="Import a bot", detail="", press=askImport, ident="settings-import-bot", first=false)
@@ -51,7 +51,7 @@ component SettingsScreen
         Group(title="Computer")
           // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
           if live.computerUrl != ""
-            link href=live.computerUrl target="_blank" box-sizing="border-box" display="flex" align-items="center" gap=12 min-height=44 padding="0 0 0 12px" color="text.primary" transition="background-color 140ms ease" testId="settings-computer"
+            link href=live.computerUrl target="_blank" box-sizing="border-box" display="flex" align-items="center" gap=12 min-height=48 padding="0 0 0 12px" color="text.primary" transition="background-color 140ms ease" testId="settings-computer"
               :hover
                 background-color="surface.hover"
               row width=22 flex-shrink=0 justify-content="center" color="text.secondary"
@@ -66,7 +66,7 @@ component SettingsScreen
           SettingsRow(icon="plug", label="Connect apps", detail=appsDetail, press=openApps, ident="settings-apps", first=true)
           SettingsRow(icon="lock", label="Vault", detail="", press=openVault, ident="settings-vault", first=false)
           SettingsRow(icon="shield", label="Approval rules", detail=(rulesAsks.length + rulesAllows.length > 0 ? `${rulesAsks.length + rulesAllows.length}` : ""), press=openRules, ident="settings-rules", first=false)
-        Group(title="")
+        Group(title="Workspace")
           SettingsRow(icon="doc", label="Workspace settings", detail="", press=openConfig, ident="settings-config", first=true)
           SettingsRow(icon="person", label="Display name", detail=who, press=openProfile, ident="settings-profile", first=false)
 
@@ -80,7 +80,7 @@ component Group
   view
     column gap=6
       if title != ""
-        text title font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" padding="0 12px" role="heading" aria-level=2
+        text title font-size=(phone ? 14 : 13) font-weight=600 color="text.tertiary" padding="0 12px" role="heading" aria-level=2
       column border-radius="radius.sheet" background-color="surface.card" overflow="hidden" border-width=1 border-style="solid" border-color="line.hair"
         children
 
@@ -96,7 +96,7 @@ component SettingsRow
   inject
     phone: bool
   view
-    button press=press appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=12 width="100%" min-height=44 padding="0 0 0 12px" text-align="left" background-color="transparent" color="text.primary" transition="background-color 140ms ease" testId=ident
+    button press=press appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=12 width="100%" min-height=48 padding="0 0 0 12px" text-align="left" background-color="transparent" color="text.primary" transition="background-color 140ms ease" testId=ident
       :hover
         background-color="surface.hover"
       row width=22 flex-shrink=0 justify-content="center" color="text.secondary"

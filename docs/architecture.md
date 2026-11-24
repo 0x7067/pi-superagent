@@ -306,19 +306,10 @@ why in the app's own error line. The same request repeated finds the fork it mad
 
 ### Sessions from before the coding agent left
 
-A workspace that ran work items before still holds their documents, their tasks and their conversations, and none of
-that code exists any more. The session retires them as it opens ([`src/retired-work.ts`](../src/retired-work.ts)):
-
-- every task of a work-item kind that is still live (a run, a triage, a delivery, a hand-back expiry) is aborted. Its
-  definition is gone, so pi-durable settles it `orphaned` and runs nothing of it; left alone it would stay blocked on
-  its missing definition for good.
-- the conversation each stored work item ran in, and the triage conversation, become history: they stay listed and
-  readable, and a person's message there is refused, as one to any closed conversation is.
-- the documents stay where they are, read by nothing but this. Rewriting them would gain nothing and lose the record
-  of what was done; a branch or pull request a work item left on GitHub is a person's to finish.
-
-Every step is idempotent, and the recovery test opens a session with work items in flight and finds it open without
-errors and the items retired. The Linux sandboxes the work items ran on were deleted with their class.
+Before opening the harness, the workspace removes retired coding conversations with pi-durable’s owned-tree removal.
+It then purges the retired task kinds and the session work-item document with its revisions. A completion marker makes
+the cleanup resumable. If a current fork reads a retired source, the workspace keeps that source closed and retries
+on its next open. Current bots, their memory and their conversations keep their IDs.
 
 ## Workspace settings
 

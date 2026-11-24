@@ -32,6 +32,7 @@ test "Share as template asks the bot in its own chat, and Import a bot asks Main
   clock settle
   tap "picker-import"
   clock settle
+  expect tree has "import-marketplace"
   type "import-bot-input" "t_abcde12345"
   tap "import-bot-confirm"
   clock until state live.active == 1 within 15000

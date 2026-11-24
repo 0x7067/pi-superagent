@@ -494,7 +494,6 @@ export interface FromPage {
 export const PERSON_INPUT_KIND = "app.person-input";
 /** The model input for a request already recorded in the transcript. */
 export const WORKER_INPUT_KIND = "app.worker-input";
-export const WORK_ITEM_FAILURE_KIND = "app.work-item-failure";
 export function personInput(entry: { readonly kind: string; readonly data?: unknown } | undefined):
   | {
       author: string;
@@ -622,25 +621,6 @@ export const PERSON_CARD_TOOLS: readonly string[] = [
 ];
 
 /**
- * A quiet machine line a work item's worker conversation carries: what one of the main agent's controls did to the
- * item, such as putting it on hold. A passive entry, so it starts nothing and enters no model context.
- */
-export const WORK_ITEM_NOTE_KIND = "app.work-item-note";
-export function workItemNote(entry: {
-  readonly kind: string;
-  readonly data?: unknown;
-}): { text: string; at: number } | undefined {
-  if (
-    entry.kind !== WORK_ITEM_NOTE_KIND ||
-    !isRecord(entry.data) ||
-    typeof entry.data.text !== "string" ||
-    typeof entry.data.at !== "number"
-  )
-    return undefined;
-  return { text: entry.data.text, at: entry.data.at };
-}
-
-/**
  * A person's answer to an approval card, kept in the conversation of the call it answered (src/approvals.ts
  * `decideApproval`): the transcript keeps it as a quiet line, Allowed or Denied, with what was decided. A passive entry,
  * so it starts nothing and enters no model context, which reads the call's own result.
@@ -665,24 +645,6 @@ export function approvalDecided(entry: {
   )
     return undefined;
   return { decision: entry.data.decision, title: entry.data.title, at: entry.data.at };
-}
-
-export function workItemFailure(entry: {
-  readonly kind: string;
-  readonly data?: unknown;
-}): { message: string; error?: string; at: number } | undefined {
-  if (
-    entry.kind !== WORK_ITEM_FAILURE_KIND ||
-    !isRecord(entry.data) ||
-    typeof entry.data.message !== "string" ||
-    typeof entry.data.at !== "number"
-  )
-    return undefined;
-  return {
-    message: entry.data.message,
-    ...(typeof entry.data.error === "string" ? { error: entry.data.error } : {}),
-    at: entry.data.at,
-  };
 }
 
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
@@ -725,6 +687,7 @@ export function queuedInputs(inbox: Readonly<InboxState> | undefined): QueuedInp
  * the agent named after its first message.
  */
 export interface ConversationSummary {
+  readonly forkParent?: number;
   readonly id: number;
   readonly owner?: {
     readonly conversationId: number;
@@ -935,7 +898,7 @@ export type ClientCommand =
   | {
       /**
        * A person manages a chat of their own: renames it, archives it, pins it, or removes it for good. Only a chat
-       * they started answers: the main chat, a work item's conversation and a fork belong to the session, the item and
+       * they started answers: the main chat and a fork belong to the session and
        * the task that owns them.
        */
       readonly type: "conversation.manage";
@@ -969,8 +932,7 @@ export type ClientCommand =
     }
   | {
       /**
-       * A person forks one of a conversation's messages: a work item's message opens a work item of its own, and a
-       * message of any other conversation opens a conversation of its own, both carrying the history up to the
+       * A person forks one of a conversation's messages: the fork opens a conversation of its own, carrying the history up to the
        * message. `direction` is what to do differently; without it the caller starts nothing, so it is required.
        */
       readonly type: "fork.submit";
@@ -1597,6 +1559,8 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   const summary: { -readonly [K in keyof ConversationSummary]: ConversationSummary[K] } = {
     id: requireId(value.id, "conversation.id"),
   };
+  if (value.forkParent !== undefined)
+    summary.forkParent = requireId(value.forkParent, "conversation.forkParent");
   if (value.owner !== undefined) {
     if (!isRecord(value.owner)) throw new Error("Conversation owner is invalid");
     summary.owner = {

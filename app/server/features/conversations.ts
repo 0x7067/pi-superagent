@@ -5,7 +5,7 @@ import { json, send, type CommandResult, type Feature, type Socket } from "../co
 import { append, assistant, range, stamp, user } from "../entries.ts";
 import { defaultBotPicture, deletedChats } from "./chats.ts";
 import { forkedConversations } from "./fork.ts";
-import { isWorkHistory, view } from "./transcripts.ts";
+import { view } from "./transcripts.ts";
 
 let lastOpened: number | undefined;
 let lostPage: CommandResult | undefined;
@@ -43,7 +43,7 @@ export const conversationsOf = (id: string): ConversationRow[] => {
   const ids =
     id === "s-busy"
       ? [1, 5, 6, 7, 8, 9, 10]
-      : id === "s-work" || isWorkHistory(id) || id === "s-shot"
+      : id === "s-shot"
         ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
         : id === "s-activity"
           ? [1, 5, 6, 7, 8, 9]
@@ -55,6 +55,13 @@ export const conversationsOf = (id: string): ConversationRow[] => {
   const bots = botsOf(id);
   // A conversation a fork made is listed with the name its first request gave it, as the Worker lists one.
   return [
+    ...(id === "s-fork-tree"
+      ? [
+          { id: 41, title: "Editorial desk", picture: "📚" },
+          { id: 42, title: "Short edition", owner: { conversationId: 1 }, forkParent: 41 },
+          { id: 43, title: "Weekend edition", owner: { conversationId: 1 }, forkParent: 42 },
+        ]
+      : []),
     ...owned(ids).map((row) =>
       bots[row.id] === undefined
         ? row
@@ -62,6 +69,7 @@ export const conversationsOf = (id: string): ConversationRow[] => {
     ),
     ...[...forkedConversations].map(([forked, fork]) => ({
       id: forked,
+      forkParent: fork.parent,
       owner: { conversationId: 1 },
       title: fork.title,
     })),

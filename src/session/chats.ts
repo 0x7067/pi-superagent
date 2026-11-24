@@ -201,6 +201,8 @@ export const chatCommands: Pick<
       BACKGROUND_CONTEXT,
     );
     await host.arm({ ...host.harness.wake(), active: true });
+    // Other open devices can enter the named branch before its first model response.
+    await host.broadcastSessionSnapshot();
     host.send(socket, {
       type: "command.result",
       command: command.type,
