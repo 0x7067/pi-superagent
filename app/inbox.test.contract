@@ -1,24 +1,21 @@
 // covers: home
-// What waits for a person is one list: Needs you holds the questions a bot asked with `ask` beside the calls parked at
-// the approvals gate and the Secure Forms a bot waits on, and the person's workspaces show how much waits in each.
-test "a question is a card under Needs you, answered in its own field, which Send carries as the answer"
+// What waits for a person is one section: Needs you holds each bot with a question asked with `ask`, a call parked at
+// the approvals gate or a Secure Form waiting, and the person's workspaces show how much waits in each.
+test "a question puts its bot under Needs you, and its card is answered in its own field, which Send carries"
   at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-question"}
   reload
   clock settle
   clock until state live.needs.length == 2 within 15000
-  // The question first, then the Secure Form, each named for what it asks.
+  // The question first, then the Secure Form: both wait on Main, one row under Needs you that claims the question.
   expect state live.needs.0.key == "a-35"
-  expect text "need-sub-a-35" == "Main · Question"
-  expect text "need-text-a-35" == "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?"
-  expect text "need-text-f-form_7" == "Linear API key"
-  expect text "need-sub-f-form_7" == "Main · Secure form"
-  expect text "attention-heading" == "Waiting on you"
-  expect text "attention-count" == "2"
-  tap "need-a-35"
+  expect text "section-needs-heading" == "Needs you"
+  expect text "section-needs-count" == "1"
+  expect tree has "row-waiting-1"
+  expect text "row-claim-1" == "Asks: Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?"
+  tap "conversation-1"
   clock settle
-  expect text "approval-heading" == "Question"
   expect text "approval-title" == "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?"
   expect text "approval-allow" == "Send"
   expect text "approval-deny" == "Skip"
@@ -35,14 +32,14 @@ test "a question is a card under Needs you, answered in its own field, which Sen
   expect state live.needs.length == 1
   expect tree has "secure-form"
 
-test "Skip answers a question without an answer, and the form opens from Needs you"
+test "Skip answers a question without an answer, and the form waits in the same conversation"
   at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-question"}
   reload
   clock settle
   clock until state live.needs.length == 2 within 15000
-  tap "need-f-form_7"
+  tap "conversation-1"
   clock settle
   expect tree has "secure-form"
   expect text "secure-form-title" == "Linear API key"
@@ -61,7 +58,7 @@ test "the person's workspaces show how much waits in each, those with something 
   clock until state spaces.state == "ok" within 15000
   expect state spaceRows.0.id == "ws-taxes"
   expect state spaceRows.1.id == "ws-trip"
-  tap "workspace-menu-button"
+  tap "header-title"
   clock data
   clock settle
   expect text "menu-workspace-ws-taxes" == "Taxes · 2 waiting"

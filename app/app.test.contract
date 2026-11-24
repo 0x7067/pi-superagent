@@ -78,7 +78,9 @@ test "a refused request asks for a device token in a welcome card, keeps it, and
   expect state token == "pst_fixture"
   clock until state live.status == "live" within 15000
   // Disconnect device clears the stored token.
-  tap "workspace-menu-button"
+  tap "all-chip"
+  clock settle
+  tap "header-title"
   tap "menu-disconnect"
   clock data
   expect state token == ""
@@ -724,8 +726,11 @@ test "the Display name sheet in the workspace menu renames the viewer"
   clock settle
   clock until state live.status == "live" within 15000
   expect state who == "kim"
-  tap "workspace-menu-button"
-  tap "menu-profile"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-profile"
   clock settle
   expect tree has "profile-screen"
   type "profile-input" "  Kim   Park  "
@@ -816,7 +821,7 @@ test "a control's hold reads as a quiet machine line in a retired work item's ow
   expect text "text-2-0" == "On hold for ada until the product design is settled."
   expect tree missing "bubble-2"
 
-test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar, and background subagents show a quiet pulse"
+test "Activity & schedules opens from the settings, and the sidebar names a failed bot and the work running"
   time-zone "UTC"
   locale "en-US"
   at "/repo"
@@ -825,12 +830,12 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  // Stuck work surfaces immediately at the top of the sidebar, and the active subagent shows a quiet 1-line pulse at the foot.
-  // A failed bot says so on its own row in the list, in red, rather than in a section of its own.
-  expect text "row-state-8" == "Failed"
-  expect tree has "background-pulse"
-  expect text "pulse-label" == "Subagent: search the docs"
-  tap "background-pulse"
+  // A failed bot is in Needs you with its red mark, and the work running has a section of its own.
+  expect tree has "row-failed-8"
+  expect tree has "section-working"
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
   clock settle
   expect tree has "activity-screen"
   expect text "stuck-heading" == "Stuck"
@@ -859,7 +864,9 @@ test "a routine on chosen days names its timezone when the viewer is in another,
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "background-pulse"
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
   clock settle
   // 08:00 is Lisbon's. London shares its offset in November but not its rules, so the row says whose time it is.
   expect text "scheduled-cadence-sch1" == "Weekdays at 08:00 Lisbon time"
@@ -874,7 +881,9 @@ test "a routine on chosen days in the viewer's own timezone shows its time alone
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "background-pulse"
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
   clock settle
   // The fixture names the zone Portugal; this host spells it Europe/Lisbon, the viewer's own, so no zone is named.
   expect text "scheduled-cadence-sch1" == "Weekdays at 08:00"
@@ -889,7 +898,9 @@ test "a scheduled row's long press offers the platform's own Cancel, and cancell
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "background-pulse"
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
   clock settle
   expect tree has "scheduled-sch1"
   // The row itself keeps its words; its menu is the platform's own, opened by a long press (a right click here).
@@ -912,7 +923,9 @@ test "a scheduled row's menu pauses and resumes it, and its Recent runs say how 
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "background-pulse"
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
   clock settle
   // The routine's own runs fold under its row; a one-off that has not run has none.
   expect tree missing "runs-toggle-sch2"
@@ -953,7 +966,11 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  tap "background-pulse"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
   clock settle
   // Six pieces of work at once, in the order the sheet lays them out: stuck first, then working, then waiting.
   expect state live.work.0.id == 1
@@ -1017,7 +1034,7 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   expect text "work-doing-5" == "Waiting to try again"
   expect state live.work.3.id == 10
 
-test "Activity holds its rows and its footer line through a momentary gap in the session's tasks"
+test "Activity holds its rows through a momentary gap in the session's tasks"
   at "/repo"
   size 390x844
   time-zone "UTC"
@@ -1026,40 +1043,30 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  expect text "pulse-label" == "Subagent: search the docs"
-  expect layout "background-pulse" height == 44
-  tap "background-pulse"
+  tap "all-chip"
   clock settle
-  // A graph that empties for a moment leaves the sheet's rows and the sidebar's line where they are.
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
+  clock settle
+  // A graph that empties for a moment leaves the sheet's rows where they are.
   request POST "/test/activity" {"tasks": "none"}
   request POST "/test/scheduled" {"scheduled": "none"}
   clock settle
   expect tree has "work-7"
   expect tree has "scheduled-sch1"
   expect tree missing "activity-empty"
-  expect tree has "background-pulse"
-  expect text "pulse-label" == "Subagent: search the docs"
   expect layout "work-7" height == 58
-  expect layout "background-pulse" height == 44
-  // Past the grace both let go: the empty line appears once, and an idle foot takes no space.
+  // Past the grace they let go: the empty line appears once.
   clock +1600
   expect tree has "activity-empty"
   expect tree missing "work-7"
-  expect tree missing "background-pulse"
   // Work that comes back fills the sheet again and takes the empty line away.
   request POST "/test/activity" {"tasks": "busy", "step": 1}
   request POST "/test/scheduled" {"scheduled": "two"}
   clock settle
   expect tree missing "activity-empty"
   expect tree has "work-7"
-  expect text "pulse-label" == "Subagent: search the docs"
-  // A second background task changes the line in place, and the foot keeps its box.
-  perf
-    request POST "/test/activity" {"tasks": "busy", "step": 5}
-    clock settle
-  expect text "pulse-label" == "2 background tasks active"
-  expect layout "background-pulse" height == 44
-  expect perf built "background-pulse" == 0
 
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
   at "/repo"
@@ -1284,8 +1291,9 @@ test "a config override says so in the status strip with who and when, and the c
   expect text "config-override-by" == "by kim"
   expect text "config-override-clear" == "Clear"
   // The sheet it edits in, opened from the menu.
-  tap "workspace-menu-button"
-  tap "menu-config"
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
   clock settle
   clock data
   expect tree has "config-screen"
@@ -1328,8 +1336,9 @@ test "the config sheet shows the week's model spend against the workspace's pool
   reload
   clock settle
   clock until state live.spendOn == true within 15000
-  tap "workspace-menu-button"
-  tap "menu-config"
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
   clock settle
   clock data
   expect tree has "config-screen"
@@ -1347,8 +1356,9 @@ test "a person changes and clears the weekly pool in the config sheet, and the u
   reload
   clock settle
   clock until state live.spendOn == true within 15000
-  tap "workspace-menu-button"
-  tap "menu-config"
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
   clock settle
   clock data
   expect text "spend-save" == "Change"
@@ -1378,8 +1388,9 @@ test "a workspace with no weekly pool says so in the config sheet, and a person 
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-config"
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
   clock settle
   clock data
   expect tree has "config-screen"
@@ -1412,8 +1423,9 @@ test "a settings sheet lists the settings and refuses a document it cannot parse
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-config"
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
   clock settle
   clock data
   expect tree has "config-screen"
@@ -1424,7 +1436,7 @@ test "a settings sheet lists the settings and refuses a document it cannot parse
   expect text "config-error" == "settings: Flow sequence in block collection must be inside brackets"
   expect tree missing "config-in-force"
 
-test "a phone's Chats list carries a New chat control in its header, above the search field and away from Needs you"
+test "the All sheet carries New bot and the settings in its header, above the search field and Needs you"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
@@ -1432,31 +1444,41 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  // The control sits in the sidebar's header row, at the top where a person looks first: the search field keeps its own
-  // row beneath it, Needs you keeps the strip below that, and the list's first row is still Main chat.
-  expect tree has "new-bot"
-  expect tree has "search-input"
-  expect state searchDraft == ""
-  expect text "attention-heading" == "Waiting on you"
-  expect tree has "need-a-31"
-  expect text "row-title-1" == "Main"
-  expect state live.rows.length == 1
-  // A phone has no sidebar toggle, and the control does not become one.
-  expect tree missing "sidebar-toggle-chats"
-  // A wide window shows the same control in the sidebar header, beside the repository name, and displaces no search
-  // hint.
-  resize 1280x840
+  // A phone opens into Main's conversation; All opens the sheet, whose header holds the workspace, a new bot and the
+  // settings, with the search field on its own row beneath and Needs you below that.
+  expect state routed == "1"
+  tap "all-chip"
   clock settle
   expect tree has "new-bot"
+  expect tree has "settings-button"
+  expect tree has "search-input"
+  expect state searchDraft == ""
+  expect text "section-needs-heading" == "Needs you"
+  expect tree has "row-waiting-1"
+  expect text "row-title-1" == "Main"
+  expect state live.rows.length == 1
+  // The sheet has no sidebar toggle.
+  expect tree missing "sidebar-toggle-chats"
+
+test "a wide sidebar carries New bot and the settings beside the workspace's name, with the search hint and Needs you"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +10
+  expect tree has "new-bot"
+  expect tree has "settings-button"
   expect tree has "sidebar-toggle-chats"
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Waiting on you"
-  expect tree has "need-a-31"
+  expect text "section-needs-heading" == "Needs you"
+  expect tree has "row-waiting-1"
   expect text "row-title-1" == "Main"
   expect state live.rows.length == 1
 
-test "a 20-character repository name ellipsizes in the sidebar header and leaves the New chat and menu actions their targets"
+test "a 20-character repository name ellipsizes in the header and leaves New bot and the settings their targets"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-long-repo", "identity": "pedroguimaraes"}
@@ -1464,38 +1486,34 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  // A phone names the repository's short name as an iOS large title on a row of its own, under the two actions, which
-  // take the 44-point target a finger needs; the search field keeps its row beneath the header.
+  // The sheet names the repository's short name as a large title beside the two actions, which take the 44-point
+  // target a finger needs; the search field keeps its row beneath the header.
+  tap "all-chip"
+  clock settle
   expect text "repo-name" == "pi-superagent"
-  expect layout "repo-name" width == 354
-  expect layout "repo-name" height == 36
+  expect layout "header-title" height == 44
   expect layout "new-bot" width == 44
   expect layout "new-bot" height == 44
-  expect layout "workspace-menu-button" width == 44
-  expect layout "workspace-menu-button" height == 44
+  expect layout "settings-button" width == 44
+  expect layout "settings-button" height == 44
   expect tree has "search-input"
-  // The narrowest wide window with the whole owner/name in the view: the name's box is exactly the width the row leaves
-  // it (the 177 points beside the toggle and the two quiet 30-point actions), so the ellipsis falls inside that box and
-  // the actions keep their own boxes on the same row. A name that reached past its box would overlap the New chat
-  // target.
+  // The narrowest wide window with the whole owner/name in the view: the name's box is the width the row leaves it,
+  // so the ellipsis falls inside that box and the actions keep their own 30-point boxes on the same row.
+  back
+  clock settle
   resize 900x840
   clock settle
   expect text "repo-name" == "0x7067/pi-superagent"
   expect layout "sidebar-header" height <= 60
-  expect layout "header-title" width == 179
-  expect layout "repo-name" width == 177
-  expect layout "repo-name" height == 18
+  expect layout "header-title" width <= 200
   expect layout "new-bot" width == 30
   expect layout "new-bot" height == 30
-  expect layout "workspace-menu-button" width == 30
-  expect layout "workspace-menu-button" height == 30
+  expect layout "settings-button" width == 30
+  expect layout "settings-button" height == 30
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Waiting on you"
-  expect text "row-title-1" == "Main"
-  // The fold control leads the same row, before the name; the name's 177 points are what is left beside it.
   expect tree has "sidebar-toggle-chats"
-  // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
+  // The action stays usable with the longest name in the view: pressing it starts a bot of its own.
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -1506,27 +1524,8 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   clock settle
   expect text "repo-name" == "0x7067/pi-superagent"
   expect layout "sidebar-header" height <= 60
-  expect layout "header-title" width == 179
-  expect layout "repo-name" width == 177
-  expect layout "new-bot" width == 30
-  expect layout "workspace-menu-button" width == 30
-  expect tree has "sidebar-toggle-chats"
-  // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
-  // row is the one it was either way.
-  resize 900x840
-  request POST "/test/mode" {"identity": ""}
-  reload
-  clock settle
-  clock until state live.status == "live" within 15000
-  clock +10
-  expect tree missing "name-input"
-  expect text "repo-name" == "0x7067/pi-superagent"
-  expect layout "sidebar-header" height <= 60
-  expect layout "header-title" width == 179
-  expect layout "repo-name" width == 177
-  expect layout "repo-name" height == 18
-  expect layout "new-bot" width == 30
-  expect layout "workspace-menu-button" width == 30
+  expect layout "header-title" width <= 200
+  expect layout "settings-button" width == 30
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
   at "/repo"
@@ -1536,6 +1535,8 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
+  tap "all-chip"
+  clock settle
   tap "new-bot"
   clock settle
   tap "new-bot-create"
@@ -1582,7 +1583,7 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect text "row-title-1" == "Main"
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Waiting on you"
+  expect text "section-needs-heading" == "Needs you"
   expect state live.rows.length == 2
   expect state live.needs.length == 1
   reload

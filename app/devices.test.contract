@@ -12,9 +12,11 @@ test "Devices lists each device and its use, and Connect another device mints a 
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  expect text "menu-devices" == "Devices"
-  tap "menu-devices"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-devices"
   clock settle
   clock data
   expect tree has "device-screen"
@@ -46,8 +48,11 @@ test "Devices lists each device and its use, and Connect another device mints a 
   clock settle
   clock +5
   expect state shownToken == ""
-  tap "workspace-menu-button"
-  tap "menu-devices"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-devices"
   clock settle
   clock data
   expect tree missing "device-token"
@@ -62,8 +67,11 @@ test "revoking a device asks first, then signs out that device alone, and the ol
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-devices"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-devices"
   clock settle
   clock data
   // Cancelling the confirmation leaves the device alone: nothing is sent.
@@ -109,8 +117,11 @@ test "revoking the device the app signed in with forgets its token and asks for 
   tap "token-save"
   clock data
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-devices"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-devices"
   clock settle
   clock data
   expect text "device-detail-dev_phone" == "This device · Connected Nov 9, 2023 · last used Nov 14, 2023 · expires Feb 7, 2024"
@@ -134,8 +145,11 @@ test "the Devices sheet says why it could not read the devices or mint a token"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-devices"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-devices"
   clock settle
   clock data
   expect text "devices-error" == "The device directory did not answer"

@@ -8,9 +8,8 @@ test "a parked call shows its operation and inputs, and Allow once answers that 
   clock settle
   clock until state live.decisions.length == 2 within 15000
   expect text "approval-title" == "Comment on pull request #12"
-  expect text "approval-heading" == "Needs approval · Draft"
+  expect text "deck-count" == "2 waiting"
   expect text "approval-input-31-0" == "Thanks for the review, the retry now covers the deploy step."
-  expect text "decision-step-count" == "1 of 2"
   // A person asked for this one: it waits for an answer, and the command it would run is not editable.
   expect tree missing "approval-expiry"
   expect tree missing "approval-body"
@@ -31,7 +30,7 @@ test "a routine's drafted message expires, and goes with the words the person ed
   reload
   clock settle
   clock until state live.decisions.length == 2 within 15000
-  tap "decision-next"
+  tap "decision-dot-1"
   expect text "approval-title" == "Post in #releases"
   expect tree has "approval-expiry"
   expect tree has "approval-body"
@@ -57,49 +56,25 @@ test "Deny and Always allow are answers of their own"
   clock until state live.decisions.length == 0 within 15000
   expect tree missing "approval"
 
-test "Needs you lists each parked call first and opens its card"
+test "Needs you lists the bot a call waits on, and its row opens the conversation with its deck"
   at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-approvals"}
   reload
   clock settle
   clock until state live.needs.length == 2 within 15000
-  expect text "need-text-a-31" == "Comment on pull request #12"
-  tap "need-a-32"
+  // Both calls wait on Main: one row, green, and the deck above its composer holds both.
+  expect text "section-needs-count" == "1"
+  expect tree has "row-waiting-1"
+  tap "conversation-1"
   clock settle
-  expect text "approval-title" == "Post in #releases"
-  // On a phone the same rows stand in one grouped card above the bots, each with its own answer in reach.
+  expect text "deck-count" == "2 waiting"
+  expect text "approval-title" == "Comment on pull request #12"
+  // On a phone the same deck stands above the composer, under the chips.
   resize 390x844
-  back
   clock settle
-  expect tree has "need-a-31"
-  expect tree has "need-allow-a-31"
-  expect tree has "need-deny-a-32"
-  expect text "row-title-1" == "Main"
-
-test "Allow and Deny on a Waiting on you row answer that call without opening it"
-  at "/repo"
-  size 1280x840
-  request POST "/test/mode" {"scenario": "s-approvals"}
-  reload
-  clock settle
-  clock until state live.needs.length == 2 within 15000
-  expect text "attention-count" == "2"
-  // Both calls send a drafted message, so their answers are Send and Discard.
-  expect text "need-allow-a-31" == "Send"
-  expect text "need-deny-a-32" == "Discard"
-  tap "need-allow-a-31"
-  request GET "/test/decided/31/allow"
-  clock settle
-  expect tree missing "need-row-a-31"
-  expect text "attention-count" == "1"
-  // The keyboard's focus goes on to the next call's answer, and to the composer once none is left.
-  expect focused "need-allow-a-32"
-  tap "need-deny-a-32"
-  request GET "/test/decided/32/deny"
-  clock settle
-  expect tree missing "need-row-a-32"
-  expect focused "composer"
+  expect tree has "chip-bar"
+  expect text "deck-count" == "2 waiting"
 
 test "after an answer on the card the focus goes on to the next call's answer, then to the composer"
   at "/repo/chat/1"
@@ -112,10 +87,14 @@ test "after an answer on the card the focus goes on to the next call's answer, t
   request GET "/test/decided/31/allow"
   clock until state live.decisions.length == 1 within 15000
   expect focused "approval-allow"
+  expect text "deck-count" == "1 waiting"
   tap "approval-allow"
   request GET "/test/decided/32/allow"
   clock until state live.decisions.length == 0 within 15000
   expect focused "composer"
+  // Nothing waits on Main now: Needs you lets it go.
+  clock settle
+  expect tree missing "row-waiting-1"
 
 // An extension a bot wrote loads only once the person approves its code (docs/adr/0003-extensions-and-laptops.md): the
 // card shows the code whole, or for a changed one the change since they last approved it, and Load or Deny.
@@ -125,7 +104,7 @@ test "an extension's card shows its code, or its change, and Load answers that c
   reload
   clock settle
   clock until state live.decisions.length == 2 within 15000
-  expect text "approval-heading" == "Needs approval · Extension"
+  expect text "deck-count" == "2 waiting"
   expect text "approval-title" == "Load the extension standup"
   expect text "approval-input-37-0" == "standup_notes: Yesterday's merged pull requests, as standup notes"
   expect text "approval-code-label" == "Code"
@@ -135,7 +114,7 @@ test "an extension's card shows its code, or its change, and Load answers that c
   expect text "approval-deny" == "Deny"
   expect tree missing "approval-always"
   expect tree missing "approval-body"
-  tap "decision-next"
+  tap "decision-dot-1"
   expect text "approval-title" == "Load the changed extension triage"
   expect text "approval-code-label" == "Changes"
   expect text "approval-code-38-c0" == "⋯"
@@ -180,9 +159,10 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
+  tap "settings-button"
   clock settle
-  tap "menu-rules"
+  clock settle
+  tap "settings-rules"
   clock settle
   clock data
   expect tree has "rules-screen"

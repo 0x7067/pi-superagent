@@ -42,8 +42,11 @@ test "a sleeping task's wake time in the Activity sheet is told in the viewer's 
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  tap "workspace-menu-button"
-  tap "menu-activity"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-activity"
   clock settle
   expect text "work-doing-7" == "Waiting to try again"
   // The next look is today in the viewer's zone, so no date comes before the time.
@@ -66,9 +69,9 @@ test "a bot row's next run is a time today, a weekday this week, and gone once i
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  expect text "row-state-7" == "11:13 PM"
+  expect text "row-time-7" == "11:13 PM"
   clock +1200000
-  expect tree missing "row-state-7"
+  expect tree missing "row-time-7"
 
 test "a bot row's next run more than a day ahead names its weekday"
   time-zone "UTC"
@@ -80,4 +83,4 @@ test "a bot row's next run more than a day ahead names its weekday"
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  expect text "row-state-7" == "Tue 11:13 PM"
+  expect text "row-time-7" == "Tue 11:13 PM"

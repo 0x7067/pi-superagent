@@ -23,7 +23,9 @@ test "a Secure Form above the composer saves a key the bot never sees, and Conne
   clock settle
   // Answered, the form goes; the key became an app of its host, Connected.
   expect tree missing "secure-form"
-  tap "sidebar-connect-apps"
+  tap "settings-button"
+  clock settle
+  tap "settings-apps"
   clock settle
   clock data
   expect tree has "apps-screen"
@@ -38,8 +40,9 @@ test "Plugins adds a catalog app, which needs auth until its sign-in in the brow
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-apps"
+  tap "settings-button"
+  clock settle
+  tap "settings-apps"
   clock settle
   clock data
   // Featured first; View all shows the rest of the catalog.
@@ -203,8 +206,9 @@ test "Settings → Vault saves and removes a login"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "workspace-menu-button"
-  tap "menu-vault"
+  tap "settings-button"
+  clock settle
+  tap "settings-vault"
   clock settle
   clock data
   expect tree has "vault-screen"
