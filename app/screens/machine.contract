@@ -1,0 +1,198 @@
+use Laptop, LaptopLink, Machine, Mono, routeView from "./shapes.contract"
+
+members App
+  // Whether this Mac runs the laptop connector, and for which workspace: it reconnects at every launch until turned off.
+  state laptopOn = false persist
+  state laptopScope = "" persist
+  // Settings → Computer: its disk, the action under way, what the last one did, and the one a person is confirming.
+  state machineError = ""
+  state machineUsed = ""
+  state machineTotal = ""
+  state machinePercent = 0
+  state machineRunning = ""
+  state machineNotice = ""
+  state machineUnrestored = ""
+  state machineServersDown = ""
+  state machineAsked = ""
+  state machineLaptops: Laptop[] = []
+  mutation machineRead as shape Machine then afterMachineRead
+  derive machineReadPending = pending(machineRead)
+  mutation machineChanged as shape Machine then afterMachineChange
+  derive machineChangedPending = pending(machineChanged)
+  resource laptopLink = connectLaptop(laptopOn, token, laptopScope) as shape LaptopLink
+  // The connector runs for one workspace: the sheet of another offers to move it there rather than to stop it.
+  derive laptopHere = laptopOn and laptopScope == scopeId
+  task machineOpening when routeView(top(nav).name) == "machine" key=`machine-${scopeId}-${top(nav).id}`
+    after(1, enterMachine)
+  task machineWaiting when routeView(top(nav).name) == "machine" and machineRunning != "" key=`machine-wait-${top(nav).id}`
+    every(5000, loadMachine)
+  // The sheet shows one workspace's computer: each time it opens, from the menu, a reload or another workspace, it
+  // starts from nothing and reads that workspace's, so no other workspace's disk or reset outcome stays on it.
+  action enterMachine
+    machineError = ""
+    machineNotice = ""
+    machineUnrestored = ""
+    machineServersDown = ""
+    machineUsed = ""
+    machineTotal = ""
+    machinePercent = 0
+    machineRunning = ""
+    machineLaptops = []
+    if not pending(machineRead)
+      send machineRead = readMachine(token, scopeId)
+  // The sheet reads the computer as it opens, from the menu or a reload of its address, and again while an action runs.
+  action loadMachine
+    if not pending(machineRead)
+      send machineRead = readMachine(token, scopeId)
+  action afterMachineRead
+    match machineRead
+      case some(r)
+        machineError = r.ok ? "" : r.error
+        machineRunning = r.running
+        machineLaptops = r.laptops
+        if r.used != ""
+          machineUsed = r.used
+          machineTotal = r.total
+          machinePercent = r.percent
+        if r.notice != ""
+          machineNotice = r.notice
+      case none
+        machineError = ""
+  // This Mac connects to the workspace the sheet shows, moving from another, or stops: the connector runs under the
+  // person's own user.
+  action toggleLaptop
+    laptopOn = not laptopHere
+    laptopScope = scopeId
+  // Recover and Reset each ask first, in the platform's own alert, naming what the action ends or erases.
+  action askMachine(v: string)
+    machineAsked = v
+    machineNotice = ""
+    machineUnrestored = ""
+    machineServersDown = ""
+    showModal("machine-confirm")
+  action confirmMachine
+    if machineAsked != "" and not pending(machineChanged)
+      send machineChanged = controlMachine(token, scopeId, machineAsked)
+  action afterMachineChange
+    match machineChanged
+      case some(r)
+        machineError = r.ok ? "" : r.error
+        machineRunning = r.running
+        if r.used != ""
+          machineUsed = r.used
+          machineTotal = r.total
+          machinePercent = r.percent
+        if r.notice != ""
+          machineNotice = r.notice
+        machineUnrestored = r.unrestored
+        machineServersDown = r.serversDown
+        if r.ok
+          machineLaptops = r.laptops
+      case none
+        machineError = ""
+
+// Computer: the workspace's computer, its disk, recovery, and this Mac's connector.
+component MachineScreen
+  inject
+    askMachine: action
+    back: action
+    laptopHere: bool
+    laptopLink: LaptopLink
+    laptopOn: bool
+    loadMachine: action
+    machineChangedPending: bool
+    machineError: string
+    machineLaptops: Laptop[]
+    machineNotice: string
+    machinePercent: number
+    machineReadPending: bool
+    machineRunning: string
+    machineServersDown: string
+    machineTotal: string
+    machineUnrestored: string
+    machineUsed: string
+    scopeId: string
+    toggleLaptop: action
+  view
+    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="machine-close"
+        image "symbol:close"
+      text "Computer" font-size=17 font-weight=600 role="heading" aria-level=1
+      row width=36
+    scroll flex=1 min-height=0
+      column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+        text "The computer every bot of this workspace works on: its files, shell and servers. Conversations, the browser's sign-ins and connected apps are kept apart from it, and nothing here touches them." font-size=14 color="text.secondary" testId="machine-caption"
+        if machineError != ""
+          text machineError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="machine-error"
+        if machineNotice != ""
+          text machineNotice role="status" color="text.secondary" font-size=13 testId="machine-notice"
+        // What the reset could not put back, by name, for the person to fix.
+        if machineUnrestored != ""
+          row gap=4 flex-wrap="wrap" role="alert" font-size=13 color="signal.wait" testId="machine-unrestored-row"
+            text "Save these skills again:"
+            text machineUnrestored font-weight=600 overflow-wrap="anywhere" testId="machine-unrestored"
+        if machineServersDown != ""
+          row gap=4 flex-wrap="wrap" role="alert" font-size=13 color="signal.wait" testId="machine-servers-down-row"
+            text "These MCP servers did not answer; fix or add them again:"
+            text machineServersDown font-weight=600 overflow-wrap="anywhere" testId="machine-servers-down"
+        column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-disk"
+          text "Disk" font-size=12 font-weight=600 color="text.secondary"
+          if machineUsed != ""
+            text `${machineUsed} of ${machineTotal} used · ${machinePercent}%` font-size=14 color="text.primary" testId="machine-disk-used"
+            row height=6 border-radius="radius.pill" background-color="surface.chip" overflow="hidden" aria-hidden=true
+              row height=6 width=`${machinePercent}%` border-radius="radius.pill" background-color=(machinePercent >= 90 ? "signal.wait" : "fill.accent")
+            if machinePercent >= 90
+              text "Almost full: your bot names the biggest files and folders in chat and offers to delete them. Nothing is deleted unless you say yes." font-size=13 color="signal.wait" testId="machine-disk-full"
+          else
+            text (machineReadPending ? "Reading the disk…" : "Not read.") font-size=13 color="text.tertiary" testId="machine-disk-unread"
+        if machineRunning != ""
+          text (machineRunning == "reset" ? "Resetting the computer…" : "Recovering the computer…") role="status" font-size=13 color="signal.wait" testId="machine-running"
+        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-recover"
+          column flex=1 min-width=0 gap=2
+            text "Recover" font-weight=500
+            text "Ends every command, shell and server running on the computer and starts it fresh. Its files and installed tools stay." font-size=12 color="text.secondary"
+          button press=askMachine("recover") disabled=(machineRunning != "" or machineChangedPending) buttonStyle="bordered" testId="machine-recover-button"
+            text "Recover"
+        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-reset"
+          column flex=1 min-width=0 gap=2
+            text "Reset" font-weight=500
+            text "Erases the computer: every file, installed tool and server on it goes, and it starts empty but for your saved skills. The MCP servers you added by command are started again. Try Recover first." font-size=12 color="text.secondary"
+          button press=askMachine("reset") disabled=(machineRunning != "" or machineChangedPending) buttonStyle="bordered" destructive=true testId="machine-reset-button"
+            text "Reset"
+        // The person's own machines (ADR 0003): bots use one for what only it has, by name, and every call there
+        // waits for the person unless an Auto Review rule allows it.
+        column gap=8 padding-top=8 testId="machine-laptops"
+          row gap=8 align-items="center"
+            text "Your machines" font-weight=600 flex=1
+            if not machineReadPending
+              button press=loadMachine buttonStyle="borderless" aria-label="Look again" testId="machine-laptops-refresh"
+                text "Look again" font-size=13
+          for l in machineLaptops key=l.name
+            column gap=2 padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`machine-laptop-${l.name}`
+              text l.name font-weight=500 overflow-wrap="anywhere" testId=`machine-laptop-name-${l.name}`
+              text l.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`machine-laptop-detail-${l.name}`
+          if machineLaptops.length == 0
+            text (machineReadPending ? "Looking for your machines…" : "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs and run the command below. Bots then work there with its own sign-ins, each step after you approve it.") font-size=13 color="text.tertiary" overflow-wrap="anywhere" testId="machine-laptops-empty"
+            if not machineReadPending
+              text ("PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>" + (scopeId == "" ? "" : " --workspace " + scopeId.slice(3))) user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId="machine-laptops-command"
+          if laptopLink.available
+            row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-this-mac"
+              column flex=1 min-width=0 gap=2
+                text "This Mac" font-weight=500
+                text (not laptopHere ? (laptopOn ? "Connected to another of your workspaces. Connect moves this Mac here." : "Bots can use this Mac's files, apps and sign-ins, each time after you approve.") : (laptopLink.line != "" ? laptopLink.line : "Connecting…")) font-size=12 color=(laptopHere and (laptopLink.state == "stopped" or laptopLink.state == "failed") ? "signal.fail" : "text.secondary") overflow-wrap="anywhere" testId="machine-this-mac-line"
+              button press=toggleLaptop buttonStyle=(laptopHere ? "bordered" : "bordered-prominent") aria-pressed=laptopHere testId="machine-this-mac-toggle"
+                text (laptopHere ? "Disconnect" : "Connect")
+
+// The confirmation before the computer is recovered or reset.
+component MachineConfirmDialog
+  inject
+    confirmMachine: action
+    machineAsked: string
+  view
+    // The platform's own confirmation of Recover or Reset, naming what each ends or erases and what it keeps.
+    dialog id="machine-confirm" role="alertdialog" aria-label=(machineAsked == "reset" ? "Reset the computer?" : "Recover the computer?")
+      text (machineAsked == "reset" ? "Every file, installed tool and server on the computer is erased, for good, and work running there stops. Saved skills come back, and the MCP servers you added by command are started again; any that do not answer are named. Conversations, the browser's sign-ins and connected apps stay." : "Every command, shell and server running on the computer ends, and work a bot is doing there is interrupted. Its files stay.") testId="machine-confirm-message"
+      button press=confirmMachine destructive=(machineAsked == "reset") commandfor="machine-confirm" command="close" testId="machine-confirm-ok"
+        text (machineAsked == "reset" ? "Reset" : "Recover")
+      button commandfor="machine-confirm" command="close" testId="machine-confirm-cancel"
+        text "Cancel"

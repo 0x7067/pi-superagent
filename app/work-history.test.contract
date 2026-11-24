@@ -1,3 +1,4 @@
+// covers: chat transcripts
 test "a taken request and its setup failure stay in the work item's transcript after reopening the page"
   at "/repo/chat/6"
   request POST "/test/mode" {"scenario": "s-work-history"}

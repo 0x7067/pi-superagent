@@ -1,3 +1,4 @@
+// covers: machine
 // The person's own machines as computers of the workspace (ADR 0003): a step that ran on one says so in the chat, and
 // Settings → Computer lists the machines connected now. The fixture's s-laptop scenario holds a turn with one command on
 // the laptop ada-mbp and one on the cloud computer, and its /api/machine lists ada-mbp and studio as connected.

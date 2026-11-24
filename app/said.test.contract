@@ -1,3 +1,4 @@
+// covers: home
 // A bot's row in the sidebar carries one line of the last thing it said, as Grok Bot's roster keeps "one line of the last
 // message" (docs/research/grok-bot-reference.md, "The list"): as plain text, never the Markdown that draws it, and from
 // the session's list alone, so a reload has it before any chat is opened. The row shows it as its tooltip, so a quiet

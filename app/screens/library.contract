@@ -1,0 +1,63 @@
+use Icon, Stamp from "./parts.contract"
+use Ack, Live, Time from "./shapes.contract"
+
+members App
+  // The Library item whose menu is open, and the one whose shared link was copied last.
+  state libraryAimed = ""
+  mutation libraryManaged as shape Ack
+  derive aimedShared = live.library.filter(l => l.id == libraryAimed and l.shared != "").length > 0
+  // A Library row's long press (a right click elsewhere) opens its menu: share by link, stop sharing, or remove.
+  action aimLibrary(id: string)
+    libraryAimed = id
+  action manageAimed(what: string)
+    if libraryAimed != ""
+      send libraryManaged = manageLibrary(openId, libraryAimed, what)
+      libraryAimed = ""
+
+// Library: the pages and files the bots made, and their shared links.
+component LibraryScreen
+  inject
+    aimLibrary: action
+    aimedShared: bool
+    back: action
+    copyShared: action
+    libraryCopied: string
+    live: Live
+    manageAimed: action
+    time: Time
+    today: string
+  view
+    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      text "Library" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1 testId="library-title"
+      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="library-close"
+        image "symbol:close"
+    scroll id="library-list" flex=1 min-height=0 padding="12px 16px 24px"
+      column gap=6 max-width="38rem" width="100%" margin="0 auto"
+        if live.library.length == 0
+          text "Pages and files your bots make appear here. Ask a bot for a report, a dashboard or a file." color="text.secondary" testId="library-empty"
+        for l in live.library key=l.id
+          row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimLibrary(l.id) contextPopover="library-menu" testId=`library-${l.id}`
+            link href=l.open target="_blank" display="flex" flex=1 min-width=0 gap=12 align-items="center" color="text.primary" aria-label=`Open ${l.title}` testId=`library-open-${l.id}`
+              row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                Icon(kind=l.kind, size=16)
+              column flex=1 min-width=0 gap=2
+                text l.title font-weight=500 testId=`library-name-${l.id}`
+                row gap=6 font-size=12 color="text.secondary" align-items="center" flex-wrap="wrap"
+                  text l.bot testId=`library-bot-${l.id}`
+                  text "·" aria-hidden=true
+                  Stamp(at=l.at, day=today, offset=time.utcOffset, dateId=`library-date-${l.id}`, timeId=`library-time-${l.id}`, seconds=false)
+            if l.shared != ""
+              button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`library-copy-${l.id}`
+                Icon(kind=(libraryCopied == l.id ? "check" : "link"), size=12)
+                text (libraryCopied == l.id ? "Copied" : "Shared") testId=`library-copy-label-${l.id}`
+    // The row's own menu: a long press on iOS, a right click elsewhere. Sharing makes a link anyone can open;
+    // stopping ends that link at once, and sharing again makes a new one.
+    column id="library-menu" popover="auto" role="menu" aria-label="Library item"
+      if aimedShared
+        button press=manageAimed("unshare") popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-unshare"
+          text "Stop sharing"
+      else
+        button press=manageAimed("share") popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-share"
+          text "Share by link"
+      button press=manageAimed("remove") destructive=true popovertarget="library-menu" popovertargetaction="hide" testId="library-menu-remove"
+        text "Remove"

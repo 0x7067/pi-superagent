@@ -1,0 +1,160 @@
+use Live, Mono, Rule, Rules from "./shapes.contract"
+
+members App
+  state ruleEffect = "ask"
+  state ruleWhen = ""
+  state ruleTool = ""
+  state ruleOperation = ""
+  state ruleTarget = ""
+  state ruleContains = ""
+  state heldAction = ""
+  state heldEffect = ""
+  state heldWhen = ""
+  state heldTool = ""
+  state heldOperation = ""
+  state heldTarget = ""
+  state heldContains = ""
+  state heldId = ""
+  state heldOn = true
+  mutation rulesChanged as shape Rules then afterRulesChange
+  derive rulesChangedPending = pending(rulesChanged)
+  action chooseRuleEffect(v: string)
+    ruleEffect = v
+  action editRuleWhen(v: string)
+    ruleWhen = v
+  action editRuleTool(v: string)
+    ruleTool = v
+  action editRuleOperation(v: string)
+    ruleOperation = v
+  action editRuleTarget(v: string)
+    ruleTarget = v
+  action editRuleContains(v: string)
+    ruleContains = v
+  // Every change goes as the chat tool's would: one the Worker holds as loosening comes back asking to be confirmed,
+  // and the platform's own alert asks the person before it is sent again, confirmed.
+  action changeRule(action: string, id: string, turnOn: bool)
+    rulesError = ""
+    heldAction = action
+    heldEffect = ruleEffect
+    heldWhen = ruleWhen
+    heldTool = ruleTool
+    heldOperation = ruleOperation
+    heldTarget = ruleTarget
+    heldContains = ruleContains
+    heldId = id
+    heldOn = turnOn
+    send rulesChanged = changeRules(openId, action, ruleEffect, ruleWhen, ruleTool, ruleOperation, ruleTarget, ruleContains, id, turnOn, false)
+  action confirmRuleChange
+    send rulesChanged = changeRules(openId, heldAction, heldEffect, heldWhen, heldTool, heldOperation, heldTarget, heldContains, heldId, heldOn, true)
+  action afterRulesChange
+    match rulesChanged
+      case some(r)
+        rulesError = r.ok or r.confirm ? "" : r.error
+        if r.confirm
+          showModal("rules-confirm")
+        if r.ok
+          rulesAuto = r.autoReview
+          rulesAsks = r.asks
+          rulesAllows = r.allows
+          if heldAction == "add"
+            ruleWhen = ""
+            ruleTool = ""
+            ruleOperation = ""
+            ruleTarget = ""
+            ruleContains = ""
+      case none
+        rulesError = ""
+
+// Approval rules: Auto Review, and the rules that ask first or allow a call.
+component RulesScreen
+  inject
+    back: action
+    changeRule: action
+    chooseRuleEffect: action
+    editRuleContains: action
+    editRuleOperation: action
+    editRuleTarget: action
+    editRuleTool: action
+    editRuleWhen: action
+    live: Live
+    ruleContains: string
+    ruleEffect: string
+    ruleOperation: string
+    ruleTarget: string
+    ruleTool: string
+    ruleWhen: string
+    rulesAllows: Rule[]
+    rulesAsks: Rule[]
+    rulesAuto: bool
+    rulesChangedPending: bool
+    rulesError: string
+  view
+    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="rules-close"
+        image "symbol:close"
+      text "Approval rules" font-size=17 font-weight=600 role="heading" aria-level=1
+      row width=36
+    scroll flex=1 min-height=0
+      column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+        text "Auto Review asks you before a bot acts outward: sends a message, writes to GitHub, uses a connected app. Ask first rules always ask; Allow automatically rules let a matching call run. Ask first wins." font-size=14 color="text.secondary" testId="rules-caption"
+        if rulesError != ""
+          text rulesError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="rules-error"
+        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="rules-auto"
+          column flex=1 min-width=0 gap=2
+            text "Auto Review" font-weight=500
+            text (rulesAuto ? "On: outward actions ask first" : "Off: outward actions run without asking") font-size=12 color=(rulesAuto ? "text.secondary" : "signal.wait") testId="rules-auto-state"
+          button press=changeRule("auto_review", "", not rulesAuto) disabled=(rulesChangedPending or live.status != "live") buttonStyle="bordered" testId="rules-auto-toggle"
+            text (rulesAuto ? "Turn off" : "Turn on")
+        column gap=6 testId="rules-asks"
+          text `Ask first (${rulesAsks.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-asks-heading"
+          if rulesAsks.length == 0
+            text "None yet." font-size=13 color="text.tertiary" testId="rules-asks-empty"
+          for r in rulesAsks key=r.id
+            RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(rulesChangedPending or live.status != "live"))
+        column gap=6 testId="rules-allows"
+          text `Allow automatically (${rulesAllows.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-allows-heading"
+          if rulesAllows.length == 0
+            text "None yet." font-size=13 color="text.tertiary" testId="rules-allows-empty"
+          for r in rulesAllows key=r.id
+            RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(rulesChangedPending or live.status != "live"))
+        column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="rules-add"
+          text "Add a rule" font-size=12 font-weight=600 color="text.secondary"
+          row gap=6 flex-wrap="wrap" role="group" aria-label="What the rule does"
+            button press=chooseRuleEffect("ask") buttonStyle=(ruleEffect == "ask" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "ask") testId="rules-add-ask"
+              text "Ask first"
+            button press=chooseRuleEffect("allow") buttonStyle=(ruleEffect == "allow" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "allow") testId="rules-add-allow"
+              text "Allow automatically"
+          input value=ruleWhen input=editRuleWhen placeholder="When, in your words: before any payment" aria-label="When" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-when"
+          input value=ruleTool input=editRuleTool placeholder="Tool, such as bash or send_email" aria-label="Tool" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-tool"
+          input value=ruleOperation input=editRuleOperation placeholder="Operation (optional), such as gh pr comment" aria-label="Operation" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-operation"
+          input value=ruleTarget input=editRuleTarget placeholder="Target (optional), such as #12" aria-label="Target" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-target"
+          input value=ruleContains input=editRuleContains placeholder="Contains (optional): text the call's arguments hold" aria-label="Contains" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-contains"
+          button press=changeRule("add", "", true) buttonStyle="bordered-prominent" align-self="flex-start" disabled=(ruleWhen.trim() == "" or ruleTool.trim() == "" or rulesChangedPending or live.status != "live") testId="rules-add-submit"
+            text "Add rule"
+
+// The confirmation before an approval rule changes.
+component RulesConfirmDialog
+  inject
+    confirmRuleChange: action
+    heldAction: string
+  view
+    // The platform's own confirmation for a change that lets more run without asking, as the chat tool's asks first.
+    dialog id="rules-confirm" role="alertdialog" aria-label="Let more run without asking?"
+      text (heldAction == "auto_review" ? "With Auto Review off, your bots send, post and write without asking you first." : (heldAction == "remove" ? "Removing this rule changes what asks you first." : "Calls this rule matches will run without asking you first.")) testId="rules-confirm-message"
+      button press=confirmRuleChange commandfor="rules-confirm" command="close" testId="rules-confirm-ok"
+        text "Confirm"
+      button commandfor="rules-confirm" command="close" testId="rules-confirm-cancel"
+        text "Cancel"
+
+component RuleRow
+  props
+    r: Rule
+    remove: action
+    busy: bool
+  view
+    row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`rule-${r.id}`
+      column flex=1 min-width=0 gap=2
+        text r.when font-weight=500 overflow-wrap="anywhere" testId=`rule-when-${r.id}`
+        text r.detail class=Mono font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`rule-detail-${r.id}`
+      button press=remove disabled=busy buttonStyle="bordered" destructive=true testId=`rule-remove-${r.id}`
+        text "Remove"

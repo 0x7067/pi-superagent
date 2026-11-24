@@ -1,0 +1,194 @@
+use Stamp from "./parts.contract"
+use Config, Live, Mono, SpendWrite, Time, WorkspaceDeleted from "./shapes.contract"
+
+members App
+  // The name a person types to confirm deleting the workspace, and why the last deletion was refused.
+  state workspaceDeleteDraft = ""
+  state workspaceDeleteError = ""
+  // The weekly pool a person is typing in the config sheet, in US dollars, and what its last write answered.
+  state spendDraft = ""
+  mutation configSaved as shape Config then afterConfigSave
+  mutation spendSet as shape SpendWrite then afterSpendSet
+  derive spendSetPending = pending(spendSet)
+  mutation spendCleared as shape SpendWrite then afterSpendClear
+  derive spendClearedPending = pending(spendCleared)
+  mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
+  derive workspaceDeletedPending = pending(workspaceDeleted)
+  // The name of the workspace a person created that is open: what its deletion is confirmed with.
+  derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
+  action editConfigDraft(v: string)
+    configDraft = v
+    configNotice = ""
+  action saveConfigOverride
+    if configDraft.trim() != ""
+      configError = ""
+      configNotice = ""
+      send configSaved = saveConfig(token, scopeId, configDraft)
+  action afterConfigSave
+    match configSaved
+      case some(r)
+        configError = r.ok ? "" : r.error
+        configNotice = r.ok ? "Settings saved." : ""
+        if r.ok
+          send configRead = readConfig(token, scopeId)
+      case none
+        configError = ""
+  // The weekly pool is the workspace's: a person sets, changes or clears it here, and the line above follows the
+  // session's own session.spend once the write is in.
+  action editSpendDraft(v: string)
+    spendDraft = v
+    spendNotice = ""
+  action saveSpendPool
+    if spendDraft.trim() != ""
+      spendError = ""
+      spendNotice = ""
+      send spendSet = saveSpend(token, scopeId, spendDraft)
+  action afterSpendSet
+    match spendSet
+      case some(r)
+        spendError = r.ok ? "" : r.error
+        spendNotice = r.ok ? "Pool saved." : ""
+        if r.ok
+          spendDraft = ""
+      case none
+        spendError = ""
+  action clearSpendPool
+    spendError = ""
+    spendNotice = ""
+    send spendCleared = clearSpend(token, scopeId)
+  action afterSpendClear
+    match spendCleared
+      case some(r)
+        spendError = r.ok ? "" : r.error
+        spendNotice = r.ok ? "Pool cleared." : ""
+      case none
+        spendError = ""
+  // Deleting the workspace a person created (https://docs.x.ai/grok-bot/bots#delete-a-bot): the platform's own
+  // confirmation names everything that goes, and the workspace's name typed there confirms it. Done, the app leaves the
+  // workspace for the list of the person's workspaces.
+  action askWorkspaceDelete
+    workspaceDeleteDraft = ""
+    workspaceDeleteError = ""
+    showModal("workspace-delete")
+  action editWorkspaceDeleteDraft(v: string)
+    workspaceDeleteDraft = v
+  action confirmWorkspaceDelete
+    if spaceName != "" and workspaceDeleteDraft.trim() == spaceName and not pending(workspaceDeleted)
+      send workspaceDeleted = deleteWorkspace(token, scopeId)
+  action afterWorkspaceDelete
+    match workspaceDeleted
+      case some(r)
+        workspaceDeleteError = r.ok ? "" : r.error
+        if r.ok
+          follow("/")
+          send spacesAgain = retryList()
+      case none
+        workspaceDeleteError = ""
+
+// Workspace settings: the config override and the weekly spend pool.
+component ConfigScreen
+  inject
+    askWorkspaceDelete: action
+    back: action
+    clearConfigOverride: action
+    clearSpendPool: action
+    configBy: string
+    configDraft: string
+    configError: string
+    configFileKeys: string
+    configFileProblem: string
+    configInForce: string
+    configNotice: string
+    editConfigDraft: action
+    editSpendDraft: action
+    live: Live
+    saveConfigOverride: action
+    saveSpendPool: action
+    scopeId: string
+    spaceName: string
+    spendClearedPending: bool
+    spendDraft: string
+    spendError: string
+    spendNotice: string
+    spendSetPending: bool
+    time: Time
+    today: string
+    workspaceDeleteError: string
+    workspaceDeletedPending: bool
+  view
+    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
+        image "symbol:close"
+      text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
+      button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
+        text "Save"
+    scroll id="config-scroll" overflow-y="scroll" flex=1 min-height=0 padding="16px 20px"
+      column gap=10 box-sizing="border-box" max-width="30rem" width="100%" margin="0 auto"
+        // The workspace's weekly pool of model spend: the week's use against it, what is left and when it resets,
+        // and the field that sets, changes or clears it.
+        column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="spend-pool"
+          text "Weekly spend pool" font-size=12 font-weight=600 color="text.secondary" testId="spend-heading"
+          if live.spendOn
+            column gap=4 testId="spend-usage"
+              text `${live.spendUsed} of ${live.spendPool} used · ${live.spendLeft} left` font-size=14 color="text.primary" testId="spend-used"
+              row gap=4 align-items="center" font-size=12 color="text.secondary" testId="spend-reset"
+                text "Resets"
+                Stamp(at=live.spendResetAt, day=today, offset=time.utcOffset, dateId="spend-reset-date", timeId="spend-reset-time", seconds=false)
+          else
+            text "None set: the session's own work has no weekly bound." font-size=13 color="text.secondary" testId="spend-none"
+          row gap=8 align-items="center" flex-wrap="wrap"
+            input value=spendDraft input=editSpendDraft submit=saveSpendPool inputmode="decimal" placeholder=(live.spendOn ? "New pool in US dollars" : "Pool in US dollars, such as 50") aria-label="Weekly pool in US dollars" flex=1 min-width=0 min-height=36 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="spend-input"
+            button press=saveSpendPool buttonStyle="bordered" disabled=(spendDraft.trim() == "" or spendSetPending) testId="spend-save"
+              text (live.spendOn ? "Change" : "Set")
+            if live.spendOn
+              button press=clearSpendPool buttonStyle="bordered" disabled=spendClearedPending testId="spend-clear"
+                text "Clear"
+          if spendError != ""
+            text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
+          if spendNotice != ""
+            text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
+        text "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting." font-size=14 color="text.secondary" testId="config-caption"
+        if configFileKeys != ""
+          text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
+        if configFileProblem != ""
+          text `The file cannot be read: ${configFileProblem}` role="alert" font-size=12 color="signal.fail" overflow-wrap="anywhere" testId="config-file-problem"
+        if configInForce != ""
+          row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
+            text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
+            text configInForce class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
+        textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" class=Mono font-size=13 color="text.primary" testId="config-input"
+        if configError != ""
+          text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
+        if configNotice != ""
+          text configNotice color="text.secondary" font-size=13 testId="config-saved"
+        row gap=8 align-items="center" flex-wrap="wrap"
+          button press=clearConfigOverride buttonStyle="bordered" disabled=(configInForce == "") testId="config-clear"
+            text "Clear override"
+        // A workspace a person created can be deleted; the repository's cannot.
+        if scopeId.startsWith("ws:")
+          column gap=8 margin-top=12 padding="10px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" testId="workspace-delete-section"
+            text "Delete workspace" font-size=12 font-weight=600 color="text.secondary" testId="workspace-delete-heading"
+            text "Deletes this workspace and everything it holds, for good." font-size=13 color="text.secondary" testId="workspace-delete-caption"
+            button press=askWorkspaceDelete destructive=true buttonStyle="bordered" align-self="flex-start" disabled=(spaceName == "" or workspaceDeletedPending) testId="workspace-delete"
+              text "Delete workspace"
+            if workspaceDeleteError != ""
+              text workspaceDeleteError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="workspace-delete-error"
+
+// The confirmation before a workspace is deleted.
+component WorkspaceDeleteDialog
+  inject
+    confirmWorkspaceDelete: action
+    editWorkspaceDeleteDraft: action
+    spaceName: string
+    workspaceDeleteDraft: string
+  view
+    // The platform's own confirmation for deleting a workspace: it names everything that goes, and asks for the
+    // workspace's name, so a slip of the finger deletes nothing. Only its Delete button confirms, which also closes
+    // it; the name field's Enter does not.
+    dialog id="workspace-delete" role="alertdialog" aria-label=`Delete ${spaceName}?`
+      text `“${spaceName}” and everything it holds are deleted for good: its bots and their chats, memory and routines, its triggers and email address, its pages and their links, its connected apps and their sign-ins, its computer and its browser, and the templates its bots shared. Type its name to confirm.` testId="workspace-delete-message"
+      input value=workspaceDeleteDraft input=editWorkspaceDeleteDraft placeholder=spaceName aria-label="Workspace name" autofocus=true testId="workspace-delete-input"
+      button press=confirmWorkspaceDelete destructive=true disabled=(workspaceDeleteDraft.trim() != spaceName) commandfor="workspace-delete" command="close" testId="workspace-delete-confirm"
+        text "Delete"
+      button commandfor="workspace-delete" command="close" testId="workspace-delete-cancel"
+        text "Cancel"

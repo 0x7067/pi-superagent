@@ -1,0 +1,207 @@
+use BotMark, Icon from "./parts.contract"
+use Ack, Live, Row, scopePath from "./shapes.contract"
+
+members App
+  mutation namedChat as shape Ack then afterChatRename
+  mutation deletedChat as shape Ack then afterChatDelete
+  mutation primaryChanged as shape Ack then afterPrimaryChange
+  derive primaryChangedPending = pending(primaryChanged)
+  // The bots a group can hold: Main and every bot a person keeps, never another group.
+  derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
+  derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
+  action editImport(v: string)
+    importDraft = v
+  action importBot
+    if live.status == "live" and not pending(submitted) and importDraft.trim() != ""
+      if live.active != 1
+        send opened = openConversation(openId, 1)
+      follow(scopePath(scopeId, "/chat/1"))
+      send submitted = submitPrompt(openId, 1, `Import the bot template ${importDraft.trim()}.`, noShots, "", "")
+  action editChatName(v: string)
+    chatNameDraft = v
+  action saveChatName
+    if chatAimed != 0
+      send namedChat = renameChat(openId, chatAimed, chatNameDraft)
+  action afterChatRename
+    let refused = match namedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action confirmChatDelete
+    if chatAimed != 0
+      send deletedChat = deleteChat(openId, chatAimed)
+  action afterChatDelete
+    let refused = match deletedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action closeChatError
+    chatError = ""
+  action startWithBot(id: number)
+    close("new-bot")
+    follow(scopePath(scopeId, `/chat/${id}`))
+  action startGroupFromPicker
+    close("new-bot")
+    askNewGroup()
+  action startImportFromPicker
+    close("new-bot")
+    askImport()
+  action editNewBot(v: string)
+    newBotDraft = v
+  action editGroupName(v: string)
+    groupName = v
+  action toggleGroupBot(id: number)
+    groupPick = groupPick.includes(`|${id}|`) ? groupPick.replaceAll(`|${id}|`, "|") : `${groupPick}${id}|`
+  action createGroup
+    if live.status == "live" and not pending(made) and groupPicked.length >= 2 and groupPicked.length <= 6
+      send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
+      close("new-group")
+  action createBot
+    if live.status == "live" and not pending(made)
+      send made = createChat(openId, newBotDraft.trim())
+      close("new-bot")
+  action pickPrimaryBot(id: number)
+    primaryPick = id
+  action savePrimaryBot
+    if scopeId != "" and not pending(primaryChanged) and groupCandidates.filter(r => r.id == primaryPick).length > 0
+      primaryError = ""
+      send primaryChanged = changePrimaryBot(token, scopeId, primaryPick)
+  action afterPrimaryChange
+    match primaryChanged
+      case some(r)
+        if r.ok
+          close("primary-bot")
+        else
+          primaryError = r.error
+      case none
+        primaryError = "Could not change the primary bot."
+
+// The dialogs that start, import, name or delete a chat, and replace the primary bot.
+component BotDialogs
+  inject
+    chatAimedTitle: string
+    chatNameDraft: string
+    confirmChatDelete: action
+    createBot: action
+    createGroup: action
+    editChatName: action
+    editGroupName: action
+    editImport: action
+    editNewBot: action
+    focusedBotSetup: bool
+    groupCandidates: Row[]
+    groupName: string
+    groupPick: string
+    groupPicked: Row[]
+    importBot: action
+    importDraft: string
+    live: Live
+    newBotDraft: string
+    pickPrimaryBot: action
+    primaryChangedPending: bool
+    primaryError: string
+    primaryPick: number
+    saveChatName: action
+    savePrimaryBot: action
+    startGroupFromPicker: action
+    startImportFromPicker: action
+    startWithBot: action
+    toggleGroupBot: action
+  view
+    dialog id="primary-bot" aria-label="Replace primary bot" padding=20 border-radius="radius.float" max-width="26rem" width="calc(100% - 28px)" box-sizing="border-box" testId="primary-picker"
+      column gap=12
+        text "Replace primary bot" font-size=17 font-weight=600 role="heading" aria-level=2
+        text "This is the bot that opens when you enter this workspace." font-size=13 color="text.secondary"
+        scroll max-height=260 aria-label="Active bots"
+          column gap=4
+            for r in groupCandidates key=r.id
+              button press=pickPrimaryBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 background-color=(primaryPick == r.id ? "surface.selected" : "transparent") aria-pressed=(primaryPick == r.id) testId=`primary-choice-${r.id}`
+                BotMark(picture=r.picture, size=24, ident=`primary-picture-${r.id}`)
+                text r.title min-width=0 overflow-wrap="anywhere"
+        if primaryError != ""
+          text primaryError role="alert" color="signal.fail" font-size=13 testId="primary-error"
+        row gap=8 justify-content="flex-end"
+          button commandfor="primary-bot" command="close" buttonStyle="bordered" min-height=44
+            text "Cancel"
+          button press=savePrimaryBot disabled=(primaryPick == live.primaryBot or primaryChangedPending) buttonStyle="bordered-prominent" min-height=44 testId="primary-confirm"
+            text "Confirm"
+
+    // One picker reaches a bot already on the roster, a new bot, a group, or an imported template.
+    dialog id="new-bot" aria-label=(focusedBotSetup ? "Create a bot" : "Start a chat") padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
+      column gap=12
+        if not focusedBotSetup
+          text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
+          row gap=8 flex-wrap="wrap"
+            button press=startGroupFromPicker buttonStyle="glass" min-height=44 testId="picker-group"
+              text "Create group chat"
+            button press=startImportFromPicker buttonStyle="glass" min-height=44 testId="picker-import"
+              text "Import a bot"
+          if groupCandidates.length > 0
+            scroll max-height=176 aria-label="Your bots"
+              column gap=4
+                for r in groupCandidates key=r.id
+                  button press=startWithBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 testId=`picker-bot-${r.id}`
+                    BotMark(picture=r.picture, size=24, ident=`picker-picture-${r.id}`)
+                    text r.title
+        text "Create a bot" font-size=(focusedBotSetup ? 17 : 14) font-weight=600 role="heading" aria-level=(focusedBotSetup ? 2 : 3)
+        input value=newBotDraft input=editNewBot submit=createBot placeholder="Name" aria-label="Bot name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-bot-input"
+        text "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message." font-size=13 color="text.secondary" testId="new-bot-hint"
+        row gap=8 justify-content="flex-end"
+          button commandfor="new-bot" command="close" buttonStyle="bordered" testId="new-bot-cancel"
+            text "Cancel"
+          button press=createBot buttonStyle="bordered-prominent" testId="new-bot-create"
+            text "Create"
+    // A sheet that makes a group chat: its name, and two to six of the workspace's bots.
+    dialog id="new-group" aria-label="New group chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="new-group"
+      column gap=12
+        text "New group chat" font-size=17 font-weight=600 role="heading" aria-level=2
+        input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
+        text "Pick two to six bots. Each reads what you write here and answers in its own name." font-size=13 color="text.secondary" testId="new-group-hint"
+        column gap=4
+          for r in groupCandidates key=r.id
+            button press=toggleGroupBot(r.id) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=44 padding="0 12px" border-radius="radius.row" background-color=(groupPick.includes(`|${r.id}|`) ? "surface.selected" : "transparent") aria-pressed=groupPick.includes(`|${r.id}|`) testId=`new-group-bot-${r.id}`
+              BotMark(picture=r.picture, size=24, ident=`new-group-picture-${r.id}`)
+              text r.title flex=1 min-width=0 text-align="left" font-size=14 line-clamp=1
+              if groupPick.includes(`|${r.id}|`)
+                Icon(kind="check", size=14)
+        row gap=8 justify-content="flex-end"
+          button commandfor="new-group" command="close" buttonStyle="bordered" testId="new-group-cancel"
+            text "Cancel"
+          button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
+            text `Create with ${groupPicked.length} ${groupPicked.length == 1 ? "bot" : "bots"}`
+    // The platform's own prompt for a template's code or link: Main adds the bot it describes.
+    dialog id="import-bot" role="alertdialog" aria-label="Import a bot"
+      input value=importDraft input=editImport placeholder="t_… or a link" aria-label="Template code or link" maxlength=2000 autofocus=true testId="import-bot-input"
+      text "The new bot starts with the template's name, picture, rules, skills and routines, and nobody's history." font-size=13 color="text.secondary" testId="import-bot-hint"
+      button press=importBot disabled=(importDraft.trim() == "") buttonStyle="filled" commandfor="import-bot" command="close" testId="import-bot-confirm"
+        text "Import"
+      button commandfor="import-bot" command="close" testId="import-bot-cancel"
+        text "Cancel"
+    // The platform's own name prompt: a chat of the person's own, named in place. Empty words clear the name, and
+    // the chat is then the agent's to name again from the person's next message.
+    dialog id="chat-name" role="alertdialog" aria-label="Name this chat"
+      input value=chatNameDraft input=editChatName placeholder="Name" aria-label="Chat name" maxlength=80 autofocus=true testId="chat-name-input"
+      text "Leave it empty and the agent names this chat again from your next message." font-size=13 color="text.secondary" testId="chat-name-hint"
+      button press=saveChatName commandfor="chat-name" command="close" testId="chat-name-save"
+        text "Save"
+      button commandfor="chat-name" command="close" testId="chat-name-cancel"
+        text "Cancel"
+    // The platform's own confirmation, naming what goes: the chat and its transcript, for good.
+    dialog id="chat-delete" role="alertdialog" aria-label=`Delete ${chatAimedTitle}?`
+      text `“${chatAimedTitle}” and its whole transcript are removed for good, and anything still running for this chat stops first.` testId="chat-delete-message"
+      button press=confirmChatDelete destructive=true commandfor="chat-delete" command="close" testId="chat-delete-confirm"
+        text "Delete"
+      button commandfor="chat-delete" command="close" testId="chat-delete-cancel"
+        text "Cancel"
+
+// What a chat action that failed says.
+component ChatErrorDialog
+  inject
+    chatError: string
+    closeChatError: action
+  view
+    // The platform's own alert that only tells: what the Worker said when it refused one of the four verbs.
+    dialog id="chat-error" role="alertdialog" aria-label="This chat was not changed"
+      text chatError testId="chat-error-message"
+      button press=closeChatError commandfor="chat-error" command="close" testId="chat-error-close"
+        text "OK"

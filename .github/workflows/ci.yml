@@ -22,6 +22,8 @@ env:
 
 jobs:
   # Whether this change can affect the web app (scripts/app-changed.mjs follows the app's imports). Most changes don't.
+  # `app` is "false", "true" (every app test), or for a pull request that changes only features' own files, the test
+  # files of those features and the smoke set.
   changes:
     runs-on: denguinho-ci
     outputs:
@@ -32,8 +34,10 @@ jobs:
           fetch-depth: 0
       - run: pnpm install --frozen-lockfile --prefer-offline
       - id: diff
+        env:
+          FOCUS: ${{ github.event_name == 'pull_request' && '--focus' || '' }}
         run: |
-          if ! app=$(node scripts/app-changed.mjs "$BASE"); then
+          if ! app=$(node scripts/app-changed.mjs "$BASE" $FOCUS); then
             echo "App inputs could not be determined, running the app checks"
             app=true
           fi
@@ -61,7 +65,7 @@ jobs:
         run: pnpm test
 
   # The web app's tests take about eight minutes in one run, so three jobs split them by their recorded times
-  # (scripts/app-tests.mjs). They run when the app may have changed.
+  # (scripts/app-tests.mjs). They run when the app may have changed, unless a pull request's change is focused.
   app-test:
     needs: changes
     if: needs.changes.outputs.app == 'true'
@@ -79,11 +83,26 @@ jobs:
       - run: pnpm install --frozen-lockfile --prefer-offline
       - run: pnpm app:test --shard ${{ matrix.shard }}/3
 
+  # A pull request that changes only features' own files runs their tests and the smoke set in one job.
+  app-test-focused:
+    needs: changes
+    if: needs.changes.outputs.app != 'true' && needs.changes.outputs.app != 'false'
+    name: app-test (focused)
+    runs-on: denguinho-ci
+    timeout-minutes: 30
+    env:
+      EXACT_CACHE: /home/runner/ci/.exact
+      TESTS: ${{ needs.changes.outputs.app }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: pnpm install --frozen-lockfile --prefer-offline
+      - run: pnpm app:test $TESTS
+
   # Builds the web app when it may have changed, and on every push to main, where the deploy workflow ships this
   # build. Built for production's address (package.json's deploy script names it).
   app-build:
     needs: changes
-    if: needs.changes.outputs.app == 'true' || github.event_name == 'push'
+    if: needs.changes.outputs.app != 'false' || github.event_name == 'push'
     runs-on: denguinho-ci
     timeout-minutes: 30
     env:

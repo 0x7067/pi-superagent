@@ -1,3 +1,4 @@
+// covers: chat composer
 // Conversation heading, its details ("ⓘ"), and desktop keyboard composer shortcuts.
 
 test "the open conversation shows its heading, and its ⓘ opens the chat's details, which name no model"

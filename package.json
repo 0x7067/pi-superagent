@@ -20,7 +20,7 @@
     "sandboxes:deploy:verify": "CLOUDFLARE_ENV=verify node scripts/deploy-sandboxes.mjs",
     "preview": "vite preview",
     "test": "vitest --run",
-    "lint": "oxlint --deny-warnings",
+    "lint": "oxlint --deny-warnings && node scripts/size-guard.mjs",
     "test:repeat": "vitest run --repeats 20",
     "app:build": "node scripts/exact-build.mjs build",
     "app:test": "node scripts/exact-build.mjs test",

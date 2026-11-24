@@ -1,0 +1,396 @@
+// A voice note: the microphone through Exact's standard packages, recorded to an app file and sent to the Worker.
+use MediaStream, MediaStreamTrack, getUserMedia, stopTrack from "@exact/media-capture"
+use MediaRecorderInfo, RecordedMedia, mediaRecorderState, startMediaRecorder, stopMediaRecorder from "@exact/recording"
+use Icon from "./parts.contract"
+use Ack, ComposerDraft, Forked, Live, Prepared, RestoredShots, Shot, VoiceSent, fadein, routeView, scopePath from "./shapes.contract"
+
+members App
+  state recoveringShotDraft = ""
+  state recoveringShotSequence = 0
+  // A voice note while it is recorded: the microphone's track, the recorder, and what went wrong. Each take has a file
+  // of its own, so a late answer of one never touches the next.
+  state voiceTrack = ""
+  state voiceRecorder = ""
+  state voiceTakes = 0
+  state voiceDiscard = false
+  state voiceError = ""
+  state savingDraftKey = ""
+  state restoredDraftSeq = 0
+  state handledWorkspaceReset = 0
+  state composing = false
+  mutation voiceOpened as shape MediaStream then voiceArm
+  mutation voiceStarted as shape MediaRecorderInfo then voiceBegun
+  mutation voiceSaved as shape RecordedMedia then voiceFiled
+  derive voiceSavedPending = pending(voiceSaved)
+  mutation voiceEnded as shape MediaStreamTrack
+  mutation voiceSent as shape VoiceSent then afterVoiceSent
+  derive voiceSentPending = pending(voiceSent)
+  resource voiceRec = mediaRecorderState(recorder=voiceRecorder, interval=250) as shape MediaRecorderInfo else empty()
+  mutation prepared as shape Prepared then afterPrepared
+  // A draft is a write like any other: saved when the composer changes, cleared when it empties or is sent. The images
+  // of a restored draft are read and freed through the same seam.
+  mutation savedDraft as shape Ack then afterSavedDraft
+  mutation droppedDraft as shape Ack then afterDroppedDraft
+  mutation parkedDraft as shape Ack
+  mutation restoredShots as shape RestoredShots then afterRestoredShots
+  mutation forked as shape Forked then afterForked
+  derive recordingVoice = voiceRecorder != ""
+  derive voiceBusy = pending(voiceOpened) or pending(voiceStarted) or pending(voiceSaved) or pending(voiceSent)
+  // The take's length as the recorder counts it, held at the five minutes it stops itself at.
+  derive voiceSeconds = floor(min(voiceRec.duration, 300000) / 1000)
+  derive voiceElapsed = `${floor(voiceSeconds / 60)}:${voiceSeconds % 60 < 10 ? "0" : ""}${voiceSeconds % 60}`
+  derive finePointer = viewport.pointer == "fine"
+  derive composerPlaceholder = activeRows.length > 0 and live.activeTitle != "" ? `Message ${live.activeTitle}` : "Message the agent"
+  // A fork: the message it is taken from, and the direction its field wants before anything runs.
+  derive forking = forkAt != 0
+  derive forkHeading = `Fork from message ${forkAt}`
+  derive forkSendable = forking and forkDirection.trim() != "" and canSend and not pending(forked)
+  derive forkedOk = match forked { case some(r) => r.ok, case none => false }
+  derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
+  derive composerHere = composerScope == openId and composerChat == live.active
+  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+  derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
+  // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
+  // clears it in the same breath, which is why a sent message leaves no draft behind.
+  task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
+    after(1, clearWorkspaceAfterReset)
+  task changingComposer when live.active != 0 and not composerHere key=`${openId}|${live.active}`
+    after(1, selectComposer)
+  task savingDraft when started and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
+    after(800, saveDraftNow)
+  // The session's draft comes back to the composer once per arrival, and only in the conversation it was written in: a
+  // link to another chat opens that chat, and the draft waits where it belongs.
+  task restoringDraft when started and composerHere and not pending(restoredShots) and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
+    after(1, restoreDraftNow)
+  action clearQuote
+    quoteAuthor = ""
+    quoteText = ""
+  action composerIn
+    composing = true
+  action composerOut
+    composing = false
+  action post
+    if sendable
+      if typingOn
+        send typed = setTyping(openId, typingIn, false)
+        typingOn = false
+      nearEnd = true
+      sending = draftKey
+      sendingScope = composerScope
+      sendingChat = composerChat
+      haptic("impact-light")
+      send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
+  // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
+  // the Worker transcribes it and the transcript arrives as the person's message.
+  action recordVoice
+    if canSend and not recordingVoice and not voiceBusy
+      voiceError = ""
+      voiceDiscard = false
+      haptic("impact-light")
+      send voiceOpened = getUserMedia(audio=true)
+  action voiceArm
+    match voiceOpened
+      case some(s)
+        voiceTrack = match s.tracks.at(0) { case some(t) => t.id, case none => "" }
+        let take = voiceTakes + 1
+        voiceTakes = take
+        send voiceStarted = startMediaRecorder(stream=s.id, path=`app:/tmp/voice-${take}`, maxDuration=300000)
+      case none
+        voiceTrack = ""
+  action voiceBegun
+    match voiceStarted
+      case some(r)
+        voiceRecorder = r.id
+      case none
+        voiceRecorder = ""
+  // The microphone refused, or the recorder did not start: the person reads why, and the track is let go.
+  task voiceRefused when failed(voiceOpened) key=true
+    change(voiceNoMicrophone)
+  action voiceNoMicrophone
+    voiceError = "The microphone is not available. Allow it for this app, or type the message."
+  task voiceNotStarted when failed(voiceStarted) key=true
+    change(voiceAbandon)
+  action voiceAbandon
+    voiceError = "The recording could not start."
+    if voiceTrack != ""
+      send voiceEnded = stopTrack(track=voiceTrack)
+    voiceTrack = ""
+  action sendVoice
+    if recordingVoice
+      haptic("impact-light")
+      send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+  action discardVoice
+    if recordingVoice
+      voiceDiscard = true
+      send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+  action voiceFiled
+    if voiceTrack != ""
+      send voiceEnded = stopTrack(track=voiceTrack)
+    voiceTrack = ""
+    voiceRecorder = ""
+    match voiceSaved
+      case some(m)
+        if not voiceDiscard
+          nearEnd = true
+          send voiceSent = sendVoiceNote(openId, token, scopeId, live.active, who, m.path, m.mimeType, m.duration, m.size)
+      case none
+        voiceError = "The recording could not be saved."
+  action afterVoiceSent
+    match voiceSent
+      case some(r)
+        voiceError = r.ok ? "" : r.error
+      case none
+        voiceError = "The voice note was not sent."
+  action editForkDirection(v: string)
+    forkDirection = v
+  action cancelFork
+    forkAt = 0
+    forkDirection = ""
+    forkExcerpt = ""
+  action submitFork
+    if forkSendable
+      haptic("impact-light")
+      // A fork opens a conversation of its own, whose first request is the direction.
+      send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim())
+  action afterForked
+    if forkedOk
+      forkAt = 0
+      forkDirection = ""
+      forkExcerpt = ""
+      if forkedConversation != 0 and forkedConversation != live.active
+        send opened = openConversation(openId, forkedConversation)
+        let onDetail = routeView(top(nav).name) == "chat"
+        if routed != `${forkedConversation}`
+          nav = onDetail ? replace(nav, scopePath(scopeId, `/chat/${forkedConversation}`)) : go(nav, scopePath(scopeId, `/chat/${forkedConversation}`))
+  action selectComposer
+    if live.active != 0 and not composerHere
+      let destinationScope = openId
+      let destinationChat = live.active
+      let previous = parkedDrafts.filter(d => d.scope == destinationScope and d.conversation == destinationChat).at(0)
+      let otherDrafts = parkedDrafts.filter(d => d.scope != destinationScope or d.conversation != destinationChat)
+      if composerChat != 0 and draftContent
+        parkedDrafts = otherDrafts.concat([ComposerDraft(key=draftKey, scope=composerScope, conversation=composerChat, text=message, quoteAuthor=quoteAuthor, quoteText=quoteText, shots=shots)])
+      else
+        parkedDrafts = otherDrafts
+      if composerChat != 0 and draftKey != savedDraftKey and not pending(submitted)
+        if draftContent
+          send parkedDraft = saveDraft(composerScope, composerChat, message, quoteAuthor, quoteText, shots)
+        else
+          send clearedDraft = clearDraft(composerScope, composerChat)
+      if composerScope != destinationScope
+        restoredDraftSeq = 0
+      composerScope = destinationScope
+      composerChat = destinationChat
+      message = match previous { case some(d) => d.text, case none => "" }
+      quoteAuthor = match previous { case some(d) => d.quoteAuthor, case none => "" }
+      quoteText = match previous { case some(d) => d.quoteText, case none => "" }
+      shots = match previous { case some(d) => d.shots, case none => [] }
+      shotError = ""
+      savedDraftKey = match previous { case some(d) => d.key, case none => `${destinationScope}|${destinationChat}||||` }
+  action clearWorkspaceAfterReset
+    handledWorkspaceReset = live.workspaceResetSeq
+    recoveringShotDraft = ""
+    parkedDrafts = parkedDrafts.filter(d => d.scope != openId)
+    let paths = shots.map(s => s.path)
+    message = ""
+    shots = []
+    shotError = ""
+    quoteAuthor = ""
+    quoteText = ""
+    if paths.length > 0
+      send forgottenShots = forgetShots(paths)
+    savedDraftKey = draftKey
+  action saveDraftNow
+    savingDraftKey = draftKey
+    if message.trim() == "" and quoteText == "" and shots.length == 0
+      send droppedDraft = clearDraft(openId, live.active)
+    else
+      send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots)
+  action afterSavedDraft
+    if match savedDraft { case some(r) => r.ok, case none => false }
+      savedDraftKey = savingDraftKey
+  action afterDroppedDraft
+    if match droppedDraft { case some(r) => r.ok, case none => false }
+      savedDraftKey = savingDraftKey
+  // A restored draft fills only what the person has not already written: a snapshot landing while they type must not
+  // overwrite the sentence it interrupted.
+  action restoreDraftNow
+    if message == ""
+      message = live.draftText
+    if quoteText == "" and live.draftQuoteText != ""
+      quoteAuthor = live.draftQuoteAuthor
+      quoteText = live.draftQuoteText
+    if shots.length == 0 and live.draftImages.length > 0
+      recoveringShotDraft = `${composerScope}|${composerChat}`
+      recoveringShotSequence = live.draftSeq
+      send restoredShots = readDraftImages(live.draftImages)
+    else
+      restoredDraftSeq = live.draftSeq
+    savedDraftKey = draftKey
+  action afterRestoredShots
+    if recoveringShotDraft == `${composerScope}|${composerChat}` and recoveringShotSequence == live.draftSeq
+      restoredDraftSeq = recoveringShotSequence
+      match restoredShots
+        case some(r)
+          if shots.length == 0
+            shots = r.shots
+          savedDraftKey = draftKey
+        case none
+          savedDraftKey = draftKey
+  action attachImage
+    showPicker("attach")
+  action picked(files: Picked[])
+    match files.at(0)
+      case some(f)
+        shotError = ""
+        send prepared = prepareShot(f.path, f.name, shots.length)
+      case none
+        shotError = ""
+  action attachCancelled
+    shotError = ""
+  action afterPrepared
+    match prepared
+      case some(r)
+        if r.ok
+          shots = shots.concat([Shot(path=r.path, type=r.type, name=r.name, bytes=r.bytes)])
+          shotError = ""
+        else
+          shotError = r.error
+      case none
+        shotError = ""
+  action composerPaste(e: ClipboardEvent)
+    if e.files.length > 0 and canSend
+      preventDefault()
+      shotError = ""
+      send batchPrepared = prepareFiles(e.files, shots.length)
+  action removeShot(path: string)
+    shots = shots.filter(s => s.path != path)
+    shotError = ""
+    send forgottenShots = forgetShots([path])
+  action composerKey(k: string, e: KeyboardEvent)
+    if k == "Enter" and not e.isComposing and ((finePointer and not e.shiftKey) or e.metaKey or e.ctrlKey)
+      preventDefault()
+      post()
+
+// The composer: words, a quote, images and a voice note, or a fork's direction while one is made.
+component Composer
+  inject
+    attachCancelled: action
+    attachImage: action
+    canSend: bool
+    cancelFork: action
+    clearQuote: action
+    composerIn: action
+    composerKey: action
+    composerOut: action
+    composerPaste: action
+    composerPlaceholder: string
+    composing: bool
+    discardVoice: action
+    dragging: bool
+    editForkDirection: action
+    editMessage: action
+    forkDirection: string
+    forkExcerpt: string
+    forkHeading: string
+    forkSendable: bool
+    forking: bool
+    live: Live
+    message: string
+    onWeb: bool
+    phone: bool
+    picked: action
+    post: action
+    quoteAuthor: string
+    quoteText: string
+    recordVoice: action
+    recordingVoice: bool
+    removeShot: action
+    sendVoice: action
+    sendable: bool
+    shotError: string
+    shots: Shot[]
+    submitFork: action
+    submittedPending: bool
+    voiceBusy: bool
+    voiceElapsed: string
+    voiceError: string
+    voiceSavedPending: bool
+    voiceSentPending: bool
+  view
+    // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
+    if forking
+      column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") padding=(phone ? 16 : "14px 16px") gap=8 animation="fadein 410ms ease both" testId="fork-box"
+        row gap=8 align-items="center" width="100%" color="text.secondary"
+          Icon(kind="branch", size=14)
+          text forkHeading flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId="fork-heading"
+        text forkExcerpt font-size=12 color="text.tertiary" line-clamp=2 testId="fork-excerpt"
+        textarea value=forkDirection input=editForkDirection rows=2 field-sizing="content" max-height=120 maxlength=4000 placeholder="What should be different?" aria-label="What should be different" outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="10px 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" testId="fork-direction" id="fork-field"
+          ::placeholder
+            color="text.tertiary"
+        row gap=6 align-items="center" justify-content="flex-end" width="100%"
+          button press=cancelFork appearance="none" min-height=(phone ? 44 : 30) padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="fork-cancel"
+            :hover
+              background-color="surface.hover"
+              color="text.primary"
+            text "Cancel"
+          button press=submitFork disabled=(not forkSendable) appearance="none" min-height=(phone ? 44 : 30) padding="0 14px" border-radius="radius.pill" background-color=(forkSendable ? "fill.accent" : "surface.chip") color=(forkSendable ? "ink.on-accent" : "text.tertiary") font-size=13 font-weight=600 transition="background-color 140ms ease, color 140ms ease" testId="fork-go"
+            text "Fork from here"
+
+    if not forking
+      // The composer is lifted off the page as the approval card is: no rule, a soft shadow.
+      column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? (dragging ? "surface.highlight" : "surface.card") : "transparent") box-shadow=(onWeb ? (composing ? "shadow.focus" : "shadow.lift") : "none") transition="background-color 140ms ease, box-shadow 140ms ease" padding=(phone ? "3px 4px 3px 4px" : "5px 6px 5px 6px") gap=6 testId="composer-bar"
+        // The quote this reply answers, inside the composer, above the person's draft.
+        if quoteAuthor != ""
+          row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"
+            column flex=1 min-width=0 gap=1 padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.hair"
+              text `Quoted from ${quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId="quote-draft-author"
+              text quoteText font-size=12 line-height="17px" color="text.secondary" overflow-wrap="break-word" testId="quote-draft-text"
+            button press=clearQuote appearance="none" retainFocus=true flex-shrink=0 min-width=(phone ? 44 : 28) min-height=(phone ? 44 : 28) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Dismiss the quote" testId="quote-dismiss"
+              :hover
+                background-color="surface.hover"
+                color="text.primary"
+              Icon(kind="x", size=12)
+        if live.typing != ""
+          text live.typing font-size=12 color="text.secondary" padding="2px 8px 0" testId="typing"
+        if shots.length > 0
+          row gap=8 align-items="center" flex-wrap="wrap" padding="4px 6px 0" testId="shots"
+            for a, i in shots key=a.path
+              row gap=6 align-items="center" background-color="surface.proof" border-radius="radius.card" padding="4px 6px 4px 4px" testId=`shot-${i}`
+                image a.path width=36 height=36 border-radius="radius.control" object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
+                button press=removeShot(a.path) disabled=submittedPending appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 border-radius="radius.pill" color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
+                  Icon(kind="x", size=12)
+        if shotError != ""
+          text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"
+        if voiceError != ""
+          text voiceError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="voice-error"
+        if recordingVoice or voiceSavedPending or voiceSentPending
+          row gap=8 align-items="center" min-height=(phone ? 44 : 38) testId="voice-recording"
+            button press=discardVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Discard the voice note" testId="voice-discard"
+              :hover
+                background-color="surface.hover"
+                color="text.primary"
+              Icon(kind="x", size=16)
+            row flex=1 min-width=0 gap=8 align-items="center" padding="0 2px" aria-live="polite"
+              row width=8 height=8 border-radius="radius.pill" background-color=(recordingVoice ? "signal.fail" : "text.tertiary") flex-shrink=0 aria-hidden=true
+              text (recordingVoice ? `Recording ${voiceElapsed}` : "Sending the voice note…") font-size=14 color="text.primary" font-variant-numeric="tabular-nums" testId="voice-status"
+            button press=sendVoice disabled=(not recordingVoice) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(recordingVoice ? "fill.accent" : "surface.chip") color=(recordingVoice ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send the voice note" testId="voice-send"
+              Icon(kind="up", size=17)
+        else
+          row gap=8 align-items="flex-end"
+            button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
+              :hover
+                background-color="surface.hover"
+                color="text.primary"
+              Icon(kind="plus", size=18)
+            textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=submittedPending flex=1 min-width=0 border-width=0 background-color="transparent" padding=(phone ? "11px 2px" : "8px 2px") line-height="22px" testId="composer" id="composer"
+              ::placeholder
+                color="text.tertiary"
+            button press=recordVoice disabled=(not canSend or voiceBusy) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Record a voice note" testId="voice-record"
+              :hover
+                background-color="surface.hover"
+                color="text.primary"
+              Icon(kind="mic", size=17)
+            button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
+              Icon(kind="up", size=17)
+    input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"

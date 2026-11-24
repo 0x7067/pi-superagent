@@ -1,0 +1,135 @@
+use DeviceItem, Devices, Minted, Mono, Time, deviceTitle, deviceUse, routeView from "./shapes.contract"
+
+members App
+  state devicesList: DeviceItem[] = []
+  state deviceAimed = ""
+  state deviceAimedTitle = ""
+  state deviceAimedCurrent = false
+  mutation minted as shape Minted then afterMint
+  derive mintedPending = pending(minted)
+  mutation devicesRead as shape Devices then afterDevicesRead
+  derive devicesReadPending = pending(devicesRead)
+  mutation devicesChanged as shape Devices then afterDevicesChange
+  derive devicesChangedPending = pending(devicesChanged)
+  // The Devices sheet reads the person's devices whenever it opens, a reload on its own address included.
+  task devicesOpening when routeView(top(nav).name) == "device" and not blocked key=`devices-${token}-${top(nav).id}`
+    after(1, loadDevices)
+  action copyDeviceToken
+    if shownToken != ""
+      copyText(shownToken)
+      tokenCopied = true
+      haptic("success")
+  action loadDevices
+    if not pending(devicesRead)
+      send devicesRead = readDevices(token)
+  action afterDevicesRead
+    match devicesRead
+      case some(r)
+        devicesError = r.ok ? "" : r.error
+        if r.ok
+          devicesList = r.devices
+      case none
+        devicesError = ""
+  // Revoking a device is confirmed first in the platform's own alert: it signs that device out at once.
+  action askDevice(id: string, title: string, current: bool)
+    deviceAimed = id
+    deviceAimedTitle = title
+    deviceAimedCurrent = current
+    showModal("device-confirm")
+  action confirmDevice
+    if deviceAimed != "" and not pending(devicesChanged)
+      devicesError = ""
+      send devicesChanged = revokeDevice(token, deviceAimed)
+  // Revoked, this device's own token no longer signs in: the app forgets it and asks for another.
+  action afterDevicesChange
+    match devicesChanged
+      case some(r)
+        devicesError = r.ok ? "" : r.error
+        if r.ok
+          devicesList = r.devices
+          if deviceAimedCurrent
+            token = ""
+            tokenDraft = ""
+      case none
+        devicesError = ""
+  action createToken
+    if not pending(minted)
+      shownToken = ""
+      mintFailure = ""
+      tokenCopied = false
+      send minted = createToken()
+  action afterMint
+    // The new token is a device of the list from now on.
+    if match minted { case some(r) => r.token != "", case none => false } and not pending(devicesRead)
+      send devicesRead = readDevices(token)
+    shownToken = match minted { case some(r) => r.token, case none => "" }
+    mintFailure = match minted { case some(r) => r.error, case none => "" }
+    minted = none
+
+// Devices: the apps and scripts signed in as the person, and another device's token.
+component DeviceScreen
+  inject
+    askDevice: action
+    back: action
+    copyDeviceToken: action
+    createToken: action
+    devicesChangedPending: bool
+    devicesError: string
+    devicesList: DeviceItem[]
+    devicesReadPending: bool
+    mintFailure: string
+    mintedPending: bool
+    shownToken: string
+    time: Time
+    tokenCopied: bool
+  view
+    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="device-close"
+        image "symbol:close"
+      text "Devices" font-size=17 font-weight=600 role="heading" aria-level=1
+      row width=36
+    scroll flex=1 min-height=0
+      column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
+        text "The apps and scripts signed in as you with a device token. Revoke one you lost or no longer use: it is signed out at once, and your other devices stay signed in." font-size=14 color="text.secondary" testId="devices-caption"
+        if devicesError != ""
+          text devicesError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="devices-error"
+        column gap=6 testId="devices-list"
+          if devicesList.length == 0
+            text (devicesReadPending ? "Reading your devices…" : "No device is signed in with a token.") font-size=13 color="text.tertiary" testId="devices-empty"
+          for d in devicesList key=d.id
+            row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`device-${d.id}`
+              column flex=1 min-width=0 gap=2
+                text deviceTitle(d.label, d.older) font-weight=500 overflow-wrap="anywhere" testId=`device-title-${d.id}`
+                text (d.older ? `Connected before devices were listed · ${deviceUse(d.lastUsedAt, time.utcOffset)} · the last expires ${formatDate(d.expiresAt, time.utcOffset, "medium")}` : `${d.current ? "This device · " : ""}Connected ${formatDate(d.issuedAt, time.utcOffset, "medium")} · ${deviceUse(d.lastUsedAt, time.utcOffset)} · expires ${formatDate(d.expiresAt, time.utcOffset, "medium")}`) font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`device-detail-${d.id}`
+              button press=askDevice(d.id, deviceTitle(d.label, d.older), d.current) disabled=devicesChangedPending buttonStyle="bordered" destructive=true testId=`device-revoke-${d.id}`
+                text (d.older ? "Revoke all older devices" : "Revoke")
+        column gap=10 testId="device-connect"
+          text "Connect another device" font-size=12 font-weight=600 color="text.secondary"
+          text (shownToken != "" ? "Paste this token into the app on your other device. It is shown once and expires in 90 days." : "Create a one-time token to sign in on macOS, iOS or from a script.") font-size=13 color="text.secondary" testId="device-caption"
+          if mintedPending
+            text "Creating token…" font-size=13 color="text.secondary"
+          if mintFailure != ""
+            text mintFailure role="alert" color="signal.fail" font-size=13 testId="token-error"
+          if shownToken != ""
+            column gap=10 padding=12 border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="device-token-box"
+              text shownToken class=Mono font-size=13 overflow-wrap="anywhere" testId="device-token"
+              button press=copyDeviceToken appearance="none" min-height=40 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 align-self="flex-start" testId="copy-device-token"
+                text (tokenCopied ? "Copied token" : "Copy token")
+          button press=createToken disabled=mintedPending buttonStyle="bordered" min-height=40 align-self="flex-start" testId="mint-again"
+            text (shownToken != "" ? "Create another token" : "Connect another device")
+
+// The confirmation before a device is revoked.
+component DeviceConfirmDialog
+  inject
+    confirmDevice: action
+    deviceAimed: string
+    deviceAimedCurrent: bool
+    deviceAimedTitle: string
+  view
+    // The platform's own confirmation of a device's revocation: it is signed out at once, and needs a new token to return.
+    dialog id="device-confirm" role="alertdialog" aria-label=(deviceAimed == "older" ? "Revoke all older devices?" : `Revoke ${deviceAimedTitle}?`)
+      text (deviceAimed == "older" ? "Every device connected before devices were listed is signed out at once. Connect the ones you still use again with a new token." : (deviceAimedCurrent ? "This device is signed out at once, and asks for a token again." : `${deviceAimedTitle} is signed out at once. To use it again, connect it with a new token.`)) testId="device-confirm-message"
+      button press=confirmDevice destructive=true commandfor="device-confirm" command="close" testId="device-confirm-ok"
+        text (deviceAimed == "older" ? "Revoke all" : "Revoke")
+      button commandfor="device-confirm" command="close" testId="device-confirm-cancel"
+        text "Cancel"

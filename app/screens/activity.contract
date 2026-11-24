@@ -1,0 +1,146 @@
+use Icon, Spin, Stamp from "./parts.contract"
+use Live, Sched, Time, Work, scopePath from "./shapes.contract"
+
+members App
+  state scheduleAimed = ""
+  state scheduleAimedPaused = false
+  // The routine whose recent runs are open under its row in Activity; none while "".
+  state runsOpen = ""
+  derive lostImmediate = connection == "offline" or connection == "failed"
+  derive waitingWork = sheetWork.filter(w => w.section == "waiting")
+  // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
+  action aimSchedule(id: string, paused: bool)
+    scheduleAimed = id
+    scheduleAimedPaused = paused
+  action toggleRuns(routine: string)
+    runsOpen = runsOpen == routine ? "" : routine
+  action cancelScheduled
+    if scheduleAimed != ""
+      send cancelled = cancelSchedule(openId, scheduleAimed)
+      scheduleAimed = ""
+  // A pause keeps the instruction and its cadence; a resume runs it again at its next time.
+  action pauseScheduled
+    if scheduleAimed != ""
+      send pausedSchedule = pauseSchedule(openId, scheduleAimed, not scheduleAimedPaused)
+      scheduleAimed = ""
+
+// Activity & schedules: the work under way, and scheduled work with its runs.
+component ActivityScreen
+  inject
+    aimSchedule: action
+    back: action
+    cancelScheduled: action
+    live: Live
+    lostImmediate: bool
+    pauseScheduled: action
+    phone: bool
+    runsOpen: string
+    scheduleAimedPaused: bool
+    scopeId: string
+    sheetScheduled: Sched[]
+    sheetWork: Work[]
+    stuckWork: Work[]
+    time: Time
+    today: string
+    toggleRuns: action
+    waitingWork: Work[]
+    workingWork: Work[]
+  view
+    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      text "Activity & schedules" font-size=17 font-weight=600 role="heading" aria-level=1 flex=1 testId="activity-title"
+      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="activity-close"
+        image "symbol:close"
+    scroll id="activity-list" flex=1 min-height=0 padding="12px 16px 24px"
+      column gap=16 max-width="38rem" width="100%" margin="0 auto"
+        if not live.activityLoaded and not lostImmediate
+          text "Loading activity…" color="text.secondary" testId="activity-loading"
+        if live.activityLoaded and sheetWork.length == 0 and sheetScheduled.length == 0
+          text "Nothing is running or scheduled." color="text.secondary" testId="activity-empty"
+        if stuckWork.length > 0
+          column gap=6 testId="stuck"
+            text "Stuck" font-size=12 font-weight=600 color="signal.fail" testId="stuck-heading"
+            for w in stuckWork key=w.id
+              link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="signal.fail-soft" border-width=1 border-style="solid" border-color="signal.fail" testId=`work-${w.id}`
+                WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
+        if workingWork.length > 0
+          column gap=6 testId="working"
+            text "Working" font-size=12 font-weight=600 color="text.secondary" testId="working-heading"
+            for w in workingWork key=w.id
+              link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
+        if waitingWork.length > 0
+          column gap=6 testId="waiting"
+            text "Waiting" font-size=12 font-weight=600 color="text.secondary" testId="waiting-heading"
+            for w in waitingWork key=w.id
+              link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`work-${w.id}`
+                WorkRow(w=w, day=today, offset=time.utcOffset, narrow=phone)
+        if sheetScheduled.length > 0
+          column gap=6 testId="scheduled"
+            text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
+            for s in sheetScheduled key=s.routine
+              column gap=3
+                row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id, s.paused) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
+                  row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+                    Icon(kind="clock", size=16)
+                  column flex=1 min-width=0 gap=2
+                    text s.title font-weight=500 testId=`scheduled-title-${s.id}`
+                    // Its time is the routine's own; the zone is named when it is not the viewer's, by IANA name, as two zones can share an offset today and part at a DST change.
+                    text (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence) font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
+                  row font-size=12 color="text.secondary"
+                    if s.paused
+                      text "Paused" testId=`scheduled-paused-${s.id}`
+                    else
+                      Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
+                // A routine's own run history, folded under its row: each recent run, when it ended and how it went.
+                if s.runs.length > 0
+                  button press=toggleRuns(s.routine) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=30 padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(runsOpen == s.routine) testId=`runs-toggle-${s.id}`
+                    :hover
+                      background-color="surface.hover"
+                      color="text.primary"
+                    Icon(kind=(runsOpen == s.routine ? "chevron-down" : "chevron-right"), size=12)
+                    text `Recent runs (${s.runs.length})` flex=1 text-align="left"
+                  if runsOpen == s.routine
+                    for r in s.runs key=r.id
+                      row gap=12 align-items="center" padding="6px 12px 6px 30px" testId=`run-${r.id}`
+                        text r.label flex=1 min-width=0 font-size=12 color=(r.outcome == "failed" ? "signal.fail" : "text.secondary") testId=`run-outcome-${r.id}`
+                        row font-size=12 color="text.secondary"
+                          Stamp(at=r.at, day=today, offset=time.utcOffset, dateId=`run-date-${r.id}`, timeId=`run-time-${r.id}`, seconds=false)
+    // The scheduled row's own menu: a long press on iOS, a right click elsewhere. Cancelling asks nothing,
+    // because scheduling the instruction again undoes it.
+    column id="scheduled-menu" popover="auto" role="menu" aria-label="Scheduled instruction"
+      button press=pauseScheduled popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-pause"
+        text (scheduleAimedPaused ? "Resume instruction" : "Pause instruction")
+      button press=cancelScheduled destructive=true popovertarget="scheduled-menu" popovertargetaction="hide" testId="scheduled-menu-cancel"
+        text "Cancel instruction"
+
+component WorkRow
+  props
+    w: Work
+    day: string
+    offset: number
+    narrow: bool
+  view
+    row gap=10 align-items="center" flex=1 min-width=0 testId=`work-row-${w.id}`
+      row width=30 height=30 align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
+        Icon(kind=w.kind, size=16)
+      column flex=1 min-width=0 gap=2
+        text w.title font-weight=600 line-height="18px" line-clamp=1 color="text.primary" testId=`work-title-${w.id}`
+        // The line holds one line of words (two for why work stopped, which a person must read) plus the next-look
+        // time: a row is the same height in every state, so what a row says never moves the rows below it.
+        row gap=4 align-items="center" height=(w.section == "stuck" ? 32 : 16) overflow="hidden" font-size=12 color=(w.section == "stuck" ? "signal.fail" : "text.secondary")
+          text w.doing line-height="16px" flex-shrink=1 min-width=0 line-clamp=(w.section == "stuck" ? 2 : 1) testId=`work-doing-${w.id}`
+          if w.wakeAt != 0
+            row gap=4 align-items="center" flex-shrink=0
+              // A phone has no room for the words and the date: the clock says what the time is for.
+              if narrow
+                Icon(kind="clock", size=12)
+              else
+                if w.doing != ""
+                  text "·" color="text.tertiary" aria-hidden=true testId=`work-wake-sep-${w.id}`
+                text "Next look"
+              Stamp(at=w.wakeAt, day=day, offset=offset, dateId=`work-wake-date-${w.id}`, timeId=`work-wake-${w.id}`, seconds=false)
+      // The spinner's room is kept whether or not the work runs, so a row that starts or stops leaves its two lines
+      // exactly where they are.
+      row width=20 height=20 align-items="center" justify-content="center" flex-shrink=0 testId=`work-spin-${w.id}` aria-hidden=(w.section != "working")
+        if w.section == "working"
+          Spin()

@@ -37,16 +37,25 @@ Several agents change this repository at once, and their changes collide where e
 `app/app.contract`, `app/app.ts`, `app/server/fixture.ts` and `src/session.ts`. The target is one file per feature,
 so a feature's change stays in its own files:
 
-- A screen's view, with the state, derives, actions and tasks only it uses: `app/screens/<screen>.contract`, a child
-  component the root uses. Shapes and fns several files need go in `app/shapes.contract`, leaf components in
-  `app/parts.contract`. The root `app/app.contract` keeps the routes, the stack and shared state.
-- A screen's data sources from `app/app.ts`: `app/data/<feature>.ts`, gathered into `sources`.
+- A screen's view, with the state, derives, actions and tasks only it uses: `app/screens/<screen>.contract`. Its view
+  is a component the root shows, which `inject`s what it reads of the root's state; its logic is a `members App`
+  block, so state that outlives the screen still lives as long as the app and the tests read it as before. Shapes and
+  fns several files need go in `app/screens/shapes.contract`, leaf components in `app/screens/parts.contract`. The
+  root `app/app.contract` keeps the routes, the gates, the stack and the state several screens share, and `provide`s
+  it. A screen uses only those two files; the chat's regions (composer, approval card, details panel, computer) are
+  the one exception, named in `scripts/size-limits.json`.
+- A screen's data sources from `app/app.ts`: `app/data/<feature>.ts`, exporting `<feature>Sources`, which `app.ts`
+  spreads into `sources`.
+- An app test file names the features beyond its own name that its tests reach in a first line `// covers: …`, so
+  that a pull request touching only a feature's files runs its tests (docs/operations.md).
 - A feature's fixture data and handlers: `app/server/features/<feature>.ts`.
 - A Worker feature's commands and methods: a module `src/<feature>.ts` that `Session` calls, as `src/schedule.ts` and
   `src/triggers.ts` are.
 
 Put new code in its feature's file when that file or its pattern exists, and otherwise beside the feature's existing
-code in the shared file, for its split to move.
+code in the shared file, for its split to move. `pnpm lint` runs `scripts/size-guard.mjs`, which fails when a file
+under `app/` or `src/` grows past its ceiling in `scripts/size-limits.json` (1,500 lines unless named there) or a
+screen uses another screen's file. A ceiling only goes down: move code to its feature's file rather than raise one.
 
 ### Development and delivery
 
@@ -62,8 +71,9 @@ deploy checks itself and rolls back when its version does not answer.
 - Set up with `pnpm install`, and run `pnpm format` before a commit. Push early and let CI prove the change: a draft
   pull request from the first push is expected, not a failure, and CI (`.github/workflows/ci.yml`) runs `pnpm lint`
   and `pnpm check`, the Vitest files the change reaches, and the web app's tests when `scripts/app-changed.mjs` finds
-  an app input changed. Read the result in the pull request's checks (`gh pr checks`) and fix a red check by pushing
-  again rather than re-running the suites here. A pull request is ready for review only when the checks of its head
+  an app input changed: for a change confined to features' own files, only those features' tests and a smoke set
+  (docs/operations.md), and on main all of them. Read the result in the pull request's checks (`gh pr checks`) and
+  fix a red check by pushing again rather than re-running the suites here. A pull request is ready for review only when the checks of its head
   commit are green: a long local run proves nothing the pull request does not show on its own.
 - Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
   out a required suite, run it locally and record the result; missing checks prove nothing.

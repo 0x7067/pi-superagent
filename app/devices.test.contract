@@ -1,3 +1,4 @@
+// covers: device
 // The Devices sheet (src/device-routes.ts): every device signed in with a device token, each revoked on its own after
 // the platform's own confirmation, and a one-time token to connect another. The fixture answers /api/devices as the
 // Worker does, with an iPhone, a work laptop and the older devices.

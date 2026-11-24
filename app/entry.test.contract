@@ -1,3 +1,4 @@
+// covers: workspaces
 // `/` puts a person's own bots first, as Grok Bot does (https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot):
 // it opens the workspace they had open last, else their newest, else makes their first one and opens its Main, which
 // greets them. The repository's workspace is one more in their list, under `/repo`.
