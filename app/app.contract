@@ -5114,7 +5114,7 @@ component Monogram
     initial: string
     mine: bool
   view
-    row width=22 height=22 border-radius="radius.pill" background-color=(mine ? "fill.accent" : "surface.chip") color=(mine ? "ink.on-accent" : "text.secondary") align-items="center" justify-content="center" flex-shrink=0 font-size=11 font-weight=600 aria-hidden=true
+    row width=22 height=22 border-radius="radius.pill" background-color=(mine ? "surface.selected" : "surface.chip") color=(mine ? "text.primary" : "text.secondary") align-items="center" justify-content="center" flex-shrink=0 font-size=11 font-weight=600 aria-hidden=true
       text initial
 
 // A call waiting on the person, as the list's lifted card holds it: what it would do, the bot and what it would send,
