@@ -89,14 +89,14 @@ component ApprovalCard
             text d.title font-size=17 font-weight=600 letter-spacing="-0.02em" line-height="22px" white-space="pre-wrap" overflow-wrap="anywhere" max-height=220 overflow="auto" margin-top=-4 testId="approval-title"
           else
             text d.title font-size=17 font-weight=600 letter-spacing="-0.02em" line-height="22px" line-clamp=3 margin-top=-4 testId="approval-title"
-          // What it would send, in a proof inset: the first input is the draft, read at reading size; the
-          // rest (the command that carries it) one tap further, under Show command.
+          // What it would send, in a proof inset: the first input is the draft, read at reading size with no label
+          // over it; the rest (the command that carries it) one tap further, under Show command, each named.
           if d.inputs.length > 0
             column gap=8 max-height=200 overflow="auto" padding=(phone ? "10px 13px" : "11px 14px") border-radius="radius.card" background-color="surface.proof" testId="approval-inputs"
               for i, n in d.inputs key=i.key
                 if n == 0 or approvalMore == d.identity
                   column gap=2
-                    if d.inputs.length > 1 or d.editable
+                    if n > 0 or d.editable
                       text i.label font-size=11 font-weight=600 color="text.tertiary" testId=`approval-label-${i.key}`
                     if n == 0
                       text i.value font-size=(phone ? 16 : 15) line-height="22px" color="text.primary" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`

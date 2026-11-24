@@ -39,7 +39,7 @@ component SettingsScreen
   derive connected = appsInstalled.filter(a => a.status == "connected")
   derive appsDetail = scopeId == "" ? repoShort : (match connected.at(0) { case some(a) => (connected.length > 1 ? `${a.title} +${connected.length - 1}` : a.title), case none => "" })
   view
-    BackBar(title=repoShort, ident="settings")
+    BackBar(title="Settings", ident="settings")
     scroll id="settings-scroll" flex=1 min-height=0 padding="8px 16px 32px" background-color="surface.page"
       column gap=22 max-width=(wide ? 560 : "100%") width="100%" margin="0 auto" testId="settings"
         Group(title="Bots")

@@ -334,6 +334,10 @@ test "a phone loaded at the sheet of every bot, or the settings in it, has the c
   clock until state routed == "1" within 15000
   clock settle
   expect tree has "settings-screen"
+  // The bar is one line over the list: ‹ Bots at its leading edge, the title beside it.
+  expect text "settings-back" == "Bots"
+  expect text "settings-title" == "Settings"
+  expect layout "settings-title" height <= 30
   tap "settings-back"
   clock settle
   expect tree missing "settings-screen"

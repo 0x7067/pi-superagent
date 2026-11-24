@@ -204,13 +204,14 @@ test "a reconnect after an open page's grant has expired draws the page again fr
 // low.
 test "a page opened after a reconnect keeps its frame when the grant the app was first given runs low"
   at "/repo/bots"
-  size 390x844
+  size 1280x840
   request POST "/test/mode" {"scenario": "s-embed"}
   reload
   clock settle
   clock until state live.loaded == true within 15000
   clock settle
-  // The list of every bot is on screen: the app holds the page's first grant, and no frame is drawn from it.
+  // A wide window shows the list of every bot in place of a chat (a phone keeps the chat under it): the app holds
+  // the page's first grant, and no frame is drawn from it.
   request GET "/test/received/library.grant/1"
   expect tree missing "embed-frame-3-0"
   // Five hours on, a reconnect gives a fresh grant.
@@ -248,7 +249,7 @@ test "a page opened after a reconnect keeps its frame when the grant the app was
 // reconnect at hour 14.5 leaves it loaded.
 test "an open page drawn again after its grant ran low keeps the grant minted then through the next reconnect"
   at "/repo/bots"
-  size 390x844
+  size 1280x840
   request POST "/test/mode" {"scenario": "s-embed"}
   reload
   clock settle

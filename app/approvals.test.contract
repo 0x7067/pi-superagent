@@ -10,6 +10,8 @@ test "a parked call shows its operation and inputs, and Allow once answers that 
   expect text "approval-title" == "Comment on pull request #12"
   expect text "deck-count" == "2 waiting"
   expect text "approval-input-31-0" == "Thanks for the review, the retry now covers the deploy step."
+  // The draft is read as it is, with no label over it.
+  expect tree missing "approval-label-31-0"
   // A person asked for this one: it waits for an answer, and the command it would run is not editable.
   expect tree missing "approval-expiry"
   expect tree missing "approval-body"
