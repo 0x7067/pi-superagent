@@ -1,6 +1,7 @@
 // What a transcript draws of its entries, as plain rows: the labels, the tool executions with their results, the
 // times, the paragraphs. Portable (no React, no Node), so the Exact app shares it; src/client/Transcript.tsx is the
 // behavior it follows. A row carries no markup: the view decides how to lay it out.
+import { DENIED_CALL } from "../protocol.ts";
 import type {
   ToolProgress,
   TranscriptEntry,
@@ -9,13 +10,20 @@ import type {
   TranscriptToolResult,
 } from "./session-state.ts";
 
-export type ToolDisplayStatus = "waiting" | "running" | "completed" | "failed" | "missing";
+export type ToolDisplayStatus =
+  | "waiting"
+  | "running"
+  | "completed"
+  | "failed"
+  | "denied"
+  | "missing";
 
 export const TOOL_STATUS_LABEL: Readonly<Record<ToolDisplayStatus, string>> = {
   waiting: "Waiting",
   running: "Running",
   completed: "Completed",
   failed: "Failed",
+  denied: "Denied",
   missing: "No result",
 };
 
@@ -98,6 +106,8 @@ export interface TranscriptRow {
   readonly executions: readonly ExecutionRow[];
   /** Who said it, when a bot spoke in a group chat: the row shows its picture and name above its words. */
   readonly speaker?: { readonly name: string; readonly picture: string };
+  /** A person's answer to an approval card: the quiet line Allowed or Denied, with what was decided. */
+  readonly decided?: TranscriptEntry["decided"];
   /** True for the row that opens the turn: a person's input, or the first row when the history begins inside one. */
   readonly turnStart?: boolean;
   /** The turn's tally, drawn as its footer, on the row that ends it. */
@@ -256,8 +266,10 @@ function executionRow(
   options: RowOptions,
 ): ExecutionRow {
   const committed = result?.toolResult;
-  const status = toolStatus(committed, progress, runActive);
-  const output = result?.text ?? progress?.output;
+  const denied = committed?.isError === true && result !== undefined && deniedResult(result);
+  const status = denied ? "denied" : toolStatus(committed, progress, runActive);
+  // A denied call's result is the note the model reads ("Do not try it again…"), not something for the person.
+  const output = denied ? undefined : (result?.text ?? progress?.output);
   const details = committed?.details ?? progress?.details;
   return {
     callId: call.callId,
@@ -276,10 +288,18 @@ function executionRow(
     paragraphs: output === undefined || output.length === 0 ? [] : splitParagraphs(output),
     details: details === undefined ? "" : pretty(details),
     nested: committed?.nestedCalls === undefined ? "" : pretty(committed.nestedCalls),
-    diagnostics: diagnosticRows(result?.diagnostics ?? progress?.diagnostics),
+    diagnostics: denied ? [] : diagnosticRows(result?.diagnostics ?? progress?.diagnostics),
     images: result?.images ?? [],
   };
 }
+
+/**
+ * A call the person denied at the approvals gate: its result is the gate's block, "Tool call blocked: " and the note
+ * the Worker writes for a denial (src/approvals.ts), as a diagnostic, or as its text where it is written as one.
+ */
+const deniedResult = (result: TranscriptEntry): boolean =>
+  result.text.trim().endsWith(DENIED_CALL) ||
+  (result.diagnostics ?? []).some(({ message }) => message.trim().endsWith(DENIED_CALL));
 
 /**
  * The rows a transcript draws, in order. An assistant entry with tool calls shows its text, or a "Tool request"
@@ -382,11 +402,12 @@ export function transcriptRows(
           ? roleLabel(entry.role)
           : `${entry.speaker.picture} ${entry.speaker.name}`,
       ...(entry.speaker === undefined ? {} : { speaker: entry.speaker }),
+      ...(entry.decided === undefined ? {} : { decided: entry.decided }),
       detail: "",
       text: entry.text,
       ...(entry.usage === undefined ? {} : { usage: entry.usage }),
       ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
-      paragraphs: splitParagraphs(entry.text),
+      paragraphs: entry.decided === undefined ? splitParagraphs(entry.text) : [],
       images: entry.images ?? [],
       ...(entry.voice === undefined ? {} : { voice: { seconds: entry.voice.seconds } }),
       ...(entry.page === undefined ? {} : { page: { title: entry.page.title } }),
@@ -413,13 +434,14 @@ export const isRelay = ({ name, status }: ExecutionRow): boolean =>
   (name === "work_item_message" || name === "subagent_message") && status !== "failed";
 
 /**
- * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes, or an
- * answer with words or images in it. A row that is nothing but work folds with the work.
+ * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes (a failure,
+ * a person's answer to an approval), or an answer with words or images in it. A row that is nothing but work folds with the work.
  */
 export const carriesWords = (row: TranscriptRow): boolean =>
   row.role === "user" ||
   row.role === "scheduled" ||
   row.role === "failure" ||
+  row.decided !== undefined ||
   row.text !== "" ||
   row.images.length > 0 ||
   row.executions.some(isRelay);

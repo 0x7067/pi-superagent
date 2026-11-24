@@ -31,7 +31,7 @@ import {
   summarizeWorkCapsule,
   toolTarget,
 } from "./shared/client/work-capsules.ts";
-import { readMarkdown } from "./shared/said.ts";
+import { plainText, readMarkdown } from "./shared/said.ts";
 import { normalizeUsername } from "./shared/identity.ts";
 import {
   completeImageBytes,
@@ -2358,22 +2358,24 @@ const queuedOf = (
     };
   });
 
-/** A span as plain time: "42s", "13m 0s", "1h 6m". A turn reads in this, never in raw milliseconds. */
+/** A span as plain time, to the unit a person reads: "42 s", "13 min", "1 h 6 min". Never raw milliseconds. */
 const durationLabel = (ms: number): string => {
   const seconds = Math.max(1, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return rest === 0 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 60)} h ${rest} min`;
 };
 
 /**
- * The neutral sentence a turn's failure takes: the category the run reported, in the product's own voice. The raw
- * provider text stays one tap inside the turn's disclosure, so the footer never shouts a model's error at a reader.
+ * Why a turn failed, after the footer's one red word "Failed": the category the run reported, in the product's own
+ * voice ("the model request failed"). The raw provider text stays one tap inside the turn's disclosure, so the
+ * footer never shouts a model's error at a reader.
  */
 const failureHeadline = (message: string): string => {
   const head = (message.split(": ")[0] ?? message).trim();
-  return `This turn failed — ${head.charAt(0).toLowerCase()}${head.slice(1)}`;
+  return `${head.charAt(0).toLowerCase()}${head.slice(1)}`;
 };
 
 const messagesOf = (
@@ -2419,6 +2421,13 @@ const messagesOf = (
     if (row.role === "failure") {
       role = "note";
       detail = "failed";
+    }
+    // A person's answer to an approval card: a quiet stamp of Allowed or Denied, and what was decided.
+    if (row.decided !== undefined) {
+      role = "decided";
+      label = row.decided.decision === "denied" ? "Denied" : "Allowed";
+      detail = row.decided.title;
+      paragraphs = [];
     }
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
@@ -2563,6 +2572,7 @@ const messagesOf = (
       author,
       speakerName: row.speaker?.name ?? "",
       speakerPicture: row.speaker?.picture ?? "",
+      quoteBody: role === "assistant" ? quotablePlain(row.text) : paragraphs.join("\n\n"),
       initial: initialChar(author === "" ? who : author),
       mine: role === "user" && (author === "" || author === who),
       tools,
@@ -2868,6 +2878,12 @@ const formTitle = (form: SecureFormSummary): string =>
   form.kind === "login" ? `Sign-in for ${form.host}` : form.label;
 
 /**
+ * The calls a person may answer from the list in one tap, as the card's Allow and Deny would: a question needs their
+ * words, and an extension, a deletion, a payment or a change of the rules is read on its card first.
+ */
+const QUICK_KINDS: ReadonlySet<ApprovalCard["kind"]> = new Set(["message", "action", "rule"]);
+
+/**
  * What waits for the person: the calls parked on their answer, then the Secure Forms a bot waits on. The work behind
  * each is stopped until they answer.
  */
@@ -2881,6 +2897,10 @@ const needsOf = (
     sub: approvalHeading(card),
     conversationId,
     searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
+    taskId,
+    preview: card.body?.text ?? card.inputs[0]?.value ?? "",
+    quick: QUICK_KINDS.has(card.kind),
+    draft: card.kind === "message",
   })),
   ...forms.map((form) => ({
     key: `f-${form.id}`,
@@ -2888,6 +2908,10 @@ const needsOf = (
     sub: "Secure form",
     conversationId: form.conversationId,
     searchText: `${formTitle(form)} ${form.host} secure form`.toLowerCase(),
+    taskId: 0,
+    preview: "",
+    quick: false,
+    draft: false,
   })),
 ];
 
@@ -2977,6 +3001,13 @@ const canonicalZone = (timezone: string | undefined): string => {
     return timezone;
   }
 };
+
+/**
+ * A reply's words as a quote takes them: its Markdown read as the chat draws it, without marks, and without its note
+ * references ("[^source]"), which the chat draws as numbers a quote cannot follow.
+ */
+const quotablePlain = (markdown: string): string =>
+  plainText(markdown.replace(/(?<!\])\[\^[^\]\s]+\](?!:)/gu, ""));
 
 /** How a run went, in the words its row shows: a failed run says why. */
 const runLabelOf = (run: ScheduledRun): string =>

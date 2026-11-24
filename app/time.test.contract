@@ -48,3 +48,35 @@ test "a sleeping task's wake time in the Activity sheet is told in the viewer's 
   // The next look is today in the viewer's zone, so no date comes before the time.
   expect tree missing "work-wake-date-7"
   expect text "work-wake-7" == "3:13 PM"
+  // A wider sheet says the words, set apart from what the task is doing.
+  resize 1280x840
+  clock settle
+  expect tree has "work-wake-sep-7"
+
+// A bot row's next run says only what is ahead: its time within a day, its weekday and time within the week, and
+// nothing once the time has passed.
+test "a bot row's next run is a time today, a weekday this week, and gone once it passes"
+  time-zone "UTC"
+  locale "en-US"
+  epoch "2023-11-14T23:00:00Z"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.work.length == 6 within 15000
+  expect text "row-state-7" == "11:13 PM"
+  clock +1200000
+  expect tree missing "row-state-7"
+
+test "a bot row's next run more than a day ahead names its weekday"
+  time-zone "UTC"
+  locale "en-US"
+  epoch "2023-11-12T12:00:00Z"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.work.length == 6 within 15000
+  expect text "row-state-7" == "Tue 11:13 PM"

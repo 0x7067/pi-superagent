@@ -35,6 +35,18 @@ describe("work capsules", () => {
     ).toBe("Read 1 file, ran checks, ran deploy (1 failed)");
   });
 
+  it("tells a denied call apart from the work done and from a failure", () => {
+    const push = { name: "bash", status: "completed", args: { command: "git push" } } as const;
+    const denied = {
+      name: "bash",
+      status: "denied",
+      args: { command: "gh pr comment 12" },
+    } as const;
+    expect(summarizeWorkCapsule([push, denied])).toBe("Ran 1 command (1 denied)");
+    expect(summarizeWorkCapsule([denied])).toBe("1 call denied");
+    expect(stepVerb("bash", "denied", "gh pr comment 12")).toBe("Run");
+  });
+
   it("shows a live morphing heartbeat while running or waiting", () => {
     expect(
       summarizeWorkCapsule([

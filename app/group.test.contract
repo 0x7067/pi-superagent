@@ -36,8 +36,9 @@ test "a group chat picks two to six bots, and a bot answers there in its own nam
   clock until state live.active == 41 within 15000
   clock settle
   expect text "row-title-41" == "Launch"
-  expect text "row-picture-41" == "👥"
-  expect text "row-phrase-41" == "2 bots"
+  expect tree has "row-picture-41"
+  expect state live.rows.1.picture == "👥"
+  expect state live.rows.1.phrase == "2 bots"
   request GET "/test/received/conversation.create/2"
   // The person writes; Main answers in the group, labelled with its picture and name.
   type "composer" "Plan the launch post"
@@ -98,9 +99,11 @@ test "each answer in a group wears the name and picture of the bot that gave it"
   clock until state live.status == "live" within 15000
   clock settle
   expect text "speaker-name-3" == "Researcher"
-  expect text "speaker-picture-3" == "🔭"
+  expect tree has "speaker-picture-3"
+  expect state live.entries.1.speakerPicture == "🔭"
   expect text "speaker-name-4" == "Main"
-  expect text "speaker-picture-4" == "🤖"
+  expect tree has "speaker-picture-4"
+  expect state live.entries.2.speakerPicture == "🤖"
 
   // Changing to a phone-sized viewport during a reload must preserve the linked group.
   expect state routed == "41"

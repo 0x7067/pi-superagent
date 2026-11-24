@@ -246,7 +246,16 @@ test "replacing the primary bot changes the workspace's default and keeps explic
   tap "primary-confirm"
   clock until state live.primaryBot == 40 within 15000
   clock settle
-  expect tree has "row-primary"
+  tap "conversation-40"
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  expect text "details-primary" == "Primary bot"
+  tap "details-close"
+  clock settle
+  back
+  clock settle
   tap "workspace-menu-button"
   tap "menu-new-workspace"
   clock settle

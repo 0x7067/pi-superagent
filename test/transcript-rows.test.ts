@@ -1,7 +1,9 @@
 import type { TranscriptView } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
+import { DENIED_CALL } from "../src/protocol.ts";
 import { conversationSnapshot, type TranscriptEntry } from "../src/client/session-state.ts";
 import {
+  carriesWords,
   correlateToolResults,
   formatMessageTime,
   roleLabel,
@@ -219,6 +221,30 @@ describe("transcript rows", () => {
       details: "",
       nested: "",
       diagnostics: [{ severity: "Warn", message: "Output truncated" }],
+    });
+  });
+
+  it("shows a call the person denied as Denied, without the note the model reads", () => {
+    const rows = transcriptRows(
+      [
+        request(2, "", "gated"),
+        result(3, "gated", {
+          text: "",
+          toolResult: { callId: "gated", name: "bash", isError: true },
+          diagnostics: [
+            { severity: "error", code: "blocked", message: `Tool call blocked: ${DENIED_CALL}` },
+          ],
+        }),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows[0]?.executions[0]).toMatchObject({
+      status: "denied",
+      statusLabel: "Denied",
+      paragraphs: [],
+      diagnostics: [],
     });
   });
 
@@ -448,6 +474,47 @@ describe("every kind of entry the reducer makes", () => {
     const rows = transcriptRows(snapshot.entries, [], false, options);
     expect(rows.flatMap((row) => row.entryIds)).not.toContain(4);
     expect(rows.some((row) => row.text.includes("Be brief"))).toBe(false);
+  });
+
+  // A person's answer to an approval card stays in the transcript where the call was asked, and stays readable when
+  // its turn folds, between the call and its result.
+  it("keeps a person's answer to an approval as a row of its own, readable when the turn folds", () => {
+    const at = Date.UTC(2026, 10, 13, 15, 2);
+    const snapshot = conversationSnapshot(
+      1,
+      view([
+        {
+          id: 2,
+          conversationId: 1,
+          kind: "pi.user",
+          model: model({ role: "user", content: "Go" }),
+        },
+        {
+          id: 3,
+          conversationId: 1,
+          kind: "pi.assistant",
+          model: model({
+            role: "assistant",
+            content: [{ type: "toolCall", id: "c1", name: "bash", arguments: {} }],
+          }),
+        },
+        {
+          id: 4,
+          conversationId: 1,
+          kind: "app.approval-decided",
+          data: { decision: "denied", title: "Comment on pull request #12", at },
+        },
+      ]),
+    );
+    const rows = transcriptRows(snapshot.entries, [], false, options);
+    const decided = rows.find((row) => row.id === 4);
+    expect(decided).toMatchObject({
+      decided: { decision: "denied", title: "Comment on pull request #12" },
+      paragraphs: [],
+      at,
+      time: "3:02 PM",
+    });
+    expect(carriesWords(decided!)).toBe(true);
   });
 });
 

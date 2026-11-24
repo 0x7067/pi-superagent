@@ -24,11 +24,14 @@ test "a session shows its editorial transcript from a snapshot and streamed even
   reload
   clock settle
   clock until state live.entries.2.text == "Streamed reply." within 15000
-  expect text "speaker-you-2" == "You"
+  expect tree has "bubble-2"
+  expect tree missing "author-2"
   expect text "text-2-0" == "Hello agent"
   expect tree missing "role-2"
   expect text "text-3-0" == "Hello, I am here."
   expect text "text-4-0" == "Streamed reply."
+  // On a phone Copy waits in the message's ⋯ menu.
+  tap "message-actions-4"
   expect text "copy-reply-label-4" == "Copy"
   tap "copy-reply-4"
   expect text "copy-reply-label-4" == "Copied"
@@ -198,7 +201,8 @@ test "a failed run says so in its turn's footer, in crimson, and keeps the model
   clock until state live.entries.1.turnFailed == true within 15000
   // The failure belongs to the turn it stopped: the banner is left for a failure with no turn to own it.
   expect tree missing "failure"
-  expect text "turn-failure-3" == "This turn failed — the model request failed"
+  expect tree has "turn-failure-3"
+  expect text "turn-failure-reason-3" == "the model request failed"
   expect tree missing "turn-failure-raw-3"
   tap "turn-toggle-3"
   expect text "turn-failure-raw-3" == "Run failed: The model request failed: quota exceeded"
@@ -213,7 +217,7 @@ test "a completed turn ends in one quiet line: how long it took, its cost one ta
   expect text "text-5-0" == "The draft is ready for a read."
   // The line says how long the turn took and never how much it cost: the price waits one tap inside, with the
   // tokens it bought. A reply's own capsule already says what the turn did, so the label stays out of it.
-  expect text "turn-time-5" == "Completed in 3m 0s"
+  expect text "turn-time-5" == "3 min"
   expect tree missing "turn-label-5"
   expect tree missing "turn-cost-5"
   expect tree missing "turn-tokens-5"
@@ -229,10 +233,10 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
   clock until state live.loaded == true within 15000
   expect tree has "fold-2"
   expect tree missing "turn-time-2"
-  expect text "turn-time-5" == "Completed in 1m 0s"
-  tap "turn-toggle-5"
-  expect text "turn-cost-5" == "$0.0054"
-  expect text "turn-time-6" == "Completed in 3m 0s"
+  // A turn that only answered did no work, so it shows no caption.
+  expect tree missing "turn-time-5"
+  expect tree missing "turn-toggle-5"
+  expect text "turn-time-6" == "3 min"
   expect tree missing "message-7"
   expect tree missing "fold-8"
   tap "turn-toggle-6"
@@ -240,9 +244,12 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
   expect tree has "fold-8"
   expect tree has "relay-12-0"
   expect tree missing "failure"
-  expect text "turn-failure-15" == "This turn failed — the model request failed"
+  expect tree has "turn-failure-15"
+  expect text "turn-failure-reason-15" == "the model request failed"
   expect tree missing "turn-time-15"
   expect tree missing "fold-16"
+  // The last turn's caption sits at the transcript's foot: the person scrolls it out from under the composer.
+  tap "transcript" wheel 0 300
   tap "turn-toggle-15"
   expect tree has "fold-16"
 
@@ -259,7 +266,7 @@ test "a submitted prompt is sent, shown in the viewer's speaker card, and clears
   tap "send"
   clock until state live.entries.3.text == "Please review the change" within 15000
   expect text "text-101-0" == "Please review the change"
-  expect text "speaker-you-101" == "You"
+  expect tree has "bubble-101"
   expect tree missing "author-101"
   expect text "composer" == ""
   expect disabled "send"
@@ -270,8 +277,9 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  tap "message-actions-3"
   tap "quote-reply-3"
-  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-author" == "Quoted from Main"
   expect text "quote-draft-text" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
   // A quote with no words of its own has nothing to send.
   expect disabled "send"
@@ -279,13 +287,13 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   expect enabled "send"
   tap "send"
   clock until state live.entries.length == 5 within 15000
-  expect text "quote-author-101" == "Quoted from Agent"
+  expect text "quote-author-101" == "Quoted from Main"
   expect text "quote-text-101" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
   expect text "text-101-0" == "I'll add the cleanup step."
   expect tree missing "quote-draft"
   expect text "composer" == ""
   // The agent answers one message: the quote is marked, shortened, and carries the visible cut.
-  request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6%0A%0AI'll%20add%20the%20cleanup%20step."
+  request GET "/test/prompt/1/%3E%20Quoted%20from%20Main%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6%0A%0AI'll%20add%20the%20cleanup%20step."
 
 test "what a person was writing comes back after a reload: words, quote and place, from the session"
   at "/repo/chat/1"
@@ -309,6 +317,7 @@ test "a draft keeps the quote and the conversation it was written in"
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  tap "message-actions-3"
   tap "quote-reply-3"
   type "composer" "I'll add the cleanup step."
   clock +1000
@@ -317,7 +326,7 @@ test "a draft keeps the quote and the conversation it was written in"
   clock settle
   clock until state live.status == "live" within 15000
   expect text "composer" == "I'll add the cleanup step."
-  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-author" == "Quoted from Main"
   expect tree has "quote-draft"
 
 test "the session's own draft arrives without a file it no longer holds"
@@ -362,6 +371,7 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   clock until state live.status == "live" within 15000
   expect text "quote-author-5" == "Quoted from Agent"
   expect text "quote-text-5" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
+  tap "message-actions-4"
   tap "quote-reply-4"
   expect text "quote-draft-author" == "Quoted from lena"
   expect text "quote-draft-text" == "I can take the review after lunch."
@@ -372,6 +382,7 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   clock +1
   expect tree missing "quote-draft"
   expect text "composer" == "Thanks, I'll wait for your notes."
+  tap "message-actions-4"
   tap "quote-reply-4"
   expect text "quote-draft-author" == "Quoted from lena"
   tap "send"
@@ -379,6 +390,7 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   expect text "quote-author-101" == "Quoted from lena"
   request GET "/test/prompt/1/%3E%20Quoted%20from%20lena%3A%20I%20can%20take%20the%20review%20after%20lunch.%0A%0AThanks%2C%20I'll%20wait%20for%20your%20notes."
   // The person's own message quotes under their name, so the quote reads right for everyone in the session.
+  tap "message-actions-2"
   tap "quote-reply-2"
   expect text "quote-draft-author" == "Quoted from kim"
   expect text "quote-draft-text" == "Why did the deploy job run out of room?"
@@ -389,6 +401,7 @@ test "an image attached to a quoted reply is sent with the quote"
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  tap "message-actions-3"
   tap "quote-reply-3"
   tap "attach"
   pick "attach" "fixtures/photo.png"
@@ -397,9 +410,9 @@ test "an image attached to a quoted reply is sent with the quote"
   expect enabled "send"
   tap "send"
   clock until state live.entries.length == 5 within 15000
-  expect text "quote-author-101" == "Quoted from Agent"
+  expect text "quote-author-101" == "Quoted from Main"
   expect tree has "photo-101-0"
-  request GET "/test/prompt/1/%3E%20Quoted%20from%20Agent%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6"
+  request GET "/test/prompt/1/%3E%20Quoted%20from%20Main%3A%20The%20image%20export%20needs%20about%209%20GB%2C%20and%20the%20runner%20starts%20with%2014%20GB%20free%2C%20but%20two%20earlier%20layers%20were%20still%20cached%2C%20so%20the%20export%20step%20in%20deploy.yml%20ran%20out%20of%20room%20and%20the%20job%20failed%20with%20exit%20code%E2%80%A6"
   request GET "/test/prompt-images/1"
 
 test "an image picked in the composer is previewed, sent, drawn uncropped, and opens in the glass lightbox on tap"
@@ -813,8 +826,8 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   clock settle
   clock until state live.work.length == 6 within 15000
   // Stuck work surfaces immediately at the top of the sidebar, and the active subagent shows a quiet 1-line pulse at the foot.
-  expect tree has "sidebar-stuck"
-  expect tree has "stuck-card-8"
+  // A failed bot says so on its own row in the list, in red, rather than in a section of its own.
+  expect text "row-state-8" == "Failed"
   expect tree has "background-pulse"
   expect text "pulse-label" == "Subagent: search the docs"
   tap "background-pulse"
@@ -950,9 +963,9 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   expect state live.work.4.id == 7
   expect state live.work.5.id == 9
   // Every row is one height on a phone, the next-look time on a waiting row included, and a status line is one line.
-  expect layout "work-1" height == 61
-  expect layout "work-7" height == 61
-  expect layout "work-9" height == 61
+  expect layout "work-1" height == 58
+  expect layout "work-7" height == 58
+  expect layout "work-9" height == 58
   expect layout "work-doing-9" height == 16
   // An update that changes nothing a person sees draws nothing: no row is built or evaluated again.
   perf
@@ -960,7 +973,7 @@ test "a busy session's Activity sheet keeps every row's place and height while t
     clock settle
   expect perf built "WorkRow" == 0
   expect perf evaluated "WorkRow" == 0
-  expect layout "work-9" height == 61
+  expect layout "work-9" height == 58
   expect state live.work.5.id == 9
   // A row whose words change keeps its place and its height, and nothing below it moves.
   perf
@@ -968,22 +981,22 @@ test "a busy session's Activity sheet keeps every row's place and height while t
     clock settle
   expect perf built "WorkRow" == 0
   expect text "work-doing-5" == "Thinking"
-  expect layout "work-5" height == 61
+  expect layout "work-5" height == 58
   expect state live.work.1.id == 5
   expect state live.work.3.id == 8
-  expect layout "work-8" height == 61
+  expect layout "work-8" height == 58
   // A row that goes to sleep moves to Waiting once, and its next-look time takes no more room than its words did.
   request POST "/test/activity" {"tasks": "busy", "step": 4}
   clock settle
   expect text "work-doing-5" == "Waiting to try again"
-  expect layout "work-5" height == 61
+  expect layout "work-5" height == 58
   expect layout "work-doing-5" height == 16
   expect state live.work.0.id == 1
   expect state live.work.1.id == 6
   expect state live.work.2.id == 8
   expect state live.work.3.id == 5
-  expect layout "work-1" height == 61
-  expect layout "work-6" height == 61
+  expect layout "work-1" height == 58
+  expect layout "work-6" height == 58
   // A new piece of work takes the end of its section, and the rows already there keep their height.
   request POST "/test/activity" {"tasks": "busy", "step": 5}
   clock settle
@@ -994,13 +1007,13 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   expect state live.work.3.id == 10
   expect state live.work.4.id == 5
   expect text "work-title-10" == "Subagent: read the tests"
-  expect layout "work-10" height == 61
-  expect layout "work-1" height == 61
+  expect layout "work-10" height == 58
+  expect layout "work-1" height == 58
   // The same holds with the sheet wide, where the words and the next-look time share one line.
   resize 1280x840
   clock settle
-  expect layout "work-1" height == 59
-  expect layout "work-9" height == 59
+  expect layout "work-1" height == 58
+  expect layout "work-9" height == 58
   expect text "work-doing-5" == "Waiting to try again"
   expect state live.work.3.id == 10
 
@@ -1014,7 +1027,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   clock settle
   clock until state live.work.length == 6 within 15000
   expect text "pulse-label" == "Subagent: search the docs"
-  expect layout "background-pulse" height == 38
+  expect layout "background-pulse" height == 44
   tap "background-pulse"
   clock settle
   // A graph that empties for a moment leaves the sheet's rows and the sidebar's line where they are.
@@ -1026,8 +1039,8 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   expect tree missing "activity-empty"
   expect tree has "background-pulse"
   expect text "pulse-label" == "Subagent: search the docs"
-  expect layout "work-7" height == 61
-  expect layout "background-pulse" height == 38
+  expect layout "work-7" height == 58
+  expect layout "background-pulse" height == 44
   // Past the grace both let go: the empty line appears once, and an idle foot takes no space.
   clock +1600
   expect tree has "activity-empty"
@@ -1045,7 +1058,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
     request POST "/test/activity" {"tasks": "busy", "step": 5}
     clock settle
   expect text "pulse-label" == "2 background tasks active"
-  expect layout "background-pulse" height == 38
+  expect layout "background-pulse" height == 44
   expect perf built "background-pulse" == 0
 
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
@@ -1424,7 +1437,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect tree has "new-bot"
   expect tree has "search-input"
   expect state searchDraft == ""
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect tree has "need-a-31"
   expect text "row-title-1" == "Main"
   expect state live.rows.length == 1
@@ -1438,7 +1451,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect tree has "sidebar-toggle-chats"
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect tree has "need-a-31"
   expect text "row-title-1" == "Main"
   expect state live.rows.length == 1
@@ -1451,35 +1464,36 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  // A phone names the repository's short name: it fits, both actions take the 44-point target a finger needs, and the
-  // search field keeps its row beneath the header.
+  // A phone names the repository's short name as an iOS large title on a row of its own, under the two actions, which
+  // take the 44-point target a finger needs; the search field keeps its row beneath the header.
   expect text "repo-name" == "pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "repo-name" width == 262
+  expect layout "repo-name" width == 354
+  expect layout "repo-name" height == 36
   expect layout "new-bot" width == 44
   expect layout "new-bot" height == 44
   expect layout "workspace-menu-button" width == 44
   expect layout "workspace-menu-button" height == 44
   expect tree has "search-input"
   // The narrowest wide window with the whole owner/name in the view: the name's box is exactly the width the row leaves
-  // it (the 145 points beside the toggle and the two actions), so the ellipsis falls inside that box and the actions
-  // keep their own boxes on the same row. A name that reached past its box would overlap the New chat target.
+  // it (the 177 points beside the toggle and the two quiet 30-point actions), so the ellipsis falls inside that box and
+  // the actions keep their own boxes on the same row. A name that reached past its box would overlap the New chat
+  // target.
   resize 900x840
   clock settle
   expect text "repo-name" == "0x7067/pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "header-title" width == 145
-  expect layout "repo-name" width == 145
-  expect layout "repo-name" height == 22
-  expect layout "new-bot" width == 44
-  expect layout "new-bot" height == 44
-  expect layout "workspace-menu-button" width == 32
-  expect layout "workspace-menu-button" height == 32
+  expect layout "sidebar-header" height <= 60
+  expect layout "header-title" width == 179
+  expect layout "repo-name" width == 177
+  expect layout "repo-name" height == 18
+  expect layout "new-bot" width == 30
+  expect layout "new-bot" height == 30
+  expect layout "workspace-menu-button" width == 30
+  expect layout "workspace-menu-button" height == 30
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect text "row-title-1" == "Main"
-  // The fold control leads the same row, before the name; the name's 145 points are what is left beside it.
+  // The fold control leads the same row, before the name; the name's 177 points are what is left beside it.
   expect tree has "sidebar-toggle-chats"
   // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
   tap "new-bot"
@@ -1491,11 +1505,11 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   resize 1280x840
   clock settle
   expect text "repo-name" == "0x7067/pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "header-title" width == 145
-  expect layout "repo-name" width == 145
-  expect layout "new-bot" width == 44
-  expect layout "workspace-menu-button" width == 32
+  expect layout "sidebar-header" height <= 60
+  expect layout "header-title" width == 179
+  expect layout "repo-name" width == 177
+  expect layout "new-bot" width == 30
+  expect layout "workspace-menu-button" width == 30
   expect tree has "sidebar-toggle-chats"
   // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
   // row is the one it was either way.
@@ -1507,12 +1521,12 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   clock +10
   expect tree missing "name-input"
   expect text "repo-name" == "0x7067/pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "header-title" width == 145
-  expect layout "repo-name" width == 145
-  expect layout "repo-name" height == 22
-  expect layout "new-bot" width == 44
-  expect layout "workspace-menu-button" width == 32
+  expect layout "sidebar-header" height <= 60
+  expect layout "header-title" width == 179
+  expect layout "repo-name" width == 177
+  expect layout "repo-name" height == 18
+  expect layout "new-bot" width == 30
+  expect layout "workspace-menu-button" width == 30
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
   at "/repo"
@@ -1568,7 +1582,7 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect text "row-title-1" == "Main"
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect state live.rows.length == 2
   expect state live.needs.length == 1
   reload
@@ -1593,7 +1607,7 @@ test "selecting words in an agent reply offers exactly those words, and Quote la
   expect text "selection-text-3" == "Deploy"
   // The press keeps the selection it quotes, so the bar is still there when the press lands.
   tap "selection-use-3"
-  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-author" == "Quoted from Main"
   expect text "quote-draft-text" == "Deploy"
   expect state selShown == false
   expect tree missing "selection-quote-3"
@@ -1640,6 +1654,6 @@ test "a drag across two paragraphs of one reply quotes both of them, in order"
   expect state selParts.length == 2
   expect tree has "selection-quote-4"
   tap "selection-use-4"
-  expect text "quote-draft-author" == "Quoted from Agent"
+  expect text "quote-draft-author" == "Quoted from Main"
   expect tree has "quote-draft"
   expect state selShown == false

@@ -9,11 +9,12 @@ test "a question is a card under Needs you, answered in its own field, which Sen
   clock until state live.needs.length == 2 within 15000
   // The question first, then the Secure Form, each named for what it asks.
   expect state live.needs.0.key == "a-35"
-  expect text "need-sub-a-35" == "Question"
+  expect text "need-sub-a-35" == "Main · Question"
   expect text "need-text-a-35" == "Which branch should the release notes go to: main, or release/2.4 so they ship with the patch?"
   expect text "need-text-f-form_7" == "Linear API key"
-  expect text "need-sub-f-form_7" == "Secure form"
-  expect text "attention-heading" == "Needs you (2)"
+  expect text "need-sub-f-form_7" == "Main · Secure form"
+  expect text "attention-heading" == "Waiting on you"
+  expect text "attention-count" == "2"
   tap "need-a-35"
   clock settle
   expect text "approval-heading" == "Question"
