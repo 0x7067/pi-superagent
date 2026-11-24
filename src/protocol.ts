@@ -27,6 +27,13 @@ export const DEVICE_SIGNED_OUT = "This device was signed out";
 export const REPOSITORY_RESET_CLOSE = "The repository workspace was reset. Reload to continue.";
 
 /**
+ * What the model reads when the person denied a call (src/approvals.ts), and how the app tells a denied call from one
+ * that failed: it shows the call as Denied, not as a failure, and leaves these words to the model.
+ */
+export const DENIED_CALL =
+  "The person denied this, so it was not done. Do not try it again or ask about it until they send another message.";
+
+/**
  * A bot's picture (ADR 0001, "A bot is a chat a person keeps"): one of these characters, which every platform draws
  * without an image to load. Grok Bot lets a person pick a shape and colour for a new Bot's picture
  * (https://docs.x.ai/grok-bot/bots#create-a-bot); a fixed set of emoji is the same choice with nothing to store or

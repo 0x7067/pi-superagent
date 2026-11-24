@@ -256,3 +256,14 @@ test "a decided approval stays in the transcript as Allowed or Denied with what 
   expect tree missing "prose-4"
   expect tree missing "bubble-7"
   expect text "text-9-0" == "I pushed fix/retry-deploy. You denied the comment on #12, so it was not posted."
+  // The denied call did not run and did not fail: its work says Denied, not Failed, and the note the model reads stays
+  // out of sight.
+  expect text "turn-label-9" == "Ran 1 command (1 denied)"
+  tap "turn-toggle-9"
+  expect text "fold-6" == "1 call denied"
+  expect tree missing "fold-failed-6"
+  tap "fold-6"
+  expect text "tool-status-6-0" == "Denied"
+  expect text "tool-verb-6-0" == "Run"
+  expect tree missing "tool-out-6-0-0"
+  expect tree missing "tool-diag-6-0-0"

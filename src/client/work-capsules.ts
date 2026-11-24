@@ -214,6 +214,7 @@ const classify = (name: string, target: string): Category => {
 
 /** Human-readable verb for one step in an expanded Work Capsule timeline. */
 export function stepVerb(name: string, status: ToolDisplayStatus, target = ""): string {
+  if (status === "denied") return deniedVerb(name, target);
   const active = status === "running" || status === "waiting";
   const internal = INTERNAL_TOOL_PHRASE[name];
   if (internal !== undefined) return active ? internal.active : internal.past;
@@ -239,6 +240,27 @@ export function stepVerb(name: string, status: ToolDisplayStatus, target = ""): 
     case "internal":
     case "other":
       return name.includes("_") ? capitalize(humanizeIdentifier(name)) : name;
+  }
+}
+
+/** A denied step did not run: its verb names what it would have done ("Run", "Edit"), and its status says Denied. */
+function deniedVerb(name: string, target: string): string {
+  switch (classify(name, target)) {
+    case "read":
+      return "Read";
+    case "edit":
+      return computerTool(name) === "write" ? "Write" : "Edit";
+    case "test":
+      return "Run tests";
+    case "check":
+      return "Check";
+    case "command":
+      return "Run";
+    case "search":
+      return "Search";
+    case "internal":
+    case "other":
+      return stepVerb(name, "completed", target);
   }
 }
 
@@ -293,8 +315,12 @@ export function activePhraseOf(tools: readonly CapsuleToolInput[]): string {
   return machine === undefined ? phrase : `${phrase.replace(/…$/u, "")} on ${machine}…`;
 }
 
-export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string {
-  if (tools.length === 0) return "";
+export function summarizeWorkCapsule(all: readonly CapsuleToolInput[]): string {
+  if (all.length === 0) return "";
+  // A call the person denied did not run: it is told apart, not counted as work done or as a failure.
+  const denied = all.filter((tool) => tool.status === "denied").length;
+  const tools = all.filter((tool) => tool.status !== "denied");
+  if (tools.length === 0) return `${denied} ${denied === 1 ? "call" : "calls"} denied`;
   const activeIndex = tools.findIndex((tool) => tool.status === "running");
   const waitingIndex =
     activeIndex === -1 ? tools.findIndex((tool) => tool.status === "waiting") : activeIndex;
@@ -371,5 +397,9 @@ export function summarizeWorkCapsule(tools: readonly CapsuleToolInput[]): string
   const places = placesOf(tools);
   const placed = places === "" ? summary : `${summary} ${places}`;
   const failed = tools.filter((tool) => tool.status === "failed").length;
-  return failed > 0 ? `${placed} (${failed} failed)` : placed;
+  const notes = [
+    ...(failed > 0 ? [`${failed} failed`] : []),
+    ...(denied > 0 ? [`${denied} denied`] : []),
+  ];
+  return notes.length > 0 ? `${placed} (${notes.join(", ")})` : placed;
 }

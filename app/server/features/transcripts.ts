@@ -614,12 +614,18 @@ export const view = (socket: Socket, conversationId: number): unknown => {
       ),
       requesting(6, "", [comment]),
       decided(7, "denied", "Comment on pull request #12"),
-      resulting(
-        8,
-        comment,
-        "Tool call blocked: The person denied this, so it was not done. Do not try it again or ask about it until they send another message.",
-        { isError: true },
-      ),
+      // As pi-durable writes a call its gate blocked: no output, the block as a diagnostic.
+      resulting(8, comment, "", {
+        isError: true,
+        diagnostics: [
+          {
+            severity: "error",
+            code: "blocked",
+            message:
+              "Tool call blocked: The person denied this, so it was not done. Do not try it again or ask about it until they send another message.",
+          },
+        ],
+      }),
       assistant(
         9,
         1,

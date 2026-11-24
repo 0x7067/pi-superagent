@@ -5508,7 +5508,7 @@ component Step
     column gap=3 padding="2px 0" testId=`tool-${mid}-${x.idx}`
       row gap=8 align-items="center" min-height=22
         row color="text.tertiary" align-items="center" justify-content="center"
-          Icon(kind=(x.status == "failed" ? "x" : (x.status == "completed" ? "check" : "pause")), size=12)
+          Icon(kind=(x.status == "failed" or x.status == "denied" ? "x" : (x.status == "completed" ? "check" : "pause")), size=12)
         if x.verb != x.name
           text x.verb font-size=12 font-weight=600 flex-shrink=0 color="text.primary" testId=`tool-verb-${mid}-${x.idx}`
         if open or x.verb == x.name

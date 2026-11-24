@@ -1,5 +1,6 @@
 import type { TranscriptView } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
+import { DENIED_CALL } from "../src/protocol.ts";
 import { conversationSnapshot, type TranscriptEntry } from "../src/client/session-state.ts";
 import {
   carriesWords,
@@ -220,6 +221,30 @@ describe("transcript rows", () => {
       details: "",
       nested: "",
       diagnostics: [{ severity: "Warn", message: "Output truncated" }],
+    });
+  });
+
+  it("shows a call the person denied as Denied, without the note the model reads", () => {
+    const rows = transcriptRows(
+      [
+        request(2, "", "gated"),
+        result(3, "gated", {
+          text: "",
+          toolResult: { callId: "gated", name: "bash", isError: true },
+          diagnostics: [
+            { severity: "error", code: "blocked", message: `Tool call blocked: ${DENIED_CALL}` },
+          ],
+        }),
+      ],
+      [],
+      false,
+      options,
+    );
+    expect(rows[0]?.executions[0]).toMatchObject({
+      status: "denied",
+      statusLabel: "Denied",
+      paragraphs: [],
+      diagnostics: [],
     });
   });
 

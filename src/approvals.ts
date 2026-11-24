@@ -26,6 +26,7 @@ import { dismissForms } from "./vault.ts";
 import {
   APPROVAL_DECIDED_KIND,
   type ApprovalCard,
+  DENIED_CALL,
   type ApprovalDecided,
   type ApprovalKind,
   type ApprovalOperation,
@@ -548,7 +549,7 @@ export const APPROVALS_GUIDE =
 
 /** What the model reads when the call does not run. */
 export const NOT_APPROVED = {
-  deny: "The person denied this, so it was not done. Do not try it again or ask about it until they send another message.",
+  deny: DENIED_CALL,
   dismissed:
     "The person sent a new message instead of answering, so this was not done. Read their message before anything else.",
   expired:
