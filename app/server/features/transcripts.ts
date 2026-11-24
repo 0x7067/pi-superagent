@@ -16,6 +16,8 @@
 // s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-computer holds a turn in which the bot handed the person the browser's screen with browser_take_over.
 // s-nudge holds a turn the model ended with nothing, the host's nudge after it, and the answer that followed.
+// s-decided holds a turn with two calls a person answered on their approval cards: a push they allowed and a comment
+// they denied, each answer kept where it was asked (app.approval-decided), then the bot's answer.
 // s-trigger holds a turn in which the bot made an event trigger: its result's details carry the URL, the key and the
 // trigger's email address.
 // s-said holds Main and a bot, "Release notes", that each answered in Markdown: the snapshot lists each with one line
@@ -581,6 +583,48 @@ export const view = (socket: Socket, conversationId: number): unknown => {
         },
       ),
       assistant(5, 1, "Point Sentry's webhook at the URL, and copy the key from the card."),
+    ];
+  }
+  if (socket.data.id === "s-decided" && conversationId === 1) {
+    // As src/approvals.ts writes a person's answer: a passive entry beside the call, outside the model's context.
+    const decided = (id: number, decision: "allowed" | "denied", title: string) => ({
+      id,
+      conversationId: 1,
+      kind: "app.approval-decided",
+      data: { decision, title, at: stamp(id) },
+    });
+    const push = {
+      id: "p1",
+      name: "bash",
+      arguments: { command: "git push origin fix/retry-deploy" },
+    };
+    const comment = {
+      id: "p2",
+      name: "bash",
+      arguments: { command: 'gh pr comment 12 --body "The retry now covers the deploy step."' },
+    };
+    entries = [
+      user(2, 1, "[kim]\nPush the retry fix and answer Ana's review on #12."),
+      requesting(3, "", [push]),
+      decided(4, "allowed", "Push branch fix/retry-deploy"),
+      resulting(
+        5,
+        push,
+        "To github.com:acme/web.git\n * [new branch] fix/retry-deploy -> fix/retry-deploy",
+      ),
+      requesting(6, "", [comment]),
+      decided(7, "denied", "Comment on pull request #12"),
+      resulting(
+        8,
+        comment,
+        "Tool call blocked: The person denied this, so it was not done. Do not try it again or ask about it until they send another message.",
+        { isError: true },
+      ),
+      assistant(
+        9,
+        1,
+        "I pushed fix/retry-deploy. You denied the comment on #12, so it was not posted.",
+      ),
     ];
   }
   if ((socket.data.id === "s-computer" || socket.data.id === "s-details") && conversationId === 1) {

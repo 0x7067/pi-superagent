@@ -206,3 +206,24 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   tap "rules-auto-toggle"
   clock data
   expect text "rules-auto-state" == "On: outward actions ask first"
+
+// An answered card leaves the conversation as a quiet stamp where the call was asked: Allowed or Denied, what was
+// decided, and when. It stays when the turn folds its work away.
+test "a decided approval stays in the transcript as Allowed or Denied with what was decided"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-decided"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "decided-4"
+  expect text "decided-label-4" == "Allowed"
+  expect text "decided-title-4" == "Push branch fix/retry-deploy"
+  expect tree has "decided-time-4"
+  expect tree has "decided-7"
+  expect text "decided-label-7" == "Denied"
+  expect text "decided-title-7" == "Comment on pull request #12"
+  expect tree has "decided-time-7"
+  // A stamp is no one's message: it has no title, bubble or actions of its own.
+  expect tree missing "prose-4"
+  expect tree missing "bubble-7"
+  expect text "text-9-0" == "I pushed fix/retry-deploy. You denied the comment on #12, so it was not posted."

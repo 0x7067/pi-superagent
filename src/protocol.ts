@@ -631,6 +631,33 @@ export function workItemNote(entry: {
   return { text: entry.data.text, at: entry.data.at };
 }
 
+/**
+ * A person's answer to an approval card, kept in the conversation of the call it answered (src/approvals.ts
+ * `decideApproval`): the transcript keeps it as a quiet line, Allowed or Denied, with what was decided. A passive entry,
+ * so it starts nothing and enters no model context, which reads the call's own result.
+ */
+export const APPROVAL_DECIDED_KIND = "app.approval-decided";
+export type ApprovalDecided = {
+  readonly decision: "allowed" | "denied";
+  /** The card's sentence: what was decided. */
+  readonly title: string;
+  readonly at: number;
+};
+export function approvalDecided(entry: {
+  readonly kind: string;
+  readonly data?: unknown;
+}): ApprovalDecided | undefined {
+  if (
+    entry.kind !== APPROVAL_DECIDED_KIND ||
+    !isRecord(entry.data) ||
+    (entry.data.decision !== "allowed" && entry.data.decision !== "denied") ||
+    typeof entry.data.title !== "string" ||
+    typeof entry.data.at !== "number"
+  )
+    return undefined;
+  return { decision: entry.data.decision, title: entry.data.title, at: entry.data.at };
+}
+
 export function workItemFailure(entry: {
   readonly kind: string;
   readonly data?: unknown;

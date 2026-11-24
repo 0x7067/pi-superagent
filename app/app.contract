@@ -3483,7 +3483,19 @@ component App
                                   text p.text
                               else
                                 text p.text overflow-wrap="break-word" min-width=0 testId=`text-${m.id}-${p.idx}`
-                        if m.role != "user" and m.role != "note" and m.label != ""
+                        if m.role == "decided"
+                          // A person's answer to an approval card, kept where it was asked: a quiet stamp, never red.
+                          row gap=6 align-self="center" align-items="center" max-width="100%" min-width=0 padding="2px 0" font-size=12 color="text.tertiary" testId=`decided-${m.id}`
+                            row color="text.secondary" flex-shrink=0
+                              Icon(kind=(m.label == "Denied" ? "x" : "check"), size=12)
+                            text m.label font-weight=500 color="text.secondary" flex-shrink=0 testId=`decided-label-${m.id}`
+                            text "·" flex-shrink=0 aria-hidden=true
+                            text m.detail color="text.secondary" line-clamp=1 min-width=0 testId=`decided-title-${m.id}`
+                            if m.at != 0
+                              text "·" flex-shrink=0 aria-hidden=true
+                              row flex-shrink=0
+                                Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`decided-date-${m.id}`, timeId=`decided-time-${m.id}`, seconds=false)
+                        if m.role != "user" and m.role != "note" and m.role != "decided" and m.label != ""
                           column gap=10 testId=`prose-${m.id}`
                             // In a group chat, each answer wears the name and picture of the bot that gave it.
                             if m.role == "assistant" and m.speakerName != ""

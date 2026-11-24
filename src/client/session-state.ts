@@ -32,6 +32,8 @@ import {
   turnOpener,
   workItemFailure,
   workItemNote,
+  approvalDecided,
+  type ApprovalDecided,
   type ConversationSummary,
   type LibraryItemSummary,
   type ScheduledSummary,
@@ -99,6 +101,8 @@ export interface TranscriptEntry {
   readonly toolResult?: TranscriptToolResult;
   /** Who said it, when a bot spoke in a group chat: its picture and name, which the row shows above its words. */
   readonly speaker?: { readonly name: string; readonly picture: string };
+  /** A person's answer to an approval card, kept as a quiet line: Allowed or Denied, and what was decided. */
+  readonly decided?: Pick<ApprovalDecided, "decision" | "title">;
 }
 
 /** Entries the client has not loaded, between two it has: `after` and `upTo` are exclusive. */
@@ -556,6 +560,15 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
   const noted = workItemNote(entry);
   if (noted !== undefined)
     return { ...base, role: "system", text: noted.text, timestamp: noted.at };
+  const decided = approvalDecided(entry);
+  if (decided !== undefined)
+    return {
+      ...base,
+      role: "system",
+      text: "",
+      decided: { decision: decided.decision, title: decided.title },
+      timestamp: decided.at,
+    };
   const failure = workItemFailure(entry);
   if (failure !== undefined)
     return {

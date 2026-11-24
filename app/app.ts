@@ -2421,6 +2421,13 @@ const messagesOf = (
       role = "note";
       detail = "failed";
     }
+    // A person's answer to an approval card: a quiet stamp of Allowed or Denied, and what was decided.
+    if (row.decided !== undefined) {
+      role = "decided";
+      label = row.decided.decision === "denied" ? "Denied" : "Allowed";
+      detail = row.decided.title;
+      paragraphs = [];
+    }
     if (row.role === "user" && paragraphs[0] !== undefined) {
       const spoken = SPEAKER.exec(paragraphs[0]);
       const reported = spoken === null ? HOST_REPORT.exec(paragraphs[0]) : null;

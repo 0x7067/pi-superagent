@@ -98,6 +98,8 @@ export interface TranscriptRow {
   readonly executions: readonly ExecutionRow[];
   /** Who said it, when a bot spoke in a group chat: the row shows its picture and name above its words. */
   readonly speaker?: { readonly name: string; readonly picture: string };
+  /** A person's answer to an approval card: the quiet line Allowed or Denied, with what was decided. */
+  readonly decided?: TranscriptEntry["decided"];
   /** True for the row that opens the turn: a person's input, or the first row when the history begins inside one. */
   readonly turnStart?: boolean;
   /** The turn's tally, drawn as its footer, on the row that ends it. */
@@ -382,11 +384,12 @@ export function transcriptRows(
           ? roleLabel(entry.role)
           : `${entry.speaker.picture} ${entry.speaker.name}`,
       ...(entry.speaker === undefined ? {} : { speaker: entry.speaker }),
+      ...(entry.decided === undefined ? {} : { decided: entry.decided }),
       detail: "",
       text: entry.text,
       ...(entry.usage === undefined ? {} : { usage: entry.usage }),
       ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
-      paragraphs: splitParagraphs(entry.text),
+      paragraphs: entry.decided === undefined ? splitParagraphs(entry.text) : [],
       images: entry.images ?? [],
       ...(entry.voice === undefined ? {} : { voice: { seconds: entry.voice.seconds } }),
       ...(entry.page === undefined ? {} : { page: { title: entry.page.title } }),
@@ -413,13 +416,14 @@ export const isRelay = ({ name, status }: ExecutionRow): boolean =>
   (name === "work_item_message" || name === "subagent_message") && status !== "failed";
 
 /**
- * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes, or an
- * answer with words or images in it. A row that is nothing but work folds with the work.
+ * True for a row a reader keeps when its turn folds: the person's own input, a note the product writes (a failure,
+ * a person's answer to an approval), or an answer with words or images in it. A row that is nothing but work folds with the work.
  */
 export const carriesWords = (row: TranscriptRow): boolean =>
   row.role === "user" ||
   row.role === "scheduled" ||
   row.role === "failure" ||
+  row.decided !== undefined ||
   row.text !== "" ||
   row.images.length > 0 ||
   row.executions.some(isRelay);

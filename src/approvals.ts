@@ -24,7 +24,9 @@ import { shellCommands, simpleCommands } from "./guard.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { dismissForms } from "./vault.ts";
 import {
+  APPROVAL_DECIDED_KIND,
   type ApprovalCard,
+  type ApprovalDecided,
   type ApprovalKind,
   type ApprovalOperation,
   type ApprovalRulesChange,
@@ -1018,6 +1020,16 @@ export async function decideApproval(
   if (result === "delivered" && input.decision === "always") {
     const state = await tx.doc(ApprovalRules);
     addRule(state, { ...ruleFromCard(card), at: input.now, by: input.by });
+  }
+  // The transcript keeps the answer where the call was asked: Allowed or Denied, and what. A question is answered with
+  // words, which its call's result carries, so it is neither.
+  if (result === "delivered" && card.kind !== "question") {
+    const data: ApprovalDecided = {
+      decision: input.decision === "deny" ? "denied" : "allowed",
+      title: card.title,
+      at: input.now,
+    };
+    await tx.appendEntry(parked.conversationId, { kind: APPROVAL_DECIDED_KIND, data });
   }
   return result;
 }

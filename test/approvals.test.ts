@@ -37,6 +37,7 @@ import {
   parkedApprovals,
 } from "../src/approvals.ts";
 import { admitPageMessage, type LibraryItem } from "../src/pages.ts";
+import { approvalDecided } from "../src/protocol.ts";
 import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createAgent } from "../src/chat.ts";
@@ -271,6 +272,18 @@ async function toolResults(harness: Harness, root: Conversation): Promise<string
     );
 }
 
+/** The answers the conversation's transcript keeps, oldest first, as the app's transcript reads them. */
+async function decisions(harness: Harness, root: Conversation) {
+  const page = await harness.commit(
+    (tx) => tx.scanEntries({ conversationId: root.id, order: "ascending" }, 200),
+    context,
+  );
+  return page.items.flatMap((entry) => {
+    const decided = approvalDecided(entry);
+    return decided === undefined ? [] : [{ ...decided, model: entry.model }];
+  });
+}
+
 const comment: Call = { name: "bash", args: { command: COMMENT } };
 
 describe("approvals", () => {
@@ -304,6 +317,10 @@ describe("approvals", () => {
     await drain(harness);
     expect(ran).toEqual([`bash: ${COMMENT}`]);
     expect(await toolResults(harness, root)).toEqual(["ran"]);
+    // The transcript keeps the answer once, outside the model's context.
+    expect(await decisions(harness, root)).toEqual([
+      { decision: "allowed", title: "Comment on pull request #12", at: NOW, model: undefined },
+    ]);
     await harness.close(context);
   });
 
@@ -400,6 +417,9 @@ describe("approvals", () => {
     expect(ran).toEqual([]);
     const [result] = await toolResults(harness, root);
     expect(result).toContain(NOT_APPROVED.deny);
+    expect(await decisions(harness, root)).toEqual([
+      { decision: "denied", title: "Comment on pull request #12", at: NOW, model: undefined },
+    ]);
     const settled = await harness.commit((tx) => tx.submission(submission), context);
     expect(settled?.status).toBe("done");
     await harness.close(context);
@@ -767,6 +787,8 @@ describe("questions", () => {
     expect(await decide(harness, parked!.taskId, "allow", "release/2.4")).toBe("delivered");
     await drain(harness);
     expect(await toolResults(harness, root)).toEqual(["The person answered: release/2.4"]);
+    // A question is answered, neither allowed nor denied: its answer is its result.
+    expect(await decisions(harness, root)).toEqual([]);
     const settled = await harness.commit((tx) => tx.submission(submission), context);
     expect(settled?.status).toBe("done");
     expect(await decide(harness, parked!.taskId, "allow", "main")).toBe("closed");
