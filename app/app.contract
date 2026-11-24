@@ -1287,7 +1287,7 @@ component App
   derive pinned = availableDecisions.slice(decisionIndex, decisionIndex + 1)
   // One Secure Form at a time, the bot's that is open: a form per step, as the bot asks for them.
   derive activeForms = live.forms.filter(f => f.conversation == live.active).slice(0, 1)
-  derive composerPlaceholder = live.chat or live.activeTitle == "" ? "Message the agent" : `Message ${live.activeTitle}`
+  derive composerPlaceholder = activeRows.length > 0 and live.activeTitle != "" ? `Message ${live.activeTitle}` : "Message the agent"
   // A fork: the message it is taken from, and the direction its field wants before anything runs.
   derive forking = forkAt != 0
   derive forkHeading = `Fork from message ${forkAt}`
@@ -3336,7 +3336,7 @@ component App
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" box-sizing="border-box" padding-right=panelRoom background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
               // The bot's name, quiet, on the page's own fill: the chat needs no rule under it.
-              header display="flex" align-items="center" gap=8 min-height=(phone ? 44 : 52) box-sizing="border-box" padding=(phone ? "0 8px 0 12px" : "0 12px 0 18px") background-color="surface.page"
+              header display="flex" align-items="center" gap=8 min-height=(phone ? 44 : 52) box-sizing="border-box" padding=(phone ? "0 8px 0 12px" : "0 12px 0 18px") background-color="surface.page" border-bottom-width=0
                 if sidebarHidden
                   SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
                 // The bot's name opens its details, as the ⓘ beside it does.
@@ -3980,7 +3980,11 @@ component App
                           row align-items="center" justify-content="space-between" gap=6 padding="0 4px"
                             text "Routines" font-size=12 font-weight=600 color="text.secondary" role="heading" aria-level=3
                             if activeOwn or live.active == 1
-                              button press=draftRoutine("Set up a routine to ") buttonStyle="glass" testId="routine-add"
+                              button press=draftRoutine("Set up a routine to ") appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 28) margin-right=-8 padding="0 8px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="routine-add"
+                                :hover
+                                  background-color="surface.hover"
+                                  color="text.primary"
+                                Icon(kind="plus", size=12)
                                 text "Add routine"
                           if botScheds.length == 0 and botHooks.length == 0
                             text "Routines are tasks this bot runs on a schedule, or when its webhook is called. Ask it in chat to set one up." font-size=13 line-height="19px" color="text.secondary" padding="0 4px" testId="routines-empty"
@@ -5390,7 +5394,7 @@ component WorkCapsule
   view
     // The work under a reply is a quiet grey caption: a small ring while it runs, and only the word Failed in red when
     // a step failed. Opened, the steps read in a proof panel, the tool evidence the reply rests on.
-    column gap=6 padding="0 14px" testId=`tools-${mid}`
+    column gap=6 testId=`tools-${mid}`
       button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) margin-left=-8 padding="0 8px" border-radius="radius.control" background-color="transparent" transition="background-color 140ms ease, color 140ms ease" testId=`fold-${mid}`
         :hover
           background-color="surface.hover"
