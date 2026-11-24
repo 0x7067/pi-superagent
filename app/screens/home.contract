@@ -1,0 +1,683 @@
+use BotGlyph, BotMark, Icon, SidebarToggle, Spin, Stamp from "./parts.contract"
+use Ack, BotLine, EnsureResult, Found, Hit, Live, Need, NeedLine, Row, Rules, Time, Work, Workspace, botLine, botName, botPictures, fadein, moreNoun, needSub, pictureName, routeView, scopePath, spaceLabel, turn, weekdayShort from "./shapes.contract"
+
+members App
+  state lastNeeds = 0 persist
+  state needsOpen = false
+  state archivedOpen = false
+  state targetConv = 0
+  // The line at the foot of the sidebar, kept the same way so a gap never blinks it away.
+  state heldPulse = ""
+  mutation pinnedChat as shape Ack then afterChatPin
+  mutation archivedChat as shape Ack then afterChatArchive
+  mutation entryAsked as shape EnsureResult then afterEnsureEntry
+  mutation rulesRead as shape Rules then afterRulesRead
+  mutation found as shape Found
+  derive foundPending = pending(found)
+  derive hits = match found { case some(r) => r.results, case none => [] }
+  derive searched = match found { case some(r) => r.term, case none => "" }
+  derive searchError = match found { case some(r) => r.error, case none => "" }
+  derive searchMore = match found { case some(r) => r.truncated, case none => false }
+  derive connectedCount = appsInstalled.filter(a => a.status == "connected").length
+  derive pulse = live.pulseLabel != "" ? live.pulseLabel : heldPulse
+  derive filteredRows = filtering ? live.rows.filter(r => r.searchText.includes(searchLower)) : live.rows
+  derive filteredArchived = filtering ? live.archivedRows.filter(r => r.searchText.includes(searchLower)) : live.archivedRows
+  derive filteredForks = filtering ? live.forks.filter(r => r.searchText.includes(searchLower)) : live.forks
+  // The room a folded row takes: a phone's 44-point row, which its neighbours touch, or a wider window's 32-point row
+  // and the column's 2-point gap. The last row's gap is the toggle's own, so the room is one gap short of the rows.
+  derive rowGap = phone ? 0 : 2
+  derive foldedRowRoom = (phone ? 44 : 32) + rowGap
+  derive archivedRoom = filteredArchived.length * foldedRowRoom - rowGap
+  // Each bot's row with the one state a person needs to see, in the order that matters: a call waiting on them, work
+  // that stopped, work running now, else when it next runs. A healthy bot has none and shows its name alone.
+  derive waitingIds = live.needs.filter(n => not answered.includes(n.key)).map(n => n.conversationId)
+  derive stuckIds = stuckWork.map(w => w.id)
+  derive workingIds = workingWork.map(w => w.id)
+  derive botLines = filteredRows.map(r => botLine(r, waitingIds, stuckIds, workingIds, sheetWork, sheetScheduled))
+  derive forkLines = filteredForks.map(r => botLine(r, waitingIds, stuckIds, workingIds, sheetWork, sheetScheduled))
+  derive archivedLines = filteredArchived.map(r => botLine(r, waitingIds, stuckIds, workingIds, sheetWork, sheetScheduled))
+  // Stopped work with no row of its own in the list (a subagent's): it keeps a line at the top, as nothing else says it.
+  derive rowIds = live.rows.concat(live.forks).concat(live.archivedRows).map(r => r.id)
+  derive looseStuck = stuckWork.filter(w => not rowIds.includes(w.id))
+  // Each waiting call with the bot it belongs to, by the name its row carries.
+  derive needLines = (needsOpen ? filteredNeeds : filteredNeeds.slice(0, 3)).map(n => NeedLine(n=n, bot=botName(n.conversationId, live.rows.concat(live.forks).concat(live.archivedRows))))
+  derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
+  derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
+  derive targetMounted = resolvedTarget != 0
+  // Jump to and highlight a searched message once its conversation and entry are loaded (paging across 50-entry windows).
+  task loadingTarget when live.loaded and canSend and live.error == "" and targetEntry != 0 and live.active == targetConv and not targetMounted key=`load-${targetConv}-${targetEntry}-${live.entries.length}-${live.earlier}-${live.gaps}`
+    after(1, requestTargetEntry)
+  task stoppingTarget when targetEntry != 0 and live.error != "" key=`err-${targetConv}-${targetEntry}-${live.error}`
+    after(1, abandonTargetEntry)
+  task focusingTarget when live.loaded and targetMounted key=`focus-${targetConv}-${targetEntry}`
+    after(20, focusTargetEntry)
+  // Live full-session message search 250 ms after typing 2+ characters.
+  task searching when canSend and searchTerm.length >= 2 key=searchTerm
+    after(250, runSearch)
+  // The session closed this device's socket because its token was revoked: the app forgets the token and asks for
+  // another, rather than reconnecting with one that no longer signs in.
+  task signingOut when token != "" and live.status == "failed" and live.error == "This device was signed out" key="signed-out"
+    after(1, disconnectDevice)
+  task remembering when live.loaded and live.needs.length != lastNeeds key=`${live.needs.length}`
+    after(1, rememberNeeds)
+  task holdingPulse when live.pulseLabel != "" and live.pulseLabel != heldPulse key=`pulse ${live.pulseLabel}`
+    after(1, holdPulse)
+  task releasingPulse when live.pulseLabel == "" and heldPulse != "" key=`gone ${heldPulse}`
+    after(1500, releasePulse)
+  action holdPulse
+    heldPulse = live.pulseLabel
+  action releasePulse
+    heldPulse = ""
+  action requestTargetEntry
+    if canSend and targetEntry != 0
+      send entryAsked = ensureEntry(openId, targetConv, targetEntry)
+  action afterEnsureEntry
+    if match entryAsked { case some(r) => not r.ok or r.exhausted, case none => false }
+      targetEntry = 0
+  action abandonTargetEntry
+    targetEntry = 0
+  action focusTargetEntry
+    let id = resolvedTarget
+    if id != 0
+      highlighted = id
+      targetEntry = 0
+      scrollIntoView(`message-${id}`, block="center", behavior="smooth")
+  action disconnectDevice
+    token = ""
+    tokenDraft = ""
+  action rememberNeeds
+    lastNeeds = live.needs.length
+  action openActivity
+    nav = push(nav, scopePath(scopeId, "/activity"))
+  action openLibrary
+    nav = push(nav, scopePath(scopeId, "/library"))
+  // The Devices sheet: the person's devices, each revoked on its own, and a token for another one.
+  action openDevice
+    shownToken = ""
+    mintFailure = ""
+    tokenCopied = false
+    devicesError = ""
+    nav = push(nav, "/device")
+  action openProfile
+    renameDraft = who
+    renameError = ""
+    nav = push(nav, scopePath(scopeId, "/profile"))
+  action openVault
+    appsError = ""
+    nav = push(nav, scopePath(scopeId, "/vault"))
+    loadApps()
+  action openMachine
+    nav = push(nav, scopePath(scopeId, "/machine"))
+  action openRules
+    rulesError = ""
+    nav = push(nav, scopePath(scopeId, "/rules"))
+    if not pending(rulesRead)
+      send rulesRead = readRules(openId)
+  action afterRulesRead
+    match rulesRead
+      case some(r)
+        rulesError = r.ok ? "" : r.error
+        if r.ok
+          rulesAuto = r.autoReview
+          rulesAsks = r.asks
+          rulesAllows = r.allows
+      case none
+        rulesError = ""
+  action openNeed(n: Need)
+    nearEnd = true
+    targetEntry = 0
+    let url = scopePath(scopeId, `/chat/${n.conversationId}`) + `?decision=${n.key}`
+    let onDetail = routeView(top(nav).name) == "chat"
+    nav = onDetail ? replace(nav, url) : go(nav, url)
+  action openHit(h: Hit)
+    nearEnd = false
+    targetConv = h.conversationId
+    targetEntry = h.entryId
+    let url = scopePath(scopeId, `/chat/${h.conversationId}`)
+    let onDetail = routeView(top(nav).name) == "chat"
+    nav = onDetail ? replace(nav, url) : go(nav, url)
+  action toggleNeeds
+    needsOpen = not needsOpen
+  action editSearch(v: string)
+    searchDraft = v
+  action runSearch
+    if canSend and searchTerm.length >= 2
+      send found = searchSession(openId, searchTerm)
+  // Allow or Deny from the list: the same answer the card's own buttons give, with the call's words as they stand.
+  action decideNeed(n: Need, decision: string)
+    if live.status == "live" and not pending(decided) and n.quick
+      haptic("impact-light")
+      approvalError = ""
+      approvalAnswering = n.key
+      listAnswer = n.key
+      answered = answered.concat([n.key])
+      send decided = decideApproval(openId, n.taskId, decision, "", false)
+  action toggleArchived
+    archivedOpen = not archivedOpen
+  action setChatPin(id: number, pinned: bool)
+    send pinnedChat = pinChat(openId, id, pinned)
+  action afterChatPin
+    let refused = match pinnedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action setChatArchive(id: number, archived: bool)
+    send archivedChat = archiveChat(openId, id, archived)
+  action afterChatArchive
+    let refused = match archivedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
+    chatError = refused
+    if refused != ""
+      showModal("chat-error")
+  action askChatDelete(id: number, title: string)
+    chatAimed = id
+    chatAimedTitle = title
+    showModal("chat-delete")
+  action askPrimaryBot
+    primaryPick = live.primaryBot
+    primaryError = ""
+    showModal("primary-bot")
+
+// A workspace's home: the sidebar's bots, chats and needs, search, and the workspace's menu.
+component HomeScreen
+  inject
+    approvalError: string
+    archivedLines: BotLine[]
+    archivedOpen: bool
+    archivedRoom: number
+    askChatDelete: action
+    askChatName: action
+    askImport: action
+    askNewGroup: action
+    askPrimaryBot: action
+    botLines: BotLine[]
+    clock: number
+    connectedCount: number
+    connectionLabel: string
+    decideNeed: action
+    decidedPending: bool
+    disconnectDevice: action
+    editSearch: action
+    filteredArchived: Row[]
+    filteredNeeds: Need[]
+    filtering: bool
+    folded: bool
+    forkLines: BotLine[]
+    foundPending: bool
+    hits: Hit[]
+    lastNeeds: number
+    listAnswer: string
+    live: Live
+    looseStuck: Work[]
+    lost: bool
+    madePending: bool
+    needLines: NeedLine[]
+    needsOpen: bool
+    newBot: action
+    newWorkspace: action
+    onWeb: bool
+    openActivity: action
+    openApps: action
+    openConfig: action
+    openDevice: action
+    openHit: action
+    openLibrary: action
+    openMachine: action
+    openNeed: action
+    openProfile: action
+    openRules: action
+    openVault: action
+    openWorkspace: action
+    phone: bool
+    pulse: string
+    repoName: string
+    repoShort: string
+    retryNow: action
+    retrySpaces: action
+    rowGap: number
+    runSearch: action
+    scopeId: string
+    searchDraft: string
+    searchError: string
+    searchMore: bool
+    searchTerm: string
+    searched: string
+    setChatArchive: action
+    setChatPicture: action
+    setChatPin: action
+    shareBot: action
+    sidebarHidden: bool
+    spaceRepo: string
+    spaceRows: Workspace[]
+    time: Time
+    today: string
+    toggleArchived: action
+    toggleNeeds: action
+    toggleSidebar: action
+    token: string
+    who: string
+    wide: bool
+    wideWeb: bool
+    workspaceMadePending: bool
+    workspaceOpenedPending: bool
+  view
+    // The workspace's name and its two actions, quiet: a wide window keeps them on one row above the search
+    // field; a phone gives the actions the bar's trailing edge and the name a large title of its own below.
+    header display="flex" flex-wrap="wrap" align-items="center" gap=(phone ? 0 : 2) padding=(phone ? "4px 8px 0 16px" : "12px 10px 6px 12px") border-bottom-width=0 background-color="surface.sidebar" testId="sidebar-header"
+      if wideWeb
+        SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
+      // The name takes the row's leftover width and ellipsizes there, so a long owner/repo can never widen its
+      // own box over the actions: min-width=0 lets this column shrink, and overflow=hidden is the hard stop.
+      if not phone
+        column display="flex" flex-direction="column" flex=1 min-width=0 overflow="hidden" padding-left=(wideWeb ? 2 : 4) testId="header-title"
+          text (wide ? repoName : repoShort) font-size=15 font-weight=600 line-height="18px" letter-spacing="-0.01em" line-clamp=1 role="heading" aria-level=1 outline="none" testId="repo-name"
+      else
+        row flex=1 min-width=0
+      // The platform's own create affordance, at the top where a person looks first: a phone's 44-point target in
+      // the bar's tint, a wider window's quiet 30 beside the ⋯ menu.
+      button press=newBot(false) disabled=(live.status != "live" or madePending) appearance="none" width=(phone ? 44 : 30) height=(phone ? 44 : 30) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color=(live.status != "live" ? "text.tertiary" : (phone ? "fill.accent" : "text.secondary")) transition="background-color 140ms ease, color 140ms ease" aria-label="Start a chat" testId="new-bot"
+        :hover
+          background-color="surface.hover"
+          color="text.primary"
+        Icon(kind="compose", size=(phone ? 20 : 16))
+      // The app's floors for a target: 44 points on a phone, 28 on a wide window.
+      button press=retrySpaces popovertarget="workspace-menu" appearance="none" width=(phone ? 44 : 30) height=(phone ? 44 : 30) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color=(phone ? "fill.accent" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label="Workspace menu" testId="workspace-menu-button"
+        :hover
+          background-color="surface.hover"
+          color="text.primary"
+        Icon(kind="ellipsis", size=(phone ? 20 : 16))
+      if phone
+        // Going back puts the focus on this title, where a reader resumes; it is no control, so it draws no ring.
+        column width="100%" min-width=0 overflow="hidden" padding="2px 8px 6px 4px" testId="header-title"
+          text repoShort font-size=30 font-weight=700 line-height="36px" letter-spacing="-0.025em" line-clamp=1 role="heading" aria-level=1 outline="none" testId="repo-name"
+      if not onWeb
+        input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(phone ? 44 : 30) margin-top=(phone ? 0 : 8) padding="0 10px" border-radius=(phone ? "radius.card" : "radius.control") border-width=0 background-color="surface.chip" color="text.primary" font-size=(phone ? 17 : 13) outline="none" testId="search-input"
+    // Search is a filled field with no frame of its own: the fill sets it apart from the sidebar.
+    if onWeb
+      row padding=(phone ? "4px 16px 14px" : "4px 12px 14px") background-color="surface.sidebar"
+        row position="relative" width="100%" align-items="center" border-radius=(phone ? "radius.card" : "radius.control") background-color="surface.chip"
+          row position="absolute" left=(phone ? 10 : 9) pointer-events="none" color="text.tertiary" align-items="center" justify-content="center" aria-hidden=true
+            Icon(kind="search", size=(phone ? 16 : 13))
+          input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(phone ? 44 : 30) padding=(phone ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(phone ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(phone ? 17 : 13) outline="none" testId="search-input"
+            ::placeholder
+              color="text.tertiary"
+            :focus-visible
+              border-color="focus.ring"
+          if wide and searchDraft == ""
+            text "⌘K" position="absolute" right=10 pointer-events="none" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
+    column id="workspace-menu" popover="auto" role="menu" aria-label=`Signed in as ${who}`
+      button press=askNewGroup popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-new-group"
+        text "New group chat"
+      button press=askImport popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-import-bot"
+        text "Import a bot"
+      button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-activity"
+        text "Activity & schedules"
+      button press=openLibrary popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-library"
+        text "Library"
+      // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
+      if live.computerUrl != ""
+        link href=live.computerUrl target="_blank" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="menu-computer"
+          :hover
+            background-color="surface.hover"
+          text "Open the computer's screen"
+      button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-devices"
+        text "Devices"
+      button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-profile"
+        text `Display name (${who})`
+      button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-config"
+        text "Workspace settings"
+      button press=openApps popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-apps"
+        text "Connect apps"
+      button press=openVault popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-vault"
+        text "Vault"
+      button press=openRules popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-rules"
+        text "Approval rules"
+      button press=openMachine popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-machine"
+        text "Computer settings"
+      hr
+      if scopeId != "" and live.status == "live"
+        button press=askPrimaryBot popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-primary-bot"
+          text "Replace primary bot"
+      // Every workspace of the person's, the repository's first, and a new one: where a person switches.
+      if spaceRepo != "" and scopeId != ""
+        link href="/repo/chat/1" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="workspace-repo"
+          :hover
+            background-color="surface.hover"
+          text spaceRepo
+      for w in spaceRows key=w.id
+        if scopeId != `ws:${w.id}`
+          // A menu item is one label on every platform: what waits there is part of it.
+          button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceOpenedPending testId=`menu-workspace-${w.id}`
+            text spaceLabel(w)
+      button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceMadePending testId="menu-new-workspace"
+        text "New workspace"
+      if token != ""
+        hr
+        button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-disconnect"
+          text "Disconnect device"
+    if lost and (not wide or not sidebarHidden)
+      LostBanner(label=connectionLabel, retry=retryNow, ident="")
+    // The list keeps the scrollbar's room whether or not it scrolls, so a section that makes it taller never
+    // costs width and reflows the rows sideways: the web's own scrollbar, always shown, reserves the gutter;
+    // hosts with overlay scrollbars (macOS, iOS) draw none and lose no space.
+    scroll id="home-scroll" overflow-y="scroll" flex=1 min-height=0 padding=(phone ? "2px 16px 24px" : "2px 12px 16px")
+      column gap=(phone ? 24 : 20)
+        // Inline full-session message matches when searching 2+ characters.
+        if searchTerm.length >= 2
+          column gap=4 testId="search-results"
+            row align-items="center" justify-content="space-between" padding=(phone ? "0 4px 4px" : "0 8px 4px")
+              text "Messages" font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" testId="search-heading"
+              if foundPending
+                text "Searching…" font-size=(phone ? 13 : 11) color="text.tertiary" testId="search-pending"
+            if not foundPending and searchError != ""
+              text searchError role="alert" font-size=13 color="signal.fail" padding="4px 8px" testId="search-error"
+            if not foundPending and searchError == "" and searched != "" and hits.length == 0
+              text `No messages matching "${searched}".` font-size=13 color="text.secondary" padding="4px 8px" testId="search-empty"
+            if not foundPending and hits.length > 0
+              column gap=2 testId="hits"
+                for h in hits key=h.key
+                  button press=openHit(h) appearance="none" box-sizing="border-box" width="100%" text-align="left" display="flex" flex-direction="column" gap=3 padding="8px" border-radius="radius.row" background-color="transparent" transition="background-color 140ms ease" testId=`hit-${h.key}`
+                    :hover
+                      background-color="surface.hover"
+                    row gap=6 align-items="center" width="100%" color="text.secondary"
+                      Icon(kind=h.kind, size=13)
+                      text h.title font-size=13 font-weight=600 color="text.primary" flex=1 min-width=0 line-clamp=1 testId=`hit-title-${h.key}`
+                    text h.snippet markup="markdown" font-size=13 color="text.secondary" line-clamp=2 overflow-wrap="break-word" testId=`hit-snippet-${h.key}`
+                    row gap=4 font-size=12 color="text.tertiary"
+                      text h.who testId=`hit-who-${h.key}`
+                      if h.at != 0
+                        Stamp(at=h.at, day=today, offset=time.utcOffset, dateId=`hit-date-${h.key}`, timeId="", seconds=false)
+                if searchMore
+                  text "More messages match. Add a word to narrow it." font-size=12 color="text.tertiary" padding="2px 8px" testId="search-more"
+        // Placeholder rows while the first snapshot loads on a day that usually has calls waiting.
+        if not live.loaded and live.needs.length == 0 and lastNeeds > 0 and not filtering
+          column gap=8 testId="attention-loading" aria-hidden=true
+            text "Waiting on you" font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" padding=(phone ? "0 4px" : "0 8px")
+            column padding=4 border-radius="radius.sheet" background-color="surface.card" box-shadow="shadow.lift"
+              for k in range(min(lastNeeds, 3)) key=`sk-${k}`
+                SkeletonCard()
+        // What waits on the person comes first, lifted as one card: each call says what it would do and for
+        // which bot, and the ones a tap can answer carry Allow and Deny; the row opens the call in its chat.
+        if filteredNeeds.length > 0
+          column gap=8 testId="attention"
+            row gap=6 align-items="center" padding=(phone ? "0 4px" : "0 8px")
+              row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
+              text "Waiting on you" font-size=(phone ? 13 : 11) font-weight=600 color="text.primary" testId="attention-heading"
+              text `${filteredNeeds.length}` font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" testId="attention-count"
+            column padding=(phone ? 0 : 4) border-radius=(phone ? "radius.sheet" : "radius.sheet") background-color="surface.card" box-shadow="shadow.lift"
+              for l, i in needLines key=l.n.key
+                NeedRow(n=l.n, bot=l.bot, first=(i == 0), phone=phone, busy=(live.status != "live" or decidedPending), open=openNeed(l.n), allow=decideNeed(l.n, "allow"), deny=decideNeed(l.n, "deny"))
+            if listAnswer != "" and approvalError != ""
+              text approvalError role="alert" font-size=12 color="signal.fail" padding=(phone ? "0 4px" : "0 8px") testId="need-error"
+            if filteredNeeds.length > 3
+              button press=toggleNeeds appearance="none" align-self="flex-start" min-height=(phone ? 44 : 28) padding="0 8px" border-radius="radius.control" font-size=(phone ? 15 : 12) font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=needsOpen testId="needs-more"
+                :hover
+                  background-color="surface.hover"
+                  color="text.primary"
+                text (needsOpen ? "Show fewer" : moreNoun(filteredNeeds.length - 3))
+        // Work that stopped with no row of its own (a subagent's) keeps a line here, as nothing else says it.
+        if looseStuck.length > 0 and not filtering
+          column gap=(phone ? 8 : 6) testId="sidebar-stuck"
+            text "Stopped work" font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" padding=(phone ? "0 4px" : "0 8px")
+            column gap=rowGap border-radius=(phone ? "radius.sheet" : "0") background-color=(phone ? "surface.card" : "transparent") overflow="hidden"
+              for w, i in looseStuck key=w.id
+                link href=scopePath(scopeId, `/chat/${w.id}`) title=w.doing display="flex" align-items="center" gap=(phone ? 12 : 10) min-height=(phone ? 44 : 32) padding=(phone ? "0 16px" : "0 8px") border-radius=(phone ? "0" : "radius.row") transition="background-color 140ms ease" testId=`stuck-card-${w.id}`
+                  :hover
+                    background-color="surface.hover"
+                  text w.title flex=1 min-width=0 font-size=(phone ? 16 : 13) color="text.primary" line-clamp=1
+                  text "Failed" flex-shrink=0 font-size=(phone ? 15 : 12) color="signal.fail"
+        // The workspace's bots: a healthy one shows its name alone, and one with a state says it at its row's
+        // trailing edge. A phone groups them on one card, as a grouped list does.
+        column gap=(phone ? 8 : 6) testId="conversations"
+          text "Bots" font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" padding=(phone ? "0 4px" : "0 8px") testId="bots-heading"
+          column gap=rowGap border-radius=(phone ? "radius.sheet" : "0") background-color=(phone ? "surface.card" : "transparent") overflow=(phone ? "hidden" : "visible")
+            if live.rows.length == 0 and not live.loaded
+              for k in range(3) key=`row-sk-${k}`
+                Skeleton()
+            for l, i in botLines key=l.r.id
+              if l.r.manageable
+                // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
+                // be done to it. Nothing of the verbs shows until that is tapped.
+                ChatRow(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId, name=askChatName(l.r.id, l.r.title), picture=setChatPicture(l.r.id), pin=setChatPin(l.r.id, true), unpin=setChatPin(l.r.id, false), archive=setChatArchive(l.r.id, true), unarchive=setChatArchive(l.r.id, false), share=shareBot(l.r.id), remove=askChatDelete(l.r.id, l.r.title))
+              else
+                BotLink(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId)
+        // A conversation a person forked from a message: named by its first request, and its own row.
+        if forkLines.length > 0
+          column gap=(phone ? 8 : 6) testId="forks"
+            text "Forks" font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" padding=(phone ? "0 4px" : "0 8px")
+            column gap=rowGap border-radius=(phone ? "radius.sheet" : "0") background-color=(phone ? "surface.card" : "transparent") overflow=(phone ? "hidden" : "visible")
+              for l, i in forkLines key=l.r.id
+                BotLink(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId)
+        // The chats a person archived: out of the active list, in a fold of their own, still readable and
+        // still answering at their address, and back in the list when they are unarchived.
+        if archivedLines.length > 0
+          column gap=(phone ? 8 : 6) testId="archived"
+            button press=toggleArchived appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=4 align-self="flex-start" min-height=(phone ? 44 : 24) padding=(phone ? "0 4px" : "0 8px") border-radius="radius.control" font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=archivedOpen testId="archived-toggle"
+              :hover
+                color="text.primary"
+              text `Hidden bots (${filteredArchived.length})` text-align="left"
+              Icon(kind=(archivedOpen ? "chevron-down" : "chevron-right"), size=11)
+            if archivedOpen
+              column gap=rowGap border-radius=(phone ? "radius.sheet" : "0") background-color=(phone ? "surface.card" : "transparent") overflow=(phone ? "hidden" : "visible")
+                for l, i in archivedLines key=l.r.id
+                  ChatRow(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId, name=askChatName(l.r.id, l.r.title), picture=setChatPicture(l.r.id), pin=setChatPin(l.r.id, true), unpin=setChatPin(l.r.id, false), archive=setChatArchive(l.r.id, true), unarchive=setChatArchive(l.r.id, false), share=shareBot(l.r.id), remove=askChatDelete(l.r.id, l.r.title))
+            else
+              row height=archivedRoom aria-hidden=true testId="archived-room"
+    // The sidebar's foot, quiet: Connect apps with how many apps work, and a line only while a background
+    // subagent runs. The fill sets it apart; no rule is drawn above it.
+    column padding="4px 8px 10px"
+      button press=openApps appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=(phone ? 44 : 32) padding="0 8px" border-radius="radius.row" font-size=(phone ? 15 : 13) color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="sidebar-connect-apps"
+        :hover
+          background-color="surface.hover"
+          color="text.primary"
+        Icon(kind="plus", size=14)
+        text "Connect apps" flex=1 min-width=0 text-align="left"
+        if connectedCount > 0
+          text `${connectedCount}` font-size=12 color="text.tertiary" testId="sidebar-connected-count"
+      if pulse != ""
+        button press=openActivity appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=8 width="100%" min-height=(phone ? 44 : 32) padding="0 8px" border-radius="radius.row" font-size=(phone ? 15 : 12) color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="background-pulse"
+          :hover
+            background-color="surface.hover"
+            color="text.primary"
+          Spin()
+          text pulse flex=1 min-width=0 text-align="left" line-clamp=1 testId="pulse-label"
+
+component LostBanner
+  props
+    label: string
+    retry: action
+    ident: string
+  view
+    row gap=8 align-items="center" margin="0 12px 6px" padding="6px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 175ms ease both" testId=`connection-row${ident}`
+      text label flex=1 min-width=0 font-size=13 font-weight=500 color="signal.wait" testId=`connection${ident}`
+      button press=retry appearance="none" min-height=28 padding="0 10px" border-radius="radius.pill" background-color="surface.card" border-width=1 border-style="solid" border-color="line.strong" font-size=12 font-weight=600 color="text.primary" testId=`connection-retry${ident}`
+        text "Retry"
+
+// A call waiting on the person, as the list's lifted card holds it: what it would do, the bot and what it would send,
+// and Allow and Deny where one tap may answer it (Send and Discard for a draft). The words open the call in its chat.
+component NeedRow
+  props
+    n: Need
+    bot: string
+    first: bool
+    phone: bool
+    busy: bool
+    open: action
+    allow: action
+    deny: action
+  view
+    column gap=(phone ? 8 : 6) padding=(phone ? "12px 16px" : "8px 10px 10px") border-top-width=(first ? 0 : 1) border-top-style="solid" border-top-color="line.hair" testId=`need-row-${n.key}`
+      button press=open appearance="none" width="100%" text-align="left" display="flex" flex-direction="column" gap=2 padding=0 background-color="transparent" id=`need-${n.key}` testId=`need-${n.key}`
+        text n.sentence width="100%" font-size=(phone ? 16 : 13) font-weight=600 line-height=(phone ? "21px" : "18px") letter-spacing="-0.01em" color="text.primary" line-clamp=2 testId=`need-text-${n.key}`
+        text needSub(n, bot) width="100%" font-size=(phone ? 14 : 12) line-height=(phone ? "19px" : "16px") color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
+      if n.quick
+        row gap=(phone ? 8 : 4) align-items="center"
+          QuickButton(label=(n.draft ? "Send" : "Allow"), press=allow, busy=busy, go=true, phone=phone, ident=`need-allow-${n.key}`)
+          QuickButton(label=(n.draft ? "Discard" : "Deny"), press=deny, busy=busy, go=false, phone=phone, ident=`need-deny-${n.key}`)
+
+// Allow, in the green tint that marks where a person acts, or Deny, plain: a phone's 44-point target around a smaller
+// pill, a wider window's 28.
+component QuickButton
+  props
+    label: string
+    press: action
+    busy: bool
+    go: bool
+    phone: bool
+    ident: string
+  view
+    button press=press disabled=busy appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) padding=0 background-color="transparent" id=ident testId=ident
+      row align-items="center" height=(phone ? 34 : 28) padding=(go ? (phone ? "0 18px" : "0 12px") : (phone ? "0 10px" : "0 8px")) border-radius="radius.pill" background-color=(go ? "signal.wait-soft" : "transparent") font-size=(phone ? 15 : 13) font-weight=(go ? 600 : 500) color=(go ? "signal.wait" : "text.secondary") opacity=(busy ? 0.6 : 1)
+        text label
+
+component SkeletonCard
+  view
+    column gap=6 padding="10px" aria-hidden=true
+      row height=12 width="72%" border-radius="radius.pill" background-color="surface.chip"
+      row height=10 width="48%" border-radius="radius.pill" background-color="surface.chip"
+
+component Skeleton
+  view
+    row gap=10 align-items="center" min-height=32 padding="0 8px" aria-hidden=true
+      row width=22 height=22 flex-shrink=0 border-radius="radius.row" background-color="surface.chip"
+      row height=11 width="55%" border-radius="radius.pill" background-color="surface.chip"
+
+// A bot's tile in a list: its mark on a quiet square.
+component BotTile
+  props
+    r: Row
+    phone: bool
+  view
+    BotMark(picture=r.picture, size=(phone ? 28 : 22), ident=`row-picture-${r.id}`)
+
+// A row of a bot that is not the person's to change (Main, a fork): the row alone, which opens its chat.
+component BotLink
+  props
+    r: Row
+    state: string
+    at: number
+    now: number
+    offset: number
+    selected: bool
+    first: bool
+    phone: bool
+    scope: string
+  view
+    // The trailing room a chat's ⋯ takes in its row (its 44 or 24 points, its 4, the link's own 2), so the states of
+    // every row stand in one column.
+    link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected title=r.phrase display="flex" align-items="stretch" min-height=(phone ? 44 : 32) padding=(phone ? "0 0 0 16px" : "0 30px 0 8px") border-radius=(phone ? "0" : "radius.row") background-color=(selected ? "surface.selected" : "transparent") transition="background-color 140ms ease" testId=`conversation-${r.id}`
+      :hover
+        background-color="surface.hover"
+      ConversationRow(r=r, state=state, at=at, now=now, offset=offset, selected=selected, first=first, phone=phone, edge=true)
+
+component ConversationRow
+  props
+    r: Row
+    state: string
+    at: number
+    now: number
+    offset: number
+    selected: bool
+    first: bool
+    phone: bool
+    edge: bool
+  view
+    row gap=(phone ? 12 : 10) align-items="center" flex=1 min-width=0
+      BotTile(r=r, phone=phone)
+      // A phone's rows part with a hairline that starts at the name, as a grouped list's do.
+      row gap=6 align-items="center" flex=1 min-width=0 align-self="stretch" padding-right=(phone and edge ? 48 : 0) border-top-width=(phone and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
+        // The name takes the room the state leaves, and only a name longer than that room is cut.
+        row gap=6 align-items="center" flex=1 min-width=0
+          text r.title font-size=(phone ? 16 : 13) font-weight=(selected ? 500 : 400) color="text.primary" line-clamp=1 min-width=0 testId=`row-title-${r.id}`
+          if r.label != ""
+            text r.label font-size=(phone ? 13 : 11) line-clamp=1 max-width="40%" flex-shrink=1 color="text.tertiary" testId=`row-label-${r.id}`
+        // A selected row's tint takes the tertiary grey under 4.5:1, so its state reads in the secondary.
+        if state == "waiting"
+          row gap=6 align-items="center" flex-shrink=0 font-size=(phone ? 15 : 12) color=(selected ? "text.secondary" : "text.tertiary")
+            row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" aria-hidden=true
+            text "Waiting" testId=`row-state-${r.id}`
+        if state == "failed"
+          text "Failed" flex-shrink=0 font-size=(phone ? 15 : 12) color="signal.fail" testId=`row-state-${r.id}`
+        if state == "working"
+          // A quiet grey ring, not the platform's tinted spinner: green is kept for where a person acts.
+          row width=11 height=11 flex-shrink=0 margin-right=(phone ? 2 : 1) border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation="turn 900ms linear infinite" aria-label="Running" role="img" testId=`row-working-${r.id}`
+        // The next run, never a past one: its time within a day, else its weekday and time, else its date.
+        if state == "next" and at > now
+          row flex-shrink=0 font-size=(phone ? 15 : 12) color=(selected ? "text.secondary" : "text.tertiary") font-variant-numeric="tabular-nums" testId=`row-state-${r.id}`
+            if at - now < 86400000
+              time datetime=at format="time-short"
+            else if at - now < 518400000
+              text `${weekdayShort(at, offset)} ${formatTime(at, offset, "short")}`
+            else
+              text formatDate(at, offset, "month-day")
+
+component ChatRow
+  props
+    r: Row
+    state: string
+    at: number
+    now: number
+    offset: number
+    selected: bool
+    first: bool
+    phone: bool
+    scope: string
+    name: action
+    picture: action
+    share: action
+    pin: action
+    unpin: action
+    archive: action
+    unarchive: action
+    remove: action
+  view
+    // The row opens the chat; the ⋯ at its trailing edge asks for what may be done to it, and nothing of the verbs
+    // shows until that is tapped. A finger gets a 44-point target; a wider window's 24 stays out of sight until the
+    // pointer or the keyboard reaches it, or the row is the open one.
+    row gap=0 align-items="stretch" border-radius=(phone ? "0" : "radius.row") background-color=(selected ? "surface.selected" : "transparent") testId=`chat-row-${r.id}`
+      link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected title=r.phrase flex=1 min-width=0 display="flex" align-items="stretch" min-height=(phone ? 44 : 32) padding=(phone ? "0 0 0 16px" : "0 2px 0 8px") border-radius=(phone ? "0" : "radius.row") transition="background-color 140ms ease" testId=`conversation-${r.id}`
+        :hover
+          background-color="surface.hover"
+        ConversationRow(r=r, state=state, at=at, now=now, offset=offset, selected=selected, first=first, phone=phone, edge=false)
+      // The row's own menu: the platform's pull-down, holding what a person may do to this chat.
+      row align-items="center" flex-shrink=0 padding-right=4 border-top-width=(phone and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
+        button popovertarget=`chat-menu-${r.id}` appearance="none" box-sizing="border-box" width=(phone ? 44 : 24) height=(phone ? 44 : 24) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" flex-shrink=0 color="text.tertiary" opacity=(phone or selected ? 1 : 0) transition="background-color 140ms ease, color 140ms ease, opacity 140ms ease" aria-label=`Manage ${r.title}` testId=`row-actions-${r.id}`
+          :hover
+            opacity=1
+            background-color="surface.hover"
+            color="text.primary"
+          :focus-visible
+            opacity=1
+          Icon(kind="ellipsis", size=13)
+      column id=`chat-menu-${r.id}` popover="auto" role="menu" aria-label=`Manage ${r.title}`
+        button press=name popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-rename-${r.id}`
+          text "Rename"
+        // The bot's picture, chosen from the set in a submenu of its own: the platform's nested menu. A group wears none.
+        if not r.group
+          button popovertarget=`chat-pictures-${r.id}` box-sizing="border-box" display="flex" align-items="center" justify-content="space-between" gap=12 min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-picture-${r.id}`
+            text "Picture"
+            text "›" aria-hidden=true
+          column id=`chat-pictures-${r.id}` popover="auto" role="menu" aria-label=`Picture for ${r.title}` position-area="right span-bottom"
+            for p in botPictures() key=p
+              button press=picture(p) popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" display="flex" align-items="center" gap=10 min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 aria-checked=(p == r.picture) role="menuitemradio" testId=`chat-picture-${r.id}-${p}`
+                row color="text.secondary"
+                  BotGlyph(picture=p, size=16)
+                text pictureName(p)
+        // A bot shared as a template another workspace can import; a group is no bot to share.
+        if not r.group
+          button press=share popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-share-${r.id}`
+            text "Share as template"
+        if r.pinned
+          button press=unpin popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unpin-${r.id}`
+            text "Unpin"
+        else
+          button press=pin popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-pin-${r.id}`
+            text "Pin"
+        if r.archived
+          button press=unarchive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-unarchive-${r.id}`
+            text "Show in sidebar"
+        else
+          button press=archive popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-archive-${r.id}`
+            text "Hide from sidebar"
+        hr
+        button press=remove destructive=true popovertarget=`chat-menu-${r.id}` popovertargetaction="hide" box-sizing="border-box" min-height=(phone ? 44 : 28) padding="0 14px" text-align="left" font-size=14 testId=`chat-delete-${r.id}`
+          text "Delete"

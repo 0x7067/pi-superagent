@@ -1,0 +1,737 @@
+font "Ioskeley Mono"
+  400 = "assets/IoskeleyMono-Regular.ttf"
+  500 = "assets/IoskeleyMono-Medium.ttf"
+  600 = "assets/IoskeleyMono-SemiBold.ttf"
+
+// Code and commands read as written: the face draws no ligatures, so `>=` and `=>` stay two characters.
+style Mono
+  font-family = "Ioskeley Mono"
+  font-variant-ligatures = "none"
+
+shape Session
+  id: string
+  title: string
+  repo: string
+  activeAt: number
+
+shape SessionList
+  state: string
+  sessions: Session[]
+
+// A workspace a person created, which serves no repository, as their list shows it, with what waits for them there.
+shape Workspace
+  id: string
+  title: string
+  pending: number
+
+shape WorkspaceList
+  state: string
+  repository: string
+  workspaces: Workspace[]
+
+shape WorkspaceMade
+  ok: bool
+  id: string
+  error: string
+
+shape WorkspaceOpened
+  id: string
+  conversationId: number
+
+// What deleting a workspace answered: `ok` once it is gone from every route, a deletion already done included.
+shape WorkspaceDeleted
+  ok: bool
+  error: string
+
+shape Viewport
+  width: number
+  height: number
+  pointer: string
+  keyboardHeight: number
+  prefersReducedMotion: bool
+
+shape Identity
+  name: string
+
+shape Ack
+  ok: bool
+  error: string
+
+shape EnsureResult
+  ok: bool
+  exhausted: bool
+  error: string
+
+shape Name
+  name: string
+
+shape Line
+  key: string
+  idx: number
+  text: string
+
+shape Diagnostic
+  key: string
+  severity: string
+  message: string
+
+shape Execution
+  key: string
+  idx: number
+  callId: string
+  name: string
+  verb: string
+  status: string
+  statusLabel: string
+  at: number
+  timeIso: string
+  hasArgs: bool
+  args: string
+  lines: Line[]
+  details: string
+  nested: string
+  diagnostics: Diagnostic[]
+  summary: string
+  reason: string
+  // Where the step ran when its turn used one of the person's own machines: "on ada-mbp", "on the cloud computer".
+  where: string
+  // The images the step's result carries: a screenshot, or what a script showed with image().
+  photos: Photo[]
+
+shape Photo
+  key: string
+  idx: number
+  src: string
+
+shape Shot
+  path: string
+  type: string
+  name: string
+  bytes: number
+
+shape ComposerDraft
+  key: string
+  scope: string
+  conversation: number
+  text: string
+  quoteAuthor: string
+  quoteText: string
+  shots: Shot[]
+
+shape SelPart
+  entry: number
+  line: number
+  text: string
+
+shape RestoredShots
+  shots: Shot[]
+
+shape Prepared
+  ok: bool
+  error: string
+  path: string
+  type: string
+  name: string
+  bytes: number
+
+shape BatchPrepared
+  shots: Shot[]
+  error: string
+
+shape Queued
+  key: string
+  author: string
+  initial: string
+  mine: bool
+  quoteAuthor: string
+  quoteText: string
+  lines: Line[]
+  photos: Photo[]
+
+// A voice note's upload: the Worker's answer, or its refusal in a person's words.
+shape VoiceSent
+  ok: bool
+  error: string
+
+shape ReplyCell
+  column: number
+  text: string
+
+shape ReplyRow
+  idx: number
+  cells: ReplyCell[]
+
+shape ReplyBlock
+  idx: number
+  kind: string
+  text: string
+  url: string
+  detail: string
+  rows: ReplyRow[]
+
+shape Message
+  id: number
+  entryIds: number[]
+  role: string
+  label: string
+  // "0:42" when the message was a voice note, else "".
+  voice: string
+  // The embedded page's title when the person sent what that page proposed, else "".
+  fromPage: string
+  detail: string
+  text: string
+  quoteAuthor: string
+  quoteText: string
+  lines: Line[]
+  blocks: ReplyBlock[]
+  photos: Photo[]
+  author: string
+  initial: string
+  mine: bool
+  // The bot that said it in a group chat, by name and picture; "" for anything else.
+  speakerName: string
+  speakerPicture: string
+  // What a quote of it takes: a reply's words without their Markdown, a person's words as they wrote them.
+  quoteBody: string
+  tools: Execution[]
+  toolsRunning: bool
+  toolsFailed: bool
+  relays: Line[]
+  toolsLabel: string
+  at: number
+  prevAt: number
+  url: string
+  timeIso: string
+  diagnostics: Diagnostic[]
+  gapBefore: number
+  forkable: bool
+  turnStart: bool
+  turnId: number
+  turnNumber: number
+  turnEnd: bool
+  turnRunning: bool
+  turnDuration: string
+  turnCost: string
+  turnTokens: string
+  turnLabel: string
+  turnFolds: bool
+  turnWorkShown: bool
+  turnFailed: bool
+  turnFailure: string
+  turnFailureRaw: string
+  workOnly: bool
+  // The bot handed the person the browser's screen (browser_take_over): what it asks them to do there.
+  takeOver: bool
+  takeOverReason: string
+  // The triggers the bot made in this row (create_trigger), each on a card of its own.
+  triggers: TriggerCard[]
+  connectCards: ConnectCard[]
+  // The pages the bot published to show in this row (publish_page with embed): each draws while the Library holds it.
+  embeds: EmbedCard[]
+
+// A page shown inside a message: `card` names its place, `item` the Library page it draws.
+shape EmbedCard
+  card: string
+  item: string
+
+// A trigger the bot made: its URL and its key, which only the person sees, and its own email address, a secret like its
+// key ("" while the workspace takes no email). `card` names the card: the message's id and the trigger's place in it.
+shape ConnectCard
+  app: string
+  title: string
+  line: string
+
+shape TriggerCard
+  card: string
+  url: string
+  key: string
+  email: string
+
+shape Forked
+  ok: bool
+  conversationId: number
+  error: string
+
+shape Page
+  navigationType: string
+
+shape Time
+  epochAtZero: number
+  utcOffset: number
+  timeZone: string
+
+shape Stall
+  retryMs: number
+
+shape Watch
+  stalled: bool
+  retryMs: number
+
+shape Hit
+  key: string
+  conversationId: number
+  entryId: number
+  title: string
+  kind: string
+  who: string
+  snippet: string
+  at: number
+
+shape Found
+  term: string
+  error: string
+  truncated: bool
+  results: Hit[]
+
+shape Minted
+  ok: bool
+  token: string
+  error: string
+
+// A device token of the person's, as the Devices sheet lists it (src/device-routes.ts). Times are epoch milliseconds;
+// `lastUsedAt` is 0 for a device never used, and `older` is the one entry for every token issued before the list.
+shape DeviceItem
+  id: string
+  label: string
+  issuedAt: number
+  expiresAt: number
+  lastUsedAt: number
+  current: bool
+  older: bool
+
+// The person's devices, or why they could not be read or changed.
+shape Devices
+  ok: bool
+  error: string
+  devices: DeviceItem[]
+
+shape ChatMade
+  ok: bool
+  conversationId: number
+  error: string
+
+// What waits for the person, as Needs you lists it: a call parked on their answer, or a Secure Form a bot waits on.
+shape Need
+  key: string
+  sentence: string
+  sub: string
+  conversationId: number
+  searchText: string
+  // The parked call's task (0 for a form), what it would send or do in a line, and whether the list may answer it in
+  // one tap: a question needs words, and an extension, a deletion, a payment or a rule change is read on its card.
+  taskId: number
+  preview: string
+  quick: bool
+  // A draft the bot would send: answered with Send and Discard, as its card is.
+  draft: bool
+
+// A bot's row in the sidebar with the one state it has, if any: "waiting" on the person, "failed", "working", or
+// "next" with the time it next runs; "" for a healthy bot, which shows its name alone.
+shape BotLine
+  r: Row
+  state: string
+  at: number
+
+// A waiting call as the list shows it, with the name of the bot it belongs to ("" when the list has no row for it).
+shape NeedLine
+  n: Need
+  bot: string
+
+shape Row
+  id: number
+  kind: string
+  title: string
+  phrase: string
+  searchText: string
+  // A chat a person started carries the four things they may do to it; no other row does, and the row's own menu is
+  // the only place they appear.
+  manageable: bool
+  pinned: bool
+  archived: bool
+  // A bot's picture (the main conversation and every chat a person keeps); empty on any other row.
+  picture: string
+  // A group chat of bots: a chat a person keeps that wears no picture of its own.
+  group: bool
+  // A bot's label: its role in a few words, as the person gave it; empty while it has none.
+  label: string
+
+shape DecisionInput
+  key: string
+  label: string
+  value: string
+
+// A line of the code a card asks the person to approve. In a change, its mark is `+` added, `-` removed, ` ` kept or
+// `⋯` unchanged lines left out, and its text starts with it; in whole code, the mark is empty.
+shape DecisionLine
+  key: string
+  mark: string
+  text: string
+
+// An approval: a call parked until a person answers. Its task, what it would do, its inputs, the message a person may
+// edit before it goes, and the answers it offers. A question's title is the bot's question, and its body their answer.
+// An extension's card carries its code whole, or the change since the person last approved it.
+shape Decision
+  key: string
+  identity: string
+  title: string
+  taskId: number
+  heading: string
+  inputs: DecisionInput[]
+  codeLabel: string
+  code: DecisionLine[]
+  bodyLabel: string
+  body: string
+  editable: bool
+  question: bool
+  offerAlways: bool
+  allowLabel: string
+  denyLabel: string
+  expiresAt: number
+
+shape Sched
+  id: string
+  title: string
+  nextAt: number
+  cadence: string
+  // A routine on chosen days: the IANA timezone its time is read in, and its name, `Lisbon time`. Empty otherwise.
+  timezone: string
+  zone: string
+  paused: bool
+  // The routine it is an occurrence of: the same id across its runs, while the occurrence's own id changes.
+  routine: string
+  runs: Run[]
+  // The bot it runs in, and its whole instruction, which the bot's details show.
+  conversation: number
+  instruction: string
+
+// A routine that runs when its webhook is called (src/triggers.ts): its bot, its instruction, and the URL a sender
+// POSTs to. Its key was shown once, when it was made, and is never read back.
+shape Hook
+  id: string
+  conversation: number
+  instruction: string
+  url: string
+  at: number
+
+shape Hooks
+  ok: bool
+  error: string
+  hooks: Hook[]
+
+// A still of a bot's screen for its details panel: a picture the app can show, or "" while the computer shows none.
+shape Still
+  ok: bool
+  src: string
+
+// The live screen, put on a bot's screen as it opens: and the demonstration under way, if one is recorded there.
+shape Screen
+  ok: bool
+  error: string
+  recordingAt: number
+  recordingBot: number
+
+// What Teach a task answered: when a recording started, how many steps a stopped one handed over, or why it refused.
+shape Taught
+  ok: bool
+  error: string
+  startedAt: number
+  steps: number
+
+// One run of a routine: when it started (running) or ended, and how it went.
+shape Run
+  id: string
+  at: number
+  outcome: string
+  label: string
+
+// A row of the Library: a page or a file a bot made. `open` needs the person's sign-in; `shared` is the public link
+// while they share it, "" while they do not.
+shape Lib
+  id: string
+  kind: string
+  title: string
+  bot: string
+  conversationId: number
+  at: number
+  open: string
+  shared: string
+  // A page its bot shows inside its message, where the page may propose a message to the bot.
+  embed: bool
+  // The revision it serves: a republish is a later one, which an open message draws in a new frame.
+  version: number
+  // Where a frame of that page drawn now draws from: the newest grant of its revision, which the app asked for over its
+  // own signed-in connection (a native app has no cookie for `open`), "" until the session answers. A frame already
+  // drawn keeps its own (EmbedFrame).
+  frame: string
+  // For each grant of that revision a frame may have been drawn from, the one it draws from now: its own while it has
+  // half its life left, then the grant minted at the first reconnect after that, so later reconnects leave it loaded.
+  frameSteps: FrameStep[]
+
+// Where an open frame drawn from the grant `drawn` draws from now (src/client/page-frame.ts, `frameSource`).
+shape FrameStep
+  drawn: string
+  src: string
+
+// One Auto Review rule as its sheet lists it: the person's words, and the call it covers in one line.
+shape Rule
+  id: string
+  when: string
+  detail: string
+
+// The workspace's Auto Review: on or off, and its Ask first and Allow automatically rules. `confirm` says the Worker
+// held a change that lets more run without asking until the person confirms it.
+shape Rules
+  ok: bool
+  error: string
+  confirm: bool
+  autoReview: bool
+  asks: Rule[]
+  allows: Rule[]
+
+// One connected app, MCP server or saved login, as the Settings sheet lists it: never a credential.
+shape AppItem
+  id: string
+  title: string
+  detail: string
+
+// The workspace's computer as Settings → Computer shows it (src/computer-route.ts): its disk in words, the action under
+// way ("recover", "reset" or ""), what the last action did, and what a reset could not put back: the saved skills and
+// the command MCP servers, each a list of names.
+shape Machine
+  ok: bool
+  error: string
+  used: string
+  total: string
+  percent: number
+  running: string
+  notice: string
+  unrestored: string
+  serversDown: string
+  laptops: Laptop[]
+
+// One of the person's own machines connected to the workspace (ADR 0003): the name bots pick it by, and its OS, shell
+// and home folder in one line.
+shape Laptop
+  name: string
+  detail: string
+
+// This Mac as a computer of the workspace (ADR 0003): whether this build can start the connector at all (macOS and
+// Linux can; the web and phones cannot), and what the connector it started says: "off", "connecting", "connected",
+// "stopped" (the workspace refused it) or "failed" (it could not start), with its own line about it.
+shape LaptopLink
+  available: bool
+  state: string
+  line: string
+
+// One account of an app (src/workspace-apps.ts): its label, whose it is as the provider names them, and whether its
+// token works ("connected") or the provider refused it ("disconnected").
+shape AppAccount
+  id: string
+  label: string
+  who: string
+  status: string
+
+// One tool of an app's MCP server, and whether the person left it on.
+shape AppTool
+  name: string
+  description: string
+  on: bool
+
+// An app the workspace added: a catalog app or a custom connector. `status` is Grok Bot's: "connected", "needs-auth"
+// or "disconnected"; `signIn` is how it signs in: "oauth", "token" or "none".
+shape Installed
+  id: string
+  name: string
+  title: string
+  catalog: string
+  type: string
+  line: string
+  site: string
+  status: string
+  signIn: string
+  many: bool
+  tokenHint: string
+  url: string
+  command: string
+  accounts: AppAccount[]
+  tools: AppTool[]
+
+// A catalog entry as the Plugins list shows it, and the app it became once added ("" while not added).
+shape Plugin
+  id: string
+  title: string
+  line: string
+  category: string
+  featured: bool
+  many: bool
+  signIn: string
+  added: string
+
+shape Apps
+  scope: string
+  ok: bool
+  error: string
+  ready: bool
+  installed: Installed[]
+  catalog: Plugin[]
+  logins: AppItem[]
+  // A sign-in this answer started: the provider's page the browser opened, or "" for none.
+  signInUrl: string
+  // Slack: the Request URL a person pastes into their Slack app, whether its signing secret is kept, whether a
+  // connector posts the answers, and the bot that answers, chosen among the workspace's bots (each an AppItem by id).
+  slackUrl: string
+  slackConfigured: bool
+  slackReplies: bool
+  slackBot: string
+  slackBots: AppItem[]
+
+// A Secure Form a bot is waiting on: what it asks for and why, and the site or host the answer is for.
+shape Form
+  id: string
+  kind: string
+  conversation: number
+  label: string
+  reason: string
+  host: string
+
+shape Work
+  id: number
+  kind: string
+  title: string
+  doing: string
+  section: string
+  wakeAt: number
+
+shape Config
+  ok: bool
+  error: string
+  fileKeys: string
+  fileProblem: string
+  override: string
+  keys: string
+  by: string
+  at: number
+
+// What a write of the weekly pool answered: refused, with why, or taken.
+shape SpendWrite
+  ok: bool
+  error: string
+
+shape Live
+  // The workspace's live browser screen, where a person takes over; "" until the session is known.
+  computerUrl: string
+  status: string
+  retryMs: number
+  error: string
+  active: number
+  primaryBot: number
+  activeTitle: string
+  activeLabel: string
+  chat: bool
+  loaded: bool
+  // The workspace's browser, under which a bot's screen, its still and Teach a task are: "" until the session is known.
+  computerBase: string
+  entries: Message[]
+  newest: number
+  earlier: bool
+  gaps: number
+  gapEnd: number
+  queued: Queued[]
+  responding: bool
+  runningTurn: number
+  runningVerb: string
+  liveText: string
+  liveBlocks: ReplyBlock[]
+  liveSteps: number
+  retrying: string
+  compacting: string
+  failure: string
+  typing: string
+  needs: Need[]
+  rows: Row[]
+  archivedRows: Row[]
+  archivedCount: number
+  forks: Row[]
+  decisions: Decision[]
+  draftText: string
+  draftQuoteAuthor: string
+  draftQuoteText: string
+  draftConversation: number
+  draftImages: Shot[]
+  draftSeq: number
+  workspaceResetSeq: number
+  configKeys: string
+  configBy: string
+  configSince: number
+  // The week's model spend against the workspace's pool; spendOn is false while the workspace has none.
+  spendOn: bool
+  spendUsed: string
+  spendPool: string
+  spendLeft: string
+  spendResetAt: number
+  activityLoaded: bool
+  work: Work[]
+  scheduled: Sched[]
+  library: Lib[]
+  forms: Form[]
+  pulseLabel: string
+
+keyframes fadein
+  from opacity=0
+
+keyframes turn
+  to rotate="360deg"
+
+fn callsNoun(n: number): string = n == 1 ? "1 call" : `${n} calls`
+// A device's name in the Devices sheet, and its last use.
+fn deviceTitle(label: string, older: bool): string = older ? "Older devices" : (label == "" ? "Device" : label)
+fn deviceUse(lastUsedAt: number, offset: number): string = lastUsedAt == 0 ? "never used" : `last used ${formatDate(lastUsedAt, offset, "medium")}`
+fn moreNoun(n: number): string = `Show ${n} more`
+// The soonest time a bot next runs: the work that sleeps until a time, or a routine of its that is not paused; 0 if none.
+// A day of the week, short, at a fixed offset east of UTC: 1 January 1970 was a Thursday.
+fn weekdayShort(at: number, offset: number): string = match ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].at((floor((at + offset * 60000) / 86400000) + 4) % 7) { case some(d) => d, case none => "" }
+fn nextRun(id: number, work: Work[], sched: Sched[]): number = match sortBy(work.filter(w => w.id == id and w.wakeAt != 0).map(w => w.wakeAt).concat(sched.filter(s => s.conversation == id and not s.paused and s.nextAt != 0).map(s => s.nextAt)), t => t).at(0) { case some(t) => t, case none => 0 }
+fn botLine(r: Row, waiting: number[], stuck: number[], working: number[], work: Work[], sched: Sched[]): BotLine = waiting.includes(r.id) ? BotLine(r=r, state="waiting", at=0) : (stuck.includes(r.id) ? BotLine(r=r, state="failed", at=0) : (working.includes(r.id) ? BotLine(r=r, state="working", at=0) : BotLine(r=r, state=(nextRun(r.id, work, sched) == 0 ? "" : "next"), at=nextRun(r.id, work, sched))))
+// A waiting call's second line: its bot, and what it would send, else what kind of call it is.
+fn needSub(n: Need, bot: string): string = [bot, n.preview != "" ? n.preview : n.sub].filter(x => x != "").join(" · ")
+fn botName(id: number, rows: Row[]): string = match rows.filter(r => r.id == id).at(0) { case some(r) => r.title, case none => "" }
+// A workspace as the person's lists name it, with how much waits for them there.
+fn spaceLabel(w: Workspace): string = w.pending > 0 ? `${w.title} · ${w.pending} waiting` : w.title
+fn initialOf(name: string): string = name.trim() == "" ? "•" : name.trim().slice(0, 1).toUpperCase()
+// A quoted reply carries the message it answers, shortened to its first two lines and one bounded line, so both the
+// person and the agent see the excerpt that was sent and the cut is never silent.
+fn quoteLines(body: string): string[] = body.split("\n").map(l => l.trim()).filter(l => l != "")
+fn quoteHead(body: string): string = quoteLines(body).slice(0, 2).join(" ")
+fn quoteHard(body: string): string = quoteHead(body).length > 200 ? quoteHead(body).slice(0, 201).split(" ").slice(0, -1).join(" ") : quoteHead(body)
+fn quoteCut(body: string): string = quoteHard(body) == "" ? quoteHead(body).slice(0, 200) : quoteHard(body)
+fn quoteExcerpt(body: string): string = quoteCut(body) + ((quoteHard(body) != quoteHead(body) or quoteLines(body).length > 2) ? "…" : "")
+
+// A new workspace starts with a short introduction from Main and examples the person can edit before sending.
+shape StarterTask
+  title: string
+  outcome: string
+  prompt: string
+
+fn starterTasks(): StarterTask[] = [
+  StarterTask(title="Get help with a task", outcome="Research a choice and explain the trade-offs.", prompt="Compare three note-taking apps on price, offline use and export. Check the vendors' current documentation, link each source, and show the trade-offs in a short table. Don't create any accounts."),
+  StarterTask(title="Give a bot a recurring job", outcome="Try a briefing before putting it on a schedule.", prompt="Make a sample morning briefing on the top tech news, with links. Show me what it would cover before setting up a schedule."),
+  StarterTask(title="Plan a team of bots", outcome="Split a larger project into clear roles.", prompt="Propose a team of bots for planning a product launch. Give each bot a job, describe handoffs, and show where I should review the work. Wait for me before creating the bots.")
+]
+
+// A focused bot's job starts as an editable instruction.
+fn botJobs(): StarterTask[] = [
+  StarterTask(title="Email and inbox", outcome="Triage messages and prepare drafts.", prompt="Help me stay on top of my inbox. Ask which account and messages to work with, then show me how you would triage a few examples. Draft replies for me to approve."),
+  StarterTask(title="Calendar and scheduling", outcome="Prepare for meetings and find time.", prompt="Help me manage my calendar. Ask what calendar, hours, and time zone to use, then propose a first task. Ask before making any changes."),
+  StarterTask(title="Coding", outcome="Investigate an issue or plan a change.", prompt="Help me with software projects. Ask which project and issue to start with. Summarize what you find and show me a plan before changing files."),
+  StarterTask(title="Research and writing", outcome="Gather sources and turn them into a draft.", prompt="Help me research and write. Ask who the audience is and what question to start with. Cite the sources you use and share a draft for me to review.")
+]
+
+// The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
+fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
+// What each picture is called where a person picks one: the mark has no words of its own.
+fn pictureName(p: string): string = match ["Robot", "Fox", "Owl", "Octopus", "Bee", "Sprout", "Telescope", "Books", "Compass", "Tools", "Palette", "Chart"].at(botPictures().indexOf(p)) { case some(n) => n, case none => "Robot" }
+
+// A scope is "" for the repository's workspace (under `/repo`) and `ws:<uuid>` for a workspace a person created.
+fn routeView(name: string): string = name.startsWith("repo") ? name.slice(4).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
+fn scopePath(scope: string, route: string): string = scope == "" ? `/repo${route == "/" ? "" : route}` : `/ws/${scope.slice(3)}${route == "/" ? "" : route}`
+fn appStatusWord(status: string): string = status == "connected" ? "Connected" : (status == "needs-auth" ? "Needs auth" : (status == "disconnected" ? "Disconnected" : "Added"))

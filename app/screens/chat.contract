@@ -1,0 +1,1089 @@
+use ApprovalCard from "./approval.contract"
+use Composer from "./composer.contract"
+use ComputerView from "./computer.contract"
+use DetailsPanel from "./details.contract"
+use AppTile, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
+use Ack, Apps, ChatMade, Decision, Execution, Form, FrameStep, Live, Message, Mono, ReplyBlock, SelPart, Time, botJobs, callsNoun, fadein, quoteExcerpt, starterTasks, turn from "./shapes.contract"
+
+members App
+  // What the reader selected inside a reply: one part per paragraph, joined in order. See markSelection.
+  state selEntry = 0
+  state selParts: SelPart[] = []
+  state floatH = 0
+  state copiedReply = 0
+  state copiedCode = ""
+  // The trigger card whose key was copied last.
+  state copiedTrigger = ""
+  // What an embedded page proposed to its bot, under the page until the person sends it or lets it go. One at a time:
+  // what a page posts while one waits is dropped, so a page that posts again and again sends nothing by itself. It
+  // belongs to the revision of the page that posted it: once the Library no longer holds that revision embedded (the
+  // page removed, no longer embedded or published again, or another workspace open), it is gone and another may propose.
+  state proposalCard = ""
+  state proposalItem = ""
+  state proposalVersion = 0
+  state proposalText = ""
+  // Why the proposal under the page was not sent: the session's refusal, "" while none.
+  state proposalError = ""
+  // The Secure Form open above the composer: its fields, which go to the Worker over HTTPS and never into the chat.
+  state formFirst = ""
+  state formSecond = ""
+  state formThird = ""
+  state formError = ""
+  state foldsOpen = "|"
+  state foldLast = 0
+  state foldSeq = 0
+  state callsAll = "|"
+  state liveElapsed = 0
+  state liveSpotted = 0
+  state lightboxSrc = ""
+  state revealed = 0
+  // The message a pointer is over, and the one the keyboard is in: a wide window shows that message's actions.
+  state hoverMsg = 0
+  state focusMsg = 0
+  mutation pageSent as shape Ack then afterPageSent
+  derive pageSentPending = pending(pageSent)
+  mutation earlierAsked as shape Ack
+  mutation gapAsked as shape Ack
+  mutation formAnswered as shape Apps then afterFormAnswer
+  // The person asks for less motion: a running ring stands still.
+  derive calm = viewport.prefersReducedMotion
+  // The line a running turn shows: what it is doing, then how long this view has watched it run. A turn with no step
+  // in flight is still working, and says so in the product's own words rather than inventing a verb.
+  derive runningLine = `${live.runningVerb == "" ? "Working on it" : live.runningVerb} · ${liveSpotted == live.runningTurn ? max(1, liveElapsed) : 1}s`
+  // What the floating column, the fade under it and the space under the last message keep clear of the keys.
+  derive stackFoot = 12 + keysUp
+  derive endRoom = floatH + 28 + keysUp
+  derive fadeRoom = floatH + 30 + keysUp
+  derive scrollRoom = floatH + 24 + keysUp
+  // Who a quoted reply is from: the bot that said it in a group, else the bot of this chat.
+  derive replyName = live.activeTitle != "" ? live.activeTitle : "Agent"
+  derive emptyChat = live.loaded and live.entries.length == 0 and not live.responding and live.queued.length == 0 and live.failure == ""
+  derive personalFirstChat = scopeId.startsWith("ws:") and (live.active == 1 or activeOwn)
+  // A turn folds its own work into the footer once it is done. What stays: the person's words, every reply and
+  // note, and anything the reader is being shown to (a search hit, a gap they can load).
+  derive visibleEntries = live.entries.filter(m => not (m.workOnly and not m.turnRunning and not foldsOpen.includes(`|t${m.turnId}|`)) or m.id == highlighted or m.gapBefore != 0)
+  // One Secure Form at a time, the bot's that is open: a form per step, as the bot asks for them.
+  derive activeForms = live.forms.filter(f => f.conversation == live.active).slice(0, 1)
+  derive statusStripOn = live.configKeys != ""
+  task folding when foldLast != 0 key=`${foldSeq}`
+    after(1, showFold)
+  task uncopyingReply when copiedReply != 0 key=`reply-${copiedReply}`
+    after(2000, clearCopiedReply)
+  task uncopyingTrigger when copiedTrigger != "" key=`trigger-${copiedTrigger}`
+    after(2000, clearCopiedTrigger)
+  task uncopyingCode when copiedCode != "" key=copiedCode
+    after(2000, clearCopiedCode)
+  // Smart auto-scroll: follow new messages and streaming text only while nearEnd is true and no search hit is targeted.
+  task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${keysUp} ${viewport.height} ${top(nav).id}`
+    after(1, toEnd)
+  task clearingHighlight when highlighted != 0 key=`hl-${highlighted}`
+    after(2400, clearHighlight)
+  task seconding when live.responding and live.runningTurn != 0 and live.status == "live" and not down key=`${live.active}-${live.runningTurn}`
+    every(1000, ticking)
+  action toEnd
+    scrollIntoView("transcript-end", block="end", behavior="instant")
+  action jumpToLatest
+    nearEnd = true
+    targetEntry = 0
+    highlighted = 0
+    scrollIntoView("transcript-end", block="end", behavior="smooth")
+  action onTranscriptScroll(left: number, top: number, e: ScrollEvent)
+    if targetEntry == 0
+      nearEnd = e.scrollHeight - (top + e.clientHeight) <= 140
+  action clearHighlight
+    highlighted = 0
+  action copyReply(id: number, body: string)
+    if body != ""
+      copyText(body)
+      copiedReply = id
+      haptic("success")
+  action clearCopiedReply
+    copiedReply = 0
+  action copyTriggerKey(card: string, key: string)
+    if key != ""
+      copyText(key)
+      copiedTrigger = card
+      haptic("success")
+  action clearCopiedTrigger
+    copiedTrigger = ""
+  // An embedded page posted a message. Exact hears only the frame this card drew, from the opaque origin its sandbox
+  // gives (it checks the event's source window and origin); nothing goes until the person presses Send.
+  // One proposal at a time: what a page posts while one waits is dropped, so the text under Send cannot change. A
+  // proposal whose revision the Library no longer holds waits for nothing, and a retired revision proposes nothing.
+  action pageProposed(card: string, item: string, version: number, text: string)
+    if text.trim() != "" and not proposalLive and live.library.filter(l => l.id == item and l.embed and l.version == version).length > 0
+      proposalCard = card
+      proposalItem = item
+      proposalVersion = version
+      proposalText = text.trim()
+      proposalError = ""
+  action sendProposal(conversation: number)
+    if proposalLive and not proposalTooLong and not pending(pageSent)
+      proposalError = ""
+      send pageSent = sendPageMessage(openId, conversation, proposalItem, proposalText)
+  // Sent, the proposal is done; refused, it stays under its page with the reason, to send again or discard.
+  action afterPageSent
+    let sent = match pageSent { case some(r) => r.ok, case none => false }
+    let refused = match pageSent { case some(r) => r.error, case none => "" }
+    if sent
+      proposalCard = ""
+      proposalItem = ""
+      proposalVersion = 0
+      proposalText = ""
+      proposalError = ""
+    else
+      proposalError = (refused != "" ? refused : "The page's message was not sent.")
+  action discardProposal
+    proposalCard = ""
+    proposalItem = ""
+    proposalVersion = 0
+    proposalText = ""
+    proposalError = ""
+  // The waiting proposal's page is still drawn: it is in this workspace's Library, embedded, at that revision.
+  derive proposalLive = proposalText != "" and live.library.filter(l => l.id == proposalItem and l.embed and l.version == proposalVersion).length > 0
+  // A page may propose a click's worth of words (MAX_PAGE_MESSAGE_CHARACTERS in src/protocol.ts): more is refused
+  // under the page, where the person sees why, rather than sent and refused out of sight.
+  derive proposalTooLong = proposalText.length > 4000
+  derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
+  derive selShown = selParts.length > 0 and selText.trim() != ""
+  action quoteReply(author: string, body: string)
+    quoteAuthor = author
+    quoteText = quoteExcerpt(body)
+    revealed = 0
+    focus("composer")
+    haptic("selection")
+  // A selection confined to one reply quotes that reply's selected words. Each paragraph of the reader's selection
+  // reports its own part, so a drag across lines arrives as several events and the parts are joined in order; a new
+  // selection in another reply starts over, and a paragraph that stops being selected drops its part.
+  action markSelection(entry: number, line: number, s: Selection)
+    let keep = selParts.filter(p => p.entry != entry or p.line != line)
+    selParts = (s.text != "" and entry != selEntry) ? [SelPart(entry=entry, line=line, text=s.text)] : keep.concat(s.text == "" ? [] : [SelPart(entry=entry, line=line, text=s.text)])
+    selEntry = s.text == "" ? selEntry : entry
+  action clearSelection
+    selParts = []
+    selEntry = 0
+  // A press on the bar must not take the selection it is about: without this the caret drop on press clears it first
+  // and the bar is gone before the press lands.
+  action holdSelection(e: PointerEvent)
+    preventDefault()
+  action quoteSelection(author: string)
+    quoteReply(author, selText)
+    selParts = []
+    selEntry = 0
+  action copyCode(node: string, body: string)
+    copyText(body)
+    copiedCode = node
+  action clearCopiedCode
+    copiedCode = ""
+  action openLightbox(src: string)
+    lightboxSrc = src
+    showModal("lightbox")
+  action closeLightbox
+    lightboxSrc = ""
+  // A turn's fold is its own: the work of one turn never opens another, and the two never share a key.
+  action toggleTurn(id: number)
+    if foldsOpen.includes(`|t${id}|`)
+      foldsOpen = foldsOpen.replaceAll(`|t${id}|`, "|")
+    else
+      foldsOpen = `${foldsOpen}t${id}|`
+  action toggleFold(id: number)
+    if foldsOpen.includes(`|${id}|`)
+      foldsOpen = foldsOpen.replaceAll(`|${id}|`, "|")
+      foldLast = 0
+    else
+      foldsOpen = `${foldsOpen}${id}|`
+      foldLast = id
+      foldSeq = foldSeq + 1
+  action showFold
+    scrollIntoView(`timeline-${foldLast}`, block="nearest")
+  action toggleCalls(id: number)
+    if callsAll.includes(`|${id}|`)
+      callsAll = callsAll.replaceAll(`|${id}|`, "|")
+    else
+      callsAll = `${callsAll}${id}|`
+  action floatResized(w: number, h: number)
+    floatH = h
+  // A running turn counts the seconds this view has watched it run, one tick a second. A tick the connection did not
+  // allow never lands, so a drop holds the number still instead of racing a network that is not delivering.
+  action ticking
+    if liveSpotted == live.runningTurn
+      liveElapsed = liveElapsed + 1
+    else
+      liveSpotted = live.runningTurn
+      liveElapsed = 1
+  action openRequestedPlugin(app: string, title: string)
+    openApps()
+    pluginQuery = title
+    requestedPlugin = app
+    requestedPluginScope = scopeId
+  action editFormFirst(v: string)
+    formFirst = v
+  action editFormSecond(v: string)
+    formSecond = v
+  action editFormThird(v: string)
+    formThird = v
+  action submitForm(id: string, kind: string)
+    formError = ""
+    send formAnswered = answerForm(token, scopeId, id, kind, formFirst, formSecond, formThird)
+  action declineForm(id: string)
+    formError = ""
+    send formAnswered = answerForm(token, scopeId, id, "decline", "", "", "")
+  action afterFormAnswer
+    match formAnswered
+      case some(r)
+        formError = r.ok ? "" : r.error
+        if r.ok
+          formFirst = ""
+          formSecond = ""
+          formThird = ""
+      case none
+        formError = ""
+  action focusStarterComposer
+    focus("composer")
+  action useStarter(text: string)
+    if message.trim() == ""
+      message = text
+      focus("composer")
+  // A message's own actions: the row its tap reveals, and the fork it offers.
+  action revealMessage(id: number)
+    revealed = revealed == id ? 0 : id
+  action hoverMessage(id: number, over: bool)
+    hoverMsg = over ? id : (hoverMsg == id ? 0 : hoverMsg)
+  action focusMessage(id: number)
+    focusMsg = id
+  action blurMessage(id: number)
+    if focusMsg == id
+      focusMsg = 0
+  action startFork(id: number, text: string)
+    revealed = id
+    forkAt = id
+    forkDirection = ""
+    forkExcerpt = text
+  action loadEarlier
+    if canSend
+      send earlierAsked = loadEarlier(openId, live.active)
+  action fillGap(after: number)
+    if canSend
+      send gapAsked = fillGap(openId, live.active, after)
+  // The chat's details panel, from the bot's name or the ⓘ in the chat's header.
+  action toggleDetails
+    if panelInline
+      detailsOpen = not detailsOpen
+    else
+      detailsSheet = not detailsSheet
+  // A take-over the bot asked for in the chat opens its screen here, in the panel's Computer tab.
+  action takeOverHere
+    detailsTab = "computer"
+    if panelInline
+      detailsOpen = true
+    else
+      detailsSheet = true
+    openComputer()
+    controlWanted = true
+
+// A chat: its transcript, the approval cards and forms it waits on, the composer and the details panel.
+component ChatScreen
+  inject
+    activeForms: Form[]
+    activePicture: string
+    back: action
+    blurMessage: action
+    callsAll: string
+    calm: bool
+    clearConfigOverride: action
+    clearSelection: action
+    connectionLabel: string
+    copiedCode: string
+    copiedReply: number
+    copiedTrigger: string
+    copyCode: action
+    copyReply: action
+    copyTriggerKey: action
+    declineForm: action
+    discardProposal: action
+    editFormFirst: action
+    editFormSecond: action
+    editFormThird: action
+    emptyChat: bool
+    endRoom: number
+    fadeRoom: number
+    fillGap: action
+    floatResized: action
+    focusMessage: action
+    focusMsg: number
+    focusStarterComposer: action
+    folded: bool
+    foldsOpen: string
+    formError: string
+    formFirst: string
+    formSecond: string
+    formThird: string
+    highlighted: number
+    holdSelection: action
+    hoverMessage: action
+    hoverMsg: number
+    jumpToLatest: action
+    live: Live
+    loadEarlier: action
+    lost: bool
+    made: option<ChatMade>
+    madePending: bool
+    markSelection: action
+    message: string
+    nearEnd: bool
+    newBot: action
+    onTranscriptScroll: action
+    onWeb: bool
+    openConfig: action
+    openLightbox: action
+    openRequestedPlugin: action
+    pageProposed: action
+    pageSentPending: bool
+    panelShown: bool
+    personalFirstChat: bool
+    phone: bool
+    pinned: Decision[]
+    proposalCard: string
+    proposalError: string
+    proposalLive: bool
+    proposalText: string
+    proposalTooLong: bool
+    quoteReply: action
+    quoteSelection: action
+    replyName: string
+    repoShort: string
+    retryNow: action
+    revealMessage: action
+    revealed: number
+    runningLine: string
+    screenHere: bool
+    scrollRoom: number
+    selEntry: number
+    selShown: bool
+    selText: string
+    sendProposal: action
+    sidebarHidden: bool
+    stackFoot: number
+    startFork: action
+    statusStripOn: bool
+    submitForm: action
+    takeOverHere: action
+    time: Time
+    today: string
+    toggleCalls: action
+    toggleDetails: action
+    toggleFold: action
+    toggleSidebar: action
+    toggleTurn: action
+    useStarter: action
+    visibleEntries: Message[]
+    who: string
+    wide: bool
+  view
+    // The bot's name, quiet, on the page's own fill: the chat needs no rule under it.
+    header display="flex" align-items="center" gap=8 min-height=(phone ? 44 : 52) box-sizing="border-box" padding=(phone ? "0 8px 0 12px" : "0 12px 0 18px") background-color="surface.page" border-bottom-width=0
+      if sidebarHidden
+        SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
+      // A phone's chat goes back to the bot list, and its Back says so.
+      if phone
+        button id="back" press=back testId="chat-back"
+          text "Bots"
+      // The bot's name opens its details, as the ⓘ beside it does.
+      row flex=1 min-width=0
+        button press=toggleDetails appearance="none" display="flex" align-items="center" gap=8 max-width="100%" min-height=(phone ? 44 : 32) margin-left=-6 padding="0 8px 0 6px" border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`${live.activeTitle}: conversation details` aria-expanded=panelShown testId="details-toggle-name"
+          :hover
+            background-color="surface.hover"
+          if activePicture != ""
+            BotMark(picture=activePicture, size=(phone ? 26 : 22), ident="conversation-picture")
+          text live.activeTitle font-size=(phone ? 17 : 15) font-weight=600 letter-spacing="-0.015em" line-clamp=1 role="heading" aria-level=2 min-width=0 testId="conversation-heading"
+      if lost and (not wide or sidebarHidden)
+        LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
+      button press=toggleDetails appearance="none" width=(phone ? 44 : 32) height=(phone ? 44 : 32) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" background-color=(panelShown ? "surface.selected" : "transparent") color=(panelShown ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation details" aria-pressed=panelShown testId="info-toggle"
+        :hover
+          background-color="surface.hover"
+          color="text.primary"
+        Icon(kind="info", size=(phone ? 20 : 16))
+    // Slim secondary status strip only while a config override is in force.
+    if statusStripOn
+      row gap=12 flex-wrap="wrap" align-items="center" padding="6px 18px" background-color="surface.proof" font-size=13 animation="fadein 175ms ease both" testId="status-strip"
+        // A config override is in force: which keys, who set it, since when, and the action that clears it.
+        if live.configKeys != ""
+          row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
+            text "Settings:" color="signal.wait" font-weight=500 testId="config-override-label"
+            text live.configKeys class=Mono font-size=12 color="text.primary" testId="config-override-keys"
+            text `by ${live.configBy}` color="text.secondary" testId="config-override-by"
+            Stamp(at=live.configSince, day=today, offset=time.utcOffset, dateId="config-override-date", timeId="config-override-time", seconds=false)
+            button press=clearConfigOverride buttonStyle="glass" align-self="center" min-height=(wide ? 24 : 30) testId="config-override-clear"
+              text "Clear"
+          // A wide window has the room to edit here; a phone opens the same sheet from the menu.
+          if wide
+            button press=openConfig buttonStyle="glass" align-self="center" min-height=24 testId="config-override-open"
+              text "Edit"
+    column flex=1 min-height=0 position="relative"
+      scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding=(phone ? "12px 16px 0" : "20px 24px 0") scroll-padding-bottom=(scrollRoom)
+        // One reading column: the person's words in a soft bubble on the right, the bot's on the page.
+        column gap=(phone ? 20 : 24) width="100%" min-height="100%" max-width=(phone ? "100%" : 680) margin="0 auto" font-size=(phone ? 17 : 15)
+          if live.error != ""
+            row padding="10px 14px" border-radius="radius.card" background-color="surface.proof"
+              text live.error color="text.primary" font-size=13 testId="live-error"
+          if live.status != "" and not live.loaded
+            text "Loading conversation…" color="text.secondary" testId="loading-conversation"
+          if live.earlier
+            button press=loadEarlier buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId="earlier"
+              text "Load earlier messages"
+          // Main introduces the workspace. A focused bot starts by asking what job to take on.
+          if emptyChat and personalFirstChat
+            column gap=12 padding="8px 0 24px" testId="welcome"
+              if live.active == 1
+                text "Main" font-size=13 font-weight=600 color="text.secondary"
+                text "Hi, I'm Main. I can browse the web, work with files, and run tasks on this workspace's computer." line-height=(phone ? "25px" : "24px") color="text.primary"
+              else
+                text live.activeTitle font-size=13 font-weight=600 color="text.secondary"
+                text "Tell me what you want me to handle, what I should use, and when I should ask you to review." line-height=(phone ? "25px" : "24px") color="text.primary"
+              if message.trim() == ""
+                column gap=8
+                  text (live.active == 1 ? "What would you like help with?" : "What should I help with most?") font-size=15 font-weight=600 color="text.primary" role="heading" aria-level=2
+                  for t, i in (live.active == 1 ? starterTasks() : botJobs()) key=t.title
+                    button press=useStarter(t.prompt) appearance="none" text-align="start" min-height=44 padding="10px 14px" border-radius="radius.card" background-color="surface.proof" color="text.primary" transition="background-color 140ms ease" testId=`starter-${i}`
+                      :hover
+                        background-color="surface.hover"
+                      column gap=3
+                        text t.title font-weight=600
+                        text t.outcome font-size=13 color="text.secondary"
+                  row gap=8 flex-wrap="wrap"
+                    button press=focusStarterComposer appearance="none" min-height=(phone ? 44 : 32) padding=(phone ? "0 16px" : "0 14px") border-radius="radius.pill" background-color="surface.chip" color="text.primary" font-size=(phone ? 15 : 13) font-weight=500 transition="background-color 140ms ease" testId="starter-own"
+                      :hover
+                        background-color="surface.hover"
+                      text "Type your own answer"
+                    if live.active == 1
+                      button press=newBot(true) disabled=(live.status != "live" or madePending) appearance="none" min-height=(phone ? 44 : 32) padding=(phone ? "0 16px" : "0 14px") border-radius="radius.pill" background-color="surface.chip" color="text.primary" font-size=(phone ? 15 : 13) font-weight=500 transition="background-color 140ms ease" testId="starter-bot"
+                        :hover
+                          background-color="surface.hover"
+                        text "Set up a focused bot"
+          else if emptyChat
+            column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
+              text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
+              text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
+          for m in visibleEntries key=m.id
+            column id=`message-${m.id}` position="relative" gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" hover=hoverMessage(m.id) focusin=focusMessage(m.id) focusout=blurMessage(m.id) testId=`message-${m.id}`
+              if m.gapBefore != 0
+                button press=fillGap(m.gapBefore) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${m.gapBefore}`
+                  text "Load missing messages"
+              // Quiet centered divider across >15m gaps or day changes on turns without an inline header timestamp.
+              if (m.role == "assistant" or m.role == "note") and m.at != 0 and (m.prevAt == 0 or m.at - m.prevAt > 900000 or formatDate(m.at, time.utcOffset, "iso") != formatDate(m.prevAt, time.utcOffset, "iso"))
+                row justify-content="center" font-size=12 color="text.tertiary" padding="2px 0" testId=`divider-${m.id}`
+                  Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`divider-date-${m.id}`, timeId=`divider-time-${m.id}`, seconds=false)
+              // The person's words carry no name, picture or time of their own: a quiet stamp opens a stretch
+              // of the thread (the first message, a pause of over 15 minutes, a new day), and ⋯ tells the exact time.
+              if m.role == "user" and m.at != 0 and (m.prevAt == 0 or m.at - m.prevAt > 900000 or formatDate(m.at, time.utcOffset, "iso") != formatDate(m.prevAt, time.utcOffset, "iso"))
+                row justify-content="center" font-size=12 color="text.tertiary" padding="2px 0" testId=`stamp-${m.id}`
+                  Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
+              if m.role == "user"
+                // Your words in a soft bubble on the right; a teammate's on the left, under their name.
+                column gap=4 align-self=(m.mine ? "flex-end" : "flex-start") align-items=(m.mine ? "flex-end" : "flex-start") max-width=(phone ? "86%" : "76%") min-width=0
+                  if not m.mine
+                    text m.author font-size=12 font-weight=600 color="text.secondary" padding="0 4px" testId=`author-${m.id}`
+                  column gap=6 box-sizing="border-box" max-width="100%" background-color=(m.mine ? "surface.mine" : "surface.proof") border-radius="radius.float" padding=(phone ? "10px 15px" : "9px 15px") testId=`bubble-${m.id}`
+                    // The quote a reply answers: quiet type on a hairline, above the person's own words.
+                    if m.quoteAuthor != ""
+                      column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.strong" testId=`quote-${m.id}`
+                        text `Quoted from ${m.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`quote-author-${m.id}`
+                        text m.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`quote-text-${m.id}`
+                    if m.voice != ""
+                      row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`voice-${m.id}`
+                        Icon(kind="mic", size=13)
+                        text `Voice note · ${m.voice}` testId=`voice-label-${m.id}`
+                    // Sent from an embedded page: the page wrote these words, which the bot reads as the page's.
+                    if m.fromPage != ""
+                      row gap=6 align-items="center" font-size=12 font-weight=500 color="text.secondary" testId=`from-page-${m.id}`
+                        Icon(kind="external", size=12)
+                        text `From the page · ${m.fromPage}` min-width=0 line-clamp=1 testId=`from-page-label-${m.id}`
+                    if m.photos.length > 0
+                      row gap=8 flex-wrap="wrap"
+                        for ph in m.photos key=ph.key
+                          button press=openLightbox(ph.src) appearance="none" padding=0 max-width="100%" border-radius="radius.card" overflow="hidden" background-color="surface.card" aria-label="View attached image" testId=`photo-open-${m.id}-${ph.idx}`
+                            image ph.src max-width="min(100%, 20rem)" max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
+                    for p in m.lines key=p.key
+                      text p.text user-select="text" line-height=(phone ? "23px" : "22px") color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
+                  if selShown and selEntry == m.id
+                    SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.mine ? who : m.author)), dismiss=clearSelection, hold=holdSelection)
+              if m.role == "note"
+                // Background work milestone: one quiet line on the proof fill; only the word Failed is red.
+                row gap=8 align-self="flex-start" max-width="100%" box-sizing="border-box" align-items="center" flex-wrap="wrap" padding="8px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 color="text.secondary"
+                  Icon(kind=(m.detail == "failed" ? "x" : (m.detail == "ready" ? "pr" : "arrow")), size=14)
+                  text m.label font-weight=600 color="text.primary" line-clamp=1 min-width=0 testId=`note-source-${m.id}`
+                  if m.detail == "failed"
+                    text "Failed" font-weight=600 color="signal.fail" testId=`note-failed-${m.id}`
+                  for p in m.lines key=p.key
+                    if m.detail == "ready" and m.url != "" and p.idx == 0
+                      link href=m.url color="fill.accent" font-weight=500 text-decoration="underline" testId=`text-${m.id}-${p.idx}`
+                        text p.text
+                    else
+                      text p.text overflow-wrap="break-word" min-width=0 testId=`text-${m.id}-${p.idx}`
+              if m.role == "decided"
+                // A person's answer to an approval card, kept where it was asked: a quiet stamp, never red.
+                row gap=6 align-self="center" align-items="center" max-width="100%" min-width=0 padding="2px 0" font-size=12 color="text.tertiary" testId=`decided-${m.id}`
+                  row color="text.secondary" flex-shrink=0
+                    Icon(kind=(m.label == "Denied" ? "x" : "check"), size=12)
+                  text m.label font-weight=500 color="text.secondary" flex-shrink=0 testId=`decided-label-${m.id}`
+                  text "·" flex-shrink=0 aria-hidden=true
+                  text m.detail color="text.secondary" line-clamp=1 min-width=0 testId=`decided-title-${m.id}`
+                  if m.at != 0
+                    text "·" flex-shrink=0 aria-hidden=true
+                    row flex-shrink=0
+                      Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`decided-date-${m.id}`, timeId=`decided-time-${m.id}`, seconds=false)
+              if m.role != "user" and m.role != "note" and m.role != "decided" and m.label != ""
+                column gap=10 testId=`prose-${m.id}`
+                  // In a group chat, each answer wears the name and picture of the bot that gave it.
+                  if m.role == "assistant" and m.speakerName != ""
+                    row align-items="center" gap=8 testId=`speaker-${m.id}`
+                      BotMark(picture=m.speakerPicture, size=22, ident=`speaker-picture-${m.id}`)
+                      text m.speakerName font-size=13 font-weight=600 color="text.primary" testId=`speaker-name-${m.id}`
+                      if m.at != 0
+                        row font-size=12 color="text.tertiary"
+                          Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
+                  if m.role != "assistant"
+                    row align-items="center" gap=8
+                      text m.label font-size=11 font-weight=600 color="text.tertiary" padding="2px 8px" border-radius="radius.pill" background-color="surface.chip" testId=`role-${m.id}`
+                      if m.at != 0
+                        row font-size=12 color="text.tertiary"
+                          Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`date-${m.id}`, timeId=`time-${m.id}`, seconds=false)
+                  if m.role == "assistant"
+                    for block in m.blocks key=block.idx
+                      ReplyContent(block=block, node=`text-${m.id}-${block.idx}`, selected=markSelection(m.id), viewImage=openLightbox, copied=(copiedCode == `text-${m.id}-${block.idx}`), copy=copyCode)
+                  else
+                    for p in m.lines key=p.key
+                      text p.text user-select="text" line-height=(phone ? "25px" : "24px") color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
+                  for d in m.diagnostics key=d.key
+                    text `${d.severity}: ${d.message}` font-size=12 color="text.tertiary" testId=`diag-${m.id}-${d.key}`
+                  if selShown and selEntry == m.id
+                    SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.speakerName != "" ? m.speakerName : replyName)), dismiss=clearSelection, hold=holdSelection)
+              if m.tools.length > 0
+                WorkCapsule(mid=m.id, tools=m.tools, label=m.toolsLabel, running=m.toolsRunning, hasFail=m.toolsFailed, tall=not wide, still=calm, open=foldsOpen.includes(`|${m.id}|`), full=callsAll.includes(`|${m.id}|`), toggle=toggleFold(m.id), showAll=toggleCalls(m.id))
+              // Each trigger the bot made: its URL, and the key the bot never sees, with the one button that copies it.
+              for t in m.triggers key=t.card
+                column gap=8 padding="12px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 testId=`trigger-${t.card}`
+                  text "Event trigger" font-size=12 font-weight=600 color="text.secondary"
+                  column gap=2
+                    text "URL" font-size=11 font-weight=600 color="text.tertiary"
+                    text t.url user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-url-${t.card}`
+                  column gap=2
+                    text "Key" font-size=11 font-weight=600 color="text.tertiary"
+                    text t.key user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-key-${t.card}`
+                  if t.email != ""
+                    column gap=2
+                      text "Email" font-size=11 font-weight=600 color="text.tertiary"
+                      text t.email user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-email-${t.card}`
+                  row gap=10 align-items="center" flex-wrap="wrap"
+                    button press=copyTriggerKey(t.card, t.key) appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId=`trigger-copy-${t.card}`
+                      Icon(kind=(copiedTrigger == t.card ? "check" : "copy"), size=12)
+                      text (copiedTrigger == t.card ? "Copied key" : "Copy key") testId=`trigger-copy-label-${t.card}`
+                    text (t.email != "" ? "Mail to this address fires the trigger too. Your bot never sees the key or the address; a lost one means making another trigger." : "Your bot never sees this key. A lost key means making another trigger.") flex=1 min-width=0 font-size=12 color="text.tertiary" testId=`trigger-note-${t.card}`
+              // A page the bot shows here: drawn from the person's own grant, sandboxed without the app's origin,
+              // while the Library holds it as embedded. What it posts waits under it for the person's Send.
+              // Keyed by its revision, so a republished page draws again in a new frame.
+              for em in m.embeds key=em.card
+                for lib in live.library.filter(l => l.id == em.item and l.embed) key=`${lib.id} ${lib.version}`
+                  column gap=0 border-radius="radius.card" border-width=1 border-style="solid" border-color="line.hair" overflow="hidden" background-color="surface.card" testId=`embed-${em.card}`
+                    row gap=8 align-items="center" padding="8px 12px" background-color="surface.proof"
+                      text lib.title flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId=`embed-title-${em.card}`
+                      link href=lib.open target="_blank" display="flex" align-items="center" gap=4 min-height=(phone ? 44 : 28) font-size=12 font-weight=500 color="text.secondary" aria-label=`Open ${lib.title} in a tab` testId=`embed-open-${em.card}`
+                        text "Open"
+                        Icon(kind="external", size=11)
+                    if lib.frame != ""
+                      EmbedFrame(card=em.card, grant=lib.frame, steps=lib.frameSteps, title=lib.title, phone=phone, propose=pageProposed(em.card, lib.id, lib.version))
+                    else
+                      column height=(phone ? 320 : 400) background-color="surface.page"
+                    if proposalCard == em.card and proposalLive
+                      row gap=10 align-items="center" flex-wrap="wrap" padding="10px 12px" background-color="surface.proof" font-size=13 role="status" testId=`embed-proposal-${em.card}`
+                        column flex=1 min-width="10rem" gap=2
+                          if proposalTooLong
+                            text "Too long to send: a page may send at most 4,000 characters." role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
+                          else if proposalError != ""
+                            text proposalError role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
+                          else
+                            text `The page asks to message ${lib.bot}` font-size=12 font-weight=600 color="text.secondary"
+                          text proposalText color="text.primary" overflow-wrap="anywhere" max-height=160 overflow-y="auto" testId=`embed-proposal-text-${em.card}`
+                        button press=discardProposal appearance="none" min-height=(phone ? 44 : 32) padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" testId=`embed-discard-${em.card}`
+                          text "Discard"
+                        if not proposalTooLong
+                          button press=sendProposal(lib.conversationId) disabled=pageSentPending appearance="none" min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label=`Send the page's message to ${lib.bot}` testId=`embed-send-${em.card}`
+                            text "Send"
+              for a in m.connectCards key=a.app
+                row gap=10 align-items="center" flex-wrap="wrap" padding="12px 14px" border-radius="radius.card" background-color="surface.proof" testId=`connect-card-${m.id}-${a.app}`
+                  AppTile(title=a.title)
+                  column flex=1 min-width="9rem" gap=3
+                    text a.title font-size=14 font-weight=600 color="text.primary"
+                    text a.line font-size=12 color="text.secondary" overflow-wrap="anywhere"
+                  button press=openRequestedPlugin(a.app, a.title) buttonStyle="bordered-prominent" min-height=(phone ? 44 : 32) aria-label=`Connect ${a.title}` testId=`connect-open-${m.id}-${a.app}`
+                    text "Connect"
+              // The bot handed the person its browser's screen: one button opens it, beside what to do there.
+              if m.takeOver
+                row gap=10 align-items="center" flex-wrap="wrap" padding="10px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 testId=`take-over-${m.id}`
+                  text (m.takeOverReason != "" ? m.takeOverReason : "Use the browser's screen") flex=1 min-width=0 color="text.primary" overflow-wrap="break-word" testId=`take-over-reason-${m.id}`
+                  // On a wide web window the screen opens here, in the chat's details; a phone and the native app
+                  // open the take-over page, the same screen in a tab of its own.
+                  if screenHere
+                    button press=takeOverHere appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=32 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label="Take over the browser's screen" testId=`take-over-open-${m.id}`
+                      text "Take over"
+                  else
+                    link href=live.computerUrl target="_blank" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 aria-label="Take over the browser's screen" testId=`take-over-open-${m.id}`
+                      text "Take over"
+                      Icon(kind="external", size=12)
+              for r in m.relays key=r.key
+                row gap=6 align-items="center" flex-wrap="wrap" color="text.tertiary" font-size=12 testId=`relay-${m.id}-${r.idx}`
+                  Icon(kind="arrow", size=12)
+                  text "Messaged"
+                  text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
+              // A message's actions: Copy (a reply's), Quote reply and ⋯. A wide window floats them in the
+              // gap under the message while a pointer or the keyboard is on it, so they take no room at rest.
+              // A phone keeps one 44-point ⋯, which opens them with the message's exact time and its fork.
+              if (m.role == "user" and m.lines.length > 0) or (m.role == "assistant" and m.label != "" and m.text != "")
+                if phone
+                  row align-self=(m.mine ? "flex-end" : "flex-start") margin=(m.mine ? "-14px -12px -10px 0" : "-14px 0 -10px -12px") testId=`reply-actions-${m.id}`
+                    button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" width=44 height=44 padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                      Icon(kind="ellipsis", size=15)
+                else
+                  row position="absolute" top="100%" left=(m.mine ? "auto" : -8) right=(m.mine ? -6 : "auto") gap=0 align-items="center" opacity=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? 1 : 0) pointer-events=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? "auto" : "none") transition="opacity 140ms ease" testId=`reply-actions-${m.id}`
+                    if m.role == "assistant"
+                      button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
+                        :hover
+                          color="text.primary"
+                          background-color="surface.hover"
+                        Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
+                        text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
+                      button press=quoteReply((m.speakerName != "" ? m.speakerName : replyName), m.quoteBody) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                        :hover
+                          color="text.primary"
+                          background-color="surface.hover"
+                        Icon(kind="reply", size=12)
+                        text "Quote reply"
+                    else
+                      button press=quoteReply((m.mine ? who : m.author), m.quoteBody) appearance="none" display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
+                        :hover
+                          color="text.primary"
+                          background-color="surface.hover"
+                        Icon(kind="reply", size=13)
+                    if m.forkable
+                      button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                        :hover
+                          background-color="surface.hover"
+                          color="text.primary"
+                        Icon(kind="ellipsis", size=13)
+              // The row a message's ⋯ reveals: on a phone its Copy and Quote reply, then its exact time and
+              // the fork it offers.
+              if revealed == m.id
+                row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" margin-top=(phone ? 0 : -8) animation="fadein 175ms ease both" testId=`message-more-${m.id}`
+                  if phone and m.role == "assistant" and m.text != ""
+                    button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=44 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.secondary" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
+                      Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
+                      text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
+                  if phone and m.lines.length > 0
+                    button press=quoteReply((m.role == "user" ? (m.mine ? who : m.author) : (m.speakerName != "" ? m.speakerName : replyName)), m.quoteBody) appearance="none" display="flex" align-items="center" gap=5 min-height=44 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.secondary" aria-label=(m.role == "user" ? "Quote reply" : "Quote agent reply") testId=`quote-reply-${m.id}`
+                      Icon(kind="reply", size=12)
+                      text "Quote reply"
+                  if m.at != 0 and not phone
+                    row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
+                      Icon(kind="clock", size=11)
+                      Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
+                  if m.forkable
+                    button press=startFork(m.id, m.text) appearance="none" retainFocus=true min-height=(phone ? 44 : 26) padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId=`fork-message-${m.id}`
+                      :hover
+                        background-color="surface.hover"
+                        color="text.primary"
+                      text "Fork from here"
+                  if m.at != 0 and phone
+                    row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
+                      Icon(kind="clock", size=11)
+                      Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
+              // A turn's end, in one quiet line: what it did, then how long it took, then the chevron that
+              // opens it ("Ran 2 commands · 7 min ›"). A turn that did no work ends in nothing. A failure says
+              // so here in crimson and keeps the model's own words one tap inside, while the product's voice
+              // stays neutral.
+              if m.turnEnd and not m.turnRunning and (m.turnFailed or m.turnLabel != "" or m.turnWorkShown)
+                column gap=3 testId=`turn-${m.id}`
+                  if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
+                    row gap=12 align-items="center" flex-wrap="wrap" padding="2px 0 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
+                      if m.turnFailureRaw != ""
+                        text m.turnFailureRaw color="text.secondary" class=Mono font-size=12 line-height="18px" overflow-wrap="anywhere" testId=`turn-failure-raw-${m.id}`
+                      if m.turnCost != ""
+                        text m.turnCost font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-cost-${m.id}`
+                      if m.turnTokens != ""
+                        text m.turnTokens font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-tokens-${m.id}`
+                  row gap=10 align-items="center" flex-wrap="wrap" margin-top=-6 testId=`turn-footer-${m.id}`
+                    // The one red word in the thread; why it failed stays in the product's quiet voice beside it.
+                    if m.turnFailed
+                      row gap=6 align-items="center" font-size=12 testId=`turn-failure-${m.id}`
+                        text "Failed" font-weight=600 color="signal.fail"
+                        if m.turnFailure != ""
+                          text "·" color="text.tertiary" aria-hidden=true
+                          text m.turnFailure color="text.secondary" testId=`turn-failure-reason-${m.id}`
+                    // The caption is the fold's own button when the turn folds, so the words open it too.
+                    if m.turnFolds
+                      button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" gap=5 min-height=(phone ? 44 : 24) min-width=(phone ? 44 : 24) margin=(phone ? "-10px 0 -10px -6px" : "0 0 0 -6px") padding="0 6px" border-radius="radius.row" font-size=12 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
+                        :hover
+                          background-color="surface.hover"
+                          color="text.primary"
+                        if not m.turnFailed
+                          TurnCaption(id=m.id, label=(m.turnWorkShown or foldsOpen.includes(`|t${m.turnId}|`) ? "" : m.turnLabel), duration=m.turnDuration)
+                        Icon(kind=(foldsOpen.includes(`|t${m.turnId}|`) ? "chevron-down" : "chevron-right"), size=12)
+                    else if not m.turnFailed
+                      row font-size=12 color="text.tertiary"
+                        TurnCaption(id=m.id, label=(m.turnWorkShown ? "" : m.turnLabel), duration=m.turnDuration)
+
+          if live.gapEnd != 0
+            button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
+              text "Load missing messages"
+          // Queued messages wait in their bubble at 68% opacity, marked Queued (yours on the right, a teammate's
+          // on the left under their name).
+          for q in live.queued key=q.key
+            column gap=4 align-self=(q.mine ? "flex-end" : "flex-start") align-items=(q.mine ? "flex-end" : "flex-start") max-width=(phone ? "86%" : "76%") min-width=0 opacity=0.68 transition="opacity 175ms ease" aria-label="Queued" testId=`queued-${q.key}`
+              if not q.mine
+                text q.author font-size=12 font-weight=600 color="text.secondary" padding="0 4px" testId=`queued-author-${q.key}`
+              column gap=6 box-sizing="border-box" max-width="100%" background-color=(q.mine ? "surface.mine" : "surface.proof") border-radius="radius.float" padding=(phone ? "10px 15px" : "9px 15px")
+                if q.quoteAuthor != ""
+                  column gap=1 align-self="stretch" padding="0 0 0 9px" border-left-width=2 border-left-style="solid" border-left-color="line.strong" testId=`queued-quote-${q.key}`
+                    text `Quoted from ${q.quoteAuthor}` font-size=11 font-weight=600 color="text.tertiary" testId=`queued-quote-author-${q.key}`
+                    text q.quoteText font-size=13 line-height="19px" color="text.secondary" overflow-wrap="break-word" testId=`queued-quote-text-${q.key}`
+                if q.photos.length > 0
+                  row gap=8 flex-wrap="wrap"
+                    for ph in q.photos key=ph.key
+                      image ph.src max-width=280 max-height=200 width="auto" height="auto" border-radius="radius.card" object-fit="contain" aria-label="Attached image" testId=`queued-photo-${q.key}-${ph.idx}`
+                for p in q.lines key=p.key
+                  text p.text line-height=(phone ? "23px" : "22px") overflow-wrap="break-word" testId=`queued-text-${q.key}-${p.idx}`
+              text "Queued" font-size=11 font-weight=600 color="text.tertiary" padding="0 4px"
+          // Streaming reply in open editorial prose aligned on the reading spine.
+          if live.responding
+            column gap=10 testId="live-message"
+              if live.liveText != ""
+                for block in live.liveBlocks key=block.idx
+                  ReplyContent(block=block, node=(block.idx == 0 ? "live-text" : `live-text-${block.idx}`), selected=markSelection(0), viewImage=openLightbox, copied=(copiedCode == (block.idx == 0 ? "live-text" : `live-text-${block.idx}`)), copy=copyCode)
+              // What the turn is doing and for how long: one quiet line that updates in place. Nothing
+              // announces the wait, and the words are the capsule's own.
+              row gap=8 align-items="center" font-size=13 color="text.tertiary"
+                Ring(still=calm)
+                text runningLine testId="live-status"
+              if live.retrying != ""
+                text `Retrying: ${live.retrying}` color="text.tertiary" font-size=12 testId="live-retry"
+          if live.compacting != ""
+            text live.compacting color="text.tertiary" font-size=12 testId="compacting"
+          // A failure outside any turn: the one red word, and what failed in the product's quiet voice.
+          if live.failure != ""
+            row gap=8 align-items="baseline" flex-wrap="wrap" padding="10px 14px" border-radius="radius.card" background-color="surface.proof" font-size=13 role="alert"
+              text "Failed" font-weight=600 color="signal.fail"
+              text live.failure color="text.primary" overflow-wrap="anywhere" min-width=0 testId="failure"
+          row id="transcript-end" flex-shrink=0 height=(endRoom)
+
+      // Soft bottom fade scrim so scrolling prose melts cleanly beneath the floating Liquid Glass controls.
+      row position="absolute" left=0 right=0 bottom=0 height=(fadeRoom) pointer-events="none" background-image="linear-gradient(to bottom, scrim.clear 0%, scrim.fade 72%, surface.page 100%)" aria-hidden=true
+
+      // The floating stack: Jump to latest, what waits on the person, and the composer, lifted off the page.
+      column position="absolute" left=0 right=0 bottom=(stackFoot) z-index=1 padding=(phone ? "0 12px" : "0 24px") align-items="center" pointer-events="none" resize=floatResized
+        column width="100%" max-width=(phone ? "100%" : 680) gap=(phone ? 10 : 12) align-items="stretch" glassGroup=10
+          if not nearEnd and live.entries.length > 0
+            row justify-content="center" pointer-events="auto" animation="fadein 175ms ease both"
+              button press=jumpToLatest buttonStyle="glass" min-height=34 testId="jump-latest"
+                text "↓ Latest"
+          // A Secure Form the open bot waits on: masked fields whose values go to the Worker over HTTPS, straight to
+          // the vault or a connected app, never into the chat or the bot's view.
+          for f in activeForms key=f.id
+            column pointer-events="auto" gap=8 padding=(phone ? 16 : 18) border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") animation="fadein 410ms ease both" testId="secure-form"
+              row gap=7 align-items="center"
+                row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
+                text "Secure form" font-size=12 font-weight=600 color="signal.wait" testId="secure-form-heading"
+              text (f.kind == "login" ? `Sign-in for ${f.host}` : f.label) font-size=17 font-weight=600 letter-spacing="-0.02em" testId="secure-form-title"
+              text f.reason font-size=13 color="text.secondary" testId="secure-form-reason"
+              if f.kind == "login"
+                input value=formFirst input=editFormFirst placeholder="Username or email" aria-label="Username or email" min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-username"
+                input value=formSecond input=editFormSecond type="password" placeholder="Password" aria-label="Password" min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-password"
+                input value=formThird input=editFormThird type="password" placeholder="One-time code seed (optional)" aria-label="One-time code seed" min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-totp"
+              else
+                input value=formSecond input=editFormSecond type="password" placeholder=f.label aria-label=f.label min-height=(phone ? 44 : 38) padding="0 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" testId="secure-form-value"
+              text `Never shown to your bot. Kept for ${f.host} in this workspace.` font-size=12 color="text.tertiary" testId="secure-form-note"
+              if formError != ""
+                text formError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="secure-form-error"
+              row gap=8 align-items="center" justify-content="flex-end" flex-wrap="wrap"
+                button press=declineForm(f.id) appearance="none" min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="secure-form-decline"
+                  :hover
+                    background-color="surface.hover"
+                    color="text.primary"
+                  text "Decline"
+                button press=submitForm(f.id, f.kind) disabled=(formSecond == "") appearance="none" min-height=(phone ? 44 : 32) padding="0 16px" border-radius="radius.pill" background-color=(formSecond == "" ? "surface.chip" : "fill.accent") color=(formSecond == "" ? "text.tertiary" : "ink.on-accent") font-size=13 font-weight=600 transition="background-color 140ms ease, color 140ms ease" testId="secure-form-save"
+                  text "Save securely"
+          // The call that waits on the person, lifted above the composer: what it is, what it would send in a
+          // proof inset, and its answers, Allow once the one filled button.
+          for d in pinned key=d.key
+            ApprovalCard(d=d)
+          Composer()
+
+    DetailsPanel()
+
+    ComputerView()
+
+// An image of the transcript at full size.
+component Lightbox
+  inject
+    closeLightbox: action
+    lightboxSrc: string
+  view
+    // Full-screen glass lightbox for inspecting attached images uncropped.
+    dialog id="lightbox" closedby="any" close=closeLightbox padding=20 border-radius="radius.float" backgroundMaterial="glass" border-width=1 border-style="solid" border-color="line.hair" max-width="92%" max-height="90%" testId="lightbox"
+      column gap=12 align-items="center"
+        row width="100%" justify-content="flex-end"
+          button commandfor="lightbox" command="close" buttonStyle="glass" aria-label="Close image" testId="lightbox-close"
+            image "symbol:close"
+        if lightboxSrc != ""
+          image lightboxSrc max-width="84vw" max-height="76vh" width="auto" height="auto" border-radius="radius.sheet" object-fit="contain" aria-label="Full size attachment" testId="lightbox-image"
+
+component ReplyContent
+  props
+    block: ReplyBlock
+    node: string
+    selected: action
+    viewImage: action
+    copied: bool
+    copy: action
+  state mediaSource = ""
+  action loadMedia
+    mediaSource = block.url
+  action selectBlock(s: Selection)
+    selected(block.idx, s)
+  action selectCell(row: number, column: number, s: Selection)
+    let columns = match block.rows.at(0) { case some(header) => header.cells.length, case none => 0 }
+    // Cell positions sort between this block and the following prose when they are selected together.
+    let position = (row * columns + column + 1) / (block.rows.length * columns + 1)
+    selected(block.idx + position, s)
+  view
+    if block.kind == "prose"
+      text block.text markup="markdown" user-select="text" line-height="25px" color="text.primary" overflow-wrap="anywhere" selectionchange=selectBlock testId=node
+    if block.kind == "table"
+      view role="region" aria-label="Table in reply" tabindex=0 overflow-x="auto" min-width=0 max-width="100%" border-width=1 border-style="solid" border-color="line.hair" border-radius="radius.card" testId=node
+        table width="100%" border-spacing=0 font-size=14 line-height="21px"
+          for r in block.rows key=r.idx
+            tr background-color=(r.idx == 0 ? "surface.chip" : (r.idx % 2 == 0 ? "surface.well" : "surface.card"))
+              for cell in r.cells key=cell.column
+                if r.idx == 0
+                  th scope="col" padding="9px 8px" text-align="start" min-width=56
+                    text cell.text markup="markdown" font-weight=650 overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
+                else
+                  td padding="9px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair"
+                    text cell.text markup="markdown" overflow-wrap="break-word" user-select="text" selectionchange=selectCell(r.idx, cell.column) testId=`${node}-cell-${r.idx}-${cell.column}`
+    if block.kind == "code"
+      column min-width=0 max-width="100%" border-radius="radius.card" background-color="surface.proof" overflow="hidden"
+        row align-items="center" justify-content="space-between" gap=8 padding="1px 8px 0 14px"
+          text (block.detail == "" ? "Code" : block.detail) class=Mono font-size=11 color="text.tertiary" min-width=0 overflow-wrap="anywhere" testId=`${node}-language`
+          button press=copy(node, block.text) appearance="none" display="flex" gap=6 align-items="center" min-height=36 padding="0 6px" color=(copied ? "text.primary" : "text.secondary") background-color="transparent" testId=`${node}-copy`
+            Icon(kind=(copied ? "check" : "copy"), size=14)
+            text (copied ? "Copied" : "Copy code") font-size=12 aria-live="polite" testId=`${node}-copy-label`
+        text block.text user-select="text" class=Mono font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" padding="2px 14px 13px" selectionchange=selectBlock testId=node
+    if block.kind == "image"
+      column align-items="flex-start" gap=5 min-width=0
+        button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" background-color="surface.proof" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
+          image block.url max-width="100%" max-height="24rem" width="auto" height="auto" object-fit="contain" display="block" aria-label=block.text
+        if block.text != ""
+          text block.text font-size=13 color="text.secondary" overflow-wrap="anywhere" testId=`${node}-caption`
+    if block.kind == "external-image"
+      button press=viewImage(block.url) appearance="none" display="flex" text-align="start" align-items="center" align-self="stretch" min-height=52 padding="8px 12px" gap=10 border-radius="radius.card" background-color="surface.proof" color="text.primary" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
+        :hover
+          background-color="surface.hover"
+        Icon(kind="photo", size=18)
+        column flex=1 min-width=0 gap=2
+          text (block.text == "" ? "Open image" : block.text) font-size=14 font-weight=600 overflow-wrap="anywhere" testId=`${node}-title`
+          text block.detail font-size=12 color="text.secondary" overflow-wrap="anywhere"
+        Icon(kind="arrow", size=16)
+    if block.kind == "video" or block.kind == "audio"
+      column gap=8 min-width=0 max-width="100%" padding="10px 12px" background-color="surface.proof" border-radius="radius.card" testId=node
+        text (block.text != "" ? block.text : (block.kind == "video" ? "Video" : "Audio")) font-size=14 font-weight=600 overflow-wrap="anywhere"
+        if block.detail == "" or mediaSource == block.url
+          if block.kind == "video"
+            video block.url controls=true playsinline=true preload="metadata" width="100%" max-height="24rem" border-radius="radius.row" aria-label=block.text testId=`${node}-video`
+          else
+            audio src=block.url controls=true preload="metadata" width="100%" min-width=0 aria-label=block.text testId=`${node}-audio`
+        else
+          button press=loadMedia buttonStyle="glass" min-height=44 align-self="flex-start" testId=`${node}-load`
+            text (block.kind == "video" ? "Load video" : "Load audio")
+        link href=block.url target="_blank" rel="noopener noreferrer" min-height=44 align-self="flex-start" display="flex" gap=5 align-items="center" font-size=13 color="fill.accent" testId=`${node}-link`
+          text (block.detail == "" ? "Open original" : `Open on ${block.detail}`) overflow-wrap="anywhere"
+          Icon(kind="external", size=12)
+    if block.kind == "file" or block.kind == "link"
+      link href=block.url target="_blank" rel="noopener noreferrer" display="flex" align-items="center" gap=10 min-height=52 padding="8px 12px" border-radius="radius.card" background-color="surface.proof" color="text.primary" text-decoration="none" testId=node
+        :hover
+          background-color="surface.hover"
+        Icon(kind=block.kind, size=18)
+        column flex=1 min-width=0 gap=2
+          text block.text font-size=14 font-weight=600 overflow-wrap="anywhere" testId=`${node}-link`
+          if block.detail != ""
+            text block.detail font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`${node}-detail`
+        Icon(kind="external", size=16)
+
+// An embedded page's frame, sandboxed without the app's origin. It keeps the grant it was drawn from: each connection
+// asks the session for a newer one, which a frame drawn afresh takes, so a reconnect does not reload an open page and
+// lose what the person typed into it. Only once its own grant has run low is it drawn again, from the grant minted at
+// the first reconnect after that, which in turn holds until it runs low itself (`steps`, src/client/page-frame.ts).
+component EmbedFrame
+  props
+    card: string
+    grant: string
+    steps: FrameStep[]
+    title: string
+    phone: bool
+    propose: action
+  state kept = grant
+  derive src = match steps.filter(s => s.drawn == kept).at(0) { case some(s) => s.src, case none => kept }
+  action posted(text: string)
+    propose(text)
+  view
+    iframe id=`embed-frame-${card}` src=src title=title sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads" message=posted width="100%" height=(phone ? 320 : 400) border-width=0 background-color="surface.page" testId=`embed-frame-${card}`
+
+component LostPill
+  props
+    label: string
+    retry: action
+    ident: string
+  view
+    row gap=6 align-items="center" padding="4px 10px" border-radius="radius.pill" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 175ms ease both" testId=`connection-row${ident}`
+      text label font-size=12 font-weight=500 color="signal.wait" testId=`connection${ident}`
+      button press=retry appearance="none" min-height=24 padding="0 8px" border-radius="radius.pill" background-color="surface.card" font-size=12 font-weight=600 color="text.primary" testId=`connection-retry${ident}`
+        text "Retry"
+
+component SelectionQuote
+  props
+    entry: number
+    text: string
+    compact: bool
+    quote: action
+    dismiss: action
+    hold: action
+  view
+    // Anchored to the reply, not to the selection's rectangles: iOS reports none, and one anchor serves every host.
+    row gap=8 align-items="center" align-self="stretch" max-width="100%" box-sizing="border-box" padding="6px 8px" border-radius="radius.control" background-color="surface.card" box-shadow="shadow.lift" testId=`selection-quote-${entry}`
+      text quoteExcerpt(text) font-size=12 line-height="17px" color="text.secondary" flex=1 min-width=0 line-clamp=2 overflow-wrap="break-word" testId=`selection-text-${entry}`
+      button pointerdown=hold press=quote appearance="none" display="flex" align-items="center" gap=5 min-height=(compact ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="surface.chip" font-size=12 font-weight=600 color="text.primary" aria-label="Quote selected text" testId=`selection-use-${entry}`
+        Icon(kind="reply", size=12)
+        text "Quote"
+      button pointerdown=hold press=dismiss appearance="none" display="flex" align-items="center" justify-content="center" min-width=(compact ? 44 : 26) min-height=(compact ? 44 : 26) border-radius="radius.row" background-color="transparent" color="text.tertiary" aria-label="Dismiss selection" testId=`selection-dismiss-${entry}`
+        :hover
+          background-color="surface.chip"
+        Icon(kind="x", size=12)
+
+// A turn's caption: what it did, when nothing above already says it, then how long it took.
+component TurnCaption
+  props
+    id: number
+    label: string
+    duration: string
+  view
+    row gap=5 align-items="center" min-width=0
+      if label != ""
+        text label color="text.secondary" line-clamp=1 min-width=0 testId=`turn-label-${id}`
+      if label != "" and duration != ""
+        text "·" aria-hidden=true
+      if duration != ""
+        text duration font-variant-numeric="tabular-nums" flex-shrink=0 testId=`turn-time-${id}`
+
+component WorkCapsule
+  props
+    mid: number
+    tools: Execution[]
+    label: string
+    running: bool
+    hasFail: bool
+    tall: bool
+    open: bool
+    full: bool
+    still: bool
+    toggle: action
+    showAll: action
+  derive failed = tools.filter(x => x.status == "failed")
+  derive hidden = open and not full and tools.length > 6
+  view
+    // The work under a reply is a quiet grey caption: a small ring while it runs, and only the word Failed in red when
+    // a step failed. Opened, the steps read in a proof panel, the tool evidence the reply rests on.
+    column gap=6 testId=`tools-${mid}`
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) margin-left=-8 padding="0 8px" border-radius="radius.control" background-color="transparent" transition="background-color 140ms ease, color 140ms ease" testId=`fold-${mid}`
+        :hover
+          background-color="surface.hover"
+        row gap=7 align-items="center" color="text.secondary" font-size=13
+          if running
+            Ring(still=still)
+          text label color="text.secondary"
+          if hasFail
+            text "Failed" font-weight=600 color="signal.fail" testId=`fold-failed-${mid}`
+          Icon(kind=(open ? "chevron-down" : "chevron-right"), size=11)
+      if open or failed.length > 0
+        column gap=6 padding="10px 12px 11px" border-radius="radius.card" background-color="surface.proof" animation="fadein 175ms ease both" id=`timeline-${mid}`
+          for x in tools key=x.key
+            if x.status == "failed" or (open and (full or x.idx < 6))
+              Step(mid=mid, x=x, open=open)
+          if hidden
+            button press=showAll appearance="none" align-self="flex-start" min-height=(tall ? 44 : 28) font-size=12 font-weight=500 color="text.secondary" testId=`more-${mid}`
+              :hover
+                color="text.primary"
+              text `Show all ${callsNoun(tools.length)}`
+
+component Step
+  props
+    mid: number
+    x: Execution
+    open: bool
+  state argsOpen = false
+  action toggleArgs
+    argsOpen = not argsOpen
+  view
+    column gap=3 padding="2px 0" testId=`tool-${mid}-${x.idx}`
+      row gap=8 align-items="center" min-height=22
+        row color="text.tertiary" align-items="center" justify-content="center"
+          Icon(kind=(x.status == "failed" or x.status == "denied" ? "x" : (x.status == "completed" ? "check" : "pause")), size=12)
+        if x.verb != x.name
+          text x.verb font-size=12 font-weight=600 flex-shrink=0 color="text.primary" testId=`tool-verb-${mid}-${x.idx}`
+        if open or x.verb == x.name
+          text x.name class=Mono font-size=12 font-weight=(x.verb == x.name ? 600 : 400) color=(x.verb == x.name ? "text.primary" : "text.tertiary") flex-shrink=0 testId=`tool-name-${mid}-${x.idx}`
+        if x.hasArgs
+          button press=toggleArgs aria-expanded=argsOpen appearance="none" flex=1 min-width=0 text-align="left" testId=`part-${mid}-${x.idx}-args`
+            text (x.summary != "" ? x.summary : "Arguments") class=Mono font-size=12 line-height="18px" color="text.secondary" line-clamp=1 testId=`tool-summary-${mid}-${x.idx}`
+        else
+          text x.summary class=Mono font-size=12 line-height="18px" color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${x.idx}`
+        if x.where != ""
+          text x.where font-size=12 flex-shrink=0 white-space="nowrap" color="text.tertiary" testId=`tool-where-${mid}-${x.idx}`
+        if x.status != "completed"
+          text x.statusLabel font-size=12 font-weight=(x.status == "failed" ? 600 : 400) flex-shrink=0 white-space="nowrap" color=(x.status == "failed" ? "signal.fail" : "text.secondary") testId=`tool-status-${mid}-${x.idx}`
+      if argsOpen
+        text x.args white-space="pre-wrap" class=Mono font-size=12 line-height="18px" color="text.secondary" padding="2px 0 2px 20px" testId=`part-${mid}-${x.idx}-args-body`
+      for q in x.lines key=q.key
+        text q.text class=Mono font-size=12 line-height="18px" color="text.secondary" padding-left=20 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${x.idx}-${q.idx}`
+      // What the bot saw, the person sees: the images the step's result carries, as a script's image() or a screenshot
+      // gave them to the model.
+      if x.photos.length > 0
+        row flex-wrap="wrap" gap=8 padding-left=20
+          for ph in x.photos key=ph.key
+            image ph.src max-width=320 max-height=240 width="auto" height="auto" border-radius="radius.card" object-fit="contain" display="block" aria-label="Image the step showed" testId=`tool-photo-${mid}-${x.idx}-${ph.idx}`
+      if open and x.details != ""
+        Part(tid=`part-${mid}-${x.idx}-details`, title="Details", body=x.details)
+      if open and x.nested != ""
+        Part(tid=`part-${mid}-${x.idx}-nested`, title="Nested tool calls", body=x.nested)
+      for d in x.diagnostics key=d.key
+        text `${d.severity}: ${d.message}` font-size=12 color="text.secondary" padding-left=20 testId=`tool-diag-${mid}-${x.idx}-${d.key}`
+
+component Part
+  props
+    tid: string
+    title: string
+    body: string
+  state open = false
+  action toggle
+    open = not open
+  view
+    column gap=4 padding-left=20
+      button press=toggle aria-expanded=open appearance="none" align-self="flex-start" min-height=28 font-size=12 font-weight=500 color="text.secondary" testId=tid
+        :hover
+          color="text.primary"
+        text title
+      if open
+        text body white-space="pre-wrap" class=Mono font-size=12 line-height="18px" color="text.secondary" testId=`${tid}-body`
+
+// A turn at work, in the thread: a small grey ring, still where the person asks for less motion.
+component Ring
+  props
+    still: bool
+  view
+    row width=11 height=11 flex-shrink=0 box-sizing="border-box" border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation=(still ? "none" : "turn 900ms linear infinite") aria-label="Running" role="img"

@@ -1,0 +1,144 @@
+use BotMark, Icon from "./parts.contract"
+use Ack, Live, fadein from "./shapes.contract"
+
+members App
+  mutation handedBack as shape Ack then afterHandBack
+  derive handedBackPending = pending(handedBack)
+  derive screenSrc = `${live.computerBase}screen/`
+  derive teachElsewhere = teachAt != 0 and teachBot != live.active
+  derive teachClock = `${floor(teachSeconds / 60)}:${teachSeconds % 60 < 10 ? "0" : ""}${teachSeconds % 60}`
+  // A demonstration counts its seconds while it records, and stops itself at ten minutes, as the recorder does.
+  task teachTicking when teachAt != 0 key=`teach-${teachAt}`
+    every(1000, teachTick)
+  action closeComputer
+    computerLive = false
+    inControl = false
+    teachAsking = false
+  action takeControl
+    if screenReady
+      inControl = true
+      haptic("impact-light")
+  // I'm done: the screen goes back to the bot, and the bot is told, in the person's own message, that it may continue
+  // (https://docs.x.ai/grok-bot/computer-and-apps#take-over-for-a-sensitive-step).
+  action handBack
+    teachAsking = false
+    screenError = ""
+    // A send of its own: the composer's draft, its quote and its images are the person's, and stay where they are. The
+    // person keeps control until the bot has the message, so a refused send can be tried again.
+    if live.status == "live" and not pending(handedBack) and not pending(submitted)
+      nearEnd = true
+      haptic("impact-light")
+      send handedBack = submitPrompt(openId, live.active, "I'm done on your screen. Please continue.", noShots, "", "")
+  action afterHandBack
+    let refused = match handedBack { case some(r) => r.ok ? "" : r.error, case none => "" }
+    screenError = refused == "" ? "" : `Your bot was not told: ${refused}. Choose I'm done again.`
+    if refused == ""
+      inControl = false
+  action editTeachDraft(v: string)
+    teachDraft = v
+  action startTeach
+    if screenReady and teachAt == 0 and not pending(taught)
+      inControl = true
+      teachBot = live.active
+      send taught = teach(token, scopeId, live.active, "start", "", 0)
+  // Stop & save, from the recording bot's own controls, or the ten minutes running out in whichever chat is open: either
+  // way the recording goes to the bot it was recorded for.
+  action stopTeach
+    if teachAt != 0 and not pending(taught)
+      send taught = teach(token, scopeId, teachBot, "stop", teachDraft.trim(), teachAt)
+  action teachTick
+    let next = teachSeconds + 1
+    teachSeconds = next
+    if next >= 600
+      stopTeach()
+
+// The workspace's browser screen in the chat: watching it, taking control, and Teach a task.
+component ComputerView
+  inject
+    activePicture: string
+    askTeach: action
+    cancelTeach: action
+    closeComputer: action
+    computerLive: bool
+    editTeachDraft: action
+    handBack: action
+    handedBackPending: bool
+    inControl: bool
+    live: Live
+    screenError: string
+    screenHere: bool
+    screenReady: bool
+    screenSrc: string
+    startTeach: action
+    stopTeach: action
+    submittedPending: bool
+    takeControl: action
+    taughtPending: bool
+    teachAsking: bool
+    teachClock: string
+    teachDraft: string
+    teachElsewhere: bool
+    teachNote: string
+    teaching: bool
+  view
+    // The bot's live screen, over the chat: it opens watching, Take control hands the person the mouse and
+    // keys, and I'm done hands it back and tells the bot to continue. Teach a task records a demonstration.
+    if computerLive and screenHere
+      column position="absolute" inset=0 z-index=3 display="flex" flex-direction="column" background-color="surface.page" animation="fadein 175ms ease both" role="region" aria-label=`${live.activeTitle}'s screen` testId="computer-live"
+        row align-items="center" gap=8 flex-wrap="wrap" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0
+          row gap=8 align-items="center" flex=1 min-width=0
+            if activePicture != ""
+              BotMark(picture=activePicture, size=22, ident="computer-live-picture")
+            text `${live.activeTitle}'s screen` font-size=15 font-weight=600 line-clamp=1 min-width=0 role="heading" aria-level=2 testId="computer-live-title"
+            text (teaching ? "Recording" : (inControl ? "You're in control" : "Watching")) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
+          if not teaching and not teachAsking and not teachElsewhere and screenReady
+            button press=askTeach appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach-ask"
+              :hover
+                background-color="surface.hover"
+              text "Teach a task"
+          if inControl and not teaching
+            button press=handBack disabled=(live.status != "live" or handedBackPending or submittedPending) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
+              text "I'm done"
+          if not inControl
+            button press=takeControl disabled=(not screenReady) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-take-control"
+              text "Take control"
+          link href=live.computerUrl target="_blank" display="flex" align-items="center" justify-content="center" width=32 height=32 border-radius="radius.pill" color="text.secondary" aria-label="Open the computer in a new tab" testId="computer-new-tab"
+            Icon(kind="external", size=13)
+          button press=closeComputer appearance="none" width=32 height=32 padding=0 border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Close the computer" testId="computer-close"
+            :hover
+              background-color="surface.hover"
+              color="text.primary"
+            Icon(kind="x", size=14)
+        // Teach a task: what the person will show, then the recording, with its time, Stop and Cancel.
+        if teachAsking and not teaching
+          row align-items="center" gap=8 flex-wrap="wrap" padding="8px 12px" background-color="surface.well" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0 testId="teach-ask"
+            input value=teachDraft input=editTeachDraft submit=startTeach maxlength=1000 placeholder="What will you show? Such as: file this week's expenses" aria-label="The task you will show" flex=1 min-width="12rem" min-height=34 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" testId="teach-task"
+            button press=startTeach disabled=taughtPending appearance="none" min-height=34 padding="0 14px" border-radius="radius.pill" background-color="signal.fail" color="ink.on-fill" font-size=13 font-weight=600 display="flex" align-items="center" gap=6 testId="teach-start"
+              row width=8 height=8 border-radius="radius.pill" background-color="ink.on-fill" aria-hidden=true
+              text "Start recording"
+            button press=cancelTeach appearance="none" min-height=34 padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease" testId="teach-cancel"
+              :hover
+                background-color="surface.hover"
+              text "Cancel"
+        if teaching
+          row align-items="center" gap=10 flex-wrap="wrap" padding="8px 12px" background-color="signal.fail-soft" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0 aria-live="polite" testId="teach-recording"
+            row width=8 height=8 border-radius="radius.pill" background-color="signal.fail" aria-hidden=true
+            text `${live.activeTitle} is watching and learning` flex=1 min-width=0 font-size=13 font-weight=500 color="text.primary" line-clamp=1
+            text `${teachClock} of 10:00` font-size=13 font-variant-numeric="tabular-nums" color="signal.fail" testId="teach-clock"
+            button press=stopTeach disabled=taughtPending appearance="none" min-height=32 padding="0 14px" border-radius="radius.pill" background-color="signal.fail" color="ink.on-fill" font-size=13 font-weight=600 display="flex" align-items="center" gap=6 testId="teach-stop"
+              row width=8 height=8 border-radius=2 background-color="ink.on-fill" aria-hidden=true
+              text "Stop & save"
+            button press=cancelTeach disabled=taughtPending appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease" testId="teach-discard"
+              :hover
+                background-color="surface.hover"
+              text "Cancel"
+        if teachNote != "" or screenError != ""
+          text (screenError != "" ? screenError : teachNote) role="status" font-size=13 color=(screenError != "" ? "signal.fail" : "text.secondary") padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="computer-note"
+        if teachElsewhere
+          text "A task is being recorded on another bot's screen. Stop or cancel it from that bot's chat." role="status" font-size=13 color="text.secondary" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="teach-elsewhere"
+        if not screenReady and screenError == ""
+          text `Opening ${live.activeTitle}'s screen…` font-size=13 color="text.secondary" padding="16px 12px" testId="computer-opening"
+        // Watching, the screen takes no input: Take control hands it the mouse and keys. It is drawn only once
+        // this bot's own screen is in front.
+        if screenReady
+            iframe src=screenSrc title=`${live.activeTitle}'s screen` flex=1 min-height=0 width="100%" border-width=0 background-color="surface.well" pointer-events=(inControl ? "auto" : "none") testId="computer-screen"

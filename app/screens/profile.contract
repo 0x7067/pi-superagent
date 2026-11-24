@@ -1,0 +1,36 @@
+use Name, routeView from "./shapes.contract"
+
+members App
+  mutation renamed as shape Name then afterRename
+  action editRenameDraft(v: string)
+    renameDraft = v
+  action saveRename
+    send renamed = normalizeName(renameDraft)
+  action afterRename
+    renameError = match renamed { case some(r) => r.name == "" ? "Enter a display name" : "", case none => "" }
+    if match renamed { case some(r) => r.name != "", case none => false }
+      username = match renamed { case some(r) => r.name, case none => "" }
+      renameDraft = ""
+      if routeView(top(nav).name) == "profile"
+        nav = back(nav)
+
+// The person's display name.
+component ProfileScreen
+  inject
+    back: action
+    editRenameDraft: action
+    renameDraft: string
+    renameError: string
+    saveRename: action
+  view
+    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
+      button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="profile-cancel"
+        image "symbol:close"
+      text "Display name" font-size=17 font-weight=600 role="heading" aria-level=1
+      button press=saveRename buttonStyle="bordered-prominent" disabled=(renameDraft.trim() == "") testId="profile-save"
+        text "Save"
+    column gap=10 box-sizing="border-box" padding="16px 20px" max-width="26rem" width="100%" margin="0 auto"
+      text "Teammates and the agent see your messages under this name." font-size=14 color="text.secondary"
+      input value=renameDraft input=editRenameDraft submit=saveRename placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="profile-input"
+      if renameError != ""
+        text renameError color="signal.fail" font-size=13 testId="profile-error"
