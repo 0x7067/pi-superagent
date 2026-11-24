@@ -3160,7 +3160,7 @@ component App
                 // own box over the actions: min-width=0 lets this column shrink, and overflow=hidden is the hard stop.
                 if not phone
                   column display="flex" flex-direction="column" flex=1 min-width=0 overflow="hidden" padding-left=(wideWeb ? 2 : 4) testId="header-title"
-                    text (wide ? repoName : repoShort) font-size=15 font-weight=600 line-height="18px" letter-spacing="-0.01em" line-clamp=1 role="heading" aria-level=1 testId="repo-name"
+                    text (wide ? repoName : repoShort) font-size=15 font-weight=600 line-height="18px" letter-spacing="-0.01em" line-clamp=1 role="heading" aria-level=1 outline="none" testId="repo-name"
                 else
                   row flex=1 min-width=0
                 // The platform's own create affordance, at the top where a person looks first: a phone's 44-point target in
@@ -3177,8 +3177,9 @@ component App
                     color="text.primary"
                   Icon(kind="ellipsis", size=(phone ? 20 : 16))
                 if phone
+                  // Going back puts the focus on this title, where a reader resumes; it is no control, so it draws no ring.
                   column width="100%" min-width=0 overflow="hidden" padding="2px 8px 6px 4px" testId="header-title"
-                    text repoShort font-size=30 font-weight=700 line-height="36px" letter-spacing="-0.025em" line-clamp=1 role="heading" aria-level=1 testId="repo-name"
+                    text repoShort font-size=30 font-weight=700 line-height="36px" letter-spacing="-0.025em" line-clamp=1 role="heading" aria-level=1 outline="none" testId="repo-name"
                 if not onWeb
                   input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search" aria-label="Search chats and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(phone ? 44 : 30) margin-top=(phone ? 0 : 8) padding="0 10px" border-radius=(phone ? "radius.card" : "radius.control") border-width=0 background-color="surface.chip" color="text.primary" font-size=(phone ? 17 : 13) outline="none" testId="search-input"
               // Search is a filled field with no frame of its own: the fill sets it apart from the sidebar.
@@ -3195,50 +3196,54 @@ component App
                     if wide and searchDraft == ""
                       text "⌘K" position="absolute" right=10 pointer-events="none" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
               column id="workspace-menu" popover="auto" role="menu" aria-label=`Signed in as ${who}`
-                button press=askNewGroup popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-new-group"
+                button press=askNewGroup popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-new-group"
                   text "New group chat"
-                button press=askImport popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-import-bot"
+                button press=askImport popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-import-bot"
                   text "Import a bot"
-                button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-activity"
+                button press=openActivity popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-activity"
                   text "Activity & schedules"
-                button press=openLibrary popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-library"
+                button press=openLibrary popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-library"
                   text "Library"
                 // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
                 if live.computerUrl != ""
-                  link href=live.computerUrl target="_blank" testId="menu-computer"
+                  link href=live.computerUrl target="_blank" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="menu-computer"
+                    :hover
+                      background-color="surface.hover"
                     text "Open the computer's screen"
-                button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-devices"
+                button press=openDevice popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-devices"
                   text "Devices"
-                button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-profile"
+                button press=openProfile popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-profile"
                   text `Display name (${who})`
-                button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-config"
+                button press=openConfig popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-config"
                   text "Workspace settings"
-                button press=openApps popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-apps"
+                button press=openApps popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-apps"
                   text "Connect apps"
-                button press=openVault popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-vault"
+                button press=openVault popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-vault"
                   text "Vault"
-                button press=openRules popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-rules"
+                button press=openRules popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-rules"
                   text "Approval rules"
-                button press=openMachine popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-machine"
+                button press=openMachine popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-machine"
                   text "Computer settings"
                 hr
                 if scopeId != "" and live.status == "live"
-                  button press=askPrimaryBot popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-primary-bot"
+                  button press=askPrimaryBot popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-primary-bot"
                     text "Replace primary bot"
                 // Every workspace of the person's, the repository's first, and a new one: where a person switches.
                 if spaceRepo != "" and scopeId != ""
-                  link href="/repo/chat/1" testId="workspace-repo"
+                  link href="/repo/chat/1" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="workspace-repo"
+                    :hover
+                      background-color="surface.hover"
                     text spaceRepo
                 for w in spaceRows key=w.id
                   if scopeId != `ws:${w.id}`
                     // A menu item is one label on every platform: what waits there is part of it.
-                    button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceOpened) testId=`menu-workspace-${w.id}`
+                    button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=pending(workspaceOpened) testId=`menu-workspace-${w.id}`
                       text spaceLabel(w)
-                button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" disabled=pending(workspaceMade) testId="menu-new-workspace"
+                button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=pending(workspaceMade) testId="menu-new-workspace"
                   text "New workspace"
                 if token != ""
                   hr
-                  button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" testId="menu-disconnect"
+                  button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-disconnect"
                     text "Disconnect device"
               if lost and (not wide or not sidebarHidden)
                 LostBanner(label=connectionLabel, retry=retryNow, ident="")
