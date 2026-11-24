@@ -56,9 +56,8 @@ test "the main chat forks a message into a conversation of its own"
   request GET "/test/forked/1/3/Try%20the%20retry%20in%20the%20deploy%20job."
   clock until state live.active == 901 within 15000
   clock until state live.loaded == true within 15000
-  // The fork is a conversation of its own, named by its first request and kept in the sidebar under Forks.
+  // The fork is a conversation of its own, named by its first request and listed with the other bots.
   expect text "conversation-heading" == "Try the retry in the deploy job."
-  expect tree has "forks"
   expect tree has "conversation-901"
   expect text "text-2-0" == "Hello agent"
   expect text "text-4-0" == "Try the retry in the deploy job."

@@ -24,7 +24,7 @@ members App
   derive workBots = sortBy(bots.filter(b => runIds.includes(b.r.id) and not needSet.includes(b.r.id)), b => markAt(markOf(since, `r|${b.r.id}|`)))
   derive workSubs = workingWork.filter(w => w.parent != 0 and workBots.filter(b => b.r.id == w.parent).length > 0)
   derive workSet = needSet.concat(workBots.map(b => b.r.id))
-  derive schedBots = sortBy(bots.filter(b => b.next > 0 and not workSet.includes(b.r.id)), b => b.next)
+  derive schedBots = sortBy(bots.filter(b => b.next > nowMs and not workSet.includes(b.r.id)), b => b.next)
   derive schedSet = workSet.concat(schedBots.map(b => b.r.id))
   derive pinBots = bots.filter(b => b.r.pinned and not b.r.archived and not schedSet.includes(b.r.id))
   derive pinSet = schedSet.concat(pinBots.map(b => b.r.id))
@@ -114,10 +114,11 @@ members App
   action openBots
     nav = push(nav, scopePath(scopeId, "/bots"))
   action openHit(h: Hit)
+    // `follow` pops the sheet and forgets any earlier target; the hit's own target is set after it.
+    follow(scopePath(scopeId, `/chat/${h.conversationId}`))
     nearEnd = false
     targetConv = h.conversationId
     targetEntry = h.entryId
-    follow(scopePath(scopeId, `/chat/${h.conversationId}`))
   action editSearch(v: string)
     searchDraft = v
   action runSearch

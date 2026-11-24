@@ -763,6 +763,8 @@ test "choosing a conversation switches the transcript on the same socket"
   // The one create control is the header's New chat; there is no second one beside the list.
   expect tree has "new-bot"
   expect tree missing "new-conversation"
+  tap "all-chip"
+  clock settle
   tap "conversation-2"
   clock +1
   clock +1
@@ -958,7 +960,7 @@ test "a scheduled row's menu pauses and resumes it, and its Recent runs say how 
   expect tree has "scheduled-time-sch1"
 
 test "a busy session's Activity sheet keeps every row's place and height while the session updates"
-  at "/repo"
+  at "/repo/activity"
   size 390x844
   time-zone "UTC"
   locale "en-US"
@@ -966,11 +968,6 @@ test "a busy session's Activity sheet keeps every row's place and height while t
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  tap "all-chip"
-  clock settle
-  tap "settings-button"
-  clock settle
-  tap "settings-activity"
   clock settle
   // Six pieces of work at once, in the order the sheet lays them out: stuck first, then working, then waiting.
   expect state live.work.0.id == 1
@@ -1078,8 +1075,8 @@ test "unified sidebar Search filters Workspace items live, searches messages acr
   clock +5
   // Local filtering narrows Workspace rows immediately on the first keystrokes.
   type "search-input" "disk"
-  expect state filteredRows.length == 1
-  expect state filteredRows.0.title == "Free the runner's disk"
+  expect state matchBots.length == 1
+  expect state matchBots.0.r.title == "Free the runner's disk"
   // After 250 ms, full-session message hits stream inline into the sidebar.
   clock +300
   clock data
@@ -1312,6 +1309,9 @@ test "a config override says so in the status strip with who and when, and the c
   expect text "config-saved" == "Settings saved."
   expect text "config-in-force-text" == "record: false"
   tap "config-cancel"
+  clock settle
+  // The settings the sheet came from give way to the conversation again.
+  back
   clock settle
   clock data
   expect text "config-override-keys" == "record"

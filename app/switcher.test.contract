@@ -11,6 +11,13 @@ test "a phone opens into Main under its chips: the waiting oldest first, then a 
   clock until state live.status == "live" within 15000
   clock +1000
   clock settle
+  // Three bots finish once the app has seen the list: results this device has not opened yet.
+  clock until state live.loaded == true within 15000
+  request POST "/test/said" {"id": 11, "said": "Opened PR #42, 13 packages updated"}
+  request POST "/test/said" {"id": 12, "said": "Changelog for 2.4.1 drafted"}
+  request POST "/test/said" {"id": 13, "said": "All 10 checks done"}
+  clock +1000
+  clock settle
   // No list at launch: Main's conversation, its name in the open chip.
   expect state routed == "1"
   expect text "conversation-heading" == "Main"
@@ -42,6 +49,13 @@ test "a wider phone shows more chips, and All hides its count when nothing is le
   clock until state live.status == "live" within 15000
   clock +1000
   clock settle
+  // Three bots finish once the app has seen the list: results this device has not opened yet.
+  clock until state live.loaded == true within 15000
+  request POST "/test/said" {"id": 11, "said": "Opened PR #42, 13 packages updated"}
+  request POST "/test/said" {"id": 12, "said": "Changelog for 2.4.1 drafted"}
+  request POST "/test/said" {"id": 13, "said": "All 10 checks done"}
+  clock +1000
+  clock settle
   // 3 chips at 390 points, one more each 52 points wider: 6 at 560, the two waiting, the two failed, two new results.
   expect state chipIds.length == 6
   expect state chipIds.2 in 4 5
@@ -59,6 +73,13 @@ test "a bot opened from All takes the last chip, its result is no longer new, an
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  clock +1000
+  clock settle
+  // Three bots finish once the app has seen the list: results this device has not opened yet.
+  clock until state live.loaded == true within 15000
+  request POST "/test/said" {"id": 11, "said": "Opened PR #42, 13 packages updated"}
+  request POST "/test/said" {"id": 12, "said": "Changelog for 2.4.1 drafted"}
+  request POST "/test/said" {"id": 13, "said": "All 10 checks done"}
   clock +1000
   clock settle
   tap "all-chip"
@@ -90,6 +111,13 @@ test "swiping the conversation pages to the next chip's bot"
   clock until state live.status == "live" within 15000
   clock +1000
   clock settle
+  // Three bots finish once the app has seen the list: results this device has not opened yet.
+  clock until state live.loaded == true within 15000
+  request POST "/test/said" {"id": 11, "said": "Opened PR #42, 13 packages updated"}
+  request POST "/test/said" {"id": 12, "said": "Changelog for 2.4.1 drafted"}
+  request POST "/test/said" {"id": 13, "said": "All 10 checks done"}
+  clock +1000
+  clock settle
   expect state pageIds.0 == 1
   expect state pageIds.1 == 2
   expect tree has "page-peek-2"
@@ -108,6 +136,13 @@ test "a long press on a chip pins its bot, and a row's swipe and menu unpin it"
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  clock +1000
+  clock settle
+  // Three bots finish once the app has seen the list: results this device has not opened yet.
+  clock until state live.loaded == true within 15000
+  request POST "/test/said" {"id": 11, "said": "Opened PR #42, 13 packages updated"}
+  request POST "/test/said" {"id": 12, "said": "Changelog for 2.4.1 drafted"}
+  request POST "/test/said" {"id": 13, "said": "All 10 checks done"}
   clock +1000
   clock settle
   expect state chipAimedPinned == false
@@ -156,6 +191,13 @@ test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned an
   reload
   clock settle
   clock until state live.status == "live" within 15000
+  clock +1000
+  clock settle
+  // Three bots finish once the app has seen the list: results this device has not opened yet.
+  clock until state live.loaded == true within 15000
+  request POST "/test/said" {"id": 11, "said": "Opened PR #42, 13 packages updated"}
+  request POST "/test/said" {"id": 12, "said": "Changelog for 2.4.1 drafted"}
+  request POST "/test/said" {"id": 13, "said": "All 10 checks done"}
   clock +1000
   clock settle
   tap "all-chip"

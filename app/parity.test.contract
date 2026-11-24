@@ -9,7 +9,8 @@ test "the open conversation shows its heading, and its ⓘ opens the chat's deta
   clock until state live.loaded == true within 15000
   expect text "conversation-heading" == "Main"
   expect state live.activeLabel == "Main conversation (id: 1)"
-  tap "info-toggle"
+  // On a phone the open bot's chip is its name and its details, in place of the header's ⓘ.
+  tap "chip-1"
   clock settle
   expect text "details-name" == "Main"
   expect tree missing "runtime-model"

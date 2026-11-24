@@ -58,7 +58,7 @@ members App
     after(1, markOpened)
   task noting when live.activityLoaded key=`since-${failIds.join(",")}-${runIds.join(",")}`
     after(1, noteSince)
-  task paging when chipsOn and activeIn and not swiping key=`page-${live.active}-${pageIds.join(",")}-${viewport.width}`
+  task paging when chipsOn and activeIn and not swiping key=`page-${openId}-${live.active}-${pageIds.join(",")}-${viewport.width}`
     after(1, alignPage)
   action baseline
     let all = marks.concat(bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").map(b => `${openId}|${b.r.id}|0|${phraseSig(b.r.phrase)}`))
@@ -76,7 +76,7 @@ members App
     let now = time.epochAtZero + performanceNow()
     since = failIds.map(id => sinceNext(since, `f|${id}|`, now)).concat(runIds.map(id => sinceNext(since, `r|${id}|`, now)))
   action alignPage
-    alignedPages = `${live.active}:${pageIds.join(",")}`
+    alignedPages = `${openId}:${live.active}:${pageIds.join(",")}`
     scrollIntoView(`page-${live.active}`, block="nearest", inline="start", behavior="instant")
   action openChip(id: number)
     nearEnd = true
@@ -99,7 +99,7 @@ members App
   action pagesSettled
     let i = pageWidth > 0 ? floor(pageLeft / pageWidth + 0.5) : 0
     let target = match pageIds.at(i) { case some(id) => id, case none => 0 }
-    let person = swiping or alignedPages == `${live.active}:${pageIds.join(",")}`
+    let person = swiping or alignedPages == `${openId}:${live.active}:${pageIds.join(",")}`
     swiping = false
     if chipsOn and person and target != 0 and target != live.active
       haptic("selection")

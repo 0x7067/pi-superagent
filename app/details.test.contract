@@ -118,7 +118,7 @@ test "mobile routine controls keep a draft and offer Add without exposing deskto
   clock settle
   clock until state live.active == 40 within 15000
   type "composer" "Check the calendar on Monday."
-  tap "details-toggle-name"
+  tap "chip-40"
   clock settle
   tap "routine-sch-1"
   clock settle
@@ -299,7 +299,8 @@ test "a phone's take-over keeps the take-over page, and its details are a full-h
   clock settle
   // The phone opens the same live screen in a tab of its own: the take-over page, which the card links to.
   expect state screenHere == false
-  tap "details-toggle-name"
+  // On a phone the open bot's chip is its name, and it opens the details.
+  tap "chip-1"
   clock settle
   expect layout "details-panel" width == 390
   expect layout "details-close" width == 44
