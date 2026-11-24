@@ -1123,6 +1123,8 @@ const workOf = (
     doing: unit.doing,
     section: unit.section,
     wakeAt: unit.wakeAt,
+    // A subagent's work folds under the conversation that started it.
+    parent: unit.role === "subagent" ? (summary?.owner?.conversationId ?? 0) : 0,
   };
 };
 

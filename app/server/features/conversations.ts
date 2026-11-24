@@ -74,6 +74,7 @@ const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
     1: "Deployed to staging, see the notes.",
     2: "Release notes v2 is ready: fixes and features.",
   },
+  "s-many": { 1: "Started a bot for it, Rate limit." },
 };
 
 export const conversations: Feature = {
