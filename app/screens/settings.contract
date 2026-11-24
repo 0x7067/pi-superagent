@@ -41,7 +41,7 @@ component SettingsScreen
   view
     BackBar(title="Settings", ident="settings")
     scroll id="settings-scroll" flex=1 min-height=0 padding="20px 16px 32px" background-color="surface.page"
-      column gap=22 max-width=(wide ? 560 : "100%") width="100%" margin="0 auto" testId="settings"
+      column display="grid" grid-template-columns=(wide ? "repeat(auto-fit, minmax(260px, 1fr))" : "minmax(0, 1fr)") align-items="start" gap=22 max-width=(wide ? 800 : 560) width="100%" margin="0 auto" testId="settings"
         Group(title="Bots")
           SettingsRow(icon="people", label="New group chat", detail="", press=askNewGroup, ident="settings-new-group", first=true)
           SettingsRow(icon="download", label="Import a bot", detail="", press=askImport, ident="settings-import-bot", first=false)

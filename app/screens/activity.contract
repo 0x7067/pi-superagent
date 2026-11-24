@@ -90,7 +90,7 @@ component ActivityScreen
                       Stamp(at=s.nextAt, day=today, offset=time.utcOffset, dateId=`scheduled-date-${s.id}`, timeId=`scheduled-time-${s.id}`, seconds=false)
                 // A routine's own run history, folded under its row: each recent run, when it ended and how it went.
                 if s.runs.length > 0
-                  button press=toggleRuns(s.routine) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=30 padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(runsOpen == s.routine) testId=`runs-toggle-${s.id}`
+                  button press=toggleRuns(s.routine) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=(phone ? 44 : 30) padding="4px 6px" border-radius="radius.control" font-size=12 font-weight=600 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(runsOpen == s.routine) testId=`runs-toggle-${s.id}`
                     :hover
                       background-color="surface.hover"
                       color="text.primary"

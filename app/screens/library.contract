@@ -22,6 +22,7 @@ component LibraryScreen
     back: action
     copyShared: action
     libraryCopied: string
+    phone: bool
     live: Live
     manageAimed: action
     time: Time
@@ -44,7 +45,7 @@ component LibraryScreen
                   text "·" aria-hidden=true
                   Stamp(at=l.at, day=today, offset=time.utcOffset, dateId=`library-date-${l.id}`, timeId=`library-time-${l.id}`, seconds=false)
             if l.shared != ""
-              button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=30 padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`library-copy-${l.id}`
+              button press=copyShared(l.id, l.shared) appearance="none" display="flex" align-items="center" gap=5 flex-shrink=0 min-height=(phone ? 44 : 30) padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=500 color=(libraryCopied == l.id ? "fill.accent" : "text.secondary") aria-label=`Copy the shared link of ${l.title}` testId=`library-copy-${l.id}`
                 Icon(kind=(libraryCopied == l.id ? "check" : "link"), size=12)
                 text (libraryCopied == l.id ? "Copied" : "Shared") testId=`library-copy-label-${l.id}`
     // The row's own menu: a long press on iOS, a right click elsewhere. Sharing makes a link anyone can open;

@@ -26,7 +26,7 @@
 // s-script-image holds a turn whose script took a screenshot and showed it with image(): the result carries the image,
 // as code mode gives it to the model, and the bot says it is above.
 // s-quiet holds a main conversation and a second one, so nothing waits for a person. s-people adds to it two people's
-// prompts, the speaker named in front as the host writes it, and a message handed to a retired work item's worker.
+// prompts, the speaker named in front as the host writes it, and a message handed to a subagent.
 // Sessions with an image: s-images holds a person's message that carries a chart, and a queued message with one.
 // s-quote holds an agent's long answer, a teammate's message, and a request that already carries the quote it answers.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
@@ -400,7 +400,7 @@ export const view = (socket: Socket, conversationId: number): unknown => {
     ];
   }
   if (socket.data.id === "s-people" && conversationId === 1) {
-    // Prompts the host attributes to a speaker, and a message handed to a work item's worker.
+    // Prompts the host attributes to a speaker, and a message handed to a subagent.
     entries = [
       user(2, 1, "[kim]\nPlease pass the dependency bump on."),
       user(3, 1, "[lena]\nI can take the review after lunch."),
@@ -604,7 +604,7 @@ export const view = (socket: Socket, conversationId: number): unknown => {
     ];
   }
   if (socket.data.id === "s-notes" && conversationId === 1) {
-    // What no person said: the time note the host adds for the model, and a report from a work item's worker.
+    // What no person said: the time note the host adds for the model, and a report from a subagent.
     entries = [
       user(2, 1, "[kim]\nIs the disk fix in?"),
       {
@@ -616,16 +616,12 @@ export const view = (socket: Socket, conversationId: number): unknown => {
         ],
       },
       assistant(4, 1, "The worker is on it."),
-      user(
-        5,
-        1,
-        '[work item #12 "Free the runner\'s disk"] ready for review: https://github.com/acme/web/pull/35',
-      ),
+      user(5, 1, "[subagent disk check] ready for review: https://github.com/acme/web/pull/35"),
       assistant(6, 1, "Pull request #35 is ready for your review."),
       user(
         7,
         1,
-        '[work item #5 "README lacks a usage line"] failed: git push failed: Push rejected because it was not a simple fast-forward.',
+        "[subagent documentation] failed: git push failed: Push rejected because it was not a simple fast-forward.",
       ),
     ];
   }

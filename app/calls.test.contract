@@ -318,12 +318,12 @@ test "a report from the agent's own work is a quiet callout line, and the model'
   clock settle
   clock until state live.entries.length == 5 within 15000
   expect tree missing "message-3"
-  expect text "note-source-5" == "Free the runner's disk (#12)"
+  expect text "note-source-5" == "subagent disk check"
   expect state live.entries.2.detail == "ready"
   expect state live.entries.2.lines.0.text == "Ready for review"
   expect state live.entries.2.url == "https://github.com/acme/web/pull/35"
   expect text "text-5-0" == "Ready for review"
-  expect text "note-source-7" == "README lacks a usage line (#5)"
+  expect text "note-source-7" == "subagent documentation"
   expect text "text-7-0" == "git push failed: Push rejected because it was not a simple fast-forward."
   expect state live.entries.2.mine == false
   expect tree missing "author-5"

@@ -129,6 +129,8 @@ component BotDialogs
 
     // One picker reaches a bot already on the roster, a new bot, a group, or an imported template.
     dialog id="new-bot" aria-label=(focusedBotSetup ? "Create a bot" : "Start a chat") padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="chat-picker"
+      ::backdrop
+        background-color="scrim.modal"
       column gap=12
         if not focusedBotSetup
           text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
@@ -154,6 +156,8 @@ component BotDialogs
             text "Create"
     // A sheet that makes a group chat: its name, and two to six of the workspace's bots.
     dialog id="new-group" aria-label="New group chat" padding=20 border-radius="radius.float" max-width="26rem" width="100%" testId="new-group"
+      ::backdrop
+        background-color="scrim.modal"
       column gap=12
         text "New group chat" font-size=17 font-weight=600 role="heading" aria-level=2
         input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
@@ -171,6 +175,8 @@ component BotDialogs
           button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
             text `Create with ${groupPicked.length} ${groupPicked.length == 1 ? "bot" : "bots"}`
     dialog id="import-bot" aria-label="Import a bot" padding=24 border-radius="radius.float" max-width="26rem" width="100%"
+      ::backdrop
+        background-color="scrim.modal"
       column gap=14
         text "Import a bot" font-size=22 font-weight=600 letter-spacing="-0.025em" role="heading" aria-level=2
         text "Paste a bot’s xAI marketplace listing or a template code shared by another workspace." font-size=15 line-height="22px" color="text.secondary" testId="import-bot-hint"

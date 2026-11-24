@@ -25,6 +25,13 @@ Bot ([ADR 0001](docs/adr/0001-bots.md)).
 Anything that acts outward (a write to GitHub, an email, a call to a connected app) waits for a person's approval
 unless a rule allows it.
 
+## Import a bot
+
+Open **Settings → Import a bot**. Paste a listing URL or an **Add** link from the
+[xAI bot marketplace](https://x.ai/bot/marketplace), or paste a template code shared by another workspace.
+The bot starts with the listing’s name, instructions, memories and published skill text. Routine descriptions
+and suggested integrations become setup notes so you can choose the schedule and accounts in your workspace.
+
 ## How it works
 
 Each workspace is one Cloudflare Durable Object built on

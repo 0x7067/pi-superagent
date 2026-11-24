@@ -13,6 +13,7 @@ theme
   surface.selected = light-dark(rgba(15, 111, 90, 0.10), rgba(118, 208, 178, 0.12))
   surface.highlight = light-dark(rgba(10, 124, 102, 0.10), rgba(60, 194, 162, 0.14))
   surface.proof = light-dark(#f3f7f5, #171a19)
+  scrim.modal = light-dark(rgba(12, 28, 22, 0.20), rgba(0, 0, 0, 0.48))
   scrim.clear = light-dark(rgba(252, 254, 253, 0), rgba(17, 19, 18, 0))
   scrim.fade = light-dark(rgba(252, 254, 253, 0.92), rgba(17, 19, 18, 0.92))
   text.primary = light-dark(#141816, #e9ecea)  pair=surface.page

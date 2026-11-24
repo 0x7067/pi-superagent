@@ -659,14 +659,12 @@ const clipped = (words: string, limit = 120): string => {
 };
 
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;
-const HOST_REPORT = /^\[((?:work item|subagent|superagent) [^\]\n]{0,200})\]\s*/;
+const HOST_REPORT = /^\[((?:subagent|superagent) [^\]\n]{0,200})\]\s*/;
 
 const eventOf = (
-  source: string,
+  label: string,
   said: string,
 ): { label: string; tone: "ready" | "failed" | ""; text: string; url: string } => {
-  const item = /^work item (\S+) "(.*)"$/.exec(source);
-  const label = item === null ? source : `${item[2]} (${item[1]})`;
   const ready = /^ready for review:\s*(https?:\/\/\S+)$/.exec(said);
   if (ready !== null) {
     return { label, tone: "ready", text: "Ready for review", url: ready[1] ?? "" };
@@ -1259,10 +1257,17 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
   }
   const children = new Map<number, Row[]>();
   const byId = new Map(state.conversations.map((c) => [c.id, c]));
-  for (const fork of forks) {
+  const visible = new Set([...rows, ...archived, ...forks].map((row) => row.id));
+  for (const fork of forks.toSorted((left, right) => left.id - right.id)) {
     const source = byId.get(fork.id);
-    const parent = source?.forkParent ?? source?.owner?.conversationId;
-    if (parent === undefined) continue;
+    let parent = source?.forkParent ?? source?.owner?.conversationId;
+    // A subagent has no roster row. Attach its fork below the bot whose conversation owns it.
+    const visited = new Set<number>();
+    while (parent !== undefined && !visible.has(parent) && !visited.has(parent)) {
+      visited.add(parent);
+      parent = byId.get(parent)?.owner?.conversationId;
+    }
+    if (parent === undefined || !visible.has(parent)) continue;
     const siblings = children.get(parent) ?? [];
     siblings.push(fork);
     children.set(parent, siblings);

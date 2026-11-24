@@ -193,6 +193,7 @@ component HomeScreen
   props
     sheet: bool
   inject
+    azBots: Bot[]
     allRows: Row[]
     connectionLabel: string
     disconnectDevice: action
@@ -393,7 +394,7 @@ component HomeScreen
               :hover
                 background-color="surface.hover"
               text "All bots" font-size=(big ? 17 : 13) font-weight=600
-              text `${allRows.length}` font-size=(big ? 15 : 12) color="text.tertiary" font-variant-numeric="tabular-nums" testId="all-bots-count"
+              text `${azBots.length}` font-size=(big ? 15 : 12) color="text.tertiary" font-variant-numeric="tabular-nums" testId="all-bots-count"
               row flex=1
               row color="text.tertiary"
                 Icon(kind="chevron-right", size=(big ? 13 : 11))

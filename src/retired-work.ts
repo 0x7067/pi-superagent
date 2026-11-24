@@ -1,6 +1,13 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
-import type { ConversationId, Cursor, Harness, Storage, TaskId } from "@earendil-works/pi-durable";
+import {
+  ROOT_CONVERSATION_ID,
+  type ConversationId,
+  type Cursor,
+  type Harness,
+  type Storage,
+  type TaskId,
+} from "@earendil-works/pi-durable";
 import { SandboxAssignment } from "./subagents.ts";
 
 /** A retained fork still reads its source. Close those sources until storage can remove them. */
@@ -52,7 +59,7 @@ export async function retiredWorkConversations(
   const found = new Set<ConversationId>();
   for (const item of [...items, value.triage]) {
     const id = conversationOf(item);
-    if (id !== undefined) found.add(id);
+    if (id !== undefined && id !== ROOT_CONVERSATION_ID) found.add(id);
   }
   return [...found];
 }

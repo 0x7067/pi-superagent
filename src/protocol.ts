@@ -898,7 +898,7 @@ export type ClientCommand =
   | {
       /**
        * A person manages a chat of their own: renames it, archives it, pins it, or removes it for good. Only a chat
-       * they started answers: the main chat, a work item's conversation and a fork belong to the session, the item and
+       * they started answers: the main chat and a fork belong to the session and
        * the task that owns them.
        */
       readonly type: "conversation.manage";
@@ -932,8 +932,7 @@ export type ClientCommand =
     }
   | {
       /**
-       * A person forks one of a conversation's messages: a work item's message opens a work item of its own, and a
-       * message of any other conversation opens a conversation of its own, both carrying the history up to the
+       * A person forks one of a conversation's messages: the fork opens a conversation of its own, carrying the history up to the
        * message. `direction` is what to do differently; without it the caller starts nothing, so it is required.
        */
       readonly type: "fork.submit";

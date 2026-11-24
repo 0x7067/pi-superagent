@@ -137,7 +137,7 @@ component ConfigScreen
           else
             text "None set: the session's own work has no weekly bound." font-size=13 color="text.secondary" testId="spend-none"
           row gap=8 align-items="center" flex-wrap="wrap"
-            input value=spendDraft input=editSpendDraft submit=saveSpendPool inputmode="decimal" placeholder=(live.spendOn ? "New pool in US dollars" : "Pool in US dollars, such as 50") aria-label="Weekly pool in US dollars" flex=1 min-width=0 min-height=36 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="spend-input"
+            input value=spendDraft input=editSpendDraft submit=saveSpendPool inputmode="decimal" placeholder=(live.spendOn ? "New pool in US dollars" : "Pool in US dollars, such as 50") aria-label="Weekly pool in US dollars" flex=1 min-width=0 min-height=44 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="spend-input"
             button press=saveSpendPool buttonStyle="bordered" disabled=(spendDraft.trim() == "" or spendSetPending) testId="spend-save"
               text (live.spendOn ? "Change" : "Set")
             if live.spendOn
