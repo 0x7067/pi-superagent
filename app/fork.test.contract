@@ -59,7 +59,7 @@ test "the main chat forks a message into a conversation of its own"
   // The fork is a conversation of its own, named by its first request and listed with the other bots.
   expect text "conversation-heading" == "Try the retry in the deploy job."
   expect tree has "conversation-901"
-  expect text "text-2-0" == "Hello agent"
+  expect text "text-2-0" == "Is the disk fix in?"
   expect text "text-4-0" == "Try the retry in the deploy job."
 
 test "a fork with no direction starts nothing, and cancelling keeps the chat as it was"

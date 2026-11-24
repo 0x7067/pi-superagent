@@ -9,7 +9,7 @@ test "the old session address lands on the main chat"
   clock +1
   expect state live.active == 1
   expect state routed == "1"
-  expect text "text-2-0" == "Hello agent"
+  expect text "text-2-0" == "Is the disk fix in?"
 
 test "the old session address with a conversation lands on that conversation"
   at "/sessions/repo?conversation=2"
@@ -20,4 +20,4 @@ test "the old session address with a conversation lands on that conversation"
   clock +1
   clock +1
   expect state routed == "2"
-  expect text "text-3-0" == "Answer in the second conversation"
+  expect text "text-3-0" == "Cleared 38 GB of old build caches; the export has room now."

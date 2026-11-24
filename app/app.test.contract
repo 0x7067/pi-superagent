@@ -23,13 +23,13 @@ test "a session shows its editorial transcript from a snapshot and streamed even
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
-  clock until state live.entries.2.text == "Streamed reply." within 15000
+  clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   expect tree has "bubble-2"
   expect tree missing "author-2"
-  expect text "text-2-0" == "Hello agent"
+  expect text "text-2-0" == "Is the disk fix in?"
   expect tree missing "role-2"
-  expect text "text-3-0" == "Hello, I am here."
-  expect text "text-4-0" == "Streamed reply."
+  expect text "text-3-0" == "Yes, it merged this morning in #212."
+  expect text "text-4-0" == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes."
   // On a phone Copy waits in the message's ⋯ menu.
   tap "message-actions-4"
   expect text "copy-reply-label-4" == "Copy"
@@ -50,7 +50,7 @@ test "offline waits a 1.5s grace period so brief blips stay quiet, then shows a 
   expect tree missing "connection-chat"
   clock +1600
   expect text "connection-chat" == "Reconnecting…"
-  expect text "text-3-0" == "Hello, I am here."
+  expect text "text-3-0" == "Yes, it merged this morning in #212."
 
 test "a refused request asks for a device token in a welcome card, keeps it, and lets the user disconnect from the menu"
   at "/repo"
@@ -260,7 +260,7 @@ test "a submitted prompt is sent, shown in the viewer's speaker card, and clears
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
-  clock until state live.entries.2.text == "Streamed reply." within 15000
+  clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   expect disabled "send"
   type "composer" "Please review the change"
   request GET "/test/typing/true"
@@ -532,7 +532,7 @@ test "offline disables sending, shows Retry after grace delay, and reconnecting 
   clock until state live.status == "live" within 15000
   expect tree missing "connection-row-chat"
   expect enabled "composer"
-  expect text "text-3-0" == "Hello, I am here."
+  expect text "text-3-0" == "Yes, it merged this morning in #212."
 
 test "a server that stays down backs off exponentially up to 10s, and resets after staying up 5s"
   at "/repo/chat/1"
@@ -630,7 +630,7 @@ test "an unacknowledged prompt is replayed once after reconnecting"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
-  clock until state live.entries.2.text == "Streamed reply." within 15000
+  clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   request POST "/test/mode" {"deaf": true}
   type "composer" "Please review the change"
   tap "send"
@@ -774,7 +774,7 @@ test "choosing a conversation switches the transcript on the same socket"
   clock until state live.active == 2 within 15000
   expect state routed == "2"
   request GET "/test/sockets/1"
-  expect text "text-3-0" == "Answer in the second conversation"
+  expect text "text-3-0" == "Cleared 38 GB of old build caches; the export has room now."
   // A bot's conversation is headed by the name it carries.
   expect text "conversation-heading" == "Answer the second question"
   back
@@ -783,7 +783,7 @@ test "choosing a conversation switches the transcript on the same socket"
   clock +1
   clock +1
   clock until state live.active == 1 within 15000
-  expect text "text-2-0" == "Hello agent"
+  expect text "text-2-0" == "Is the disk fix in?"
 
 test "invalid or unlisted conversation links land safely on the main chat"
   at "/repo/chat/9"
@@ -796,7 +796,7 @@ test "invalid or unlisted conversation links land safely on the main chat"
   expect state live.active == 1
   expect state routed == "1"
   expect state live.error == ""
-  expect text "text-2-0" == "Hello agent"
+  expect text "text-2-0" == "Is the disk fix in?"
 
 test "a person without an Access identity is welcomed for a display name once, and a signed-in person joins directly"
   at "/repo"

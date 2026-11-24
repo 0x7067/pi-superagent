@@ -18,7 +18,7 @@ test "a keyboard inset lifts the composer and the transcript's end above the key
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
-  clock until state live.entries.2.text == "Streamed reply." within 15000
+  clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   // The phone's whole height, less the chips above the transcript: 844 - 54.
   expect layout "transcript" height == 790
   // A finger's 44-point Attach, Voice and Send, inside the bar's 3 points of padding.
@@ -46,7 +46,7 @@ test "a rotation reflows the transcript and keeps its end in view"
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
-  clock until state live.entries.2.text == "Streamed reply." within 15000
+  clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   expect layout "transcript" height == 790
   expect state nearEnd == true
   // Turned onto its side: 844 by 390, the transcript between the header and the composer's row.
@@ -82,4 +82,4 @@ test "a socket that never delivers stops being live, shows Reconnecting, and the
   clock until state live.status == "live" within 15000
   clock +1600
   expect tree missing "connection-chat"
-  expect text "text-3-0" == "Hello, I am here."
+  expect text "text-3-0" == "Yes, it merged this morning in #212."

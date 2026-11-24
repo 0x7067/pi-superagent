@@ -152,7 +152,7 @@ test "a repository reset discards the old conversation and a prompt the app had 
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
-  clock until state live.entries.2.text == "Streamed reply." within 15000
+  clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   request POST "/test/mode" {"deaf": true}
   type "composer" "Old request"
   tap "send"

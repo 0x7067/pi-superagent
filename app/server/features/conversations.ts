@@ -89,7 +89,7 @@ export const conversations: Feature = {
       lostPage = undefined;
     }
     // Session s-alpha streams one more answer once connected.
-    if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "Streamed reply."));
+    if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "The runner now keeps 40 GB free, and last night's export finished in 12 minutes."));
     // The session `s-closing` loses its connection once it has said its piece.
     if (socket.data.id === "s-closing") setTimeout(() => socket.close(1001, "going away"), 200);
   },
