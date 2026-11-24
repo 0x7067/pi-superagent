@@ -19,7 +19,7 @@ theme
   text.secondary = light-dark(#505754, #b6bcb9)  pair=surface.page
   text.tertiary = light-dark(#646b68, #919794)  pair=surface.page
   signal.wait = light-dark(#0a7c66, #3cc2a2)  pair=surface.page
-  signal.wait-soft = light-dark(rgba(10, 124, 102, 0.10), rgba(60, 194, 162, 0.14))
+  signal.wait-soft = light-dark(rgba(10, 124, 102, 0.08), rgba(60, 194, 162, 0.14))
   signal.fail = light-dark(#b42318, #ff8f85)  pair=surface.page
   signal.fail-soft = light-dark(#fdf0ee, #3a1b18)
   signal.ok = light-dark(#505754, #b6bcb9)  pair=surface.page
