@@ -10,10 +10,6 @@
 // with nothing but their own words between them: one group of nine calls, more than a long group shows at once. s-split
 // holds a call, the assistant's own words and a second call, so each call stays an entry of its own.
 // Sessions with every kind of entry (s-kinds), and a run in flight with a retry and queued messages (s-queue).
-// Retired work items: s-work holds a main conversation and the conversations eight work items ran in before the coding
-// agent left the core, readable as history; conversation 8 carries the quiet machine line a control wrote there.
-// s-work-history adds the failed item's original request and setup failure to its durable conversation view.
-// s-work-preparing has the request before setup finishes; an earlier model failure is still in pi.live.
 // s-computer holds a turn in which the bot handed the person the browser's screen with browser_take_over.
 // s-nudge holds a turn the model ended with nothing, the host's nudge after it, and the answer that followed.
 // s-decided holds a turn with two calls a person answered on their approval cards: a push they allowed and a comment
@@ -65,10 +61,6 @@ const TRIGGER_EMAIL_ALIAS = "1-6e2d9a4c8b1f3e5a7c9d0b2f4a6c8e1d";
 // store would.
 export const forkedViews = new Map<number, unknown[]>();
 
-const failedWorkError = "The sandbox ran out of disk before the branch was pushed.";
-export const isWorkHistory = (id: string): boolean =>
-  id === "s-work-history" || id === "s-work-preparing";
-
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
 let sendStage = 0;
 /** s-send's stage, which a prompt.submit there and POST /test/stage move on. */
@@ -111,8 +103,8 @@ export const view = (socket: Socket, conversationId: number): unknown => {
   }
   if (socket.data.id === "s-turn-edges" && conversationId === 1) {
     const read = { id: "partial", name: "read", arguments: { path: "notes.txt" } };
-    const relay = { id: "sent", name: "work_item_message", arguments: { id: "12" } };
-    const check = { id: "check", name: "work_items", arguments: {} };
+    const relay = { id: "sent", name: "subagent_message", arguments: { id: "12" } };
+    const check = { id: "check", name: "subagent_list", arguments: {} };
     const tail = { id: "tail", name: "read", arguments: { path: "status.txt" } };
     entries = [
       requesting(2, "", [read]),
@@ -147,46 +139,6 @@ export const view = (socket: Socket, conversationId: number): unknown => {
     docs["pi.live"] = {
       runFailure: { taskId: 5, reason: "model_error", detail: "quota exceeded" },
     };
-  }
-  if (isWorkHistory(socket.data.id) && conversationId === 6) {
-    docs["pi.live"] = {
-      runFailure: {
-        taskId: 40,
-        first: 39,
-        reason: "model_error",
-        detail: "an older model failure",
-      },
-    };
-    entries = [
-      {
-        id: 41,
-        conversationId,
-        kind: "app.person-input",
-        data: { author: "lena", text: "Please tidy the chat.", images: [], at: stamp(41) },
-      },
-    ];
-    if (socket.data.id === "s-work-history")
-      entries.push({
-        id: 42,
-        conversationId,
-        kind: "app.work-item-failure",
-        data: {
-          message: "I could not set up the repository in my sandbox.",
-          error: failedWorkError,
-          at: stamp(42),
-        },
-      });
-  }
-  // s-work's held item: the main agent's hold, as the quiet machine line its control wrote in the conversation.
-  if (socket.data.id === "s-work" && conversationId === 8) {
-    entries = [
-      {
-        id: 2,
-        conversationId,
-        kind: "app.work-item-note",
-        data: { text: "On hold for ada until the product design is settled.", at: stamp(2) },
-      },
-    ];
   }
   if (socket.data.id === "s-tools" && conversationId === 1) {
     entries = [
@@ -453,9 +405,9 @@ export const view = (socket: Socket, conversationId: number): unknown => {
       user(2, 1, "[kim]\nPlease pass the dependency bump on."),
       user(3, 1, "[lena]\nI can take the review after lunch."),
       requesting(4, "Passing it on.", [
-        { id: "m1", name: "work_item_message", arguments: { id: "20", message: "Bump it" } },
+        { id: "m1", name: "subagent_message", arguments: { id: "20", message: "Bump it" } },
       ]),
-      resulting(5, { id: "m1", name: "work_item_message" }, "Queued."),
+      resulting(5, { id: "m1", name: "subagent_message" }, "Queued."),
       // A message the tool refused: the subagent had already finished.
       requesting(6, "Telling the subagent.", [
         { id: "m2", name: "subagent_message", arguments: { id: "gone", message: "Stop" } },
@@ -695,11 +647,11 @@ export const view = (socket: Socket, conversationId: number): unknown => {
       requesting(7, "", [
         {
           id: "m1",
-          name: "work_item_message",
+          name: "subagent_message",
           arguments: { id: "12", message: "Free the runner's disk" },
         },
       ]),
-      resulting(8, { id: "m1", name: "work_item_message" }, "Queued."),
+      resulting(8, { id: "m1", name: "subagent_message" }, "Queued."),
       user(9, 1, "[lena]\nI can take the review after lunch."),
       assistant(
         10,
@@ -944,7 +896,7 @@ export const view = (socket: Socket, conversationId: number): unknown => {
   if (socket.data.id === "s-silent" && conversationId === 1) {
     // A scheduled check that held its silence: its run's rows are the record, the run ends by tool with no chat
     // message, and the same words answering a person stay a message.
-    const look = { id: "read", name: "work_items", arguments: {} };
+    const look = { id: "read", name: "subagent_list", arguments: {} };
     const quiet = { id: "quiet", name: "nothing_to_report", arguments: {} };
     entries = [
       user(2, 1, "Scheduled instruction due now: Check whether item c1 finished or failed"),

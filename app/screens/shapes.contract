@@ -342,7 +342,14 @@ shape Bot
   next: number
   opened: number
 
+shape ForkBranch
+  id: number
+  title: string
+  depth: number
+
 shape Row
+  treeRoot: number
+  branches: ForkBranch[]
   id: number
   kind: string
   title: string

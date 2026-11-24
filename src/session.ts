@@ -68,7 +68,7 @@ import {
 } from "./workspaces.ts";
 import { readSettings, settingsKeysOf } from "./settings.ts";
 import { MadeForks } from "./fork.ts";
-import { retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
+import { RETIRED_TASK_KINDS, retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
 import {
   deleteTemplatesFrom,
   instanceDirectory,
@@ -366,6 +366,7 @@ const conversationSummary = (
   row: RowAttributes = {},
 ): ConversationSummary => ({
   id: conversation.id,
+  ...(conversation.parent ? { forkParent: conversation.parent.conversationId } : {}),
   ...(conversation.owner === undefined
     ? {}
     : { owner: { conversationId: conversation.owner.conversationId } }),
@@ -685,8 +686,19 @@ export class Session extends DurableObject<SessionEnv> {
     ]);
     // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
     // the Harness opens.
-    // The conversations the retired work items ran in, read before the Harness opens: nothing defines their document.
-    const retired = await retiredWorkConversations(storage, BACKGROUND_CONTEXT);
+    // A retained fork can still read its source. Keep that source closed until its fork goes.
+    const retainedSources: ConversationId[] = [];
+    if (!(await this.ctx.storage.get<boolean>("retired-coding-state-purged"))) {
+      const retired = await retiredWorkConversations(storage, BACKGROUND_CONTEXT);
+      const retirement = await storage.removeConversationsBeforeOpen(retired, "owned-tree");
+      retainedSources.push(
+        ...retired.filter((id) => retirement.kept.some((item) => item.id === id)),
+      );
+      if (retainedSources.length === 0) {
+        await storage.purgeDefinitionsBeforeOpen(["app.work-items"], RETIRED_TASK_KINDS);
+        await this.ctx.storage.put("retired-coding-state-purged", true);
+      }
+    }
     const removed = await storage.removeConversationsBeforeOpen(
       await legacyConversations(storage),
       "owned-tree",
@@ -827,12 +839,8 @@ export class Session extends DurableObject<SessionEnv> {
       },
       BACKGROUND_CONTEXT,
     );
-    // The work items left the core with the coding agent: what is still live of them is stopped, and the
-    // conversations they ran in become history (src/retired-work.ts). First, before any call below can resume the
-    // scheduler, so nothing of theirs runs again.
-    const retiredWork = await retireWorkItems(harness, retired, BACKGROUND_CONTEXT);
-    if (retiredWork.aborted > 0 || retiredWork.stopped > 0 || retiredWork.closed > 0)
-      console.log(JSON.stringify({ message: "Retired the work items", ...retiredWork }));
+    if (retainedSources.length > 0)
+      await retireWorkItems(harness, retainedSources, BACKGROUND_CONTEXT);
     // A workspace being deleted reports nothing: a report is a submission, which would start its work again.
     if (requested.length > 0 && !this.#deletionBegun) {
       await harness.commit(async (tx) => {

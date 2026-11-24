@@ -257,7 +257,7 @@ test "a message handed to a worker is one quiet line, and a refused relay shows 
   reload
   clock settle
   clock until state live.entries.length == 3 within 15000
-  expect state live.entries.2.relays.0.text == "worker"
+  expect state live.entries.2.relays.0.text == "subagent"
   expect tree has "relay-4-0"
   expect state live.entries.2.tools.length == 1
   expect state live.entries.2.toolsLabel == "Messaged subagent (1 failed)"

@@ -48,22 +48,25 @@ members App
   // The sections of the sheet (and of a wide window's sidebar), each bot once, in the first that holds it: Needs you
   // (waiting on the person, then failed), Working (with its subagents folded under it), Scheduled (soonest first),
   // Pinned (pin order), Recent (new results first, then latest opened).
-  derive needBots = sortBy(bots.filter(b => b.tier == 1 or b.tier == 2), b => b.tier * 100000000000000 + b.order)
+  derive roster = bots.filter(b => b.r.treeRoot == 0)
+  derive waitingBranches = bots.filter(b => b.r.treeRoot != 0 and (b.tier == 1 or b.tier == 2))
+  derive waitingRoots = waitingBranches.map(b => b.r.treeRoot)
+  derive needBots = sortBy(roster.filter(b => b.tier == 1 or b.tier == 2 or waitingRoots.includes(b.r.id)), b => b.tier * 100000000000000 + b.order)
   derive needSet = needBots.map(b => b.r.id)
-  derive workBots = sortBy(bots.filter(b => runIds.includes(b.r.id) and not needSet.includes(b.r.id)), b => markAt(markOf(since, `r|${b.r.id}|`)))
+  derive workBots = sortBy(roster.filter(b => runIds.includes(b.r.id) and not needSet.includes(b.r.id)), b => markAt(markOf(since, `r|${b.r.id}|`)))
   derive workSubs = workingWork.filter(w => w.parent != 0 and workBots.filter(b => b.r.id == w.parent).length > 0)
   derive workSet = needSet.concat(workBots.map(b => b.r.id))
   // A next run that has passed stays in Scheduled, first and overdue, until it runs; a routine on chosen days is shown by
   // its days.
-  derive schedBots = sortBy(bots.filter(b => b.next > 0 and not workSet.includes(b.r.id)), b => b.next)
+  derive schedBots = sortBy(roster.filter(b => b.next > 0 and not workSet.includes(b.r.id)), b => b.next)
   derive schedSet = workSet.concat(schedBots.map(b => b.r.id))
-  derive pinBots = bots.filter(b => b.r.pinned and not b.r.archived and not schedSet.includes(b.r.id))
+  derive pinBots = roster.filter(b => b.r.pinned and not b.r.archived and not schedSet.includes(b.r.id))
   derive pinSet = schedSet.concat(pinBots.map(b => b.r.id))
-  derive recentBots = sortBy(bots.filter(b => (b.state == "new" or b.opened > 0) and not b.r.archived and not pinSet.includes(b.r.id)), b => (b.state == "new" ? 0 : 100000000000000) - max(b.at, b.opened)).slice(0, 8)
+  derive recentBots = sortBy(roster.filter(b => (b.state == "new" or b.opened > 0 or b.r.branches.length > 0) and not b.r.archived and not pinSet.includes(b.r.id)), b => (b.state == "new" ? 0 : 100000000000000) - max(b.at, b.opened)).slice(0, 8)
   // A wide window has no chips: Main keeps the sidebar's first row while no section lists it.
-  derive mainBots = bots.filter(b => b.r.id == mainId and not pinSet.includes(b.r.id) and recentBots.filter(r => r.r.id == mainId).length == 0)
+  derive mainBots = roster.filter(b => b.r.id == mainId and not pinSet.includes(b.r.id) and recentBots.filter(r => r.r.id == mainId).length == 0)
   derive matchBots = bots.filter(b => b.r.searchText.includes(searchLower))
-  derive azBots = sortBy(bots, b => b.r.title.toLowerCase())
+  derive azBots = sortBy(roster, b => b.r.title.toLowerCase())
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
   derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
   derive targetMounted = resolvedTarget != 0
@@ -258,10 +261,10 @@ component HomeScreen
       if wideWeb and not sheet
         SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
       row flex=1 min-width=0
-        button press=retrySpaces popovertarget="workspace-menu" appearance="none" display="flex" align-items="center" gap=4 max-width="100%" min-height=(big ? 44 : 30) padding=(big ? "0 6px 0 0" : "0 6px") border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`Workspace: ${big ? repoShort : repoName}` testId="header-title"
+        button press=retrySpaces popovertarget="workspace-menu" appearance="none" display="flex" align-items="center" gap=4 max-width="100%" min-height=(big ? 44 : 34) padding=(big ? "0 6px 0 0" : "0 6px") border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`Workspace: ${big ? repoShort : repoName}` testId="header-title"
           :hover
             background-color="surface.hover"
-          text (big ? repoShort : repoName) font-size=(big ? 24 : 15) font-weight=(big ? 700 : 600) letter-spacing=(big ? "-0.02em" : "-0.01em") line-clamp=1 min-width=0 role="heading" aria-level=1 testId="repo-name"
+          text (big ? repoShort : repoName) font-size=(big ? 24 : 16) font-weight=(big ? 700 : 600) letter-spacing=(big ? "-0.02em" : "-0.01em") line-clamp=1 min-width=0 role="heading" aria-level=1 testId="repo-name"
           row flex-shrink=0 color="text.tertiary" padding-top=(big ? 3 : 1)
             Icon(kind="chevron-down", size=(big ? 13 : 11))
       button press=newBot(false) disabled=(live.status != "live" or madePending) appearance="none" width=(big ? 44 : 30) height=(big ? 44 : 30) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color=(live.status != "live" ? "text.tertiary" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label="New bot" testId="new-bot"
@@ -304,7 +307,7 @@ component HomeScreen
       row position="relative" width="100%" align-items="center" border-radius=(big ? "radius.card" : "radius.control") background-color="surface.chip"
         row position="absolute" left=(big ? 10 : 9) pointer-events="none" color="text.tertiary" align-items="center" justify-content="center" aria-hidden=true
           Icon(kind="search", size=(big ? 16 : 13))
-        input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search bots and messages" aria-label="Search bots and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(big ? 44 : 30) padding=(big ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(big ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(big ? 17 : 13) outline="none" testId="search-input"
+        input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search bots and messages" aria-label="Search bots and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(big ? 44 : 34) padding=(big ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(big ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(big ? 17 : 13) outline="none" testId="search-input"
           ::placeholder
             color="text.tertiary"
           :focus-visible
@@ -360,7 +363,7 @@ component HomeScreen
           if needBots.length > 0
             Section(title="Needs you", count=needBots.length, key="needs", big=big)
               for b, i in needBots key=b.r.id
-                BotRow(b=b, tag="row", claim=b.claim, tone=b.tone, stamp=whenShort(b.state == "waiting" ? needSince(live.needs, sheetWork, b.r.id) : markAt(markOf(since, `f|${b.r.id}|`)), nowMs, time.utcOffset), first=(i == 0), big=big)
+                BotRow(b=b, tag="row", claim=(b.tier <= 2 ? b.claim : "A fork needs you"), tone=b.tone, stamp=whenShort(b.state == "waiting" ? needSince(live.needs, sheetWork, b.r.id) : markAt(markOf(since, `f|${b.r.id}|`)), nowMs, time.utcOffset), first=(i == 0), big=big)
           if workBots.length > 0
             Section(title="Working", count=workBots.length + workSubs.length, key="working", big=big)
               for b, i in workBots key=b.r.id
@@ -440,7 +443,10 @@ component BotRow
     aimRow: action
     askChatDelete: action
     askChatName: action
+    filtering: bool
     live: Live
+    needIds: number[]
+    failIds: number[]
     scopeId: string
     setChatArchive: action
     setChatPicture: action
@@ -495,6 +501,15 @@ component BotRow
           text "Delete"
     else
       BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and b.r.id == live.active), scope=scopeId)
+    if b.r.branches.length > 0 and (tag == "az" or not filtering)
+      column role="group" aria-label=`Forks of ${b.r.title}` testId=`${tag}-branches-${b.r.id}`
+        for f in b.r.branches key=f.id
+          link href=scopePath(scopeId, `/chat/${f.id}`) display="flex" align-items="center" gap=8 min-height=(big ? 44 : 32) padding-left=(16 + min(f.depth, 6) * 14) padding-right=12 border-radius="radius.row" background-color=(f.id == live.active ? "surface.selected" : "transparent") color="text.secondary" aria-current=(f.id == live.active) aria-label=`Fork: ${f.title}` testId=(tag == "az" ? `az-${f.id}` : `conversation-${f.id}`)
+            :hover
+              background-color="surface.hover"
+            row color=(needIds.includes(f.id) ? "signal.wait" : (failIds.includes(f.id) ? "signal.fail" : "text.tertiary")) flex-shrink=0
+              Icon(kind="branch", size=14)
+            text f.title line-clamp=1 font-size=(big ? 15 : 13) min-width=0
 
 component BotLine
   props
@@ -508,17 +523,17 @@ component BotLine
     selected: bool
     scope: string
   view
-    link href=scopePath(scope, `/chat/${b.r.id}`) aria-current=selected title=b.r.phrase box-sizing="border-box" display="flex" align-items="center" gap=(big ? 12 : 10) width="100%" min-height=(big ? (claim == "" ? 48 : 60) : (claim == "" ? 32 : 40)) padding=(big ? "0 0 0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") background-color=(selected ? "surface.selected" : (big ? "surface.page" : "surface.sidebar")) color="text.primary" transition="background-color 140ms ease" testId=(tag == "row" ? `conversation-${b.r.id}` : `az-${b.r.id}`)
+    link href=scopePath(scope, `/chat/${b.r.id}`) aria-current=selected title=b.r.phrase box-sizing="border-box" display="flex" align-items="center" gap=(big ? 12 : 10) width="100%" min-height=(big ? (claim == "" ? 48 : 60) : (claim == "" ? 38 : 48)) padding=(big ? "0 0 0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") background-color=(selected ? "surface.selected" : (big ? "surface.page" : "surface.sidebar")) color="text.primary" transition="background-color 140ms ease" testId=(tag == "row" ? `conversation-${b.r.id}` : `az-${b.r.id}`)
       :hover
         background-color="surface.hover"
       row position="relative" flex-shrink=0
-        BotMark(picture=b.r.picture, size=(big ? 32 : 24), ident=(tag == "row" ? `row-picture-${b.r.id}` : `az-picture-${b.r.id}`))
+        BotMark(picture=b.r.picture, size=(big ? 32 : 28), ident=(tag == "row" ? `row-picture-${b.r.id}` : `az-picture-${b.r.id}`))
         if b.state == "waiting" or b.state == "failed" or b.state == "new"
           row position="absolute" top=-2 right=-2 width=(big ? 10 : 8) height=(big ? 10 : 8) box-sizing="border-box" border-radius="radius.pill" border-width=2 border-style="solid" border-color=(big ? "surface.page" : "surface.sidebar") background-color=(b.state == "waiting" ? "signal.wait" : (b.state == "failed" ? "signal.fail" : "text.tertiary")) aria-hidden=true testId=`${tag}-${b.state}-${b.r.id}`
       // A phone's rows part with a hairline that starts at the name, as a list's do.
       column flex=1 min-width=0 align-self="stretch" justify-content="center" gap=1 padding=(big ? "8px 16px 8px 0" : "3px 0") border-top-width=(big and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
         row gap=6 align-items="baseline" min-width=0
-          text b.r.title font-size=(big ? 17 : 13) font-weight=(big ? 500 : (selected ? 600 : 500)) letter-spacing="-0.01em" line-clamp=1 min-width=0 testId=(tag == "row" ? `row-title-${b.r.id}` : `az-title-${b.r.id}`)
+          text b.r.title font-size=(big ? 17 : 14) font-weight=(big ? 500 : (selected ? 600 : 500)) letter-spacing="-0.01em" line-clamp=1 min-width=0 testId=(tag == "row" ? `row-title-${b.r.id}` : `az-title-${b.r.id}`)
           if b.r.label != "" and tag == "row"
             text b.r.label font-size=(big ? 14 : 11) line-clamp=1 max-width="40%" flex-shrink=1 color="text.tertiary" testId=`row-label-${b.r.id}`
           row flex=1

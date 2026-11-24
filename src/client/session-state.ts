@@ -30,8 +30,6 @@ import {
   WORKER_INPUT_KIND,
   PERSON_CARD_TOOLS,
   turnOpener,
-  workItemFailure,
-  workItemNote,
   approvalDecided,
   type ApprovalDecided,
   type ConversationSummary,
@@ -556,10 +554,6 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
         : { speaker: { name: posted.name, picture: posted.picture } }),
       timestamp: posted.at,
     };
-  // A machine line one of the main agent's controls wrote into a work item's conversation: quiet, outside model context.
-  const noted = workItemNote(entry);
-  if (noted !== undefined)
-    return { ...base, role: "system", text: noted.text, timestamp: noted.at };
   const decided = approvalDecided(entry);
   if (decided !== undefined)
     return {
@@ -568,14 +562,6 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       text: "",
       decided: { decision: decided.decision, title: decided.title },
       timestamp: decided.at,
-    };
-  const failure = workItemFailure(entry);
-  if (failure !== undefined)
-    return {
-      ...base,
-      role: "failure",
-      text: failure.error ? `${failure.message}\n\n${failure.error}` : failure.message,
-      timestamp: failure.at,
     };
   if (CompactionEntry.is(entry)) {
     const text = first === undefined ? "" : messageText(first);

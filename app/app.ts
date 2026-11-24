@@ -906,7 +906,7 @@ const messagesOf = (
       } = execution;
       const args = recordOf(execution.args);
       if (isRelay(execution)) {
-        relayStrings.push(execution.name === "work_item_message" ? "worker" : "subagent");
+        relayStrings.push("subagent");
         continue;
       }
       if (execution.name === TAKE_OVER_TOOL && execution.status === "completed")
@@ -1186,6 +1186,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
     rows.push({
       id: main.id,
       kind: "chat",
+      treeRoot: 0,
+      branches: [],
       title: MAIN_BOT_NAME,
       phrase,
       searchText: `${MAIN_BOT_NAME} main chat bot ${phrase}`.toLowerCase(),
@@ -1217,6 +1219,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
     const row: Row = {
       id: chat.id,
       kind: "chat",
+      treeRoot: 0,
+      branches: [],
       title,
       phrase,
       searchText: `${title} ${chat.label ?? ""} ${phrase} chat bot`.toLowerCase(),
@@ -1240,6 +1244,8 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
     forks.push({
       id: conversation.id,
       kind: "fork",
+      treeRoot: 0,
+      branches: [],
       title,
       phrase,
       searchText: `${title} ${phrase}`.toLowerCase(),
@@ -1250,6 +1256,26 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       group: false,
       label: "",
     });
+  }
+  const children = new Map<number, Row[]>();
+  const byId = new Map(state.conversations.map((c) => [c.id, c]));
+  for (const fork of forks) {
+    const source = byId.get(fork.id);
+    const parent = source?.forkParent ?? source?.owner?.conversationId;
+    if (parent === undefined) continue;
+    const siblings = children.get(parent) ?? [];
+    siblings.push(fork);
+    children.set(parent, siblings);
+  }
+  for (const root of [...rows, ...archived]) {
+    const pending = (children.get(root.id) ?? []).map((row) => ({ row, depth: 1 })).reverse();
+    while (pending.length) {
+      const { row, depth } = pending.pop()!;
+      row.treeRoot = root.id;
+      root.branches.push({ id: row.id, title: row.title, depth });
+      for (const child of (children.get(row.id) ?? []).slice().reverse())
+        pending.push({ row: child, depth: depth + 1 });
+    }
   }
   return { rows, forks, archivedRows: archived };
 };

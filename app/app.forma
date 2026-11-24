@@ -10,7 +10,7 @@ theme
   surface.hover = light-dark(rgba(20, 40, 32, 0.05), rgba(220, 240, 232, 0.07))
   surface.mine = light-dark(#ecf0ee, #232825)
   surface.chip = light-dark(rgba(20, 40, 32, 0.05), rgba(220, 240, 232, 0.07))
-  surface.selected = light-dark(rgba(20, 40, 32, 0.06), rgba(220, 240, 232, 0.08))
+  surface.selected = light-dark(rgba(15, 111, 90, 0.10), rgba(118, 208, 178, 0.12))
   surface.highlight = light-dark(rgba(10, 124, 102, 0.10), rgba(60, 194, 162, 0.14))
   surface.proof = light-dark(#f3f7f5, #171a19)
   scrim.clear = light-dark(rgba(252, 254, 253, 0), rgba(17, 19, 18, 0))
@@ -41,9 +41,9 @@ theme
   shadow.focus: box-shadow = 0 0 0 2px focus.ring, 0 2px 4px shade.low, 0 12px 32px shade.lift
   shadow.ring: box-shadow = 0 0 0 1px focus.ring
   radius.tag: length = 4px
-  radius.row: length = 6px
-  radius.control: length = 6px
+  radius.row: length = 9px
+  radius.control: length = 8px
   radius.card: length = 10px
-  radius.sheet: length = 12px
+  radius.sheet: length = 14px
   radius.float: length = 20px
   radius.pill: length = 999px

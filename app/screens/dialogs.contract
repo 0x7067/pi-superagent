@@ -96,6 +96,7 @@ component BotDialogs
     importBot: action
     importDraft: string
     live: Live
+    submittedPending: bool
     newBotDraft: string
     pickPrimaryBot: action
     primaryChangedPending: bool
@@ -169,14 +170,19 @@ component BotDialogs
             text "Cancel"
           button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
             text `Create with ${groupPicked.length} ${groupPicked.length == 1 ? "bot" : "bots"}`
-    // The platform's own prompt for a template's code or link: Main adds the bot it describes.
-    dialog id="import-bot" role="alertdialog" aria-label="Import a bot"
-      input value=importDraft input=editImport placeholder="t_… or a link" aria-label="Template code or link" maxlength=2000 autofocus=true testId="import-bot-input"
-      text "The new bot starts with the template's name, picture, rules, skills and routines, and nobody's history." font-size=13 color="text.secondary" testId="import-bot-hint"
-      button press=importBot disabled=(importDraft.trim() == "") buttonStyle="filled" commandfor="import-bot" command="close" testId="import-bot-confirm"
-        text "Import"
-      button commandfor="import-bot" command="close" testId="import-bot-cancel"
-        text "Cancel"
+    dialog id="import-bot" aria-label="Import a bot" padding=24 border-radius="radius.float" max-width="26rem" width="100%"
+      column gap=14
+        text "Import a bot" font-size=22 font-weight=600 letter-spacing="-0.025em" role="heading" aria-level=2
+        text "Paste a bot’s xAI marketplace listing or a template code shared by another workspace." font-size=15 line-height="22px" color="text.secondary" testId="import-bot-hint"
+        link href="https://x.ai/bot/marketplace" target="_blank" rel="noopener noreferrer" min-height=44 display="flex" align-items="center" gap=6 color="fill.accent" font-size=14 font-weight=600 testId="import-marketplace"
+          text "Browse the xAI marketplace"
+          Icon(kind="external", size=13)
+        input value=importDraft input=editImport placeholder="Listing URL or template code" aria-label="Template code or link" maxlength=2000 autofocus=true min-height=44 padding="0 12px" background-color="surface.well" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" testId="import-bot-input"
+        row gap=8 justify-content="flex-end"
+          button commandfor="import-bot" command="close" buttonStyle="bordered" min-height=44 testId="import-bot-cancel"
+            text "Cancel"
+          button press=importBot disabled=(live.status != "live" or submittedPending or importDraft.trim() == "") buttonStyle="bordered-prominent" min-height=44 commandfor="import-bot" command="close" testId="import-bot-confirm"
+            text "Import"
     // The platform's own name prompt: a chat of the person's own, named in place. Empty words clear the name, and
     // the chat is then the agent's to name again from the person's next message.
     dialog id="chat-name" role="alertdialog" aria-label="Name this chat"

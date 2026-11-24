@@ -358,7 +358,7 @@ component Composer
             for a, i in shots key=a.path
               row gap=6 align-items="center" background-color="surface.proof" border-radius="radius.card" padding="4px 6px 4px 4px" testId=`shot-${i}`
                 image a.path width=36 height=36 border-radius="radius.control" object-fit="cover" aria-label=a.name testId=`shot-image-${i}`
-                button press=removeShot(a.path) disabled=submittedPending appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=26 min-height=26 border-radius="radius.pill" color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
+                button press=removeShot(a.path) disabled=submittedPending appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 44 : 28) min-height=(phone ? 44 : 28) border-radius="radius.pill" color="text.secondary" aria-label=`Remove ${a.name}` testId=`shot-remove-${i}`
                   Icon(kind="x", size=12)
         if shotError != ""
           text shotError role="alert" color="signal.fail" font-size=12 padding="0 8px" testId="attach-error"

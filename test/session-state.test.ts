@@ -91,28 +91,6 @@ describe("session state", () => {
     });
   });
 
-  it("renders a control's machine line in a work item's conversation as a quiet system line", () => {
-    const state = show(
-      initialSessionState,
-      viewOf([
-        {
-          id: 2,
-          conversationId: 1,
-          kind: "app.work-item-note",
-          data: { text: "On hold for Pedro until the design is settled.", at: 1_700_000_000_000 },
-        },
-        // A note without the words it says, or the instant it was written, is no note: it stays a plain entry.
-        { id: 3, conversationId: 1, kind: "app.work-item-note", data: { text: "No instant" } },
-      ]),
-    );
-    expect(state.snapshots[1]!.entries[0]).toMatchObject({
-      role: "system",
-      text: "On hold for Pedro until the design is settled.",
-      timestamp: 1_700_000_000_000,
-    });
-    expect(state.snapshots[1]!.entries[1]).toMatchObject({ role: "event" });
-  });
-
   it("renders the host's nudge after an empty answer as a quiet system line, not a person's message", () => {
     const state = show(
       initialSessionState,

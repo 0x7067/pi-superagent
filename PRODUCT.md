@@ -31,8 +31,7 @@ austerity.
 - The same contract builds for the web (served by the Worker behind Cloudflare Access), macOS and iOS.
 - A session is shared: several people may be in it at once, each under a display name.
 - Requests also arrive from schedules, from other bots and from event triggers; each lands in the bot's own chat.
-- The coding agent's work items have left the core (ADR 0001), and the app's views of them with it. A conversation one
-  ran in stays readable as history.
+- The coding agent's work items have left the core (ADR 0001), and the app's views of them with it. Their transcripts are removed when the workspace opens, subject to retained forks.
 
 ## Capabilities and Constraints
 

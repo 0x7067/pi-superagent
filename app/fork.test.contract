@@ -109,3 +109,28 @@ test "a message with no role of its own offers no fork action"
   tap "message-2" contextmenu
   expect tree has "message-more-2"
   expect text "fork-message-2" == "Fork from here"
+
+test "nested forks stay under the original bot on desktop and in the phone roster"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-fork-tree"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "row-branches-41"
+  expect tree has "conversation-42"
+  expect state live.rows.1.branches.1.depth == 2
+  tap "conversation-43"
+  clock settle
+  clock until state live.active == 43 within 15000
+  expect text "conversation-heading" == "Weekend edition"
+  resize 390x844
+  clock settle
+  tap "all-chip"
+  clock settle
+  tap "all-bots"
+  clock settle
+  expect tree has "az-branches-41"
+  tap "az-42"
+  clock settle
+  clock until state live.active == 42 within 15000

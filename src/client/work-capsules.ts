@@ -45,61 +45,17 @@ const CHECK_CMD =
 const INTERNAL_TOOL_PHRASE: Readonly<
   Record<string, { readonly past: string; readonly active: string; readonly summary: string }>
 > = {
-  work_item_message: {
-    past: "Messaged worker",
-    active: "Messaging worker",
-    summary: "messaged worker",
-  },
   subagent_message: {
     past: "Messaged subagent",
     active: "Messaging subagent",
     summary: "messaged subagent",
   },
-  work_item_start: { past: "Started work", active: "Starting work", summary: "started work" },
-  work_item_fork: { past: "Forked work", active: "Forking work", summary: "forked work" },
   conversation_fork: { past: "Forked chat", active: "Forking chat", summary: "forked chat" },
   conversation_entries: {
     past: "Read chat",
     active: "Reading chat",
     summary: "read a conversation",
   },
-  work_items: {
-    past: "Checked work",
-    active: "Checking work",
-    summary: "checked work items",
-  },
-  work_item_result: {
-    past: "Read result",
-    active: "Reading result",
-    summary: "checked work items",
-  },
-  work_item_changes: {
-    past: "Inspected diff",
-    active: "Inspecting diff",
-    summary: "inspected changes",
-  },
-  work_item_eval: {
-    past: "Evaluated work",
-    active: "Evaluating work",
-    summary: "evaluated work",
-  },
-  work_item_eval_read: {
-    past: "Read evaluation",
-    active: "Reading evaluation",
-    summary: "evaluated work",
-  },
-  work_item_eval_decide: {
-    past: "Decided evaluation",
-    active: "Deciding evaluation",
-    summary: "evaluated work",
-  },
-  work_item_ignore: { past: "Ignored item", active: "Ignoring item", summary: "updated work" },
-  work_item_unsubscribe: {
-    past: "Unsubscribed",
-    active: "Unsubscribing",
-    summary: "updated work",
-  },
-  work_item_drop: { past: "Dropped item", active: "Dropping item", summary: "updated work" },
   subagent_spawn: {
     past: "Started subagent",
     active: "Starting subagent",

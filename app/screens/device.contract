@@ -1,3 +1,4 @@
+use SheetHeader from "./parts.contract"
 use DeviceItem, Devices, Minted, Mono, Time, deviceTitle, deviceUse, routeView from "./shapes.contract"
 
 members App
@@ -83,11 +84,7 @@ component DeviceScreen
     time: Time
     tokenCopied: bool
   view
-    header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
-      button id="back" press=back buttonStyle="glass" aria-label="Close" testId="device-close"
-        image "symbol:close"
-      text "Devices" font-size=17 font-weight=600 role="heading" aria-level=1
-      row width=36
+    SheetHeader(title="Devices", ident="device", nested=false)
     scroll flex=1 min-height=0
       column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
         text "The apps and scripts signed in as you with a device token. Revoke one you lost or no longer use: it is signed out at once, and your other devices stay signed in." font-size=14 color="text.secondary" testId="devices-caption"

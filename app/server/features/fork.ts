@@ -48,7 +48,12 @@ export const fork: Feature = {
       forkedConversations.set(forkedId, { title, parent: command.conversationId });
       send(socket, {
         type: "conversation.created",
-        conversation: { id: forkedId, owner: { conversationId: 1 }, title },
+        conversation: {
+          id: forkedId,
+          forkParent: command.conversationId,
+          owner: { conversationId: 1 },
+          title,
+        },
       });
       send(socket, { ...result, ok: true, conversationId: forkedId });
     },

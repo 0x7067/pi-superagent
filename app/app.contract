@@ -54,6 +54,8 @@ routes nav
 
 component App
   provide
+    failIds
+    needIds
     accountLabel
     activeForms
     activeGroup

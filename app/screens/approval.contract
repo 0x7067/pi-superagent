@@ -80,9 +80,9 @@ component ApprovalCard
             row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
             text `${availableDecisions.length} waiting` font-size=12 font-weight=600 color="signal.wait" flex=1 font-variant-numeric="tabular-nums" testId="deck-count"
             if availableDecisions.length > 1
-              row gap=0 align-items="center" margin=(phone ? "-14px -19px -14px 0" : "0 -4px 0 0") role="tablist" aria-label="Waiting calls" testId="decision-dots"
+              row gap=0 min-width=0 max-width="65%" overflow-x="auto" align-items="center" margin=(phone ? "-14px -8px -14px 0" : "0 -4px 0 0") role="tablist" aria-label="Waiting calls" testId="decision-dots"
                 for k in range(availableDecisions.length) key=`dot-${k}`
-                  button press=pickDecision(k) appearance="none" display="flex" align-items="center" justify-content="center" width=(phone ? 44 : 16) height=(phone ? 44 : 20) padding=0 role="tab" aria-selected=(k == decisionIndex) aria-label=`Call ${k + 1} of ${availableDecisions.length}` testId=`decision-dot-${k}`
+                  button press=pickDecision(k) appearance="none" display="flex" align-items="center" justify-content="center" flex-shrink=0 width=(phone ? 44 : 20) height=(phone ? 44 : 20) padding=0 role="tab" aria-selected=(k == decisionIndex) aria-label=`Call ${k + 1} of ${availableDecisions.length}` testId=`decision-dot-${k}`
                     row width=6 height=6 border-radius="radius.pill" background-color=(k == decisionIndex ? "text.secondary" : "line.strong")
           // A question is read whole: the person answers it from this card alone.
           if d.question
@@ -156,18 +156,18 @@ component ApprovalCard
               text (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? (approvalMore == d.identity ? "Hide command" : "Show command") : (approvalMore == d.identity ? "Hide details" : "Show details"))
               Icon(kind=(approvalMore == d.identity ? "chevron-down" : "chevron-right"), size=10)
           row flex=1
-          button press=decide(d, "deny") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-deny"
+          button press=decide(d, "deny") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=36 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-deny"
             :hover
               background-color="surface.hover"
               color="text.primary"
             text d.denyLabel
           if d.offerAlways
-            button press=decide(d, "always") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-always"
+            button press=decide(d, "always") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=36 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-always"
               :hover
                 background-color="surface.hover"
                 color="text.primary"
               text "Always allow"
-          button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=30 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
+          button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
             :hover
               background-color="fill.accent-hover"
             text d.allowLabel
