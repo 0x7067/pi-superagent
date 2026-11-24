@@ -77,6 +77,9 @@ test "Allow and Deny on a Waiting on you row answer that call without opening it
   clock settle
   clock until state live.needs.length == 2 within 15000
   expect text "attention-count" == "2"
+  // Both calls send a drafted message, so their answers are Send and Discard.
+  expect text "need-allow-a-31" == "Send"
+  expect text "need-deny-a-32" == "Discard"
   tap "need-allow-a-31"
   request GET "/test/decided/31/allow"
   clock settle

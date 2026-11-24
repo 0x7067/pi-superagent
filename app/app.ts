@@ -2899,6 +2899,7 @@ const needsOf = (
     taskId,
     preview: card.body?.text ?? card.inputs[0]?.value ?? "",
     quick: QUICK_KINDS.has(card.kind),
+    draft: card.kind === "message",
   })),
   ...forms.map((form) => ({
     key: `f-${form.id}`,
@@ -2909,6 +2910,7 @@ const needsOf = (
     taskId: 0,
     preview: "",
     quick: false,
+    draft: false,
   })),
 ];
 

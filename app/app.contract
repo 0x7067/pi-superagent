@@ -319,6 +319,8 @@ shape Need
   taskId: number
   preview: string
   quick: bool
+  // A draft the bot would send: answered with Send and Discard, as its card is.
+  draft: bool
 
 // A bot's row in the sidebar with the one state it has, if any: "waiting" on the person, "failed", "working", or
 // "next" with the time it next runs; "" for a healthy bot, which shows its name alone.
@@ -5158,7 +5160,7 @@ component TurnCaption
         text duration font-variant-numeric="tabular-nums" flex-shrink=0 testId=`turn-time-${id}`
 
 // A call waiting on the person, as the list's lifted card holds it: what it would do, the bot and what it would send,
-// and Allow and Deny where one tap may answer it. The words open the call in its chat.
+// and Allow and Deny where one tap may answer it (Send and Discard for a draft). The words open the call in its chat.
 component NeedRow
   props
     n: Need
@@ -5176,8 +5178,8 @@ component NeedRow
         text needSub(n, bot) width="100%" font-size=(phone ? 14 : 12) line-height=(phone ? "19px" : "16px") color="text.secondary" line-clamp=1 testId=`need-sub-${n.key}`
       if n.quick
         row gap=(phone ? 8 : 4) align-items="center"
-          QuickButton(label="Allow", press=allow, busy=busy, go=true, phone=phone, ident=`need-allow-${n.key}`)
-          QuickButton(label="Deny", press=deny, busy=busy, go=false, phone=phone, ident=`need-deny-${n.key}`)
+          QuickButton(label=(n.draft ? "Send" : "Allow"), press=allow, busy=busy, go=true, phone=phone, ident=`need-allow-${n.key}`)
+          QuickButton(label=(n.draft ? "Discard" : "Deny"), press=deny, busy=busy, go=false, phone=phone, ident=`need-deny-${n.key}`)
 
 // Allow, in the green tint that marks where a person acts, or Deny, plain: a phone's 44-point target around a smaller
 // pill, a wider window's 28.
