@@ -1,0 +1,213 @@
+// The session's conversations: the rows a scenario lists, what a conversation holds when it is opened or paged, and
+// search across them.
+//   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
+import { json, send, type CommandResult, type Feature, type Socket } from "../core.ts";
+import { append, assistant, range, stamp, user } from "../entries.ts";
+import { defaultBotPicture, deletedChats } from "./chats.ts";
+import { forkedConversations } from "./fork.ts";
+import { isWorkHistory, view } from "./transcripts.ts";
+
+let lastOpened: number | undefined;
+let lostPage: CommandResult | undefined;
+
+const owned = (ids: number[]): { id: number; owner?: { conversationId: number } }[] =>
+  ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
+
+/**
+ * The session's conversations as the Worker lists them: the main one, the bots a person made (`botsOf`), and the
+ * others each owned by a task of it. A session with the activity graph lists the conversations its tasks work in (5
+ * to 9), as the Worker does.
+ */
+type ConversationRow = {
+  id: number;
+  owner?: { conversationId: number };
+  title?: string;
+  picture?: string;
+};
+
+/** The bots a scenario keeps besides Main, by conversation: chats a person made, each with the name it carries. */
+const botsOf = (id: string): Readonly<Record<number, string>> =>
+  id === "s-activity" || id === "s-busy"
+    ? { 5: "Fix login redirect", 7: "Tidy the docs", 8: "Rate limit", 9: "Bump the dependencies" }
+    : id === "s-shot"
+      ? { 2: "Free the runner's disk" }
+      : id === "s-multi"
+        ? { 2: "Answer the second question" }
+        : id === "s-said"
+          ? { 2: "Release notes" }
+          : {};
+
+export const conversationsOf = (id: string): ConversationRow[] => {
+  // A busy session's six pieces of work: four bots' conversations, a subagent's, and the one a second subagent takes
+  // at the last step.
+  const ids =
+    id === "s-busy"
+      ? [1, 5, 6, 7, 8, 9, 10]
+      : id === "s-work" || isWorkHistory(id) || id === "s-shot"
+        ? [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        : id === "s-activity"
+          ? [1, 5, 6, 7, 8, 9]
+          : id === "s-fork"
+            ? [1, 2, 4]
+            : ["s-multi", "s-quiet", "s-people", "s-said"].includes(id)
+              ? [1, 2]
+              : [1];
+  const bots = botsOf(id);
+  // A conversation a fork made is listed with the name its first request gave it, as the Worker lists one.
+  return [
+    ...owned(ids).map((row) =>
+      bots[row.id] === undefined
+        ? row
+        : { id: row.id, title: bots[row.id], picture: defaultBotPicture(row.id) },
+    ),
+    ...[...forkedConversations].map(([forked, fork]) => ({
+      id: forked,
+      owner: { conversationId: 1 },
+      title: fork.title,
+    })),
+  ];
+};
+
+/** One line of the last thing each bot said, as plain text, as the Worker lists it with the bot's row. */
+const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+  "s-said": {
+    1: "Deployed to staging, see the notes.",
+    2: "Release notes v2 is ready: fixes and features.",
+  },
+};
+
+export const conversations: Feature = {
+  rows: (socket: Socket) =>
+    conversationsOf(socket.data.id).map((row) => {
+      const said = SAID[socket.data.id]?.[row.id];
+      return said === undefined ? row : { ...row, said };
+    }),
+  connected(socket: Socket) {
+    if (socket.data.id === "s-page-lost" && socket.data.connection > 1 && lostPage !== undefined) {
+      send(socket, { ...lostPage, ok: true, page: { items: [user(2, 1, "Stale reply")] } });
+      lostPage = undefined;
+    }
+    // Session s-alpha streams one more answer once connected.
+    if (socket.data.id === "s-alpha") append(socket, 1, assistant(4, 1, "Streamed reply."));
+    // The session `s-closing` loses its connection once it has said its piece.
+    if (socket.data.id === "s-closing") setTimeout(() => socket.close(1001, "going away"), 200);
+  },
+  commands: {
+    "session.search"(socket, command, result) {
+      // "disk" is found twice, "many" in more messages than are listed, "broken" fails, anything else is in no message.
+      const term = String(command.term).toLowerCase();
+      if (term === "broken") {
+        send(socket, { ...result, ok: false, error: { code: "failed", message: "Search failed" } });
+      } else {
+        const matches =
+          term === "disk" || term === "many"
+            ? [
+                {
+                  conversationId: 1,
+                  entryId: 2,
+                  role: "user",
+                  author: "kim",
+                  snippet: "Is the disk fix in?",
+                  at: 1_700_000_000_000,
+                },
+                {
+                  conversationId: 2,
+                  entryId: 4,
+                  role: "assistant",
+                  snippet: "…free the runner's disk before the export…",
+                  at: 1_699_900_000_000,
+                },
+              ]
+            : term === "ancient"
+              ? [
+                  {
+                    conversationId: 1,
+                    entryId: 10,
+                    role: "user",
+                    author: "kim",
+                    snippet: "Question 10 (ancient)",
+                    at: stamp(10),
+                  },
+                ]
+              : term === "ghost"
+                ? [
+                    {
+                      conversationId: 1,
+                      entryId: 1,
+                      role: "user",
+                      author: "kim",
+                      snippet: "Vanished ghost entry",
+                      at: stamp(1),
+                    },
+                  ]
+                : term === "needle"
+                  ? [
+                      {
+                        conversationId: 1,
+                        entryId: 23,
+                        role: "assistant",
+                        snippet: "Found the needle.",
+                        at: stamp(23),
+                      },
+                    ]
+                  : [];
+        send(socket, {
+          ...result,
+          ok: true,
+          matches,
+          ...(term === "many" ? { truncated: true } : {}),
+        });
+      }
+      return;
+    },
+    "conversation.entries"(socket, command, result) {
+      if (socket.data.id === "s-page-lost" && socket.data.connection === 1 && command.limit !== 1) {
+        lostPage = result;
+        return;
+      }
+      // A page of the stored entries in the range asked for, as many as the limit allows.
+      const maxStored = socket.data.id === "s-deep-history" ? 125 : 21;
+      const from = Math.max(2, command.minEntryId ?? 2);
+      const to = Math.min(maxStored, command.maxEntryId ?? maxStored);
+      const all = from > to ? [] : range(from, to);
+      const ordered = command.order === "ascending" ? all : all.reverse();
+      const items = ordered.slice(0, command.limit);
+      send(socket, {
+        ...result,
+        ok: true,
+        page: { items, ...(ordered.length > items.length ? { next: { more: true } } : {}) },
+      });
+    },
+    "conversation.open"(socket, command, result) {
+      if (deletedChats.has(command.conversationId)) {
+        // A chat a person removed is gone: its transcript is unreachable, as the Worker's own removal leaves it.
+        send(socket, {
+          ...result,
+          ok: false,
+          error: {
+            code: "command_failed",
+            message: `Conversation ${command.conversationId} does not exist`,
+          },
+        });
+        return;
+      }
+      lastOpened = command.conversationId;
+      send(socket, {
+        type: "conversation.view",
+        conversationId: command.conversationId,
+        view: view(socket, command.conversationId),
+      });
+      send(socket, { ...result, ok: true });
+    },
+  },
+  open: [
+    (request, { url }) => {
+      const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
+      if (opened !== null && request.method === "GET") {
+        const holds = lastOpened === Number(opened[1]);
+        return json({ holds }, holds ? 200 : 409);
+      }
+      return undefined;
+    },
+  ],
+};
