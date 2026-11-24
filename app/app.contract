@@ -683,6 +683,8 @@ fn deviceTitle(label: string, older: bool): string = older ? "Older devices" : (
 fn deviceUse(lastUsedAt: number, offset: number): string = lastUsedAt == 0 ? "never used" : `last used ${formatDate(lastUsedAt, offset, "medium")}`
 fn moreNoun(n: number): string = `Show ${n} more`
 // The soonest time a bot next runs: the work that sleeps until a time, or a routine of its that is not paused; 0 if none.
+// A day of the week, short, at a fixed offset east of UTC: 1 January 1970 was a Thursday.
+fn weekdayShort(at: number, offset: number): string = match ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].at((floor((at + offset * 60000) / 86400000) + 4) % 7) { case some(d) => d, case none => "" }
 fn nextRun(id: number, work: Work[], sched: Sched[]): number = match sortBy(work.filter(w => w.id == id and w.wakeAt != 0).map(w => w.wakeAt).concat(sched.filter(s => s.conversation == id and not s.paused and s.nextAt != 0).map(s => s.nextAt)), t => t).at(0) { case some(t) => t, case none => 0 }
 fn botLine(r: Row, waiting: number[], stuck: number[], working: number[], work: Work[], sched: Sched[]): BotLine = waiting.includes(r.id) ? BotLine(r=r, state="waiting", at=0) : (stuck.includes(r.id) ? BotLine(r=r, state="failed", at=0) : (working.includes(r.id) ? BotLine(r=r, state="working", at=0) : BotLine(r=r, state=(nextRun(r.id, work, sched) == 0 ? "" : "next"), at=nextRun(r.id, work, sched))))
 // A waiting call's second line: its bot, and what it would send, else what kind of call it is.
@@ -3300,16 +3302,16 @@ component App
                         if l.r.manageable
                           // A chat of the person's own: the row, and the ⋯ at its trailing edge that asks for what may
                           // be done to it. Nothing of the verbs shows until that is tapped.
-                          ChatRow(r=l.r, state=l.state, at=l.at, day=today, offset=time.utcOffset, primary=(l.r.id == live.primaryBot), selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId, name=askChatName(l.r.id, l.r.title), picture=setChatPicture(l.r.id), pin=setChatPin(l.r.id, true), unpin=setChatPin(l.r.id, false), archive=setChatArchive(l.r.id, true), unarchive=setChatArchive(l.r.id, false), share=shareBot(l.r.id), remove=askChatDelete(l.r.id, l.r.title))
+                          ChatRow(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId, name=askChatName(l.r.id, l.r.title), picture=setChatPicture(l.r.id), pin=setChatPin(l.r.id, true), unpin=setChatPin(l.r.id, false), archive=setChatArchive(l.r.id, true), unarchive=setChatArchive(l.r.id, false), share=shareBot(l.r.id), remove=askChatDelete(l.r.id, l.r.title))
                         else
-                          BotLink(r=l.r, state=l.state, at=l.at, day=today, offset=time.utcOffset, primary=(l.r.id == live.primaryBot), selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId)
+                          BotLink(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId)
                   // A conversation a person forked from a message: named by its first request, and its own row.
                   if forkLines.length > 0
                     column gap=(phone ? 8 : 6) testId="forks"
                       text "Forks" font-size=(phone ? 13 : 11) font-weight=600 color="text.tertiary" padding=(phone ? "0 4px" : "0 8px")
                       column gap=rowGap border-radius=(phone ? "radius.sheet" : "0") background-color=(phone ? "surface.card" : "transparent") overflow=(phone ? "hidden" : "visible")
                         for l, i in forkLines key=l.r.id
-                          BotLink(r=l.r, state=l.state, at=l.at, day=today, offset=time.utcOffset, primary=false, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId)
+                          BotLink(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId)
                   // The chats a person archived: out of the active list, in a fold of their own, still readable and
                   // still answering at their address, and back in the list when they are unarchived.
                   if archivedLines.length > 0
@@ -3322,7 +3324,7 @@ component App
                       if archivedOpen
                         column gap=rowGap border-radius=(phone ? "radius.sheet" : "0") background-color=(phone ? "surface.card" : "transparent") overflow=(phone ? "hidden" : "visible")
                           for l, i in archivedLines key=l.r.id
-                            ChatRow(r=l.r, state=l.state, at=l.at, day=today, offset=time.utcOffset, primary=false, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId, name=askChatName(l.r.id, l.r.title), picture=setChatPicture(l.r.id), pin=setChatPin(l.r.id, true), unpin=setChatPin(l.r.id, false), archive=setChatArchive(l.r.id, true), unarchive=setChatArchive(l.r.id, false), share=shareBot(l.r.id), remove=askChatDelete(l.r.id, l.r.title))
+                            ChatRow(r=l.r, state=l.state, at=l.at, now=(time.epochAtZero + clock), offset=time.utcOffset, selected=(l.r.id == live.active and wide), first=(i == 0), phone=phone, scope=scopeId, name=askChatName(l.r.id, l.r.title), picture=setChatPicture(l.r.id), pin=setChatPin(l.r.id, true), unpin=setChatPin(l.r.id, false), archive=setChatArchive(l.r.id, true), unarchive=setChatArchive(l.r.id, false), share=shareBot(l.r.id), remove=askChatDelete(l.r.id, l.r.title))
                       else
                         row height=archivedRoom aria-hidden=true testId="archived-room"
               // The sidebar's foot, quiet: Connect apps with how many apps work, and a line only while a background
@@ -4000,6 +4002,9 @@ component App
                             text (activeRole != "" ? activeRole : "Add a label") line-clamp=1
                         else
                           text live.activeTitle font-size=19 font-weight=600 color="text.primary" text-align="center" line-clamp=2 overflow-wrap="anywhere" testId="details-name"
+                        // The bot the workspace opens on says so here, and nowhere in the sidebar.
+                        if live.active == live.primaryBot
+                          text "Primary bot" font-size=12 color="text.tertiary" testId="details-primary"
                       row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.chip" testId="details-tabs"
                         for t in ["details", "library", "computer"] key=t
                           button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "shadow.low" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
@@ -5297,9 +5302,8 @@ component BotLink
     r: Row
     state: string
     at: number
-    day: string
+    now: number
     offset: number
-    primary: bool
     selected: bool
     first: bool
     phone: bool
@@ -5308,16 +5312,15 @@ component BotLink
     link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected title=r.phrase display="flex" align-items="stretch" min-height=(phone ? 44 : 32) padding=(phone ? "0 0 0 16px" : "0 8px") border-radius=(phone ? "0" : "radius.row") background-color=(selected ? "surface.selected" : "transparent") transition="background-color 140ms ease" testId=`conversation-${r.id}`
       :hover
         background-color="surface.hover"
-      ConversationRow(r=r, state=state, at=at, day=day, offset=offset, primary=primary, selected=selected, first=first, phone=phone, edge=true)
+      ConversationRow(r=r, state=state, at=at, now=now, offset=offset, selected=selected, first=first, phone=phone, edge=true)
 
 component ConversationRow
   props
     r: Row
     state: string
     at: number
-    day: string
+    now: number
     offset: number
-    primary: bool
     selected: bool
     first: bool
     phone: bool
@@ -5330,8 +5333,6 @@ component ConversationRow
         // The name takes the room the state leaves, and only a name longer than that room is cut.
         row gap=6 align-items="center" flex=1 min-width=0
           text r.title font-size=(phone ? 16 : 13) font-weight=(selected ? 500 : 400) color="text.primary" line-clamp=1 min-width=0 testId=`row-title-${r.id}`
-          if primary and r.kind == "chat"
-            text "★" aria-label="Primary bot" font-size=10 color="text.tertiary" flex-shrink=0 testId="row-primary"
           if r.label != ""
             text r.label font-size=(phone ? 13 : 11) line-clamp=1 max-width="40%" flex-shrink=1 color="text.tertiary" testId=`row-label-${r.id}`
         if state == "waiting"
@@ -5343,21 +5344,23 @@ component ConversationRow
         if state == "working"
           // A quiet grey ring, not the platform's tinted spinner: green is kept for where a person acts.
           row width=11 height=11 flex-shrink=0 margin-right=(phone ? 2 : 1) border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation="turn 900ms linear infinite" aria-label="Running" role="img" testId=`row-working-${r.id}`
-        if state == "next"
-          row flex-shrink=0 font-size=(phone ? 15 : 12) color="text.tertiary" testId=`row-state-${r.id}`
-            if formatDate(at, offset, "iso") == day
+        // The next run, never a past one: its time within a day, else its weekday and time, else its date.
+        if state == "next" and at > now
+          row flex-shrink=0 font-size=(phone ? 15 : 12) color="text.tertiary" font-variant-numeric="tabular-nums" testId=`row-state-${r.id}`
+            if at - now < 86400000
               time datetime=at format="time-short"
+            else if at - now < 518400000
+              text `${weekdayShort(at, offset)} ${formatTime(at, offset, "short")}`
             else
-              time datetime=at format="date-short"
+              text formatDate(at, offset, "month-day")
 
 component ChatRow
   props
     r: Row
     state: string
     at: number
-    day: string
+    now: number
     offset: number
-    primary: bool
     selected: bool
     first: bool
     phone: bool
@@ -5378,7 +5381,7 @@ component ChatRow
       link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected title=r.phrase flex=1 min-width=0 display="flex" align-items="stretch" min-height=(phone ? 44 : 32) padding=(phone ? "0 0 0 16px" : "0 2px 0 8px") border-radius=(phone ? "0" : "radius.row") transition="background-color 140ms ease" testId=`conversation-${r.id}`
         :hover
           background-color="surface.hover"
-        ConversationRow(r=r, state=state, at=at, day=day, offset=offset, primary=primary, selected=selected, first=first, phone=phone, edge=false)
+        ConversationRow(r=r, state=state, at=at, now=now, offset=offset, selected=selected, first=first, phone=phone, edge=false)
       // The row's own menu: the platform's pull-down, holding what a person may do to this chat.
       row align-items="center" flex-shrink=0 padding-right=4 border-top-width=(phone and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
         button popovertarget=`chat-menu-${r.id}` appearance="none" box-sizing="border-box" width=(phone ? 44 : 24) height=(phone ? 44 : 24) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" flex-shrink=0 color="text.tertiary" opacity=(phone or selected ? 1 : 0) transition="background-color 140ms ease, color 140ms ease, opacity 140ms ease" aria-label=`Manage ${r.title}` testId=`row-actions-${r.id}`

@@ -13,7 +13,6 @@ test "the details panel is closed by default, opens from the bot's name and the 
   clock settle
   expect tree missing "details-panel"
   expect text "row-label-40" == "Analyst"
-  expect tree has "row-primary"
   type "search-input" "Analyst"
   expect tree has "conversation-40"
   expect tree missing "conversation-1"
@@ -26,6 +25,7 @@ test "the details panel is closed by default, opens from the bot's name and the 
   expect tree has "details-panel"
   expect text "details-name" == "Research"
   expect text "details-label" == "Analyst"
+  expect tree missing "details-primary"
   // Beside the chat: the chat narrows to make room for it, and is not covered.
   expect layout "details-panel" width == 340
   expect state panelRoom == 340
@@ -190,6 +190,7 @@ test "a bot of the person's own takes a label from its details, and the main bot
   clock settle
   // Main belongs to the session: its name and picture show, and nothing on it can be changed or shared here.
   expect text "details-name" == "Main"
+  expect text "details-primary" == "Primary bot"
   expect tree missing "details-label"
   expect tree missing "details-share"
 
