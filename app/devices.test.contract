@@ -48,10 +48,7 @@ test "Devices lists each device and its use, and Connect another device mints a 
   clock settle
   clock +5
   expect state shownToken == ""
-  tap "all-chip"
-  clock settle
-  tap "settings-button"
-  clock settle
+  // Back in the settings, Devices opens again.
   tap "settings-devices"
   clock settle
   clock data

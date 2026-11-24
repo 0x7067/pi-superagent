@@ -20,6 +20,7 @@ members App
   state heldChips: number[] = []
   state pageLeft = 0
   state pageWidth = 0
+  state alignedPages = ""
   state chipAimed = 0
   derive allRows = live.rows.concat(live.forks).concat(live.archivedRows)
   derive needIds = live.needs.filter(n => not answered.includes(n.key)).map(n => ownerConv(n.conversationId, sheetWork))
@@ -75,6 +76,7 @@ members App
     let now = time.epochAtZero + performanceNow()
     since = failIds.map(id => sinceNext(since, `f|${id}|`, now)).concat(runIds.map(id => sinceNext(since, `r|${id}|`, now)))
   action alignPage
+    alignedPages = `${live.active}:${pageIds.join(",")}`
     scrollIntoView(`page-${live.active}`, block="nearest", inline="start", behavior="instant")
   action openChip(id: number)
     nearEnd = true
@@ -92,12 +94,14 @@ members App
   action pagesMoved(left: number, top: number, e: ScrollEvent)
     pageLeft = left
     pageWidth = e.clientWidth
-  // The pages came to rest: the one in view is the open conversation.
+  // The pages came to rest: the one in view is the open conversation. A rest the pages' own change caused, a
+  // clamp when a page came or went before they were aligned again, opens nothing.
   action pagesSettled
     let i = pageWidth > 0 ? floor(pageLeft / pageWidth + 0.5) : 0
     let target = match pageIds.at(i) { case some(id) => id, case none => 0 }
+    let person = swiping or alignedPages == `${live.active}:${pageIds.join(",")}`
     swiping = false
-    if chipsOn and target != 0 and target != live.active
+    if chipsOn and person and target != 0 and target != live.active
       haptic("selection")
       openChip(target)
   action aimChip(id: number)
