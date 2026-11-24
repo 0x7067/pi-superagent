@@ -219,16 +219,17 @@ test "leaving a bot other than Main opens the bot chosen, by chip, All row, All 
   clock settle
   expect state live.active == 3
   request GET "/test/opened/3"
+  // A pinned row: the sheet lists it from the start, as bots 11 to 13 are listed only once their timed lines arrive.
   tap "all-chip"
   clock settle
-  tap "conversation-11"
+  tap "conversation-14"
   clock settle
-  clock until state live.active == 11 within 15000
+  clock until state live.active == 14 within 15000
   clock settle
   clock +1000
   clock settle
-  expect state live.active == 11
-  request GET "/test/opened/11"
+  expect state live.active == 14
+  request GET "/test/opened/14"
   tap "all-chip"
   clock settle
   tap "all-bots"
