@@ -181,6 +181,118 @@ test "a long press on a chip pins its bot, and a row's swipe and menu unpin it"
   expect state pinBots.length == 2
   expect tree missing "conversation-23"
 
+test "leaving a bot other than Main opens the bot chosen, by chip, All row, All bots row, search and swipe"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock settle
+  clock until state live.loaded == true within 15000
+  tap "chip-2"
+  clock settle
+  clock until state live.active == 2 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 2
+  request GET "/test/opened/2"
+  // From one bot to another by its chip: the pages' reset to their start is no swipe to Main.
+  tap "chip-3"
+  clock settle
+  clock until state live.active == 3 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 3
+  request GET "/test/opened/3"
+  tap "all-chip"
+  clock settle
+  tap "conversation-11"
+  clock settle
+  clock until state live.active == 11 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 11
+  request GET "/test/opened/11"
+  tap "all-chip"
+  clock settle
+  tap "all-bots"
+  clock settle
+  tap "az-9"
+  clock settle
+  clock until state live.active == 9 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 9
+  request GET "/test/opened/9"
+  tap "all-chip"
+  clock settle
+  type "search-input" "disk"
+  // Messages are searched a quarter second after the last keystroke.
+  clock +300
+  clock data
+  clock settle
+  expect state hits.length == 2
+  tap "hit-2-4"
+  clock settle
+  clock until state live.active == 2 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 2
+  request GET "/test/opened/2"
+  // A swipe from it opens the page after it.
+  expect state pageIds.1 == 2
+  expect state pageIds.2 == 3
+  tap "pages" wheel 390 0
+  clock settle
+  clock until state live.active == 3 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 3
+  request GET "/test/opened/3"
+  expect state routed == "3"
+
+test "a phone opens again into the bot it had open last"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +1000
+  clock settle
+  clock until state live.loaded == true within 15000
+  tap "chip-3"
+  clock settle
+  clock until state live.active == 3 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 3
+  request GET "/test/opened/3"
+  // Back to the workspace's own address, then loaded again there: the bot opened last, not Main.
+  tap "root" history -1
+  clock settle
+  expect state routed == ""
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  clock until state live.active == 3 within 15000
+  clock settle
+  clock +1000
+  clock settle
+  expect state live.active == 3
+  request GET "/test/opened/3"
+  expect state lastBot == 3
+
 test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned and Recent, and All bots lists every one"
   at "/repo"
   size 390x844

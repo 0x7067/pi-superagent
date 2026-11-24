@@ -289,6 +289,7 @@ component ChatScreen
     pageBots: Bot[]
     pageIds: number[]
     pagesDragged: action
+    pagesWheeled: action
     pagesMoved: action
     pagesSettled: action
     activeForms: Form[]
@@ -431,7 +432,7 @@ component ChatScreen
               text "Edit"
     // On a phone the chips' conversations lie side by side, in the chips' order: a swipe pages to the next, and the
     // page that comes to rest is the one that opens.
-    scroll id="pages" display="flex" overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory" flex=1 min-height=0 scroll=pagesMoved scrollend=pagesSettled scrolldragstart=pagesDragged testId="pages"
+    scroll id="pages" display="flex" overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory" flex=1 min-height=0 scroll=pagesMoved scrollend=pagesSettled scrolldragstart=pagesDragged wheel=pagesWheeled testId="pages"
       for p in pageIds key=p
         column id=`page-${p}` flex-shrink=0 width="100%" min-height=0 position="relative" display="flex" flex-direction="column" scroll-snap-align="start" scroll-snap-stop="always" testId=`page-${p}`
           if p == live.active or pageIds.length == 1

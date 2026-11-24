@@ -346,6 +346,7 @@ component App
     pageIds
     pageProposed
     pagesDragged
+    pagesWheeled
     pageSentPending
     pagesMoved
     pagesSettled

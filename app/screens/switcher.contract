@@ -15,12 +15,12 @@ members App
   // running (`r|…`): the newest result and failure first, the longest run first.
   state heard: string[] = []
   state since: string[] = []
-  // A drag of the pages holds the chips as they were, so nothing re-ranks under the finger.
+  // A drag of the pages, or a sideways wheel over them, holds the chips as they were, so nothing re-ranks under the
+  // finger; only a rest that follows one opens a page.
   state swiping = false
   state heldChips: number[] = []
   state pageLeft = 0
   state pageWidth = 0
-  state alignedPages = ""
   state chipAimed = 0
   derive allRows = live.rows.concat(live.forks).concat(live.archivedRows)
   derive needIds = live.needs.filter(n => not answered.includes(n.key)).map(n => ownerConv(n.conversationId, sheetWork))
@@ -76,9 +76,9 @@ members App
     let now = time.epochAtZero + performanceNow()
     since = failIds.map(id => sinceNext(since, `f|${id}|`, now)).concat(runIds.map(id => sinceNext(since, `r|${id}|`, now)))
   action alignPage
-    alignedPages = `${openId}:${live.active}:${pageIds.join(",")}`
     scrollIntoView(`page-${live.active}`, block="nearest", inline="start", behavior="instant")
   action openChip(id: number)
+    swiping = false
     nearEnd = true
     targetEntry = 0
     let url = scopePath(scopeId, `/chat/${id}`)
@@ -91,16 +91,19 @@ members App
     if not swiping
       heldChips = freshChips
       swiping = true
+  // A trackpad's or a wheel's sideways scroll is a person's swipe too; an upward one belongs to the transcript.
+  action pagesWheeled(e: WheelEvent)
+    if max(e.deltaX, 0 - e.deltaX) > max(e.deltaY, 0 - e.deltaY)
+      pagesDragged()
   action pagesMoved(left: number, top: number, e: ScrollEvent)
     pageLeft = left
     pageWidth = e.clientWidth
-  // The pages came to rest: the one in view is the open conversation. A rest the pages' own change caused, a
-  // clamp when a page came or went before they were aligned again, opens nothing.
+  // The pages came to rest after a person's swipe: the one in view is the open conversation. Any other rest, the pages
+  // starting over at Main when another bot replaced the open one, or a clamp when a page came or went, opens nothing.
   action pagesSettled
     let i = pageWidth > 0 ? floor(pageLeft / pageWidth + 0.5) : 0
     let target = match pageIds.at(i) { case some(id) => id, case none => 0 }
-    // Before a scroll has measured the pages (a reload's first rest), no page is known to be in view.
-    let person = pageWidth > 0 and (swiping or alignedPages == `${openId}:${live.active}:${pageIds.join(",")}`)
+    let person = swiping and pageWidth > 0
     swiping = false
     if chipsOn and person and target != 0 and target != live.active
       haptic("selection")
