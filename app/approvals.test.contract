@@ -60,12 +60,32 @@ test "Needs you lists each parked call first and opens its card"
   tap "need-a-32"
   clock settle
   expect text "approval-title" == "Post in #releases"
-  // On a phone, two or more cards form a horizontal strip, so the list below keeps its place above the fold.
+  // On a phone the same rows stand in one grouped card above the bots, each with its own answer in reach.
   resize 390x844
   back
   clock settle
-  expect tree has "attention-strip"
+  expect tree has "need-a-31"
+  expect tree has "need-allow-a-31"
+  expect tree has "need-deny-a-32"
   expect text "row-title-1" == "Main"
+
+test "Allow and Deny on a Waiting on you row answer that call without opening it"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.needs.length == 2 within 15000
+  expect text "attention-count" == "2"
+  tap "need-allow-a-31"
+  request GET "/test/decided/31/allow"
+  clock settle
+  expect tree missing "need-row-a-31"
+  expect text "attention-count" == "1"
+  tap "need-deny-a-32"
+  request GET "/test/decided/32/deny"
+  clock settle
+  expect tree missing "need-row-a-32"
 
 // An extension a bot wrote loads only once the person approves its code (docs/adr/0003-extensions-and-laptops.md): the
 // card shows the code whole, or for a changed one the change since they last approved it, and Load or Deny.

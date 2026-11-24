@@ -2868,6 +2868,12 @@ const formTitle = (form: SecureFormSummary): string =>
   form.kind === "login" ? `Sign-in for ${form.host}` : form.label;
 
 /**
+ * The calls a person may answer from the list in one tap, as the card's Allow and Deny would: a question needs their
+ * words, and an extension, a deletion, a payment or a change of the rules is read on its card first.
+ */
+const QUICK_KINDS: ReadonlySet<ApprovalCard["kind"]> = new Set(["message", "action", "rule"]);
+
+/**
  * What waits for the person: the calls parked on their answer, then the Secure Forms a bot waits on. The work behind
  * each is stopped until they answer.
  */
@@ -2881,6 +2887,9 @@ const needsOf = (
     sub: approvalHeading(card),
     conversationId,
     searchText: `${card.title} ${card.action} ${card.target ?? ""}`.toLowerCase(),
+    taskId,
+    preview: card.body?.text ?? card.inputs[0]?.value ?? "",
+    quick: QUICK_KINDS.has(card.kind),
   })),
   ...forms.map((form) => ({
     key: `f-${form.id}`,
@@ -2888,6 +2897,9 @@ const needsOf = (
     sub: "Secure form",
     conversationId: form.conversationId,
     searchText: `${formTitle(form)} ${form.host} secure form`.toLowerCase(),
+    taskId: 0,
+    preview: "",
+    quick: false,
   })),
 ];
 

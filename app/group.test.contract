@@ -37,7 +37,7 @@ test "a group chat picks two to six bots, and a bot answers there in its own nam
   clock settle
   expect text "row-title-41" == "Launch"
   expect text "row-picture-41" == "👥"
-  expect text "row-phrase-41" == "2 bots"
+  expect state live.rows.1.phrase == "2 bots"
   request GET "/test/received/conversation.create/2"
   // The person writes; Main answers in the group, labelled with its picture and name.
   type "composer" "Plan the launch post"

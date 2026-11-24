@@ -44,11 +44,11 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   clock settle
   expect tree has "row-title-40"
   request GET "/test/received/conversation.manage/0"
-  // The same four at a wide window's quieter 26 points.
+  // The same four at a wide window's quieter 24 points.
   resize 1280x840
   clock settle
-  expect layout "row-actions-40" width == 26
-  expect layout "row-actions-40" height == 26
+  expect layout "row-actions-40" width == 24
+  expect layout "row-actions-40" height == 24
   tap "row-actions-40"
   clock settle
   expect text "chat-rename-40" == "Rename"
@@ -180,7 +180,7 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   expect state live.rows.length == 1
   expect tree has "archived"
   expect text "archived-toggle" == "Hidden bots (1)"
-  expect state archivedRoom == 47
+  expect state archivedRoom == 44
   expect tree missing "row-title-40"
   expect tree has "archived-room"
   tap "archived-toggle"
@@ -219,7 +219,7 @@ test "archiving a chat takes its row into the Archived fold, and it still opens 
   tap "chat-archive-40"
   clock until state live.archivedCount == 1 within 15000
   clock settle
-  expect state archivedRoom == 47
+  expect state archivedRoom == 32
   expect text "row-title-40" == "Tidy the deploy"
   tap "row-actions-40"
   clock settle

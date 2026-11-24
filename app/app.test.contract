@@ -813,8 +813,8 @@ test "Activity & schedules opens as a sheet, Stuck work surfaces in the sidebar,
   clock settle
   clock until state live.work.length == 6 within 15000
   // Stuck work surfaces immediately at the top of the sidebar, and the active subagent shows a quiet 1-line pulse at the foot.
-  expect tree has "sidebar-stuck"
-  expect tree has "stuck-card-8"
+  // A failed bot says so on its own row in the list, in red, rather than in a section of its own.
+  expect text "row-state-8" == "Failed"
   expect tree has "background-pulse"
   expect text "pulse-label" == "Subagent: search the docs"
   tap "background-pulse"
@@ -1014,7 +1014,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   clock settle
   clock until state live.work.length == 6 within 15000
   expect text "pulse-label" == "Subagent: search the docs"
-  expect layout "background-pulse" height == 38
+  expect layout "background-pulse" height == 44
   tap "background-pulse"
   clock settle
   // A graph that empties for a moment leaves the sheet's rows and the sidebar's line where they are.
@@ -1027,7 +1027,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
   expect tree has "background-pulse"
   expect text "pulse-label" == "Subagent: search the docs"
   expect layout "work-7" height == 61
-  expect layout "background-pulse" height == 38
+  expect layout "background-pulse" height == 44
   // Past the grace both let go: the empty line appears once, and an idle foot takes no space.
   clock +1600
   expect tree has "activity-empty"
@@ -1045,7 +1045,7 @@ test "Activity holds its rows and its footer line through a momentary gap in the
     request POST "/test/activity" {"tasks": "busy", "step": 5}
     clock settle
   expect text "pulse-label" == "2 background tasks active"
-  expect layout "background-pulse" height == 38
+  expect layout "background-pulse" height == 44
   expect perf built "background-pulse" == 0
 
 test "unified sidebar Search filters Workspace items live, searches messages across conversations, and jumps to + highlights the matched entry"
@@ -1424,7 +1424,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect tree has "new-bot"
   expect tree has "search-input"
   expect state searchDraft == ""
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect tree has "need-a-31"
   expect text "row-title-1" == "Main"
   expect state live.rows.length == 1
@@ -1438,7 +1438,7 @@ test "a phone's Chats list carries a New chat control in its header, above the s
   expect tree has "sidebar-toggle-chats"
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect tree has "need-a-31"
   expect text "row-title-1" == "Main"
   expect state live.rows.length == 1
@@ -1451,35 +1451,36 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  // A phone names the repository's short name: it fits, both actions take the 44-point target a finger needs, and the
-  // search field keeps its row beneath the header.
+  // A phone names the repository's short name as an iOS large title on a row of its own, under the two actions, which
+  // take the 44-point target a finger needs; the search field keeps its row beneath the header.
   expect text "repo-name" == "pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "repo-name" width == 262
+  expect layout "repo-name" width == 354
+  expect layout "repo-name" height == 36
   expect layout "new-bot" width == 44
   expect layout "new-bot" height == 44
   expect layout "workspace-menu-button" width == 44
   expect layout "workspace-menu-button" height == 44
   expect tree has "search-input"
   // The narrowest wide window with the whole owner/name in the view: the name's box is exactly the width the row leaves
-  // it (the 145 points beside the toggle and the two actions), so the ellipsis falls inside that box and the actions
-  // keep their own boxes on the same row. A name that reached past its box would overlap the New chat target.
+  // it (the 177 points beside the toggle and the two quiet 30-point actions), so the ellipsis falls inside that box and
+  // the actions keep their own boxes on the same row. A name that reached past its box would overlap the New chat
+  // target.
   resize 900x840
   clock settle
   expect text "repo-name" == "0x7067/pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "header-title" width == 145
-  expect layout "repo-name" width == 145
-  expect layout "repo-name" height == 22
-  expect layout "new-bot" width == 44
-  expect layout "new-bot" height == 44
-  expect layout "workspace-menu-button" width == 32
-  expect layout "workspace-menu-button" height == 32
+  expect layout "sidebar-header" height <= 60
+  expect layout "header-title" width == 179
+  expect layout "repo-name" width == 177
+  expect layout "repo-name" height == 18
+  expect layout "new-bot" width == 30
+  expect layout "new-bot" height == 30
+  expect layout "workspace-menu-button" width == 30
+  expect layout "workspace-menu-button" height == 30
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect text "row-title-1" == "Main"
-  // The fold control leads the same row, before the name; the name's 145 points are what is left beside it.
+  // The fold control leads the same row, before the name; the name's 177 points are what is left beside it.
   expect tree has "sidebar-toggle-chats"
   // The action stays usable with the longest name in the view: pressing it starts a chat of its own, as on any row.
   tap "new-bot"
@@ -1491,11 +1492,11 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   resize 1280x840
   clock settle
   expect text "repo-name" == "0x7067/pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "header-title" width == 145
-  expect layout "repo-name" width == 145
-  expect layout "new-bot" width == 44
-  expect layout "workspace-menu-button" width == 32
+  expect layout "sidebar-header" height <= 60
+  expect layout "header-title" width == 179
+  expect layout "repo-name" width == 177
+  expect layout "new-bot" width == 30
+  expect layout "workspace-menu-button" width == 30
   expect tree has "sidebar-toggle-chats"
   // The name the person chose stays once the identity behind it goes: the display name is the menu's, and the header's
   // row is the one it was either way.
@@ -1507,12 +1508,12 @@ test "a 20-character repository name ellipsizes in the sidebar header and leaves
   clock +10
   expect tree missing "name-input"
   expect text "repo-name" == "0x7067/pi-superagent"
-  expect layout "sidebar-header" height == 60
-  expect layout "header-title" width == 145
-  expect layout "repo-name" width == 145
-  expect layout "repo-name" height == 22
-  expect layout "new-bot" width == 44
-  expect layout "workspace-menu-button" width == 32
+  expect layout "sidebar-header" height <= 60
+  expect layout "header-title" width == 179
+  expect layout "repo-name" width == 177
+  expect layout "repo-name" height == 18
+  expect layout "new-bot" width == 30
+  expect layout "workspace-menu-button" width == 30
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
   at "/repo"
@@ -1568,7 +1569,7 @@ test "a wide window lists a new chat's row and its title beside the open chat, w
   expect text "row-title-1" == "Main"
   expect tree has "search-input"
   expect tree has "search-shortcut"
-  expect text "attention-heading" == "Needs you"
+  expect text "attention-heading" == "Waiting on you"
   expect state live.rows.length == 2
   expect state live.needs.length == 1
   reload
