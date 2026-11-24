@@ -5348,7 +5348,9 @@ component BotLink
     phone: bool
     scope: string
   view
-    link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected title=r.phrase display="flex" align-items="stretch" min-height=(phone ? 44 : 32) padding=(phone ? "0 0 0 16px" : "0 8px") border-radius=(phone ? "0" : "radius.row") background-color=(selected ? "surface.selected" : "transparent") transition="background-color 140ms ease" testId=`conversation-${r.id}`
+    // The trailing room a chat's ⋯ takes in its row (its 44 or 24 points, its 4, the link's own 2), so the states of
+    // every row stand in one column.
+    link href=scopePath(scope, `/chat/${r.id}`) aria-current=selected title=r.phrase display="flex" align-items="stretch" min-height=(phone ? 44 : 32) padding=(phone ? "0 0 0 16px" : "0 30px 0 8px") border-radius=(phone ? "0" : "radius.row") background-color=(selected ? "surface.selected" : "transparent") transition="background-color 140ms ease" testId=`conversation-${r.id}`
       :hover
         background-color="surface.hover"
       ConversationRow(r=r, state=state, at=at, now=now, offset=offset, selected=selected, first=first, phone=phone, edge=true)
@@ -5368,14 +5370,15 @@ component ConversationRow
     row gap=(phone ? 12 : 10) align-items="center" flex=1 min-width=0
       BotTile(r=r, phone=phone)
       // A phone's rows part with a hairline that starts at the name, as a grouped list's do.
-      row gap=6 align-items="center" flex=1 min-width=0 align-self="stretch" padding-right=(phone and edge ? 16 : 0) border-top-width=(phone and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
+      row gap=6 align-items="center" flex=1 min-width=0 align-self="stretch" padding-right=(phone and edge ? 48 : 0) border-top-width=(phone and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
         // The name takes the room the state leaves, and only a name longer than that room is cut.
         row gap=6 align-items="center" flex=1 min-width=0
           text r.title font-size=(phone ? 16 : 13) font-weight=(selected ? 500 : 400) color="text.primary" line-clamp=1 min-width=0 testId=`row-title-${r.id}`
           if r.label != ""
             text r.label font-size=(phone ? 13 : 11) line-clamp=1 max-width="40%" flex-shrink=1 color="text.tertiary" testId=`row-label-${r.id}`
+        // A selected row's tint takes the tertiary grey under 4.5:1, so its state reads in the secondary.
         if state == "waiting"
-          row gap=6 align-items="center" flex-shrink=0 font-size=(phone ? 15 : 12) color="text.tertiary"
+          row gap=6 align-items="center" flex-shrink=0 font-size=(phone ? 15 : 12) color=(selected ? "text.secondary" : "text.tertiary")
             row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" aria-hidden=true
             text "Waiting" testId=`row-state-${r.id}`
         if state == "failed"
@@ -5385,7 +5388,7 @@ component ConversationRow
           row width=11 height=11 flex-shrink=0 margin-right=(phone ? 2 : 1) border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation="turn 900ms linear infinite" aria-label="Running" role="img" testId=`row-working-${r.id}`
         // The next run, never a past one: its time within a day, else its weekday and time, else its date.
         if state == "next" and at > now
-          row flex-shrink=0 font-size=(phone ? 15 : 12) color="text.tertiary" font-variant-numeric="tabular-nums" testId=`row-state-${r.id}`
+          row flex-shrink=0 font-size=(phone ? 15 : 12) color=(selected ? "text.secondary" : "text.tertiary") font-variant-numeric="tabular-nums" testId=`row-state-${r.id}`
             if at - now < 86400000
               time datetime=at format="time-short"
             else if at - now < 518400000
