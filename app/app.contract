@@ -5590,6 +5590,8 @@ component WorkRow
               if narrow
                 Icon(kind="clock", size=12)
               else
+                if w.doing != ""
+                  text "·" color="text.tertiary" aria-hidden=true testId=`work-wake-sep-${w.id}`
                 text "Next look"
               Stamp(at=w.wakeAt, day=day, offset=offset, dateId=`work-wake-date-${w.id}`, timeId=`work-wake-${w.id}`, seconds=false)
       // The spinner's room is kept whether or not the work runs, so a row that starts or stops leaves its two lines

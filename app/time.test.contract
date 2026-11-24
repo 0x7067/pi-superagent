@@ -48,6 +48,10 @@ test "a sleeping task's wake time in the Activity sheet is told in the viewer's 
   // The next look is today in the viewer's zone, so no date comes before the time.
   expect tree missing "work-wake-date-7"
   expect text "work-wake-7" == "3:13 PM"
+  // A wider sheet says the words, set apart from what the task is doing.
+  resize 1280x840
+  clock settle
+  expect tree has "work-wake-sep-7"
 
 // A bot row's next run says only what is ahead: its time within a day, its weekday and time within the week, and
 // nothing once the time has passed.
