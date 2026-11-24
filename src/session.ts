@@ -17,7 +17,6 @@ import {
   type EntryId,
   Harness,
   type TaskGraph,
-  type TaskId,
   type Tx,
   type Wake,
   type WatchHandle,
@@ -35,46 +34,28 @@ import { LAPTOP_PING, LAPTOP_PONG } from "./laptop/protocol.ts";
 import { normalizeUsername } from "./identity.ts";
 import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
 import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
-import type { SpendState, SpendUsage } from "./model-spend.ts";
-import {
-  deliverEmail,
-  type EmailSender,
-  type InboundEmail,
-  triggerEmailAddress,
-  WorkspaceEmail,
-} from "./email.ts";
-import {
-  admitVoiceNote,
-  type RecordedNote,
-  type VoiceNoteResult,
-  whisperTranscriber,
-} from "./voice.ts";
+import type { SpendState } from "./model-spend.ts";
+import { type InboundEmail } from "./email.ts";
+import { type RecordedNote, type VoiceNoteResult } from "./voice.ts";
 import {
   type ComputerAction,
   ComputerControls,
   type ComputerOutcome,
   type ComputerView,
-  type RestoreOutcome,
   computerId,
 } from "./computer.ts";
-import { SandboxAssignment, stopRunningSubagents, Subagents } from "./subagents.ts";
+import { SandboxAssignment, Subagents } from "./subagents.ts";
 import {
-  applyChatChange,
   chatName,
-  createChat,
   isChat,
   PersonChat,
   PERSON_CHAT_KIND,
   type PersonChatValue,
   pictureOf,
   PrimaryBot,
-  releasePrimaryBot,
 } from "./person-chat.ts";
 import type { BotAgent } from "./templates.ts";
-import { forgetSharedNotesOf } from "./memory.ts";
-import { readGroup, sayInGroup } from "./group.ts";
-import { listBots } from "./handoff.ts";
-import { clearDraft, readDraft, writeDraft } from "./drafts.ts";
+import { readDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import {
   REPO_SESSION_ID,
@@ -85,15 +66,8 @@ import {
   retiredInstanceFromSessionName,
   workspaceFromSessionName,
 } from "./workspaces.ts";
-import {
-  parseSettings,
-  readSettings,
-  SETTINGS_KEYS,
-  type SettingsDocument,
-  settingsKeysOf,
-} from "./settings.ts";
-import { admitPrompt } from "./prompt-identity.ts";
-import { forkFromApp, MadeForks } from "./fork.ts";
+import { readSettings, settingsKeysOf } from "./settings.ts";
+import { MadeForks } from "./fork.ts";
 import { retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
 import {
   deleteTemplatesFrom,
@@ -109,70 +83,32 @@ import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
   type BotPicture,
-  type ChatManageAction,
   InvalidClientCommand,
   inSession,
   MAX_CLIENT_FRAME_CHARACTERS,
   type ActivityGraph,
   parseClientCommand,
   PERSON_INPUT_KIND,
-  promptContent,
   userInputText,
   type ClientCommand,
   type ConversationSummary,
   type ScheduledRun,
-  type LibraryAction,
-  type LibraryItemSummary,
   REPOSITORY_RESET_CLOSE,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
-import {
-  admitPageMessage,
-  embeddedPage,
-  Library,
-  LIBRARY_KIND,
-  type LibraryItem,
-  type LibraryKind,
-  newShareToken,
-  type PageStore,
-  resolveCapability,
-  signGrant,
-  snapshotPath,
-  WORKSPACE_PAGE_PREFIX,
-} from "./pages.ts";
+import { Library, LIBRARY_KIND, type PageStore } from "./pages.ts";
 import { sqlitePageStore } from "./pages-store.ts";
 import {
-  cancelInstruction,
   DeliverScheduledInstruction,
-  liveDeliveries,
   PausedSchedules,
   pausedInstructions,
-  pauseInstruction,
-  resumeInstruction,
   routineOf,
   RoutineRuns,
   type ScheduledInstruction,
   ScheduledList,
-  stopDelivery,
-  testInstruction,
 } from "./schedule.ts";
-import {
-  attributesFrom,
-  createTrigger,
-  deleteTrigger,
-  deliverWebhook,
-  type EventOutcome,
-  listTriggers,
-  type MadeTrigger,
-  type TriggerEvent,
-  TriggerRefusal,
-  type TriggerSummary,
-  triggerConversation,
-  triggerExpired,
-  triggerPath,
-} from "./triggers.ts";
-import { searchConversations } from "./search.ts";
+import { type EventOutcome, type TriggerEvent } from "./triggers.ts";
 import {
   isSlackThread,
   receiveSlackEvent,
@@ -182,7 +118,7 @@ import {
 } from "./slack.ts";
 import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
-import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
+import { type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
 import { migrateApps, readApps, serversOf } from "./apps.ts";
 import { extensionToolsOf, liveBotExtensions, workerLoaderRunner } from "./extensions.ts";
@@ -206,17 +142,34 @@ import {
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
-import {
-  ApprovalRules,
-  changeRules,
-  decideApproval,
-  dismissApprovals,
-  loosensRules,
-  rulesSummary,
-  selectApprovals,
-} from "./approvals.ts";
+import { selectApprovals } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { entrySaid, lastSaidBack } from "./said.ts";
+import {
+  apiBase,
+  type CommandHandlers,
+  CONVERSATION_PAGE_SIZE,
+  type SessionConnectionState,
+  type SessionHost,
+} from "./session/host.ts";
+import { approvalCommands } from "./session/approvals.ts";
+import { chatCommands } from "./session/chats.ts";
+import { computerView, controlComputer } from "./session/computer.ts";
+import { draftCommands } from "./session/drafts.ts";
+import { claimEmailAddress, email as receiveEmail, emailSender } from "./session/email.ts";
+import { libraryCommands, librarySummaries, pageFile, pageGrant } from "./session/library.ts";
+import { demonstrated, promptCommands, voiceNote } from "./session/prompt.ts";
+import { scheduleCommands } from "./session/schedule.ts";
+import {
+  clearConfigOverride,
+  configView,
+  setConfigOverride,
+  setSpendPool,
+  spendView,
+  storedSettings,
+  storedSpendPool,
+} from "./session/settings.ts";
+import { createTrigger, deleteTrigger, hook, triggers, triggerUrl } from "./session/triggers.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -246,7 +199,6 @@ const HEARTBEAT_MS = 60_000;
 /** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
 const waitingCards = (graph: ActivityGraph): number =>
   Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
-const CONVERSATION_PAGE_SIZE = 100;
 /**
  * How a row's last line is found: the newest entries a page at a time, and no further back than this many, since a
  * bot's words are seldom more than one turn of work behind its last entry.
@@ -292,39 +244,12 @@ async function legacyConversations(storage: Storage): Promise<ConversationId[]> 
  * keeps anything another conversation needs and reports its result. An id alone is how an earlier version stored one.
  */
 type PendingDeletion = number | { readonly id: number; readonly fromApp: true };
-/**
- * The workspace's settings, as a person set them. The key is the one a repository's config override was kept under:
- * an override stored before settings moved to the workspace holds them already, and its other keys are not read.
- */
-const SETTINGS = "config-override";
 /** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
 const SPEND_STATE = "model-spend";
 /** The origin people reach this session at, as the last request through the Worker named it: a trigger's URL uses it. */
 const PUBLIC_ORIGIN = "public-origin";
-/** The workspace's weekly pool of model spend, as a person set it. */
-const SPEND_POOL = "spend-pool";
 /** Set when a bot used the workspace's computer since the supervisor last read its disk, which clears it. */
 const COMPUTER_USED = "computer-used";
-
-/** What the main conversation hears when a person recovered or reset the computer: its bots learn why work stopped. */
-const computerLine = (
-  action: ComputerAction,
-  by: string,
-  outcome: { readonly ended?: number } & RestoreOutcome,
-): string => {
-  const { ended, unrestored = [], serversDown = [] } = outcome;
-  if (action === "recover")
-    return `The computer was recovered by ${by}: ${ended === 1 ? "1 command, shell or server" : `${ended ?? 0} commands, shells and servers`} running on it ended, and its files stayed.`;
-  const skills =
-    unrestored.length === 0
-      ? "its saved skills were written back"
-      : `these saved skills could not be written back and need saving again: ${unrestored.join(", ")}`;
-  const servers =
-    serversDown.length === 0
-      ? ""
-      : ` These MCP servers added by command did not answer once started again, and need fixing or adding again: ${serversDown.join(", ")}.`;
-  return `The computer was reset by ${by}: it was erased, files and installed tools included, and ${skills}.${servers}`;
-};
 
 /**
  * A deleted workspace's record of what it still holds outside itself that only its own storage names: the sandboxes
@@ -338,22 +263,6 @@ type Erasure = {
   readonly resetId?: string;
   readonly sandboxes: readonly { readonly id: string; readonly kind: SandboxKind }[];
   readonly templates: readonly string[];
-};
-
-/** The weekly pool a person set, kept in the workspace rather than in a repository. */
-type SpendPool = { readonly usd: number; readonly by: string; readonly at: number };
-
-/** The most a weekly pool may be, so a typo of a few digits is refused rather than lifting every limit. */
-const MAX_WEEKLY_POOL_USD = 100_000;
-
-/** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
-type SessionConnectionState = {
-  readonly username: string;
-  /** Who the Worker verified for this connection; absent when it verified nobody. */
-  readonly identity?: string;
-  readonly draftPrincipal?: string;
-  /** The conversation the socket watches, and whether its person is typing there. */
-  readonly watching?: { readonly conversationId: number; readonly typing: boolean };
 };
 
 type LegacyPartyServerAttachment = {
@@ -430,15 +339,6 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
   }
 };
 
-const attributedPrompt = (username: string, content: string): string => `[${username}]\n${content}`;
-
-/** The one line a person's change of a workspace's settings writes. */
-const settingsSetLine = (by: string, keys: readonly string[]): string =>
-  `Workspace settings set by ${by}: ${keys.join(", ")}.`;
-
-const settingsClearedLine = (by: string): string =>
-  `Workspace settings cleared by ${by}: no spend ceiling and no mute.`;
-
 type RowAttributes = {
   readonly title?: string;
   readonly archived?: true;
@@ -480,7 +380,7 @@ const conversationSummary = (
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-type SessionEnv = Omit<Env, "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
+export type SessionEnv = Omit<Env, "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
   readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
   /**
@@ -494,14 +394,6 @@ type SessionEnv = Omit<Env, "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
    */
   readonly AI?: Ai;
 };
-
-/** The readable part of a workspace's address: its repository's name, or `bots`. */
-const readableLocal = (repo: string): string =>
-  (repo.split("/").at(-1) ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 24) || "bots";
 
 export class Session extends DurableObject<SessionEnv> {
   #harness!: Harness;
@@ -602,6 +494,141 @@ export class Session extends DurableObject<SessionEnv> {
     return this.#laptops;
   }
 
+  /** What the feature modules under src/session/ need of this object. */
+  readonly #host: SessionHost = this.#makeHost();
+
+  #makeHost(): SessionHost {
+    // Getters, since most of what a feature reaches is set while the object opens; they read this object's own fields.
+    const session = this;
+    return {
+      get harness() {
+        return session.#harness;
+      },
+      get agent() {
+        return session.#agent;
+      },
+      get env() {
+        return session.env;
+      },
+      get storage() {
+        return session.ctx.storage;
+      },
+      get workspace() {
+        return session.#workspace;
+      },
+      get repo() {
+        return session.#repo;
+      },
+      get objectId() {
+        return session.ctx.id.toString();
+      },
+      get objectName() {
+        return session.ctx.id.name;
+      },
+      get origin() {
+        return session.#origin;
+      },
+      get sandboxes() {
+        return session.#sandboxes;
+      },
+      get computer() {
+        return session.#computer;
+      },
+      get laptops() {
+        return session.#laptops;
+      },
+      get pages() {
+        return session.#pages;
+      },
+      refuseErased: () => this.#refuseErased(),
+      arm: (wake) => this.#arm(wake),
+      connection: (socket) => connectionState(socket),
+      send: (socket, event) => this.#send(socket, event),
+      setTyping: (socket, typing) => this.#setTyping(socket, typing),
+      broadcastSessionSnapshot: () => this.#broadcastSessionSnapshot(),
+      machineLine: (text) => this.#machineLine(text),
+      sessionConversation: (id) => this.#sessionConversation(id),
+      requireConversation: (id) => this.#requireConversation(id),
+      listPrompt: (conversationId, content) => this.#listPrompt(conversationId, content),
+      deleting: (id) => this.#deleting.has(id),
+      queueDeletion: (id, options) => this.#queueDeletion(id, options),
+      noteOrigin: (url) => this.#noteOrigin(url),
+      bots: () => this.#bots(),
+      isBot: (id) => this.#isBot(id),
+    };
+  }
+
+  /**
+   * A handler for every command a client sends: the session's own connection and view commands here, each feature's
+   * in its module under src/session/.
+   */
+  readonly #commands: CommandHandlers = {
+    "client.report": async (_host, socket, command) => {
+      // The record of a failure the Worker cannot see: it goes to the log, with who was there.
+      console.error(
+        JSON.stringify({
+          message: "Client reported a failure",
+          kind: command.kind,
+          report: command.message,
+          detail: command.detail,
+          build: command.build,
+          route: command.route,
+          username: connectionState(socket)?.username ?? "",
+        }),
+      );
+    },
+    "presence.typing": async (_host, socket, command) => {
+      if (connectionState(socket)?.watching?.conversationId === command.conversationId) {
+        this.#setTyping(socket, command.typing);
+      }
+    },
+    "conversation.open": async (_host, socket, command) => {
+      await this.#requireConversation(command.conversationId as ConversationId);
+      await this.#watchConversation(socket, command.conversationId as ConversationId, {
+        from: command.fromEntryId as EntryId | undefined,
+      });
+      this.#send(socket, {
+        type: "command.result",
+        command: command.type,
+        requestId: command.requestId,
+        ok: true,
+      });
+    },
+    "conversation.entries": async (_host, socket, command) => {
+      const conversation = await this.#requireConversation(
+        command.conversationId as ConversationId,
+      );
+      const page = await conversation.entries(
+        {
+          ...(command.minEntryId === undefined
+            ? {}
+            : { minEntryId: command.minEntryId as EntryId }),
+          ...(command.maxEntryId === undefined
+            ? {}
+            : { maxEntryId: command.maxEntryId as EntryId }),
+          order: command.order,
+        },
+        command.limit,
+        undefined,
+        BACKGROUND_CONTEXT,
+      );
+      this.#send(socket, {
+        type: "command.result",
+        command: command.type,
+        requestId: command.requestId,
+        ok: true,
+        conversationId: conversation.id,
+        page: { items: page.items, ...(page.next === undefined ? {} : { next: page.next }) },
+      });
+    },
+    ...chatCommands,
+    ...scheduleCommands,
+    ...libraryCommands,
+    ...draftCommands,
+    ...approvalCommands,
+    ...promptCommands,
+  };
+
   async #initialize(): Promise<void> {
     this.#workspace = workspaceFromSessionName(this.ctx.id.name);
     this.#retiredInstance = retiredInstanceFromSessionName(this.ctx.id.name);
@@ -695,7 +722,7 @@ export class Session extends DurableObject<SessionEnv> {
     // spend nor says the same thing a second time.
     const spent = await this.ctx.storage.get<SpendState>(SPEND_STATE);
     this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
-    const sendEmail = this.#emailSender();
+    const sendEmail = emailSender(this.env.EMAIL);
     const agent = createAgent({
       ...(this.#repo === "" ? {} : { repo: this.#repo }),
       // A verification deployment with no model key runs the scripted model (src/faux-model.ts).
@@ -722,7 +749,7 @@ export class Session extends DurableObject<SessionEnv> {
       },
       // The schedule tools end and move deliveries, which only the session's own Harness can do; it opens below.
       harness: () => this.#harness,
-      triggerUrl: (id) => this.#triggerUrl(id),
+      triggerUrl: (id) => triggerUrl(this.#host, id),
       // Connected apps, MCP tokens and vault logins, sealed with the Worker's secret under this workspace's own key.
       secrets: secretBox(this.env.SECRETS_KEY, this.ctx.id.toString()),
       // The session list keeps the title, and reads it back as the title the session has: a stored one that names a
@@ -757,7 +784,7 @@ export class Session extends DurableObject<SessionEnv> {
         // It opens on the asking bot's screen.
         takeOverUrl: async (bot) => {
           const origin = this.#origin ?? "";
-          return `${origin}${this.#apiBase}${BROWSER_PATH}?chat=${bot}`;
+          return `${origin}${apiBase(this.#workspace)}${BROWSER_PATH}?chat=${bot}`;
         },
       },
       conversations: {
@@ -772,10 +799,10 @@ export class Session extends DurableObject<SessionEnv> {
       ...(github === undefined ? {} : { github }),
     });
     this.#agent = agent;
-    agent.spend.pool((await this.ctx.storage.get<SpendPool>(SPEND_POOL))?.usd);
+    agent.spend.pool(await storedSpendPool(this.ctx.storage));
     this.#sandboxes = reached;
     // The workspace reads its settings from its own storage, once here and again whenever a person changes them.
-    agent.spend.configure(readSettings((await this.#settings())?.text).settings);
+    agent.spend.configure(readSettings((await storedSettings(this.ctx.storage))?.text).settings);
     const harness = await Harness.open(
       storage,
       {
@@ -1056,7 +1083,7 @@ export class Session extends DurableObject<SessionEnv> {
             });
           }
           if (libraryChanged) {
-            void this.#library().then(
+            void librarySummaries(this.#host).then(
               (library) => this.#broadcast({ type: "session.library", library }),
               (error: unknown) => reportError("Sending the Library failed", error),
             );
@@ -1071,7 +1098,7 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#restoreViews();
       // A workspace being deleted is open only for its erasure to read it: nothing of its work starts again.
       if (this.#deletionBegun) return;
-      await this.#claimEmailAddress(harness);
+      await claimEmailAddress(this.#host, harness);
       if (gone.size > 0 && this.#connections().length > 0) await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
@@ -1268,11 +1295,6 @@ export class Session extends DurableObject<SessionEnv> {
     return { ok: true, conversationId };
   }
 
-  /** The workspace's settings as a person set them; absent while they set none. */
-  #settings(): Promise<SettingsDocument | undefined> {
-    return this.ctx.storage.get<SettingsDocument>(SETTINGS);
-  }
-
   /** One quiet line in the session's conversation: the host saying what it did, with no request in it. */
   async #machineLine(text: string): Promise<void> {
     // Before the harness of this instance is open there is no conversation to write to.
@@ -1300,131 +1322,48 @@ export class Session extends DurableObject<SessionEnv> {
     });
   }
 
-  /** The computer as Settings → Computer shows it: its disk, and a recovery or reset under way. */
-  async computerView(): Promise<ComputerView> {
-    return { ...(await this.#computer.view()), laptops: this.#laptops.machines() };
+  /** The computer as Settings → Computer shows it (src/session/computer.ts). */
+  computerView(): Promise<ComputerView> {
+    return computerView(this.#host);
   }
 
-  /**
-   * Recovers or resets the workspace's computer (src/computer.ts), one at a time, and says so in the main conversation.
-   * The conversations, the browser's sign-ins and the workspace's apps are outside the computer and stay as they were.
-   */
-  async controlComputer(input: {
+  /** Recovers or resets the workspace's computer, and says so in the main conversation (src/session/computer.ts). */
+  controlComputer(input: {
     readonly action: ComputerAction;
     readonly by: string;
   }): Promise<ComputerOutcome> {
-    const outcome =
-      input.action === "recover"
-        ? await this.#computer.recover()
-        : await this.#computer.reset(`reset by ${input.by} in Settings`);
-    if (outcome.ok) await this.#machineLine(computerLine(input.action, input.by, outcome));
-    return outcome;
+    return controlComputer(this.#host, input);
   }
 
-  /** The week's spend against the workspace's pool, and who set the pool and when. */
-  async spendView(): Promise<
-    SpendUsage & { readonly pool?: { readonly by: string; readonly at: number } }
-  > {
-    this.#refuseErased();
-    const pool = await this.ctx.storage.get<SpendPool>(SPEND_POOL);
-    return {
-      ...this.#agent.spend.usage(),
-      ...(pool === undefined ? {} : { pool: { by: pool.by, at: pool.at } }),
-    };
+  /** The week's spend against the workspace's pool, and who set the pool and when (src/session/settings.ts). */
+  spendView(): ReturnType<typeof spendView> {
+    return spendView(this.#host);
   }
 
-  /**
-   * Sets the workspace's weekly pool, or clears it with `undefined`. It is the workspace's, not a repository's, so it
-   * is kept here; the watch enforces it at once, as it does a lowered daily ceiling.
-   */
-  async setSpendPool(input: {
+  /** Sets the workspace's weekly pool, or clears it with `undefined` (src/session/settings.ts). */
+  setSpendPool(input: {
     readonly usd: number | undefined;
     readonly by: string;
-  }): Promise<{ ok: true; spend: SpendUsage } | { ok: false; error: string }> {
-    this.#refuseErased();
-    if (
-      input.usd !== undefined &&
-      (!Number.isFinite(input.usd) || input.usd < 0 || input.usd > MAX_WEEKLY_POOL_USD)
-    ) {
-      return {
-        ok: false,
-        error: `the weekly pool must be a number of US dollars from 0 to ${MAX_WEEKLY_POOL_USD}`,
-      };
-    }
-    if (input.usd === undefined) await this.ctx.storage.delete(SPEND_POOL);
-    else {
-      const pool: SpendPool = { usd: input.usd, by: input.by, at: Date.now() };
-      await this.ctx.storage.put(SPEND_POOL, pool);
-    }
-    this.#agent.spend.pool(input.usd);
-    return { ok: true, spend: this.#agent.spend.usage() };
+  }): ReturnType<typeof setSpendPool> {
+    return setSpendPool(this.#host, input);
   }
 
-  /**
-   * The workspace's settings, as the app shows and edits them: the keys it may hold, and the document in force. The
-   * keys stand where a repository's file keys stood, so the app reads both shapes one way.
-   */
-  async configView(): Promise<{
-    readonly file: { readonly keys: readonly string[] };
-    readonly override?: {
-      readonly text: string;
-      readonly by: string;
-      readonly at: number;
-      readonly keys: readonly string[];
-    };
-  }> {
-    this.#refuseErased();
-    const stored = await this.#settings();
-    return {
-      file: { keys: SETTINGS_KEYS },
-      ...(stored === undefined
-        ? {}
-        : {
-            override: {
-              text: stored.text,
-              by: stored.by,
-              at: stored.at,
-              keys: settingsKeysOf(stored.text),
-            },
-          }),
-    };
+  /** The workspace's settings, as the app shows and edits them (src/session/settings.ts). */
+  configView(): ReturnType<typeof configView> {
+    return configView(this.#host);
   }
 
-  /** Sets the workspace's settings, refusing a document that names anything but a setting or a value it cannot be. */
-  async setConfigOverride(input: {
+  /** Sets the workspace's settings (src/session/settings.ts). */
+  setConfigOverride(input: {
     readonly text: string;
     readonly by: string;
-  }): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
-    this.#refuseErased();
-    let parsed: ReturnType<typeof parseSettings>;
-    try {
-      parsed = parseSettings(input.text);
-    } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
-    }
-    await this.ctx.storage.put(SETTINGS, {
-      text: input.text,
-      by: input.by,
-      at: Date.now(),
-    } satisfies SettingsDocument);
-    // Obeyed now: a mute or a ceiling reaches the work in the same breath.
-    this.#agent?.spend.configure(parsed.settings);
-    await this.#machineLine(settingsSetLine(input.by, parsed.keys));
-    await this.#broadcastSessionSnapshot();
-    return { ok: true, keys: parsed.keys };
+  }): ReturnType<typeof setConfigOverride> {
+    return setConfigOverride(this.#host, input);
   }
 
   /** Clears the settings: no ceiling and no mute, as a workspace without any starts. */
-  async clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
-    this.#refuseErased();
-    const stored = await this.#settings();
-    await this.ctx.storage.delete(SETTINGS);
-    this.#agent?.spend.configure(readSettings(undefined).settings);
-    if (stored !== undefined) {
-      await this.#machineLine(settingsClearedLine(by));
-      await this.#broadcastSessionSnapshot();
-    }
-    return { ok: true };
+  clearConfigOverride(by: string): Promise<{ readonly ok: true }> {
+    return clearConfigOverride(this.#host, by);
   }
 
   /**
@@ -1436,14 +1375,6 @@ export class Session extends DurableObject<SessionEnv> {
     if (origin === this.#origin) return;
     this.#origin = origin;
     await this.ctx.storage.put(PUBLIC_ORIGIN, origin);
-  }
-
-  /** A trigger's URL: on the origin people reach this session at, once one has; its path until then. */
-  #triggerUrl(id: string): string {
-    return `${this.#origin ?? ""}${triggerPath(
-      id,
-      this.#workspace === undefined ? undefined : { workspace: this.#workspace },
-    )}`;
   }
 
   /** Whether a conversation is one of this workspace's bots: the main conversation, or a chat a person keeps. */
@@ -1483,7 +1414,7 @@ export class Session extends DurableObject<SessionEnv> {
       mcpPort: this.#agent.mcpPort,
       bots: () => this.#bots(),
       computer: () => this.#sandboxes(computerId(this.ctx.id.toString())),
-      slackUrl: () => this.#triggerUrl(SLACK_EVENTS_HOOK),
+      slackUrl: () => triggerUrl(this.#host, SLACK_EVENTS_HOOK),
       selector: this.#selector(),
       origin: () => this.#origin,
       clientDocument: this.env.OAUTH_CLIENT_DOCUMENT ?? "",
@@ -1565,236 +1496,46 @@ export class Session extends DurableObject<SessionEnv> {
     );
   }
 
-  /** Every event trigger of the workspace's bots, with the URL each one's calls go to, and `expired` once its until passed. */
-  async triggers(origin: string): Promise<{
-    readonly triggers: ReadonlyArray<
-      TriggerSummary & { readonly url: string; readonly expired?: true }
-    >;
-  }> {
-    this.#refuseErased();
-    await this.#noteOrigin(origin);
-    const triggers = await listTriggers(this.#harness, await this.#bots(), BACKGROUND_CONTEXT);
-    const now = Date.now();
-    return {
-      triggers: triggers.map((trigger) => ({
-        ...trigger,
-        url: this.#triggerUrl(trigger.id),
-        ...(triggerExpired(trigger, now) ? { expired: true as const } : {}),
-      })),
-    };
+  /** Every event trigger of the workspace's bots (src/session/triggers.ts). */
+  triggers(origin: string): ReturnType<typeof triggers> {
+    return triggers(this.#host, origin);
   }
 
-  /**
-   * A person makes a trigger on one of the workspace's bots, the main conversation when they name none. The answer
-   * carries the key and the email alias (with the address it makes, while the workspace takes email), which nothing
-   * stores: this is the one time they are shown. `until`, `match`, `batchMinutes` and `workflow` come as the request
-   * sent them, and are checked here.
-   */
-  async createTrigger(input: {
-    readonly origin: string;
-    readonly conversationId?: number;
-    readonly instruction: string;
-    readonly by: string;
-    readonly until?: unknown;
-    readonly match?: unknown;
-    readonly batchMinutes?: unknown;
-    readonly workflow?: unknown;
-  }): Promise<
-    | {
-        readonly ok: true;
-        readonly made: MadeTrigger & { readonly url: string; readonly email?: string };
-      }
-    | { readonly ok: false; readonly error: string }
-  > {
-    this.#refuseErased();
-    await this.#noteOrigin(input.origin);
-    try {
-      const made = await createTrigger(
-        this.#harness,
-        {
-          conversationId: (input.conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
-          instruction: input.instruction,
-          by: input.by,
-          attributes: attributesFrom(input),
-        },
-        (id) => this.#isBot(id),
-        BACKGROUND_CONTEXT,
-      );
-      const email = await triggerEmailAddress(made.emailAlias, this.#harness, BACKGROUND_CONTEXT);
-      return {
-        ok: true,
-        made: {
-          ...made,
-          url: this.#triggerUrl(made.trigger.id),
-          ...(email === undefined ? {} : { email }),
-        },
-      };
-    } catch (error) {
-      if (error instanceof TriggerRefusal) return { ok: false, error: error.message };
-      throw error;
-    }
+  /** A person makes a trigger on one of the workspace's bots (src/session/triggers.ts). */
+  createTrigger(input: Parameters<typeof createTrigger>[1]): ReturnType<typeof createTrigger> {
+    return createTrigger(this.#host, input);
   }
 
   /** Deletes a trigger; true when one was deleted. */
-  async deleteTrigger(id: string): Promise<{ readonly deleted: boolean }> {
-    this.#refuseErased();
-    return { deleted: await deleteTrigger(this.#harness, id, BACKGROUND_CONTEXT) };
+  deleteTrigger(id: string): Promise<{ readonly deleted: boolean }> {
+    return deleteTrigger(this.#host, id);
   }
 
-  /**
-   * A call to one of this workspace's triggers. Accepted once the event is durably admitted to its bot's conversation
-   * as a follow-up; the bot's run is not awaited. A trigger whose bot a person is deleting is unknown already.
-   */
-  async hook(call: {
+  /** A call to one of this workspace's triggers (src/session/triggers.ts). */
+  hook(call: {
     readonly triggerId: string;
     readonly key: string;
     readonly event: TriggerEvent;
   }): Promise<EventOutcome> {
-    this.#refuseErased();
-    const conversationId = triggerConversation(call.triggerId);
-    if (conversationId === undefined || this.#deleting.has(conversationId))
-      return { kind: "unknown" };
-    // Armed before admitting work, as for a prompt.
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
-    // nothing") refuses the event, and the sender's retry after the pause finds it open.
-    return deliverWebhook(this.#harness, call, () => this.#agent.spend.work(), BACKGROUND_CONTEXT);
+    return hook(this.#host, call);
   }
 
-  /**
-   * The workspace's address, kept in its own document where every bot's prompt reads it: given once by the directory,
-   * and the same for good. Without `EMAIL_DOMAIN` the workspace has none, and its bots are told nothing of email.
-   */
-  async #claimEmailAddress(harness: Harness): Promise<void> {
-    const domain = (this.env.EMAIL_DOMAIN ?? "").toLowerCase();
-    const name = this.ctx.id.name;
-    const kept = (await harness.snapshot(WorkspaceEmail, BACKGROUND_CONTEXT))?.address;
-    // Email turned off: the bots stop giving out an address that takes no mail. The directory keeps it, so turning
-    // email on again gives the workspace the same one.
-    if (domain === "" || name === undefined) {
-      if (kept !== undefined)
-        await harness.commit(async (tx) => {
-          delete (await tx.doc(WorkspaceEmail)).address;
-        }, BACKGROUND_CONTEXT);
-      return;
-    }
-    // Given once: an open that finds it on this domain asks the directory nothing.
-    if (kept?.endsWith(`@${domain}`) === true) return;
-    const local = await sessionIndex(this.env).emailAddress(
-      name,
-      readableLocal(this.#repo),
-      Date.now(),
-    );
-    const address = `${local}@${domain}`;
-    await harness.commit(async (tx) => {
-      const stored = await tx.doc(WorkspaceEmail);
-      if (stored.address !== address) stored.address = address;
-    }, BACKGROUND_CONTEXT);
+  /** A message to the workspace's address, routed by the Worker's `email()` handler (src/session/email.ts). */
+  email(email: InboundEmail): Promise<{ readonly result: string }> {
+    return receiveEmail(this.#host, email);
   }
 
-  /** Cloudflare's `send_email` binding as the bots' sender, or `undefined` while the owner has not added it. */
-  #emailSender(): EmailSender | undefined {
-    const binding = this.env.EMAIL;
-    if (binding === undefined) return undefined;
-    return async (message) => {
-      const sent = await binding.send({
-        from:
-          message.from.name === undefined
-            ? message.from.address
-            : { email: message.from.address, name: message.from.name },
-        to: [...message.to],
-        ...(message.cc.length === 0 ? {} : { cc: [...message.cc] }),
-        subject: message.subject,
-        text: message.text,
-        ...(message.inReplyTo === undefined
-          ? {}
-          : { headers: { "In-Reply-To": message.inReplyTo, References: message.inReplyTo } }),
-      });
-      return { messageId: sent.messageId };
-    };
+  /** A voice note a person recorded in the app (src/session/prompt.ts). */
+  voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult> {
+    return voiceNote(this.#host, conversationId, note);
   }
 
-  /**
-   * A message to the workspace's address, routed by the Worker's `email()` handler (src/email-route.ts): it reaches the
-   * bot it is for, with its attachments on the workspace's computer.
-   */
-  async email(email: InboundEmail): Promise<{ readonly result: string }> {
-    this.#refuseErased();
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    const delivery = await deliverEmail(
-      this.#harness,
-      this.#sandboxes(computerId(this.ctx.id.toString())),
-      email,
-      // The gate an event trigger reads: mail that arrives while the workspace may not spend is kept, not run.
-      () => this.#agent.spend.work(),
-      BACKGROUND_CONTEXT,
-    );
-    return {
-      result:
-        delivery.kind === "ignored"
-          ? `ignored: ${delivery.reason}`
-          : `${delivery.duplicate ? "already delivered" : delivery.held ? "kept while the workspace may not spend" : "delivered"} to conversation ${delivery.conversationId}`,
-    };
-  }
-
-  /**
-   * A voice note a person recorded in the app (`POST /api/voice-notes`): transcribed, kept on the workspace's computer,
-   * and admitted as the person's message in a bot's conversation.
-   */
-  async voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult> {
-    this.#refuseErased();
-    const conversation = await this.#sessionConversation(conversationId as ConversationId);
-    if (conversation === undefined) return { ok: false, error: "No such conversation" };
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    const result = await admitVoiceNote(
-      {
-        harness: this.#harness,
-        conversation,
-        computer: this.#sandboxes(computerId(this.ctx.id.toString())),
-        transcribe: this.env.AI === undefined ? undefined : whisperTranscriber(this.env.AI),
-      },
-      note,
-      BACKGROUND_CONTEXT,
-    );
-    // A new note (a replay brings no text): a chat it starts is named after its words, as a typed first message
-    // names it, and it closes the conversation's open approval cards as a typed message does.
-    if (result.ok && result.text !== undefined) {
-      await this.#listPrompt(conversation.id, result.text);
-      await dismissApprovals(this.#harness, conversation.id, note.author, BACKGROUND_CONTEXT);
-    }
-    return result;
-  }
-
-  /**
-   * A demonstration a person recorded in the workspace's browser (src/teach.ts): admitted as their message in a bot's
-   * conversation, the main one when they name none, with its files on the workspace's computer.
-   */
-  async demonstrated(
+  /** A demonstration a person recorded in the workspace's browser (src/session/prompt.ts). */
+  demonstrated(
     conversationId: number | undefined,
     input: DemonstrationInput,
   ): Promise<DemonstrationResult> {
-    this.#refuseErased();
-    const conversation = await this.#sessionConversation(
-      (conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
-    );
-    if (conversation === undefined) return { ok: false, error: "No such conversation" };
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    const result = await admitDemonstration(
-      {
-        harness: this.#harness,
-        conversation,
-        computer: this.#sandboxes(computerId(this.ctx.id.toString())),
-      },
-      input,
-      BACKGROUND_CONTEXT,
-    );
-    if (result.ok) {
-      // A new demonstration (a replay brings no text): a chat it starts is named after the person's message, as a typed
-      // first message names it.
-      if (result.text !== undefined) await this.#listPrompt(conversation.id, result.text);
-      await dismissApprovals(this.#harness, conversation.id, input.author, BACKGROUND_CONTEXT);
-    }
-    return result;
+    return demonstrated(this.#host, conversationId, input);
   }
 
   /**
@@ -2123,640 +1864,12 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
-    switch (command.type) {
-      case "client.report":
-        // The record of a failure the Worker cannot see: it goes to the log, with who was there.
-        console.error(
-          JSON.stringify({
-            message: "Client reported a failure",
-            kind: command.kind,
-            report: command.message,
-            detail: command.detail,
-            build: command.build,
-            route: command.route,
-            username: connectionState(socket)?.username ?? "",
-          }),
-        );
-        return;
-      case "presence.typing":
-        if (connectionState(socket)?.watching?.conversationId === command.conversationId) {
-          this.#setTyping(socket, command.typing);
-        }
-        return;
-      case "conversation.open":
-        await this.#requireConversation(command.conversationId as ConversationId);
-        await this.#watchConversation(socket, command.conversationId as ConversationId, {
-          from: command.fromEntryId as EntryId | undefined,
-        });
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-        });
-        return;
-      case "conversation.create": {
-        // A bot of the person's own: no task, its own transcript, and the name and picture they gave it.
-        // With members it is a group chat of those bots instead, each of which must be a bot of this workspace.
-        // The snapshot goes out before the answer, so a client that opens the new bot finds it listed.
-        if (command.members !== undefined) {
-          const bots = new Set(
-            (await listBots(this.#harness, BACKGROUND_CONTEXT)).map(({ id }) => id),
-          );
-          const stranger = command.members.find((id) => !bots.has(id as ConversationId));
-          if (stranger !== undefined) {
-            this.#send(socket, {
-              type: "command.result",
-              command: command.type,
-              requestId: command.requestId,
-              ok: false,
-              error: {
-                code: "refused",
-                message: `Conversation ${stranger} is not a bot of this workspace.`,
-              },
-            });
-            return;
-          }
-        }
-        const chat = await this.#harness.commit(
-          (tx) =>
-            createChat(tx, {
-              ...(command.name === undefined ? {} : { name: command.name }),
-              ...(command.picture === undefined ? {} : { picture: command.picture }),
-              ...(command.members === undefined
-                ? {}
-                : { members: command.members as ConversationId[] }),
-            }),
-          BACKGROUND_CONTEXT,
-        );
-        await this.#broadcastSessionSnapshot();
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId: chat.id,
-        });
-        return;
-      }
-      case "conversation.manage": {
-        await this.#manageChat(
-          socket,
-          command.requestId,
-          command.conversationId as ConversationId,
-          command.action,
-        );
-        return;
-      }
-      case "conversation.entries": {
-        const conversation = await this.#requireConversation(
-          command.conversationId as ConversationId,
-        );
-        const page = await conversation.entries(
-          {
-            ...(command.minEntryId === undefined
-              ? {}
-              : { minEntryId: command.minEntryId as EntryId }),
-            ...(command.maxEntryId === undefined
-              ? {}
-              : { maxEntryId: command.maxEntryId as EntryId }),
-            order: command.order,
-          },
-          command.limit,
-          undefined,
-          BACKGROUND_CONTEXT,
-        );
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId: conversation.id,
-          page: { items: page.items, ...(page.next === undefined ? {} : { next: page.next }) },
-        });
-        return;
-      }
-      case "session.search": {
-        // The same search the agent's `search_conversations` tool runs, asked for by a person.
-        const found = await searchConversations(this.#harness, command.term, BACKGROUND_CONTEXT);
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          matches: found.matches,
-          ...(found.truncated ? { truncated: true } : {}),
-        });
-        return;
-      }
-      case "fork.submit": {
-        // A message of any of the session's conversations forks into a conversation of its own.
-        const conversation = await this.#requireConversation(
-          command.conversationId as ConversationId,
-        );
-        const connection = connectionState(socket);
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        const forked = await forkFromApp(
-          this.#harness,
-          {
-            conversationId: conversation.id,
-            entryId: command.entryId as EntryId,
-            direction: command.direction,
-            by: connection?.username ?? "Guest",
-          },
-          BACKGROUND_CONTEXT,
-        );
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId: forked.conversationId,
-        });
-        return;
-      }
-      case "schedule.test": {
-        const outcome = await this.#harness.commit(
-          (tx) => testInstruction(tx, command.scheduleId, Date.now()),
-          BACKGROUND_CONTEXT,
-        );
-        if (outcome === "missing") throw new InvalidClientCommand("This routine is no longer here");
-        if (outcome === "already")
-          throw new InvalidClientCommand("A test of this routine is already running");
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-        });
-        return;
-      }
-      case "schedule.cancel":
-      case "schedule.pause":
-      case "schedule.resume": {
-        // A person's cancel from Activity, the same stop the agent's cancel_schedule makes: the delivery's task ends
-        // through its abort protocol, and the list a person sees loses the row as that commit publishes. A pause and a
-        // resume are the agent's own too, each one commit, and the row's mark follows the paused document.
-        if (command.type === "schedule.cancel") {
-          await cancelInstruction(this.#harness, command.scheduleId, BACKGROUND_CONTEXT);
-        } else if (command.type === "schedule.pause") {
-          await this.#harness.commit(
-            (tx) => pauseInstruction(tx, command.scheduleId),
-            BACKGROUND_CONTEXT,
-          );
-        } else {
-          const now = Date.now();
-          await this.#harness.commit(
-            (tx) => resumeInstruction(tx, command.scheduleId, now),
-            BACKGROUND_CONTEXT,
-          );
-          await this.#arm({ ...this.#harness.wake(), active: true });
-        }
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-        });
-        return;
-      }
-      case "library.manage": {
-        // A person's own decision: only the app shares an item, and the item's bot is never asked.
-        await this.#manageLibrary(command.itemId, command.action);
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-        });
-        return;
-      }
-      case "library.grant": {
-        // The socket is the person's signed-in connection, on a native app too, where a frame of /api/pages/<id>
-        // would carry neither a device token nor an Access cookie: the grant it answers opens the page by itself.
-        const grant = await this.pageGrant(command.itemId);
-        this.#send(
-          socket,
-          grant === undefined
-            ? {
-                type: "command.result",
-                command: command.type,
-                requestId: command.requestId,
-                ok: false,
-                error: { code: "not_found", message: `The Library has no item ${command.itemId}` },
-              }
-            : {
-                type: "command.result",
-                command: command.type,
-                requestId: command.requestId,
-                ok: true,
-                grant,
-              },
-        );
-        return;
-      }
-      case "draft.save": {
-        // What the person is writing, kept where a reload or their other device finds it. It is the person's own
-        // document, so nobody else's snapshot carries it; nothing is broadcast, because only they can see it.
-        const person = connectionState(socket)?.draftPrincipal;
-        if (person === undefined) throw new Error("Sign in as a person to save a private draft");
-        await this.#harness.commit(
-          (tx) => writeDraft(tx, person, command.draft),
-          BACKGROUND_CONTEXT,
-        );
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-        });
-        return;
-      }
-      case "approval.decide": {
-        // A person's answer to a parked call. A signal checks nothing about who sends it, so the session does: only a
-        // verified person answers, and the commit that delivers it is the one that saves an Always allow rule.
-        // The admin token is a service, not a person: only someone signed in (Access or a person's device token) answers.
-        const connection = connectionState(socket);
-        if (connection?.draftPrincipal === undefined || connection.identity === undefined)
-          throw new Error("Sign in as a person to answer an approval");
-        const by = connection.username || connection.identity;
-        // Arm before the signal: the parked call can run as soon as it is stored.
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        const result = await this.#harness.commit(
-          (tx) =>
-            decideApproval(tx, {
-              taskId: command.taskId as TaskId,
-              decision: command.decision,
-              by,
-              ...(command.body === undefined ? {} : { body: command.body }),
-              now: Date.now(),
-            }),
-          BACKGROUND_CONTEXT,
-        );
-        this.#harness.resume();
-        // A second answer, from another device or a retry, finds the first one: it landed, and the person is told so.
-        if (result === "delivered" || result === "duplicate") {
-          this.#send(socket, {
-            type: "command.result",
-            command: command.type,
-            requestId: command.requestId,
-            ok: true,
-          });
-          return;
-        }
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: false,
-          error: {
-            code: result,
-            message:
-              result === "invalid"
-                ? "This card does not offer that answer."
-                : "This request is no longer waiting: it expired, or the work moved on.",
-          },
-        });
-        return;
-      }
-      case "approval.rules": {
-        // The rules a person reads and edits from the app. Only a verified person changes them, and a change that lets
-        // more run without asking waits for their confirmation, as the chat tool's call of it waits at the gate.
-        const connection = connectionState(socket);
-        if (connection?.draftPrincipal === undefined || connection.identity === undefined)
-          throw new Error("Sign in as a person to read or change the approval rules");
-        const { change } = command;
-        const refuse = (code: string, message: string): void =>
-          this.#send(socket, {
-            type: "command.result",
-            command: command.type,
-            requestId: command.requestId,
-            ok: false,
-            error: { code, message },
-          });
-        if (change !== undefined && loosensRules(change) && command.confirmed !== true) {
-          refuse("confirm", "This lets more run without asking: confirm it first.");
-          return;
-        }
-        const by = connection.username || connection.identity;
-        const outcome = await this.#harness.commit(async (tx) => {
-          const state = await tx.doc(ApprovalRules);
-          const refused =
-            change === undefined ? undefined : changeRules(state, change, Date.now(), by);
-          return { refused, rules: rulesSummary(state) };
-        }, BACKGROUND_CONTEXT);
-        if (outcome.refused !== undefined) {
-          refuse("refused", outcome.refused);
-          return;
-        }
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          rules: outcome.rules,
-        });
-        return;
-      }
-      case "draft.clear": {
-        const person = connectionState(socket)?.draftPrincipal;
-        if (person === undefined) throw new Error("Sign in as a person to clear a private draft");
-        await this.#harness.commit(
-          (tx) => clearDraft(tx, person, command.conversationId),
-          BACKGROUND_CONTEXT,
-        );
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-        });
-        return;
-      }
-      case "prompt.submit": {
-        this.#setTyping(socket, false);
-        if (command.page !== undefined) {
-          await this.#submitPageMessage(socket, { ...command, page: command.page });
-          return;
-        }
-        // Refused before the session list hears of it: a prompt to a chat the session does not hold names nothing.
-        const conversation = await this.#requireConversation(
-          command.conversationId as ConversationId,
-        );
-        const connection = connectionState(socket);
-        // A closed conversation is history: a subagent's that stopped, or one a retired work item ran in. Its transcript
-        // stays readable, and a message there is refused rather than waking what it ran.
-        const assignment = await this.#harness.snapshot(
-          SandboxAssignment,
-          conversation.id,
-          BACKGROUND_CONTEXT,
-        );
-        if (assignment?.historical === true) {
-          this.#send(socket, {
-            type: "command.result",
-            command: command.type,
-            requestId: command.requestId,
-            ok: false,
-            error: {
-              code: "historical",
-              message:
-                "This conversation is historical. Write in the main chat or a chat of your own.",
-            },
-          });
-          return;
-        }
-        // A group chat runs no agent of its own: the message is recorded there as the person's and handed to each bot
-        // of the group, which answers in the group in its own name.
-        const group = await readGroup(this.#harness, conversation.id, BACKGROUND_CONTEXT);
-        if (group !== undefined) {
-          // A bot reads a group's messages as words: an image would reach none of them, so it is refused, not dropped.
-          if ((command.images?.length ?? 0) > 0) {
-            this.#send(socket, {
-              type: "command.result",
-              command: command.type,
-              requestId: command.requestId,
-              ok: false,
-              error: {
-                code: "refused",
-                message:
-                  "A group chat takes words only: send the image to one bot in its own chat.",
-              },
-            });
-            return;
-          }
-          await this.#listPrompt(conversation.id, command.content);
-          await this.#arm({ ...this.#harness.wake(), active: true });
-          await sayInGroup(
-            this.#harness,
-            group,
-            {
-              author: connection?.username ?? "Guest",
-              text: command.content,
-              requestId: command.requestId,
-            },
-            BACKGROUND_CONTEXT,
-          );
-          this.#send(socket, {
-            type: "command.result",
-            command: command.type,
-            requestId: command.requestId,
-            ok: true,
-            conversationId: conversation.id,
-          });
-          return;
-        }
-        await this.#listPrompt(conversation.id, command.content);
-        // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is
-        // still woken. An early alarm is harmless; a missing one strands the turn.
-        await this.#arm({ ...this.#harness.wake(), active: true });
-        // A new message instead of an answer closes the conversation's open cards, as Grok Bot's do: the run that waits
-        // on them goes on, and reads this message next instead of waiting behind a question nobody is answering. A
-        // replay of a message the session already took (a reconnect resending it) is no new message: the cards its own
-        // run raised stay open.
-        const replayed = await this.#harness.commit(
-          async (tx) =>
-            (await tx.submissionByRequest(conversation.id, command.requestId)) !== undefined,
-          BACKGROUND_CONTEXT,
-        );
-        if (!replayed)
-          await dismissApprovals(
-            this.#harness,
-            conversation.id,
-            connection?.username ?? "Guest",
-            BACKGROUND_CONTEXT,
-          );
-        const submissionId = await admitPrompt(
-          this.#harness,
-          conversation,
-          {
-            content: promptContent(
-              attributedPrompt(connection?.username ?? "Guest", command.content),
-              command.images,
-            ),
-            requestId: command.requestId,
-          },
-          connection?.identity,
-          BACKGROUND_CONTEXT,
-        );
-        this.#send(socket, {
-          type: "command.result",
-          command: command.type,
-          requestId: command.requestId,
-          ok: true,
-          conversationId: conversation.id,
-          submissionId,
-        });
-        return;
-      }
-    }
-  }
-
-  /**
-   * The person sent what an embedded page proposed: it goes to the bot that made the page, marked as from the page, and
-   * counts as nothing the person said, so it closes none of the bot's open cards (src/pages.ts, `admitPageMessage`). A
-   * page that is gone or no longer embedded, or whose bot is gone or historical, takes no message.
-   */
-  async #submitPageMessage(
-    socket: WebSocket,
-    command: { readonly requestId: string; readonly content: string; readonly page: string },
-  ): Promise<void> {
-    const item = embeddedPage(
-      await this.#harness.snapshot(Library, BACKGROUND_CONTEXT),
-      command.page,
-    );
-    const conversation =
-      item === undefined
-        ? undefined
-        : await this.#sessionConversation(item.conversationId as ConversationId);
-    const historical =
-      conversation !== undefined &&
-      (await this.#harness.snapshot(SandboxAssignment, conversation.id, BACKGROUND_CONTEXT))
-        ?.historical === true;
-    if (item === undefined || conversation === undefined || historical) {
-      this.#send(socket, {
-        type: "command.result",
-        command: "prompt.submit",
-        requestId: command.requestId,
-        ok: false,
-        error: { code: "refused", message: "This page can no longer send its bot a message." },
-      });
-      return;
-    }
-    // Armed before the work is admitted, as a person's own message is.
-    await this.#arm({ ...this.#harness.wake(), active: true });
-    const submissionId = await admitPageMessage(
-      this.#harness,
-      conversation,
-      item,
-      {
-        author: connectionState(socket)?.username ?? "Guest",
-        text: command.content,
-        requestId: command.requestId,
-      },
-      BACKGROUND_CONTEXT,
-    );
-    this.#send(socket, {
-      type: "command.result",
-      command: "prompt.submit",
-      requestId: command.requestId,
-      ok: true,
-      conversationId: conversation.id,
-      submissionId,
-    });
-  }
-
-  /**
-   * A person manages a chat they started: the name it shows, the two attributes of its row in the list, or its
-   * removal. Only a chat of their own answers — the main chat, a retired work item's conversation, a subagent's conversation
-   * and a fork all belong to something else, and none of the four verbs reaches them. A rename, an archive and a pin
-   * change only this document; a delete stops what runs for the chat and asks for its rows to go.
-   */
-  async #manageChat(
-    socket: WebSocket,
-    requestId: string,
-    id: ConversationId,
-    action: ChatManageAction,
-  ): Promise<void> {
-    const answer = (ok: boolean, message = ""): void => {
-      this.#send(
-        socket,
-        ok
-          ? { type: "command.result", command: "conversation.manage", requestId, ok: true }
-          : {
-              type: "command.result",
-              command: "conversation.manage",
-              requestId,
-              ok: false,
-              error: { code: "refused", message },
-            },
-      );
-    };
-    const refuse = (message: string): void => answer(false, message);
-    if (id === ROOT_CONVERSATION_ID) {
-      refuse("The main chat cannot be renamed, archived, pinned or deleted.");
-      return;
-    }
-    if (this.#deleting.has(id)) {
-      refuse("This chat is being deleted.");
-      return;
-    }
-    const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
-    // A chat of the person's own is an ownerless conversation this document marks as theirs. Everything else — a work
-    // item's worker, a subagent, a fork, a search — is owned by the task that runs it, and stays out of reach.
-    if (
-      record === undefined ||
-      record.owner !== undefined ||
-      record.parent !== undefined ||
-      !(await isChat(this.#harness, id, BACKGROUND_CONTEXT))
-    ) {
-      refuse("Only a chat you started in this session can be managed.");
-      return;
-    }
-    if (action.kind !== "delete") {
-      const released = await this.#harness.commit(async (tx) => {
-        applyChatChange(await tx.doc(PersonChat, id), action, Date.now());
-        return this.#workspace !== undefined && action.kind === "archive" && action.archived
-          ? await releasePrimaryBot(tx, id)
-          : false;
-      }, BACKGROUND_CONTEXT);
-      if (released) await this.#broadcastSessionSnapshot();
-      answer(true);
-      return;
-    }
-    // Deletion is permanent, so it is refused where it cannot be done rather than promised: a conversation forked
-    // from this chat reads the history it would take away.
-    const fork = await this.#forkedFrom(id);
-    if (fork !== undefined) {
-      refuse(
-        `A conversation forked from this chat (chat ${fork}) keeps reading its history, so this chat cannot be removed.`,
-      );
-      return;
-    }
-    // Everything still running for the chat stops first: its own turn and queued messages, then the subagents it
-    // started. What a person asked for in a chat does not outlive the chat. A bot's deletion erases its routines and
-    // its memory too (https://docs.x.ai/grok-bot/bots#delete-a-bot): its routines stop now, so none is delivered while
-    // its rows wait for the restart, and the shared facts it saved leave the workspace's document. Its own memory is a
-    // document of its conversation, and goes with the conversation's rows.
-    const { children, routines } = await this.#harness.commit(async (tx) => {
-      await forgetSharedNotesOf(tx, id);
-      if (this.#workspace !== undefined) await releasePrimaryBot(tx, id);
-      return {
-        children: await stopRunningSubagents(tx, id),
-        routines: await liveDeliveries(tx, id, true),
-      };
-    }, BACKGROUND_CONTEXT);
-    for (const routine of routines) {
-      if (!routine.cancelled) await stopDelivery(this.#harness, routine, BACKGROUND_CONTEXT);
-    }
-    // A bot shared as a template takes the template with it, so its link stops working, as Grok Bot's deletion does.
-    const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
-    if (shared !== undefined) await templateStore(this.env).delete(shared);
-    await (await this.#harness.conversation(id, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
-    for (const child of children)
-      await (
-        await this.#harness.conversation(child, BACKGROUND_CONTEXT)
-      )?.abort(BACKGROUND_CONTEXT);
-    await this.#queueDeletion(id, { fromApp: true });
-    // The row goes at once: its transcript is unreachable from here on, and the restart that removes it from storage
-    // comes as soon as nothing else is running.
-    await this.#broadcastSessionSnapshot();
-    answer(true);
-    return;
-  }
-
-  /** A conversation that was forked from `id`: what a chat's removal cannot take with it. */
-  async #forkedFrom(id: ConversationId): Promise<number | undefined> {
-    return this.#harness.commit(async (tx) => {
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        for (const record of page.items) if (record.parent?.conversationId === id) return record.id;
-        cursor = page.next;
-      } while (cursor !== undefined);
-      return undefined;
-    }, BACKGROUND_CONTEXT);
+    const handle = this.#commands[command.type] as (
+      host: SessionHost,
+      socket: WebSocket,
+      command: ClientCommand,
+    ) => Promise<void>;
+    await handle(this.#host, socket, command);
   }
 
   /**
@@ -2868,11 +1981,11 @@ export class Session extends DurableObject<SessionEnv> {
     const primaryBot = await this.primaryBot();
     const scheduled = this.#scheduled.list();
     const spend = this.#agent.spend.usage();
-    const library = await this.#library();
+    const library = await librarySummaries(this.#host);
     const forms = ((await this.#harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms ?? []).map(
       formSummary,
     );
-    const override = await this.#settings();
+    const override = await storedSettings(this.ctx.storage);
     // One person's draft, for the snapshot that person receives: it is never part of a broadcast that everyone reads.
     const draft =
       draftPrincipal === undefined
@@ -2908,95 +2021,14 @@ export class Session extends DurableObject<SessionEnv> {
     };
   }
 
-  /** The workspace in the paths of its pages: `repo`, or `w-<id>` for a person's workspace. */
-  get #pageScope(): string {
-    return this.#workspace === undefined
-      ? REPO_SESSION_ID
-      : `${WORKSPACE_PAGE_PREFIX}${this.#workspace}`;
+  /** The path a signed-in person opens a Library item at (src/session/library.ts). */
+  pageGrant(id: string): Promise<string | undefined> {
+    return pageGrant(this.#host, id);
   }
 
-  /** Where this session's own API is: `/api/`, or a person's workspace's. */
-  get #apiBase(): string {
-    return this.#workspace === undefined ? "/api/" : `/api/workspaces/${this.#workspace}/`;
-  }
-
-  /** The Library as the app lists it: newest first, each item with its bot's name and the paths that open it. */
-  async #library(): Promise<LibraryItemSummary[]> {
-    const items = (await this.#harness.snapshot(Library, BACKGROUND_CONTEXT))?.items ?? [];
-    if (items.length === 0) return [];
-    const bots = new Map(
-      (await listBots(this.#harness, BACKGROUND_CONTEXT)).map((bot) => [
-        bot.id as number,
-        bot.name,
-      ]),
-    );
-    const open = `${this.#apiBase}pages`;
-    return items
-      .toSorted((left, right) => right.updatedAt - left.updatedAt)
-      .map((item) => ({
-        id: item.id,
-        kind: item.kind,
-        title: item.title,
-        conversationId: item.conversationId,
-        bot: bots.get(item.conversationId) ?? `Chat ${item.conversationId}`,
-        at: item.at,
-        updatedAt: item.updatedAt,
-        open: `${open}/${item.id}`,
-        ...(item.share === undefined ? {} : { shared: `/api/p/${this.#pageScope}/${item.share}/` }),
-        ...(item.kind === "page" && item.embed === true ? { embed: true as const } : {}),
-        version: item.version,
-      }));
-  }
-
-  async #manageLibrary(id: string, action: LibraryAction): Promise<void> {
-    const removed = await this.#harness.commit(async (tx) => {
-      const library = await tx.doc(Library);
-      const index = library.items.findIndex((item) => item.id === id);
-      const item = library.items[index];
-      if (item === undefined) throw new InvalidClientCommand(`The Library has no item ${id}`);
-      if (action === "share") item.share ??= newShareToken();
-      // A new share after this one gets a new token, so the link given out before stays dead.
-      if (action === "unshare") delete item.share;
-      if (action === "remove") library.items.splice(index, 1);
-      return action === "remove";
-    }, BACKGROUND_CONTEXT);
-    if (removed) await this.#pages.prune(id);
-  }
-
-  /**
-   * The path a signed-in person opens an item at: a grant on the public pages path, good for a few hours, so the
-   * page's own files load without the app's credentials. The caller has checked the person's sign-in.
-   */
-  async pageGrant(id: string): Promise<string | undefined> {
-    this.#refuseErased();
-    const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
-    if (library === undefined || library.key === "") return undefined;
-    if (!library.items.some((item) => item.id === id)) return undefined;
-    return `/api/p/${this.#pageScope}/${await signGrant(library.key, id, Date.now())}/`;
-  }
-
-  /** One file of the item a share token or a grant opens, or `undefined` for a link that opens nothing. */
-  async pageFile(
-    capability: string,
-    rest: string,
-  ): Promise<
-    | {
-        readonly kind: LibraryKind;
-        readonly title: string;
-        readonly path: string;
-        readonly type: string;
-        readonly bytes: Uint8Array;
-      }
-    | undefined
-  > {
-    this.#refuseErased();
-    const library = await this.#harness.snapshot(Library, BACKGROUND_CONTEXT);
-    const item: LibraryItem | undefined = await resolveCapability(library, capability, Date.now());
-    if (item === undefined) return undefined;
-    const path = snapshotPath(rest, item.entry);
-    if (path === undefined) return undefined;
-    const file = await this.#pages.get(item.id, item.version, path);
-    return file === undefined ? undefined : { kind: item.kind, title: item.title, ...file };
+  /** One file of the item a share token or a grant opens (src/session/library.ts). */
+  pageFile(capability: string, rest: string): ReturnType<typeof pageFile> {
+    return pageFile(this.#host, capability, rest);
   }
 
   async #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
