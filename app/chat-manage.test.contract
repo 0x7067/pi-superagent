@@ -397,7 +397,7 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
   // A conversation forked from one of this chat's messages reads the chat's history: the chat cannot go.
-  tap "message-actions-200"
+  tap "message-200" contextmenu
   clock settle
   tap "fork-message-200"
   clock until state forkAt == 200 within 15000

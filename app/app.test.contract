@@ -30,8 +30,8 @@ test "a session shows its editorial transcript from a snapshot and streamed even
   expect tree missing "role-2"
   expect text "text-3-0" == "Yes, it merged this morning in #212."
   expect text "text-4-0" == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes."
-  // On a phone Copy waits in the message's ⋯ menu.
-  tap "message-actions-4"
+  // On a phone Copy waits under a long press on the message.
+  tap "message-4" contextmenu
   expect text "copy-reply-label-4" == "Copy"
   tap "copy-reply-4"
   expect text "copy-reply-label-4" == "Copied"
@@ -279,7 +279,7 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "message-actions-3"
+  tap "message-3" contextmenu
   tap "quote-reply-3"
   expect text "quote-draft-author" == "Quoted from Main"
   expect text "quote-draft-text" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
@@ -319,7 +319,7 @@ test "a draft keeps the quote and the conversation it was written in"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "message-actions-3"
+  tap "message-3" contextmenu
   tap "quote-reply-3"
   type "composer" "I'll add the cleanup step."
   clock +1000
@@ -373,7 +373,7 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   clock until state live.status == "live" within 15000
   expect text "quote-author-5" == "Quoted from Agent"
   expect text "quote-text-5" == "The image export needs about 9 GB, and the runner starts with 14 GB free, but two earlier layers were still cached, so the export step in deploy.yml ran out of room and the job failed with exit code…"
-  tap "message-actions-4"
+  tap "message-4" contextmenu
   tap "quote-reply-4"
   expect text "quote-draft-author" == "Quoted from lena"
   expect text "quote-draft-text" == "I can take the review after lunch."
@@ -384,7 +384,7 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   clock +1
   expect tree missing "quote-draft"
   expect text "composer" == "Thanks, I'll wait for your notes."
-  tap "message-actions-4"
+  tap "message-4" contextmenu
   tap "quote-reply-4"
   expect text "quote-draft-author" == "Quoted from lena"
   tap "send"
@@ -392,7 +392,7 @@ test "a quoted reply survives a reload, quotes a teammate by name, and keeps the
   expect text "quote-author-101" == "Quoted from lena"
   request GET "/test/prompt/1/%3E%20Quoted%20from%20lena%3A%20I%20can%20take%20the%20review%20after%20lunch.%0A%0AThanks%2C%20I'll%20wait%20for%20your%20notes."
   // The person's own message quotes under their name, so the quote reads right for everyone in the session.
-  tap "message-actions-2"
+  tap "message-2" contextmenu
   tap "quote-reply-2"
   expect text "quote-draft-author" == "Quoted from kim"
   expect text "quote-draft-text" == "Why did the deploy job run out of room?"
@@ -403,7 +403,7 @@ test "an image attached to a quoted reply is sent with the quote"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "message-actions-3"
+  tap "message-3" contextmenu
   tap "quote-reply-3"
   tap "attach"
   pick "attach" "fixtures/photo.png"

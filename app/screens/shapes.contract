@@ -324,6 +324,8 @@ shape Need
   quick: bool
   // A draft the bot would send: answered with Send and Discard, as its card is.
   draft: bool
+  // When the bot began to wait for it (epoch ms; 0 when the Worker did not say).
+  at: number
 
 // A bot as the switcher ranks it (screens/switcher.contract): its row, the one state its chip and row mark ("waiting" on
 // the person, "failed", "new" for a result not yet opened, "running", else ""), its tier in the chip rules (1 waiting to
@@ -693,6 +695,7 @@ fn deviceTitle(label: string, older: bool): string = older ? "Older devices" : (
 fn deviceUse(lastUsedAt: number, offset: number): string = lastUsedAt == 0 ? "never used" : `last used ${formatDate(lastUsedAt, offset, "medium")}`
 // A day of the week, short, at a fixed offset east of UTC: 1 January 1970 was a Thursday.
 fn weekdayShort(at: number, offset: number): string = match ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].at((floor((at + offset * 60000) / 86400000) + 4) % 7) { case some(d) => d, case none => "" }
+fn weekdayLong(at: number, offset: number): string = match ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].at((floor((at + offset * 60000) / 86400000) + 4) % 7) { case some(d) => d, case none => "" }
 // The soonest time a bot next runs: the work that sleeps until a time, or a routine of its that is not paused; 0 if none.
 fn nextRun(id: number, work: Work[], sched: Sched[]): number = match sortBy(work.filter(w => w.id == id and w.wakeAt != 0).map(w => w.wakeAt).concat(sched.filter(s => s.conversation == id and not s.paused and s.nextAt != 0).map(s => s.nextAt)), t => t).at(0) { case some(t) => t, case none => 0 }
 fn botName(id: number, rows: Row[]): string = match rows.filter(r => r.id == id).at(0) { case some(r) => r.title, case none => "" }
@@ -724,13 +727,17 @@ fn botOrder(tier: number, r: Row, i: number, waits: number[], since: string[], h
 fn botClaim(state: string, r: Row, needs: Need[], work: Work[]): string = state == "waiting" ? needClaim(needs, r.id) : (state == "failed" ? (r.phrase != "" ? r.phrase : workDoing(work, r.id, "stuck")) : ((state == "running" and workDoing(work, r.id, "working") != "") ? workDoing(work, r.id, "working") : r.phrase))
 fn botWith(r: Row, i: number, state: string, opened: number, heardAt: number, waits: number[], since: string[], needs: Need[], work: Work[], sched: Sched[]): Bot = Bot(r=r, state=state, tier=botTier(state, r, opened), order=botOrder(botTier(state, r, opened), r, i, waits, since, heardAt, opened), claim=botClaim(state, r, needs, work), tone=(state == "failed" ? "fail" : (state == "running" ? "run" : "")), at=heardAt, next=nextRun(r.id, work, sched), opened=opened)
 fn botOf(r: Row, i: number, scope: string, active: number, marks: string[], heard: string[], since: string[], waits: number[], fails: number[], runs: number[], needs: Need[], work: Work[], sched: Sched[]): Bot = botWith(r, i, botState(r, scope, active, marks, waits, fails, runs), markAt(markOf(marks, `${scope}|${r.id}|`)), markAt(markOf(heard, `${scope}|${r.id}|`)), waits, since, needs, work, sched)
+// When a bot began to wait on the person: the earliest of its open calls' and forms' times (0 when none says).
+fn needSince(needs: Need[], work: Work[], id: number): number = match sortBy(needs.filter(n => n.at > 0 and ownerConv(n.conversationId, work) == id), n => n.at).at(0) { case some(n) => n.at, case none => 0 }
 // A time at a row's edge: within a day its time, within a week its weekday (and time, ahead), else its date.
 fn whenShort(at: number, now: number, offset: number): string = at == 0 ? "" : ((at - now < 86400000 and now - at < 86400000) ? formatTime(at, offset, "short") : ((at - now < 518400000 and now - at < 518400000) ? (at > now ? `${weekdayShort(at, offset)} ${formatTime(at, offset, "short")}` : weekdayShort(at, offset)) : formatDate(at, offset, "month-day")))
 // A routine's time as a row shows it: its days and time for one on chosen days (`9:00` every day, `Weekdays 8:00`,
-// `Mon 8:00`), else when it runs next.
+// `Mon 8:00`), else when it runs next, or Overdue once that has passed.
 fn cadenceTrim(c: string): string = c.startsWith("Every day at ") ? c.slice(13) : c.replaceAll(" at ", " ")
 fn cadenceShort(c: string): string = cadenceTrim(c).startsWith("0") ? cadenceTrim(c).slice(1) : cadenceTrim(c).replaceAll(" 0", " ")
-fn routineWhen(id: number, sched: Sched[], next: number, now: number, offset: number): string = match sortBy(sched.filter(s => s.conversation == id and not s.paused and s.nextAt != 0), s => s.nextAt).at(0) { case some(s) => (s.cadence.includes(" at ") ? cadenceShort(s.cadence) : whenShort(next, now, offset)), case none => whenShort(next, now, offset) }
+fn routineWhen(id: number, sched: Sched[], next: number, now: number, offset: number): string = match sortBy(sched.filter(s => s.conversation == id and not s.paused and s.nextAt != 0), s => s.nextAt).at(0) { case some(s) => (s.cadence.includes(" at ") ? cadenceShort(s.cadence) : nextWhen(next, now, offset)), case none => nextWhen(next, now, offset) }
+// A next run that has passed and not happened yet is overdue, not gone.
+fn nextWhen(next: number, now: number, offset: number): string = next != 0 and next < now ? "Overdue" : whenShort(next, now, offset)
 fn elapsedShort(since: number, now: number): string = since == 0 ? "" : (now - since < 60000 ? "now" : `${floor((now - since) / 60000)} min`)
 // A workspace as the person's lists name it, with how much waits for them there.
 fn spaceLabel(w: Workspace): string = w.pending > 0 ? `${w.title} · ${w.pending} waiting` : w.title

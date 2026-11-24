@@ -96,6 +96,22 @@ test "after an answer on the card the focus goes on to the next call's answer, t
   clock settle
   expect tree missing "row-waiting-1"
 
+test "on a phone the last answer leaves the focus on the open bot's name, which raises no keyboard"
+  at "/repo/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-allow"
+  request GET "/test/decided/31/allow"
+  clock until state live.decisions.length == 1 within 15000
+  expect focused "approval-allow"
+  tap "approval-allow"
+  request GET "/test/decided/32/allow"
+  clock until state live.decisions.length == 0 within 15000
+  expect focused "chip-1"
+
 // An extension a bot wrote loads only once the person approves its code (docs/adr/0003-extensions-and-laptops.md): the
 // card shows the code whole, or for a changed one the change since they last approved it, and Load or Deny.
 test "an extension's card shows its code, or its change, and Load answers that call"

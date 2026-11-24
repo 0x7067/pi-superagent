@@ -1,5 +1,5 @@
-use BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Ack, Bot, EnsureResult, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
+use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
+use Ack, Bot, EnsureResult, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, sheeted, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
 
 members App
   state targetConv = 0
@@ -15,6 +15,35 @@ members App
   derive searchMore = match found { case some(r) => r.truncated, case none => false }
   // The sheet of every bot is open on a phone: the home beneath it draws nothing, so each row is drawn once.
   derive sheetOpen = stackEntries.filter(e => routeView(e.name) == "all").length > 0
+  // The web draws a phone's sheet at one height with no grabber of its own: the sheet's grabber, tapped or dragged up,
+  // makes it tall, and tapped or dragged down makes it half height again, or closes it from there.
+  state sheetTall = false
+  state grabDy = 0
+  action toggleSheetTall
+    sheetTall = not sheetTall
+  action grabMoved(dx: number, dy: number)
+    grabDy = grabDy + dy
+  action grabReleased(vx: number, vy: number)
+    let dy = grabDy
+    grabDy = 0
+    if dy < -24
+      sheetTall = true
+    else if dy > 24 and sheetTall
+      sheetTall = false
+    else if dy > 24
+      nav = back(nav)
+  // A window that turns wide shows every bot in its sidebar: the sheet that held them closes, with the settings or the A
+  // to Z list in it, onto the conversation under it. A sheet of its own over them (Activity) stays, and they close
+  // when it does.
+  derive phoneSheetTop = routeView(top(nav).name) == "all" or routeView(top(nav).name) == "settings" or routeView(top(nav).name) == "bots"
+  task widening when wide and sheetOpen and phoneSheetTop key=`widening-${top(nav).id}`
+    after(1, leaveSheet)
+  action leaveSheet
+    let b1 = sheeted(nav) ? back(nav) : nav
+    let b2 = sheeted(b1) ? back(b1) : b1
+    let b3 = sheeted(b2) ? back(b2) : b2
+    let to = lastBot != 0 ? lastBot : live.primaryBot
+    nav = routeView(top(b3).name) == "home" and to != 0 ? go(b3, scopePath(scopeId, `/chat/${to}`)) : b3
   derive nowMs = time.epochAtZero + clock
   // The sections of the sheet (and of a wide window's sidebar), each bot once, in the first that holds it: Needs you
   // (waiting on the person, then failed), Working (with its subagents folded under it), Scheduled (soonest first),
@@ -24,12 +53,15 @@ members App
   derive workBots = sortBy(bots.filter(b => runIds.includes(b.r.id) and not needSet.includes(b.r.id)), b => markAt(markOf(since, `r|${b.r.id}|`)))
   derive workSubs = workingWork.filter(w => w.parent != 0 and workBots.filter(b => b.r.id == w.parent).length > 0)
   derive workSet = needSet.concat(workBots.map(b => b.r.id))
-  // A next run that has passed leaves Scheduled; a routine on chosen days stays, shown by its days.
-  derive schedBots = sortBy(bots.filter(b => b.next > 0 and (b.next > nowMs or sheetScheduled.filter(s => s.conversation == b.r.id and not s.paused and s.cadence.includes(" at ")).length > 0) and not workSet.includes(b.r.id)), b => b.next)
+  // A next run that has passed stays in Scheduled, first and overdue, until it runs; a routine on chosen days is shown by
+  // its days.
+  derive schedBots = sortBy(bots.filter(b => b.next > 0 and not workSet.includes(b.r.id)), b => b.next)
   derive schedSet = workSet.concat(schedBots.map(b => b.r.id))
   derive pinBots = bots.filter(b => b.r.pinned and not b.r.archived and not schedSet.includes(b.r.id))
   derive pinSet = schedSet.concat(pinBots.map(b => b.r.id))
   derive recentBots = sortBy(bots.filter(b => (b.state == "new" or b.opened > 0) and not b.r.archived and not pinSet.includes(b.r.id)), b => (b.state == "new" ? 0 : 100000000000000) - max(b.at, b.opened)).slice(0, 8)
+  // A wide window has no chips: Main keeps the sidebar's first row while no section lists it.
+  derive mainBots = bots.filter(b => b.r.id == mainId and not pinSet.includes(b.r.id) and recentBots.filter(r => r.r.id == mainId).length == 0)
   derive matchBots = bots.filter(b => b.r.searchText.includes(searchLower))
   derive azBots = sortBy(bots, b => b.r.title.toLowerCase())
   derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
@@ -168,7 +200,10 @@ component HomeScreen
     hits: Hit[]
     live: Live
     lost: bool
+    grabMoved: action
+    grabReleased: action
     madePending: bool
+    mainBots: Bot[]
     matchBots: Bot[]
     needBots: Bot[]
     newBot: action
@@ -202,6 +237,8 @@ component HomeScreen
     spaceRows: Workspace[]
     time: Time
     today: string
+    sheetTall: bool
+    toggleSheetTall: action
     toggleSidebar: action
     token: string
     wide: bool
@@ -214,7 +251,10 @@ component HomeScreen
   derive big = sheet or phone
   view
     // The workspace's name opens the switcher; a new bot and the settings at the trailing edge, quiet.
-    header display="flex" align-items="center" gap=2 padding=(big ? "14px 10px 4px 16px" : "12px 8px 6px 12px") border-bottom-width=0 background-color=(sheet ? "surface.page" : "surface.sidebar") testId="sidebar-header"
+    header position="relative" display="flex" align-items="center" gap=2 padding=(big ? "14px 10px 4px 16px" : "12px 8px 6px 12px") border-bottom-width=0 background-color=(sheet ? "surface.page" : "surface.sidebar") testId="sidebar-header"
+      if sheet and onWeb
+        button press=toggleSheetTall pan=grabMoved panrelease=grabReleased appearance="none" position="absolute" top=0 left="50%" margin-left=-44 width=88 height=20 padding=0 display="flex" align-items="flex-start" justify-content="center" touch-action="none" aria-label=(sheetTall ? "Half height" : "Full height") aria-expanded=sheetTall testId="sheet-grabber"
+          row width=36 height=5 margin-top=6 border-radius="radius.pill" background-color="line.strong" aria-hidden=true
       if wideWeb and not sheet
         SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
       row flex=1 min-width=0
@@ -234,19 +274,27 @@ component HomeScreen
           background-color="surface.hover"
           color="text.primary"
         Icon(kind="gear", size=(big ? 20 : 16))
-    // Every workspace of the person's, the repository's first, and a new one: where a person switches.
+    // Every workspace of the person's, the repository's first, the open one checked, and a new one: where a person
+    // switches.
     column id="workspace-menu" popover="auto" role="menu" aria-label="Workspaces"
       if spaceRepo != "" and scopeId != ""
         link href="/repo/chat/1" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="workspace-repo"
           :hover
             background-color="surface.hover"
           text spaceRepo
+      else if spaceRepo != ""
+        button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true min-height=(phone ? 44 : 30) testId="workspace-repo"
+          text spaceRepo
       for w in spaceRows key=w.id
         if scopeId != `ws:${w.id}`
           button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceOpenedPending testId=`menu-workspace-${w.id}`
             text spaceLabel(w)
+        else
+          button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true min-height=(phone ? 44 : 30) testId=`menu-workspace-${w.id}`
+            text spaceLabel(w)
+      hr
       button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceMadePending testId="menu-new-workspace"
-        text "New workspace"
+        text "Create workspace…"
       if token != ""
         hr
         button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-disconnect"
@@ -256,7 +304,7 @@ component HomeScreen
       row position="relative" width="100%" align-items="center" border-radius=(big ? "radius.card" : "radius.control") background-color="surface.chip"
         row position="absolute" left=(big ? 10 : 9) pointer-events="none" color="text.tertiary" align-items="center" justify-content="center" aria-hidden=true
           Icon(kind="search", size=(big ? 16 : 13))
-        input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search bots and messages" aria-label="Search bots and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(big ? 40 : 30) padding=(big ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(big ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(big ? 17 : 13) outline="none" testId="search-input"
+        input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search bots and messages" aria-label="Search bots and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(big ? 44 : 30) padding=(big ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(big ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(big ? 17 : 13) outline="none" testId="search-input"
           ::placeholder
             color="text.tertiary"
           :focus-visible
@@ -305,10 +353,14 @@ component HomeScreen
               for b, i in matchBots key=b.r.id
                 BotRow(b=b, tag="row", claim=b.r.phrase, tone="", stamp="", first=(i == 0), big=big)
         else
+          if not big and mainBots.length > 0
+            column testId="sidebar-main"
+              for b in mainBots key=b.r.id
+                BotRow(b=b, tag="row", claim="", tone="", stamp="", first=true, big=big)
           if needBots.length > 0
             Section(title="Needs you", count=needBots.length, key="needs", big=big)
               for b, i in needBots key=b.r.id
-                BotRow(b=b, tag="row", claim=b.claim, tone=b.tone, stamp="", first=(i == 0), big=big)
+                BotRow(b=b, tag="row", claim=b.claim, tone=b.tone, stamp=whenShort(b.state == "waiting" ? needSince(live.needs, sheetWork, b.r.id) : markAt(markOf(since, `f|${b.r.id}|`)), nowMs, time.utcOffset), first=(i == 0), big=big)
           if workBots.length > 0
             Section(title="Working", count=workBots.length + workSubs.length, key="working", big=big)
               for b, i in workBots key=b.r.id
@@ -350,9 +402,7 @@ component BotsScreen
     phone: bool
     wide: bool
   view
-    // The platform's bar: the title, and its own Back to where the person came from.
-    header display="flex" align-items="center" justify-content="center" min-height=(phone ? 52 : 48) padding="0 60px" background-color="surface.page" border-bottom-width=0
-      text "All bots" font-size=17 font-weight=600 text-align="center" line-clamp=1 role="heading" aria-level=2 testId="bots-title"
+    BackBar(title="All bots", ident="bots")
     scroll id="bots-scroll" flex=1 min-height=0 padding="4px 0 28px" background-color="surface.page"
       column max-width=(wide ? 640 : "100%") width="100%" margin="0 auto"
         for b, i in azBots key=b.r.id
@@ -473,7 +523,7 @@ component BotLine
             text b.r.label font-size=(big ? 14 : 11) line-clamp=1 max-width="40%" flex-shrink=1 color="text.tertiary" testId=`row-label-${b.r.id}`
           row flex=1
           if stamp != ""
-            text stamp flex-shrink=0 font-size=(big ? 15 : 11) color="text.tertiary" font-variant-numeric="tabular-nums" testId=`${tag}-time-${b.r.id}`
+            text stamp flex-shrink=0 font-size=(big ? 15 : 11) color=(selected ? "text.secondary" : "text.tertiary") font-variant-numeric="tabular-nums" testId=`${tag}-time-${b.r.id}`
         if claim != ""
           row gap=5 align-items="center" min-width=0
             if tone == "run"

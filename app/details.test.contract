@@ -316,6 +316,14 @@ test "a phone's take-over keeps the take-over page, and its details are a full-h
   tap "details-close"
   clock settle
   expect tree missing "details-panel"
+  // Escape closes it too, as on a wide window's sheet.
+  tap "chip-1"
+  clock settle
+  expect tree has "details-panel"
+  type "root" key "Escape"
+  clock settle
+  expect tree missing "details-panel"
+  expect state live.active == 1
 
 test "Teach a task records on the bot's screen, and Stop & save hands the bot what the person showed, or Cancel drops it"
   at "/repo/chat/40"

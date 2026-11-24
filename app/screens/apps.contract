@@ -186,9 +186,11 @@ members App
       case none
         appsError = ""
 
-// Plugins: the apps every bot of the workspace can use, and custom connectors.
+// Connect apps: the repository the workspace works on, the apps every bot of it can use, and custom connectors.
 component AppsScreen
   inject
+    repoName: string
+    scopeId: string
     appsCatalog: Plugin[]
     appsChangedPending: bool
     appsError: string
@@ -232,7 +234,7 @@ component AppsScreen
     header display="flex" align-items="center" justify-content="space-between" gap=8 padding="10px 16px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
       button id="back" press=back buttonStyle="glass" aria-label="Close" testId="apps-close"
         image "symbol:close"
-      text "Plugins" font-size=17 font-weight=600 role="heading" aria-level=1
+      text "Connect apps" font-size=17 font-weight=600 role="heading" aria-level=1 testId="apps-title"
       row width=36
     scroll flex=1 min-height=0
       column gap=16 box-sizing="border-box" padding="16px 20px 32px" max-width="34rem" width="100%" margin="0 auto"
@@ -242,6 +244,15 @@ component AppsScreen
         if appsError != ""
           text appsError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="apps-error"
         SignInWaiting(title=signInTitle, url=signInUrl, cancel=endSignIn)
+        // The repository the workspace was made for is connected already: the Worker's own GitHub connection.
+        if scopeId == "" and repoName != ""
+          column gap=6 testId="apps-repo"
+            text "Repository" font-size=12 font-weight=600 color="text.secondary"
+            row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair"
+              AppTile(title="GitHub")
+              column flex=1 min-width=0 gap=2
+                text repoName font-weight=500 overflow-wrap="anywhere" testId="apps-repo-name"
+                text "GitHub · Connected" font-size=12 color="text.secondary"
         row align-items="center" gap=8 padding="0 12px" min-height=40 border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well"
           Icon(kind="search", size=14)
           input value=pluginQuery input=editPluginQuery type="search" placeholder="Search plugins" aria-label="Search plugins" flex=1 min-width=0 min-height=38 border-width=0 background-color="transparent" outline="none" color="text.primary" testId="plugins-search"

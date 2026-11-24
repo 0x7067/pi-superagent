@@ -90,10 +90,12 @@ test "a bot opened from All takes the last chip, its result is no longer new, an
   clock until state live.active == 11 within 15000
   clock settle
   expect tree missing "all-sheet"
-  expect state chipIds.2 == 11
+  // Its long name takes a ranked chip's room: one ranked chip, then the opened bot's.
+  expect state chipIds.length == 2
+  expect state chipIds.1 == 11
   expect text "conversation-heading" == "Bump the dependencies"
-  // Both failures and the two other new results have no chip now.
-  expect text "all-count" == "+4"
+  // The other waiting call, both failures and the two other new results have no chip now.
+  expect text "all-count" == "+5"
   tap "chip-1"
   clock settle
   clock until state live.active == 1 within 15000
@@ -121,6 +123,9 @@ test "swiping the conversation pages to the next chip's bot"
   expect state pageIds.0 == 1
   expect state pageIds.1 == 2
   expect tree has "page-peek-2"
+  // The neighbour's page is shaped as its conversation: its last line, and the call it waits on.
+  expect tree has "page-peek-line-2"
+  expect text "page-peek-claim-2" == "Draft · Post in #releases"
   tap "pages" wheel 390 0
   clock settle
   clock until state live.active == 2 within 15000
@@ -128,6 +133,9 @@ test "swiping the conversation pages to the next chip's bot"
   expect text "conversation-heading" == "Release notes"
   // The chips keep their order while paging: Main stays first.
   expect state pageIds.0 == 1
+  // The open pill keeps its whole name: a ranked chip yields its place to it.
+  expect state chipIds.length == 2
+  expect layout "chip-2" width >= 140
 
 test "a long press on a chip pins its bot, and a row's swipe and menu unpin it"
   at "/repo"
@@ -148,6 +156,7 @@ test "a long press on a chip pins its bot, and a row's swipe and menu unpin it"
   expect state chipAimedPinned == false
   tap "chip-3" contextmenu
   clock settle
+  expect text "chip-pin" == "Pin Triage inbox"
   tap "chip-pin"
   clock settle
   clock data
@@ -157,6 +166,8 @@ test "a long press on a chip pins its bot, and a row's swipe and menu unpin it"
   clock settle
   expect tree has "chip-unpin"
   expect tree missing "chip-pin"
+  type "root" key "Escape"
+  clock settle
   // A pinned idle bot joins Pinned, and its row's swipe and menu unpin it.
   expect state pinBots.length == 2
   tap "all-chip"
@@ -277,10 +288,12 @@ test "a phone opens again into the bot it had open last"
   clock settle
   expect state live.active == 3
   request GET "/test/opened/3"
-  // Back to the workspace's own address, then loaded again there: the bot opened last, not Main.
+  // Back at the workspace's own address, which has no list on a phone: the bot opened last opens again, not Main, and
+  // stays open across a reload.
   tap "root" history -1
   clock settle
-  expect state routed == ""
+  clock until state routed == "3" within 5000
+  expect tree has "chip-bar"
   reload
   clock settle
   clock until state live.status == "live" within 15000
@@ -292,6 +305,81 @@ test "a phone opens again into the bot it had open last"
   expect state live.active == 3
   request GET "/test/opened/3"
   expect state lastBot == 3
+
+test "a phone loaded at the sheet of every bot, or the settings in it, has the conversation under it"
+  at "/repo/all"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  clock until state routed == "1" within 15000
+  clock settle
+  expect tree has "all-sheet"
+  back
+  clock settle
+  expect tree missing "all-sheet"
+  expect state routed == "1"
+  expect tree has "chip-bar"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  expect tree has "settings-screen"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  clock until state routed == "1" within 15000
+  clock settle
+  expect tree has "settings-screen"
+  tap "settings-back"
+  clock settle
+  expect tree missing "settings-screen"
+  expect tree has "all-sheet"
+  back
+  clock settle
+  expect tree missing "all-sheet"
+  expect state routed == "1"
+
+test "a phone that turns wide with the sheet open closes it onto the conversation, beside the sidebar"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  tap "chip-3"
+  clock settle
+  clock until state live.active == 3 within 15000
+  tap "all-chip"
+  clock settle
+  expect tree has "all-sheet"
+  resize 1280x840
+  clock settle
+  expect tree missing "all-sheet"
+  expect tree has "sidebar-header"
+  expect state routed == "3"
+
+test "on the web the sheet's grabber makes it tall and half height again"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  tap "all-chip"
+  clock settle
+  expect layout "all-sheet" height <= 520
+  tap "sheet-grabber"
+  clock settle
+  expect layout "all-sheet" height >= 760
+  tap "sheet-grabber"
+  clock settle
+  expect layout "all-sheet" height <= 520
 
 test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned and Recent, and All bots lists every one"
   at "/repo"
@@ -324,6 +412,10 @@ test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned an
   expect text "row-claim-3" == "Asks: Close 4 stale issues?"
   expect text "row-claim-4" == "Tests failed on auth/callback"
   expect text "row-claim-5" == "Timed out after 20 min"
+  // Each waiting row says since when: a call's time from the Worker, a failure's from when this device first saw it.
+  expect text "row-time-2" == "8:40 PM"
+  expect text "row-time-3" == "9:20 PM"
+  expect tree has "row-time-4"
   expect text "section-working-count" == "3"
   expect state workBots.length == 2
   expect tree has "working-sub-31"
@@ -446,6 +538,28 @@ test "a wide window keeps every bot in the sidebar, with no chips, and the deck 
   clock settle
   expect tree has "settings-screen"
   expect tree has "sidebar-header"
+
+test "a wide window keeps Main as the sidebar's first row while no section lists it"
+  at "/repo/chat/40"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  // Main has nothing scheduled, runs nothing and was not opened here: no section holds it.
+  request POST "/test/scheduled" {"scheduled": "none"}
+  request POST "/test/activity" {"tasks": "none"}
+  clock +1000
+  clock settle
+  expect tree has "sidebar-main"
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock settle
+  // Opened, Main is a recent bot, listed there once.
+  expect tree missing "sidebar-main"
+  expect tree has "section-recent"
+  expect tree has "conversation-1"
 
 test "the deck pages through a conversation's waiting calls by its dots and by a swipe"
   at "/repo/chat/1"

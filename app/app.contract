@@ -120,6 +120,7 @@ component App
     chatAimedTitle
     chatError
     chatNameDraft
+    chipAimedName
     chipAimedPinned
     chipsOn
     chooseCustomType
@@ -260,6 +261,8 @@ component App
     formSecond
     formThird
     foundPending
+    grabMoved
+    grabReleased
     groupCandidates
     groupName
     groupPick
@@ -269,6 +272,7 @@ component App
     heldAction
     highlighted
     hits
+    holdMessage
     holdSelection
     hookCopied
     hooksError
@@ -304,6 +308,7 @@ component App
     machineUsed
     made
     madePending
+    mainBots
     manageAimed
     markSelection
     matchBots
@@ -452,7 +457,9 @@ component App
     setChatPicture
     setChatPin
     shareBot
+    sheetOpen
     sheetScheduled
+    sheetTall
     sheetWork
     shotError
     shots
@@ -512,6 +519,7 @@ component App
     toggleGroupBot
     toggleLaptop
     toggleRuns
+    toggleSheetTall
     toggleSidebar
     toggleTool
     toggleTurn
@@ -806,7 +814,9 @@ component App
   derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
   task opening mount
     after(1, start)
-  task landing when started and not atEntry and not landed and routed == "" and not blocked and not askName and not pending(list) and list.state == "ok" and (scopeId == "" or live.status == "live") key="landing"
+  // A window with chips has no list of its own: back at the workspace's address, or under a sheet with no conversation
+  // beneath, it opens the conversation again, as it does at launch.
+  task landing when started and not atEntry and (not landed or chipsOn) and routed == "" and not blocked and not askName and not pending(list) and list.state == "ok" and (scopeId == "" or live.status == "live") key=`landing-${top(nav).id}`
     after(1, landOnMain)
   // `/` opens the person's own bots once per load: the workspace they had open last, else their newest, else a new one
   // with its first bot. Back at `/` afterwards, it lists their workspaces.
@@ -896,10 +906,20 @@ component App
     nav = open(nav, "/")
   action landOnMain
     landed = true
-    if routed == "" and routeView(top(nav).name) == "home"
-      // A phone opens into the bot the person last had open in this workspace, else Main.
-      let to = lastBot != 0 and (not live.loaded or allRows.filter(r => r.id == lastBot).length > 0) ? lastBot : live.primaryBot
+    // A phone opens into the bot the person last had open in this workspace, else Main.
+    let to = lastBot != 0 and (not live.loaded or allRows.filter(r => r.id == lastBot).length > 0) ? lastBot : live.primaryBot
+    let view = routeView(top(nav).name)
+    if routed == "" and view == "home"
       nav = go(nav, scopePath(scopeId, `/chat/${to}`))
+    // Loaded with the sheet of every bot open, or the settings or the A to Z list in it, the conversation is under the
+    // sheet as it is when the sheet opens, and closing the sheet lands there.
+    else if routed == "" and sheeted(nav) and (not wide or view == "all")
+      let all = match stackEntries.filter(e => routeView(e.name) == "all").at(0) { case some(e) => e.url, case none => scopePath(scopeId, "/all") }
+      let b1 = back(nav)
+      let b2 = sheeted(b1) ? back(b1) : b1
+      let b3 = sheeted(b2) ? back(b2) : b2
+      let under = push(go(b3, scopePath(scopeId, `/chat/${to}`)), all)
+      nav = view == "all" ? under : push(under, top(nav).url)
   action back
     nav = back(nav)
   action showOfflineNow
@@ -1163,6 +1183,9 @@ component App
     // Escape is Cancel wherever Teach a task shows one, as on the take-over page.
     if k == "Escape" and computerLive and (teachAsking or teaching)
       cancelTeach()
+    // Escape closes a phone's details sheet, as its Close does.
+    else if k == "Escape" and detailsSheet and not panelInline
+      detailsSheet = false
   action toggleSidebar
     folded = not folded
   action retryNow
@@ -1172,8 +1195,8 @@ component App
     silent = false
   action clearSearch
     searchDraft = ""
-  // The keyboard's focus goes on to what waits next: the next card's own answer, else the composer (not on a phone,
-  // where it would raise the keyboard).
+  // The keyboard's focus goes on to what waits next: the next card's own answer, else the composer, or under the chips
+  // the open bot's pill, where it raises no keyboard.
   action afterDecided
     let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
     if refused != ""
@@ -1183,8 +1206,8 @@ component App
       let next = match pinned.at(0) { case some(d) => d.question ? "approval-body" : "approval-allow", case none => "" }
       if next != ""
         focus(next)
-      else if not phone
-        focus("composer")
+      else
+        focus(chipsOn ? "open-chip" : "composer")
     approvalAnswering = ""
   // A bot shared as a template, as Grok Bot's Share does: the bot builds the template and posts its code in its own
   // chat (https://docs.x.ai/grok-bot/bots#share-a-bot), so the person sees what it holds before passing it on.
@@ -1413,18 +1436,25 @@ component App
               ChatScreen()
 
           // Every bot of the workspace, in the sheet All opens on a phone: half height first, the whole height when the
-          // running line opens it at Working.
+          // running line opens it at Working, or on the web when its grabber makes it tall.
           if routeView(e.name) == "all"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium large" navigationInitialDetent=(searchParam(e, "at") != "" ? "large" : "medium") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="all-sheet"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent=(onWeb and sheetTall ? "large" : "medium large") navigationInitialDetent=(searchParam(e, "at") != "" and not onWeb ? "large" : "medium") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="all-sheet"
               HomeScreen(sheet=true)
 
-          // The settings and every bot from A to Z: inside the sheet on a phone, the detail column on a wide window.
-          if routeView(e.name) == "settings"
+          // The settings and every bot from A to Z: a sheet of their own at full height over the sheet of every bot on a
+          // phone, the detail column on a wide window.
+          if routeView(e.name) == "settings" and wide
             column navigationKey=`${e.id}` navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
               SettingsScreen()
+          else if routeView(e.name) == "settings"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
+              SettingsScreen()
 
-          if routeView(e.name) == "bots"
+          if routeView(e.name) == "bots" and wide
             column navigationKey=`${e.id}` navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
+              BotsScreen()
+          else if routeView(e.name) == "bots"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
               BotsScreen()
 
           if routeView(e.name) == "activity"

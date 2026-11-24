@@ -248,6 +248,11 @@ members App
   // A message's own actions: the row its tap reveals, and the fork it offers.
   action revealMessage(id: number)
     revealed = revealed == id ? 0 : id
+  // A long press on a phone opens a message's actions, as a wide window's ⋯ does; elsewhere the browser keeps its menu.
+  action holdMessage(id: number, offered: bool)
+    if phone and offered
+      preventDefault()
+      revealMessage(id)
   action hoverMessage(id: number, over: bool)
     hoverMsg = over ? id : (hoverMsg == id ? 0 : hoverMsg)
   action focusMessage(id: number)
@@ -285,6 +290,7 @@ members App
 // A chat: its transcript, the approval cards and forms it waits on, the composer and the details panel.
 component ChatScreen
   inject
+    availableDecisions: Decision[]
     chipsOn: bool
     pageBots: Bot[]
     pageIds: number[]
@@ -361,6 +367,7 @@ component ChatScreen
     replyName: string
     repoShort: string
     retryNow: action
+    holdMessage: action
     revealMessage: action
     revealed: number
     runningLine: string
@@ -482,7 +489,7 @@ component ChatScreen
                       text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                       text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
                   for m in visibleEntries key=m.id
-                    column id=`message-${m.id}` position="relative" gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" hover=hoverMessage(m.id) focusin=focusMessage(m.id) focusout=blurMessage(m.id) testId=`message-${m.id}`
+                    column id=`message-${m.id}` contextmenu=holdMessage(m.id, (m.role == "user" and m.lines.length > 0) or (m.role == "assistant" and m.label != "" and m.text != "")) position="relative" gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" hover=hoverMessage(m.id) focusin=focusMessage(m.id) focusout=blurMessage(m.id) testId=`message-${m.id}`
                       if m.gapBefore != 0
                         button press=fillGap(m.gapBefore) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${m.gapBefore}`
                           text "Load missing messages"
@@ -654,13 +661,9 @@ component ChatScreen
                           text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
                       // A message's actions: Copy (a reply's), Quote reply and ⋯. A wide window floats them in the
                       // gap under the message while a pointer or the keyboard is on it, so they take no room at rest.
-                      // A phone keeps one 44-point ⋯, which opens them with the message's exact time and its fork.
+                      // On a phone a long press on the message opens them with its exact time and its fork.
                       if (m.role == "user" and m.lines.length > 0) or (m.role == "assistant" and m.label != "" and m.text != "")
-                        if phone
-                          row align-self=(m.mine ? "flex-end" : "flex-start") margin=(m.mine ? "-14px -12px -10px 0" : "-14px 0 -10px -12px") testId=`reply-actions-${m.id}`
-                            button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" width=44 height=44 padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
-                              Icon(kind="ellipsis", size=15)
-                        else
+                        if not phone
                           row position="absolute" top="100%" left=(m.mine ? "auto" : -8) right=(m.mine ? -6 : "auto") gap=0 align-items="center" opacity=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? 1 : 0) pointer-events=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? "auto" : "none") transition="opacity 140ms ease" testId=`reply-actions-${m.id}`
                             if m.role == "assistant"
                               button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
@@ -831,6 +834,9 @@ component ChatScreen
                   // proof inset, and its answers, Allow once the one filled button.
                   for d in pinned key=d.key
                     ApprovalCard(d=d)
+                  // More calls wait behind it: the next card's edge shows under this one, as in a deck.
+                  if pinned.length > 0 and availableDecisions.length > 1
+                    row height=8 margin=(phone ? "-10px 14px 0" : "-12px 18px 0") border-radius="0 0 20px 20px" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? "surface.card" : "transparent") box-shadow=(onWeb ? "shadow.lift" : "none") opacity=0.7 pointer-events="none" aria-hidden=true testId="deck-edge"
                   Composer()
           else
             for b in pageBots key=b.r.id

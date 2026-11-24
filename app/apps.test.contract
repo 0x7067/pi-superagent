@@ -29,6 +29,9 @@ test "a Secure Form above the composer saves a key the bot never sees, and Conne
   clock settle
   clock data
   expect tree has "apps-screen"
+  // The row and the screen it opens say the same, and the workspace's repository is there, connected.
+  expect text "apps-title" == "Connect apps"
+  expect text "apps-repo-name" == "acme/web"
   expect text "plugin-installed-title-app_0000000000000001" == "Linear API key"
   expect text "plugin-installed-status-app_0000000000000001" == "Connected"
 

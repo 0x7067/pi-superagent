@@ -36,8 +36,13 @@ members App
       haptic("impact-light")
       approvalError = ""
       approvalAnswering = d.identity
+      let last = availableDecisions.length <= 1
       answered = answered.concat([d.identity])
       send decided = decideApproval(openId, d.taskId, decision, edited ? approvalEdit : d.body, edited)
+      // The card goes with its last answer, and the focus with it: to the composer on a wide window, to the open bot's
+      // pill under the chips, which raises no keyboard.
+      if last
+        focus(chipsOn ? "open-chip" : "composer")
 
 // An approval card over the composer: the call the gate parked, and the person's answer.
 component ApprovalCard
@@ -75,9 +80,9 @@ component ApprovalCard
             row width=7 height=7 border-radius="radius.pill" background-color="signal.wait" flex-shrink=0 aria-hidden=true
             text `${availableDecisions.length} waiting` font-size=12 font-weight=600 color="signal.wait" flex=1 font-variant-numeric="tabular-nums" testId="deck-count"
             if availableDecisions.length > 1
-              row gap=0 align-items="center" margin=(phone ? "-10px -8px -10px 0" : "0 -4px 0 0") role="tablist" aria-label="Waiting calls" testId="decision-dots"
+              row gap=0 align-items="center" margin=(phone ? "-14px -19px -14px 0" : "0 -4px 0 0") role="tablist" aria-label="Waiting calls" testId="decision-dots"
                 for k in range(availableDecisions.length) key=`dot-${k}`
-                  button press=pickDecision(k) appearance="none" display="flex" align-items="center" justify-content="center" width=(phone ? 20 : 16) height=(phone ? 40 : 20) padding=0 role="tab" aria-selected=(k == decisionIndex) aria-label=`Call ${k + 1} of ${availableDecisions.length}` testId=`decision-dot-${k}`
+                  button press=pickDecision(k) appearance="none" display="flex" align-items="center" justify-content="center" width=(phone ? 44 : 16) height=(phone ? 44 : 20) padding=0 role="tab" aria-selected=(k == decisionIndex) aria-label=`Call ${k + 1} of ${availableDecisions.length}` testId=`decision-dot-${k}`
                     row width=6 height=6 border-radius="radius.pill" background-color=(k == decisionIndex ? "text.secondary" : "line.strong")
           // A question is read whole: the person answers it from this card alone.
           if d.question
@@ -105,11 +110,10 @@ component ApprovalCard
                 for c in d.code key=c.key
                   text c.text font-size=12 line-height="18px" class=Mono white-space="pre-wrap" overflow-wrap="anywhere" color=(c.mark == "+" ? "signal.ok" : (c.mark == "-" ? "signal.fail" : (c.mark == "⋯" ? "text.tertiary" : "text.primary"))) testId=`approval-code-${c.key}`
           // The draft it would send, which the person may change first: a framed field, apart from the
-          // read-only insets above.
+          // read-only insets above, which says what it is to a screen reader alone.
           if d.editable
             column gap=4
-              text d.bodyLabel font-size=11 font-weight=600 color="text.tertiary"
-              textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
+              textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) placeholder=d.bodyLabel rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
                 :focus-visible
                   border-color="focus.ring"
                   box-shadow="shadow.ring"
@@ -158,9 +162,10 @@ component ApprovalCard
               color="text.primary"
             text d.denyLabel
           if d.offerAlways
-            button press=decide(d, "always") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="approval-always"
+            button press=decide(d, "always") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=30 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-always"
               :hover
                 background-color="surface.hover"
+                color="text.primary"
               text "Always allow"
           button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=30 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
             :hover

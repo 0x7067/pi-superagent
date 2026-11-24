@@ -161,6 +161,7 @@ const graph = (): unknown => ({
               owner: 20,
               state: GATE,
               approval: {
+                askedAt: 1_699_994_400_000,
                 kind: "message",
                 action: "post_message",
                 target: "#releases",
@@ -186,6 +187,7 @@ const graph = (): unknown => ({
               owner: 22,
               state: GATE,
               approval: {
+                askedAt: 1_699_996_800_000,
                 kind: "question",
                 action: "ask",
                 title: "Close 4 stale issues?",
