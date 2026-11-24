@@ -11,6 +11,8 @@ test "a message is forked from here into a conversation of its own, keeping the 
   // The row a message's own tap reveals: its exact time, and the one fork it offers.
   expect tree missing "exact-time-3"
   expect tree missing "fork-message-3"
+  // On a wide window a message's actions show while the pointer is over it.
+  tap "message-3" hover
   tap "message-actions-3"
   expect tree has "message-more-3"
   expect tree has "exact-time-3"

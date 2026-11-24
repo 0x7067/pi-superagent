@@ -989,6 +989,9 @@ component App
   // The line at the foot of the sidebar, kept the same way so a gap never blinks it away.
   state heldPulse = ""
   state revealed = 0
+  // The message a pointer is over, and the one the keyboard is in: a wide window shows that message's actions.
+  state hoverMsg = 0
+  state focusMsg = 0
   state forkAt = 0
   state forkDirection = ""
   state forkExcerpt = ""
@@ -1578,6 +1581,7 @@ component App
   action quoteReply(author: string, body: string)
     quoteAuthor = author
     quoteText = quoteExcerpt(body)
+    revealed = 0
     focus("composer")
     haptic("selection")
   action clearQuote
@@ -2364,6 +2368,13 @@ component App
   // A message's own actions: the row its tap reveals, and the fork it offers.
   action revealMessage(id: number)
     revealed = revealed == id ? 0 : id
+  action hoverMessage(id: number, over: bool)
+    hoverMsg = over ? id : (hoverMsg == id ? 0 : hoverMsg)
+  action focusMessage(id: number)
+    focusMsg = id
+  action blurMessage(id: number)
+    if focusMsg == id
+      focusMsg = 0
   action startFork(id: number, text: string)
     revealed = id
     forkAt = id
@@ -3412,7 +3423,7 @@ component App
                         text (live.active == 1 ? `Ready on ${repoShort != "" ? repoShort : "this repository"}` : live.activeTitle) font-size=17 font-weight=600 color="text.primary"
                         text "Ask for changes, investigate an issue, or review running work." font-size=14 color="text.secondary" text-align="center" testId="empty"
                     for m in visibleEntries key=m.id
-                      column id=`message-${m.id}` gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" testId=`message-${m.id}`
+                      column id=`message-${m.id}` position="relative" gap=10 border-radius="radius.sheet" background-color=(highlighted == m.id ? "surface.highlight" : "transparent") padding=(highlighted == m.id ? "6px 8px" : "0") transition="background-color 175ms ease" hover=hoverMessage(m.id) focusin=focusMessage(m.id) focusout=blurMessage(m.id) testId=`message-${m.id}`
                         if m.gapBefore != 0
                           button press=fillGap(m.gapBefore) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${m.gapBefore}`
                             text "Load missing messages"
@@ -3452,22 +3463,6 @@ component App
                                       image ph.src max-width="min(100%, 20rem)" max-height=240 width="auto" height="auto" object-fit="contain" display="block" aria-label="Attached image" testId=`photo-${m.id}-${ph.idx}`
                               for p in m.lines key=p.key
                                 text p.text user-select="text" line-height=(phone ? "23px" : "22px") color="text.primary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
-                            // Quote and ⋯ sit under the bubble, small and quiet, until a pointer or a finger reaches them.
-                            if m.lines.length > 0
-                              row gap=0 align-items="center" margin=(m.mine ? "0 -6px 0 0" : "0 0 0 -6px") testId=`reply-actions-${m.id}`
-                                button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" justify-content="center" min-width=(phone ? 44 : 26) min-height=(phone ? 44 : 26) padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" opacity=0.7 transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
-                                  :hover
-                                    opacity=1
-                                    color="text.primary"
-                                    background-color="surface.hover"
-                                  Icon(kind="reply", size=13)
-                                if m.forkable
-                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 44 : 26) min-height=(phone ? 44 : 26) padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") opacity=(revealed == m.id ? 1 : 0.7) transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
-                                    :hover
-                                      opacity=1
-                                      background-color="surface.hover"
-                                      color="text.primary"
-                                    Icon(kind="ellipsis", size=13)
                             if selShown and selEntry == m.id
                               SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.mine ? who : m.author)), dismiss=clearSelection, hold=holdSelection)
                         if m.role == "note"
@@ -3519,30 +3514,6 @@ component App
                                 text p.text user-select="text" line-height=(phone ? "25px" : "24px") color="text.secondary" overflow-wrap="break-word" selectionchange=markSelection(m.id, p.idx) testId=`text-${m.id}-${p.idx}`
                             for d in m.diagnostics key=d.key
                               text `${d.severity}: ${d.message}` font-size=12 color="text.tertiary" testId=`diag-${m.id}-${d.key}`
-                            // Copy, Quote reply and ⋯: small and quiet under the reply, at full strength only under a pointer.
-                            if m.role == "assistant" and m.text != ""
-                              row align-self="flex-start" margin="-4px 0 0 -8px" gap=0 align-items="center"
-                                button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "text.primary" : "text.tertiary") opacity=(copiedReply == m.id ? 1 : 0.7) transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
-                                  :hover
-                                    opacity=1
-                                    color="text.primary"
-                                    background-color="surface.hover"
-                                  Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
-                                  text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
-                                button press=quoteReply((m.speakerName != "" ? m.speakerName : "Agent"), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=(phone ? 44 : 26) padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" opacity=0.7 transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
-                                  :hover
-                                    opacity=1
-                                    color="text.primary"
-                                    background-color="surface.hover"
-                                  Icon(kind="reply", size=12)
-                                  text "Quote reply"
-                                if m.forkable
-                                  button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=(phone ? 44 : 26) min-height=(phone ? 44 : 26) padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") opacity=(revealed == m.id ? 1 : 0.7) transition="opacity 140ms ease, background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
-                                    :hover
-                                      opacity=1
-                                      background-color="surface.hover"
-                                      color="text.primary"
-                                    Icon(kind="ellipsis", size=13)
                             if selShown and selEntry == m.id
                               SelectionQuote(entry=m.id, text=selText, compact=phone, quote=quoteSelection((m.speakerName != "" ? m.speakerName : "Agent")), dismiss=clearSelection, hold=holdSelection)
                         if m.tools.length > 0
@@ -3622,10 +3593,54 @@ component App
                             Icon(kind="arrow", size=12)
                             text "Messaged"
                             text r.text font-weight=500 color="text.primary" min-width=0 line-clamp=1
-                        // The row a message's own tap reveals: its exact time, and the fork it offers.
+                        // A message's actions: Copy (a reply's), Quote reply and ⋯. A wide window floats them in the
+                        // gap under the message while a pointer or the keyboard is on it, so they take no room at rest.
+                        // A phone keeps one 44-point ⋯, which opens them with the message's exact time and its fork.
+                        if (m.role == "user" and m.lines.length > 0) or (m.role == "assistant" and m.label != "" and m.text != "")
+                          if phone
+                            row align-self=(m.mine ? "flex-end" : "flex-start") margin=(m.mine ? "-14px -12px -10px 0" : "-14px 0 -10px -12px") testId=`reply-actions-${m.id}`
+                              button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" width=44 height=44 padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                Icon(kind="ellipsis", size=15)
+                          else
+                            row position="absolute" top="100%" left=(m.mine ? "auto" : -8) right=(m.mine ? -6 : "auto") gap=0 align-items="center" opacity=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? 1 : 0) pointer-events=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? "auto" : "none") transition="opacity 140ms ease" testId=`reply-actions-${m.id}`
+                              if m.role == "assistant"
+                                button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
+                                  :hover
+                                    color="text.primary"
+                                    background-color="surface.hover"
+                                  Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
+                                  text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
+                                button press=quoteReply((m.speakerName != "" ? m.speakerName : "Agent"), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                                  :hover
+                                    color="text.primary"
+                                    background-color="surface.hover"
+                                  Icon(kind="reply", size=12)
+                                  text "Quote reply"
+                              else
+                                button press=quoteReply((m.mine ? who : m.author), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
+                                  :hover
+                                    color="text.primary"
+                                    background-color="surface.hover"
+                                  Icon(kind="reply", size=13)
+                              if m.forkable
+                                button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                                  :hover
+                                    background-color="surface.hover"
+                                    color="text.primary"
+                                  Icon(kind="ellipsis", size=13)
+                        // The row a message's ⋯ reveals: on a phone its Copy and Quote reply, then its exact time and
+                        // the fork it offers.
                         if revealed == m.id
-                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" margin-top=-8 animation="fadein 175ms ease both" testId=`message-more-${m.id}`
-                            if m.at != 0
+                          row align-self=(m.mine ? "flex-end" : "flex-start") gap=8 align-items="center" flex-wrap="wrap" margin-top=(phone ? 0 : -8) animation="fadein 175ms ease both" testId=`message-more-${m.id}`
+                            if phone and m.role == "assistant" and m.text != ""
+                              button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=44 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.secondary" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
+                                Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
+                                text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
+                            if phone and m.lines.length > 0
+                              button press=quoteReply((m.role == "user" ? (m.mine ? who : m.author) : (m.speakerName != "" ? m.speakerName : "Agent")), m.lines.map(p => p.text).join("\n\n")) appearance="none" display="flex" align-items="center" gap=5 min-height=44 padding="0 12px" border-radius="radius.pill" background-color="surface.chip" font-size=13 font-weight=500 color="text.secondary" aria-label=(m.role == "user" ? "Quote reply" : "Quote agent reply") testId=`quote-reply-${m.id}`
+                                Icon(kind="reply", size=12)
+                                text "Quote reply"
+                            if m.at != 0 and not phone
                               row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
                                 Icon(kind="clock", size=11)
                                 Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
@@ -3635,6 +3650,10 @@ component App
                                   background-color="surface.hover"
                                   color="text.primary"
                                 text "Fork from here"
+                            if m.at != 0 and phone
+                              row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
+                                Icon(kind="clock", size=11)
+                                Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
                         // A turn's end, in one quiet line: what it added up to and how long it took. Its work has
                         // folded into it above; every reply stayed readable. A failure says so here in crimson and
                         // keeps the model's own words one tap inside, while the product's voice stays neutral.

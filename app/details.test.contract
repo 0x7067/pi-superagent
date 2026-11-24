@@ -368,6 +368,7 @@ test "I'm done is a message of its own: a draft that is only a quote stays in th
   clock until state live.loaded == true within 15000
   clock settle
   // A quote with no words yet: the composer's own send would clear it, and I'm done must not.
+  tap "message-5" hover
   tap "quote-reply-5"
   clock settle
   tap "take-over-open-3"
