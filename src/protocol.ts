@@ -140,6 +140,8 @@ export type ApprovalOperation = {
 /** The card of a parked call: what it would do, and what the person may answer. */
 export type ApprovalCard = ApprovalOperation & {
   readonly tool: string;
+  /** When the call parked to ask, in Unix milliseconds: a list says how long it has waited. Absent on older cards. */
+  readonly askedAt?: number;
   /** When the call stops waiting: work no person is in. Absent, it waits for an answer. */
   readonly expiresAt?: number;
   /** Whether Always allow may save a rule: not for a change of the rules, and not against an Ask first rule. */
@@ -1490,7 +1492,8 @@ const approvalCard = (value: unknown): ApprovalCard | undefined => {
     typeof value.offerAlways !== "boolean" ||
     !Array.isArray(value.inputs) ||
     (value.target !== undefined && typeof value.target !== "string") ||
-    (value.expiresAt !== undefined && !Number.isFinite(value.expiresAt))
+    (value.expiresAt !== undefined && !Number.isFinite(value.expiresAt)) ||
+    (value.askedAt !== undefined && !Number.isFinite(value.askedAt))
   ) {
     throw invalid();
   }
@@ -1537,6 +1540,7 @@ const approvalCard = (value: unknown): ApprovalCard | undefined => {
           code: { text: (code as { text: string }).text, diff: (code as { diff: boolean }).diff },
         }),
     tool: value.tool,
+    ...(value.askedAt === undefined ? {} : { askedAt: value.askedAt as number }),
     ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
     offerAlways: value.offerAlways,
   };

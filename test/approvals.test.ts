@@ -303,8 +303,9 @@ describe("approvals", () => {
       offerAlways: true,
       inputs: expect.arrayContaining([{ label: "Message", value: "Thanks for the review" }]),
     });
-    // The person is in this run: the card waits for them, with no deadline.
+    // The person is in this run: the card waits for them, with no deadline, and says since when.
     expect(parked!.card.expiresAt).toBeUndefined();
+    expect(parked!.card.askedAt).toBe(NOW);
     const task = await harness.getTask(parked!.taskId, context);
     expect(task?.state).toMatchObject({ status: "sleeping" });
     expect(task?.state).not.toHaveProperty("until");
@@ -775,6 +776,7 @@ describe("questions", () => {
       body: { field: "answer", label: "Your answer", text: "" },
       tool: "ask",
       offerAlways: false,
+      askedAt: NOW,
     });
     const task = await harness.getTask(parked!.taskId, context);
     expect(task?.state).toMatchObject({ status: "sleeping" });

@@ -713,6 +713,7 @@ describe("session state", () => {
       inputs: [{ label: "Channel", value: "#team" }],
       body: { field: "text", label: "Message", text: "Shipping today" },
       tool: "post_message",
+      askedAt: 1_699_998_200_000,
       expiresAt: 1_700_000_000_000,
       offerAlways: true,
     };
