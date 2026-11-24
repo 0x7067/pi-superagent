@@ -1,3 +1,4 @@
+// covers: home
 // What waits for a person is one list: Needs you holds the questions a bot asked with `ask` beside the calls parked at
 // the approvals gate and the Secure Forms a bot waits on, and the person's workspaces show how much waits in each.
 test "a question is a card under Needs you, answered in its own field, which Send carries as the answer"

@@ -1,3 +1,4 @@
+// covers: chat reply
 // A bot speaks to a person through `reply` (src/reply.ts), as DeepSeek's agent does: the person reads the reply, and
 // the bot's working notes and the words it ends the turn with fold away under the turn's work.
 

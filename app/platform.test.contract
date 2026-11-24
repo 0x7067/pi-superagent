@@ -1,3 +1,4 @@
+// covers: chat composer
 // What a platform reports, fed to the app's own code paths so that a device's behaviour can be proven away from a
 // device. Each input is the one the platform gives the app, never a test-only path inside it:
 //   a keyboard inset   The layout viewport the keys leave, and the height they take: a phone's iOS ends the viewport

@@ -1,3 +1,4 @@
+// covers: composer
 // A voice note: recorded in the composer, sent as audio, and shown as the person's words with its length.
 // The person has allowed the microphone. At the default `prompt`, the request waits on a permission ticket the test
 // never answers, and the microphone never opens.

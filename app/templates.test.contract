@@ -1,3 +1,4 @@
+// covers: dialogs
 // A bot shared as a template and one imported from a template (https://docs.x.ai/grok-bot/bots#share-a-bot): both are
 // asked in chat, as Grok Bot's Share asks the bot to build its template, so the person reads what the template holds.
 

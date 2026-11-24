@@ -46,6 +46,8 @@ so a feature's change stays in its own files:
   the one exception, named in `scripts/size-limits.json`.
 - A screen's data sources from `app/app.ts`: `app/data/<feature>.ts`, exporting `<feature>Sources`, which `app.ts`
   spreads into `sources`.
+- An app test file names the features beyond its own name that its tests reach in a first line `// covers: …`, so
+  that a pull request touching only a feature's files runs its tests (docs/operations.md).
 - A feature's fixture data and handlers: `app/server/features/<feature>.ts`.
 - A Worker feature's commands and methods: a module `src/<feature>.ts` that `Session` calls, as `src/schedule.ts` and
   `src/triggers.ts` are.
@@ -69,8 +71,9 @@ deploy checks itself and rolls back when its version does not answer.
 - Set up with `pnpm install`, and run `pnpm format` before a commit. Push early and let CI prove the change: a draft
   pull request from the first push is expected, not a failure, and CI (`.github/workflows/ci.yml`) runs `pnpm lint`
   and `pnpm check`, the Vitest files the change reaches, and the web app's tests when `scripts/app-changed.mjs` finds
-  an app input changed. Read the result in the pull request's checks (`gh pr checks`) and fix a red check by pushing
-  again rather than re-running the suites here. A pull request is ready for review only when the checks of its head
+  an app input changed: for a change confined to features' own files, only those features' tests and a smoke set
+  (docs/operations.md), and on main all of them. Read the result in the pull request's checks (`gh pr checks`) and
+  fix a red check by pushing again rather than re-running the suites here. A pull request is ready for review only when the checks of its head
   commit are green: a long local run proves nothing the pull request does not show on its own.
 - Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
   out a required suite, run it locally and record the result; missing checks prove nothing.

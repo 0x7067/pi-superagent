@@ -1,3 +1,4 @@
+// covers: chat reply
 test "rich replies show a table, preserve code spacing and open media on a narrow phone"
   size 320x800
   at "/chat/1"

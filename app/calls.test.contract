@@ -1,3 +1,4 @@
+// covers: chat
 // Tool calls fold into a human-phrased Work Capsule; a failure stays visible in crimson without opening it;
 // opened, the capsule expands into a clean verb timeline.
 test "two calls with the same id in one entry both render"
