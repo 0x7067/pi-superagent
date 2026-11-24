@@ -118,15 +118,21 @@ useReady();
 // One installer per checkout at a time. The others wait for its checkout rather than fetch and set up their own,
 // which would download Chromium again and race on the machine's Rust toolchain. A lock whose process is gone is
 // taken over; should two installers ever both hold it, the publish below still keeps one whole checkout.
-// The lock is a file holding its owner's process ID, linked into place whole so no one reads it half written.
+// The lock is a file holding its owner's process ID and start time, linked into place whole so no one reads it half
+// written. The start time tells the owner from a later process that got its ID, after a reboot for instance.
+const started = (pid) => {
+  const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  return result.status === 0 ? result.stdout.trim() : "";
+};
 const lock = `${dir}.lock`;
 const claim = `${lock}.${process.pid}`;
-writeFileSync(claim, `${process.pid}\n`);
+writeFileSync(claim, `${process.pid}\n${started(process.pid)}\n`);
 const owner = () => {
   try {
-    return Number(readFileSync(lock, "utf8").trim());
+    const [pid, start = ""] = readFileSync(lock, "utf8").split("\n");
+    return { pid: Number(pid), start };
   } catch {
-    return 0;
+    return { pid: 0, start: "" };
   }
 };
 let waiting = false;
@@ -138,17 +144,21 @@ for (;;) {
     if (error.code !== "EEXIST") throw error;
   }
   const holder = owner();
-  if (holder > 0 && !alive(holder)) {
+  if (
+    holder.pid > 0 &&
+    (!alive(holder.pid) || (holder.start && started(holder.pid) !== holder.start))
+  ) {
     rmSync(lock, { force: true });
     continue;
   }
-  if (!waiting) console.error(`exact-setup: waiting for process ${holder}, which installs ${dir}`);
+  if (!waiting)
+    console.error(`exact-setup: waiting for process ${holder.pid}, which installs ${dir}`);
   waiting = true;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
 }
 rmSync(claim);
 process.on("exit", () => {
-  if (owner() === process.pid) rmSync(lock, { force: true });
+  if (owner().pid === process.pid) rmSync(lock, { force: true });
 });
 useReady();
 

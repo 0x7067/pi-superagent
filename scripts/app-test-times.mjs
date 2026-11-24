@@ -25,7 +25,8 @@ const tests = appTests()
   .filter((_, position) => position % count === index - 1);
 linkShardFixtures();
 const file = `.shards/timing-${process.pid}.test.contract`;
-const failed = [];
+const measured = new Set();
+let status = 0;
 try {
   if (tests.length > 0) {
     writeFileSync(resolve(appDir, file), tests.map((test) => test.text).join("\n"));
@@ -40,19 +41,20 @@ try {
       if (line.startsWith("web: app served")) last = now;
       const result = /^test "(.*)": (\S+)/.exec(line);
       if (!result) return;
-      const [, name, status] = result;
+      const [, name, outcome] = result;
       // A test of another host than the web's is skipped here, as in CI's shards, and costs nothing.
-      if (status === "skipped") times[name] = 1;
-      else if (status === "ok" && last !== undefined)
+      if (outcome === "skipped") times[name] = 1;
+      else if (outcome === "ok" && last !== undefined)
         times[name] = Math.max(1, Math.round(now - last));
-      else failed.push(name);
+      if (outcome === "skipped" || (outcome === "ok" && last !== undefined)) measured.add(name);
       if (last !== undefined) last = now;
       done += 1;
-      console.error(`app-test-times: ${done}/${tests.length} ${times[name] ?? status} ms  ${name}`);
+      const shown = measured.has(name) ? `${times[name]} ms` : outcome;
+      console.error(`app-test-times: ${done}/${tests.length} ${shown}  ${name}`);
     };
     for (const stream of [run.stdout, run.stderr])
       createInterface({ input: stream }).on("line", read);
-    await new Promise((resolve) => run.on("close", resolve));
+    status = await new Promise((resolve) => run.on("close", (code) => resolve(code ?? 1)));
   }
 } finally {
   rmSync(resolve(appDir, file), { force: true });
@@ -65,10 +67,11 @@ const kept = Object.fromEntries(
     .sort(([a], [b]) => a.localeCompare(b)),
 );
 writeFileSync(timesFile, `${JSON.stringify(kept, null, 2)}\n`);
-const missing = tests.filter((test) => !(test.name in kept)).map((test) => test.name);
-if (missing.length > 0) {
+// A test that failed or never ran keeps the time it had, and the run fails.
+const missing = tests.filter((test) => !measured.has(test.name)).map((test) => test.name);
+if (missing.length > 0 || status !== 0) {
   console.error(
-    `app-test-times: no time for ${missing.length} test(s), ${failed.length} of them failed; ` +
+    `app-test-times: the run exited ${status} and measured no time for ${missing.length} test(s); ` +
       `run them with pnpm app:test to see why:\n  ${missing.join("\n  ")}`,
   );
   process.exit(1);
