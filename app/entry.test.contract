@@ -285,10 +285,24 @@ test "replacing the primary bot changes the workspace's default and keeps explic
   tap "conversation-1"
   clock settle
   clock until state live.active == 1 within 15000
+  expect state live.primaryBot == 40
+  expect state routed == "1"
+
+
+// Loaded at its URL, as a reload does: a reload after one bot replaced another in place goes back to the first, on the
+// base revision too (Exact's web host), so the link is loaded rather than reached and reloaded.
+test "an explicit Main link keeps Main after the primary bot changes"
+  at "/ws/ws-primary/chat/1"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-details", "served": false}
+  request POST "/api/workspaces" {"id": "ws-primary"}
+  request PUT "/api/workspaces/ws-primary/primary-bot" {"conversationId": 40}
   reload
   clock settle
-  clock until state live.status == "live" within 15000
-  expect state live.primaryBot == 40
+  clock until state live.primaryBot == 40 within 15000
+  clock until state live.active == 1 within 15000
+  clock settle
+  expect state routed == "1"
   expect state live.active == 1
 
 

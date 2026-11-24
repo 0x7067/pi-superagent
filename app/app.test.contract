@@ -763,9 +763,12 @@ test "choosing a conversation switches the transcript on the same socket"
   // The one create control is the header's New chat; there is no second one beside the list.
   expect tree has "new-bot"
   expect tree missing "new-conversation"
+  // A bot this device has never opened is listed under All bots.
   tap "all-chip"
   clock settle
-  tap "conversation-2"
+  tap "all-bots"
+  clock settle
+  tap "az-2"
   clock +1
   clock +1
   clock until state live.active == 2 within 15000

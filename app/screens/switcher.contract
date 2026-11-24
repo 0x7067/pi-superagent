@@ -99,7 +99,8 @@ members App
   action pagesSettled
     let i = pageWidth > 0 ? floor(pageLeft / pageWidth + 0.5) : 0
     let target = match pageIds.at(i) { case some(id) => id, case none => 0 }
-    let person = swiping or alignedPages == `${openId}:${live.active}:${pageIds.join(",")}`
+    // Before a scroll has measured the pages (a reload's first rest), no page is known to be in view.
+    let person = pageWidth > 0 and (swiping or alignedPages == `${openId}:${live.active}:${pageIds.join(",")}`)
     swiping = false
     if chipsOn and person and target != 0 and target != live.active
       haptic("selection")

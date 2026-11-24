@@ -185,7 +185,10 @@ test "a bot of the person's own takes a label from its details, and the main bot
   clock settle
   clock until state activeRole == "" within 15000
   expect text "details-label" == "Add a label"
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock settle
@@ -208,7 +211,10 @@ test "Library shows what this bot made, and another bot's things stay in that bo
   clock settle
   expect tree has "details-library-p24"
   expect tree missing "details-library-p31"
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock settle
@@ -402,7 +408,10 @@ test "a recording on one bot's screen keeps its controls in that bot's chat, and
   tap "teach-start"
   clock settle
   clock until state teaching == true within 15000
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock settle
@@ -463,7 +472,10 @@ test "a recording that reaches ten minutes while another chat is open goes to th
   tap "teach-start"
   clock settle
   clock until state teaching == true within 15000
-  tap "conversation-1"
+  // Main has no row of its own until this device opens it: All bots lists it.
+  tap "all-bots"
+  clock settle
+  tap "az-1"
   clock settle
   clock until state live.active == 1 within 15000
   clock +600000
