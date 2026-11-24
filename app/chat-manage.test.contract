@@ -27,7 +27,7 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   tap "send"
   clock until state live.rows.1.title == "Retry the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   // The four verbs wait in the row's own menu, each at a finger's 44-point target.
   tap "conversation-40" contextmenu
@@ -75,7 +75,7 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock until state live.rows.1.title == "Retry the deploy" within 15000
   clock settle
   expect text "conversation-heading" == "Retry the deploy"
-  back
+  tap "all-chip"
   clock settle
   // The platform's own prompt, holding the name the row shows now.
   tap "conversation-40" contextmenu
@@ -101,7 +101,7 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   expect text "text-102-0" == "And keep the old logs"
   expect state live.rows.1.title == "Deploys"
-  back
+  tap "all-chip"
   clock settle
   expect text "row-title-40" == "Deploys"
   // Cancelling the prompt changes nothing.
@@ -131,7 +131,7 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
   expect text "conversation-heading" == "Tidy the deploy"
-  back
+  tap "all-chip"
   clock settle
   expect text "row-title-40" == "Tidy the deploy"
   // A wide window renames the same way, in the row's own menu.
@@ -172,7 +172,7 @@ test "hiding a chat takes its row out of the sections into All bots, and it stil
   tap "send"
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   tap "conversation-40" contextmenu
   clock settle
@@ -199,7 +199,7 @@ test "hiding a chat takes its row out of the sections into All bots, and it stil
   clock until state live.entries.length == 3 within 15000
   clock settle
   expect text "text-102-0" == "Are you still there?"
-  back
+  tap "all-chip"
   clock settle
   // Showing it again restores the row to the sections.
   tap "all-bots"
@@ -254,7 +254,7 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   tap "send"
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -265,7 +265,7 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   tap "send"
   clock until state live.rows.1.title == "Trim the image" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   // Newest first among the chats that are not pinned, below the main chat.
   expect state live.rows.0.id == 1
@@ -326,7 +326,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   tap "send"
   clock until state live.rows.1.title == "Tidy the deploy" within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   // Nothing is deleted without the person's own confirmation.
   tap "conversation-40" contextmenu
@@ -405,7 +405,7 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   tap "fork-go"
   clock until state live.active == 901 within 15000
   clock settle
-  back
+  tap "all-chip"
   clock settle
   tap "conversation-40" contextmenu
   clock settle
@@ -452,7 +452,7 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   clock until state live.entries.length == 1 within 15000
   clock settle
   expect state live.rows.1.title == "Researcher"
-  back
+  tap "all-chip"
   clock settle
   expect text "row-title-40" == "Researcher"
   expect state live.rows.1.picture == "🧭"

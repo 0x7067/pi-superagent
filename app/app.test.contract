@@ -777,7 +777,7 @@ test "choosing a conversation switches the transcript on the same socket"
   expect text "text-3-0" == "Cleared 38 GB of old build caches; the export has room now."
   // A bot's conversation is headed by the name it carries.
   expect text "conversation-heading" == "Answer the second question"
-  back
+  tap "all-chip"
   clock settle
   tap "conversation-1"
   clock +1

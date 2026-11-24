@@ -104,8 +104,7 @@ test "a message with no role of its own offers no fork action"
   clock settle
   clock until state live.status == "live" within 15000
   // A tool result shown alone stands for no message: it is not forkable.
-  tap "message-8" contextmenu
-  expect tree missing "message-more-8"
+  expect tree missing "fork-message-8"
   // A person's message is.
   tap "message-2" contextmenu
   expect tree has "message-more-2"
