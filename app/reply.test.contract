@@ -22,7 +22,7 @@ test "a turn that replied shows the reply as the bot's message and folds its not
   expect state live.entries.3.speakerName == ""
   expect state live.entries.1.toolsLabel == "Read 1 file"
   // The turn lasts until its last words, folded or not: the footer counts them.
-  expect text "turn-time-6" == "Completed in 6m 0s"
+  expect text "turn-time-6" == "6 min"
   // The work is one tap behind the reply's turn footer, as for any answer whose steps carry no words.
   expect tree missing "fold-3"
   tap "turn-toggle-6"

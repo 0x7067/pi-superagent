@@ -217,7 +217,7 @@ test "a completed turn ends in one quiet line: how long it took, its cost one ta
   expect text "text-5-0" == "The draft is ready for a read."
   // The line says how long the turn took and never how much it cost: the price waits one tap inside, with the
   // tokens it bought. A reply's own capsule already says what the turn did, so the label stays out of it.
-  expect text "turn-time-5" == "Completed in 3m 0s"
+  expect text "turn-time-5" == "3 min"
   expect tree missing "turn-label-5"
   expect tree missing "turn-cost-5"
   expect tree missing "turn-tokens-5"
@@ -233,10 +233,10 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
   clock until state live.loaded == true within 15000
   expect tree has "fold-2"
   expect tree missing "turn-time-2"
-  expect text "turn-time-5" == "Completed in 1m 0s"
-  tap "turn-toggle-5"
-  expect text "turn-cost-5" == "$0.0054"
-  expect text "turn-time-6" == "Completed in 3m 0s"
+  // A turn that only answered did no work, so it shows no caption.
+  expect tree missing "turn-time-5"
+  expect tree missing "turn-toggle-5"
+  expect text "turn-time-6" == "3 min"
   expect tree missing "message-7"
   expect tree missing "fold-8"
   tap "turn-toggle-6"

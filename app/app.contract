@@ -3654,10 +3654,11 @@ component App
                               row gap=4 align-items="center" font-size=12 color="text.tertiary" testId=`exact-${m.id}`
                                 Icon(kind="clock", size=11)
                                 Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`exact-date-${m.id}`, timeId=`exact-time-${m.id}`, seconds=true)
-                        // A turn's end, in one quiet line: what it added up to and how long it took. Its work has
-                        // folded into it above; every reply stayed readable. A failure says so here in crimson and
-                        // keeps the model's own words one tap inside, while the product's voice stays neutral.
-                        if m.turnEnd and not m.turnRunning
+                        // A turn's end, in one quiet line: what it did, then how long it took, then the chevron that
+                        // opens it ("Ran 2 commands · 7 min ›"). A turn that did no work ends in nothing. A failure says
+                        // so here in crimson and keeps the model's own words one tap inside, while the product's voice
+                        // stays neutral.
+                        if m.turnEnd and not m.turnRunning and (m.turnFailed or m.turnLabel != "" or m.turnWorkShown)
                           column gap=3 testId=`turn-${m.id}`
                             if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
                               row gap=12 align-items="center" flex-wrap="wrap" padding="2px 0 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
@@ -3675,18 +3676,18 @@ component App
                                   if m.turnFailure != ""
                                     text "·" color="text.tertiary" aria-hidden=true
                                     text m.turnFailure color="text.secondary" testId=`turn-failure-reason-${m.id}`
-                              else if m.turnDuration != ""
-                                text `Completed in ${m.turnDuration}` font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-time-${m.id}`
-                              // The label speaks for a turn whose work nothing else draws; a reply's own capsule
-                              // already says what it did, so the line would say it twice.
-                              if m.turnLabel != "" and not m.turnWorkShown and not foldsOpen.includes(`|t${m.turnId}|`)
-                                text m.turnLabel font-size=12 color="text.secondary" line-clamp=1 min-width=0 testId=`turn-label-${m.id}`
-                              if m.turnFolds and not m.turnRunning
-                                button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-height=(phone ? 44 : 24) min-width=(phone ? 34 : 24) padding="0 6px" border-radius="radius.row" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
+                              // The caption is the fold's own button when the turn folds, so the words open it too.
+                              if m.turnFolds
+                                button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" gap=5 min-height=(phone ? 44 : 24) min-width=(phone ? 44 : 24) margin=(phone ? "-10px 0 -10px -6px" : "0 0 0 -6px") padding="0 6px" border-radius="radius.row" font-size=12 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
                                   :hover
-                                    background-color="surface.well"
+                                    background-color="surface.hover"
                                     color="text.primary"
+                                  if not m.turnFailed
+                                    TurnCaption(id=m.id, label=(m.turnWorkShown or foldsOpen.includes(`|t${m.turnId}|`) ? "" : m.turnLabel), duration=m.turnDuration)
                                   Icon(kind=(foldsOpen.includes(`|t${m.turnId}|`) ? "chevron-down" : "chevron-right"), size=12)
+                              else if not m.turnFailed
+                                row font-size=12 color="text.tertiary"
+                                  TurnCaption(id=m.id, label=(m.turnWorkShown ? "" : m.turnLabel), duration=m.turnDuration)
 
                     if live.gapEnd != 0
                       button press=fillGap(live.gapEnd) buttonStyle="glass" align-self="center" min-height=(wide ? 30 : 42) testId=`gap-${live.gapEnd}`
@@ -5135,6 +5136,21 @@ component Monogram
   view
     row width=22 height=22 border-radius="radius.pill" background-color=(mine ? "surface.selected" : "surface.chip") color=(mine ? "text.primary" : "text.secondary") align-items="center" justify-content="center" flex-shrink=0 font-size=11 font-weight=600 aria-hidden=true
       text initial
+
+// A turn's caption: what it did, when nothing above already says it, then how long it took.
+component TurnCaption
+  props
+    id: number
+    label: string
+    duration: string
+  view
+    row gap=5 align-items="center" min-width=0
+      if label != ""
+        text label color="text.secondary" line-clamp=1 min-width=0 testId=`turn-label-${id}`
+      if label != "" and duration != ""
+        text "·" aria-hidden=true
+      if duration != ""
+        text duration font-variant-numeric="tabular-nums" flex-shrink=0 testId=`turn-time-${id}`
 
 // A call waiting on the person, as the list's lifted card holds it: what it would do, the bot and what it would send,
 // and Allow and Deny where one tap may answer it. The words open the call in its chat.
