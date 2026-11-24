@@ -31,8 +31,13 @@ Worker beside it (`wrangler.sandboxes.jsonc`'s `env.verify`), so subagent tools 
    `Local:` address Vite prints. A recipe that runs two Workers side by side starts each with
    `PORTLESS=0 pnpm dev --port <n> --strictPort`. Build the web app for the address the browser uses:
    `AGENT_URL=$AGENT_URL pnpm app:build` ([features/ui.md](features/ui.md)).
+   If `pnpm dev` stops with `Failed to start the remote proxy session` because the domain is behind Cloudflare Access,
+   the remote AI binding cannot start: delete the `"ai": { "binding": "AI" }` line under `env.verify` in `wrangler.jsonc`
+   for the run, then restore it (`git checkout wrangler.jsonc`) and never commit that change.
 3. Export `ADMIN_TOKEN`. The `curl` checks send it as `Authorization: Bearer $ADMIN_TOKEN`; `scripts/live-chat.mjs`
-   sends `ADMIN_TOKEN` in the socket's `?token=`, so a device token works in its place.
+   sends `ADMIN_TOKEN` in the socket's `?token=`, so a device token works in its place. To act as a named person, mint
+   a device token with `node .claude/skills/verify-pi-superagent/mint-device-token.mjs` while `pnpm dev` runs
+   ([features/device-tokens.md](features/device-tokens.md)); a token signed offline is refused.
 
 Doctor, before the first feature and after anything unexpected:
 
@@ -73,7 +78,8 @@ run creates. Keep the verification Workers and their Access rules for future run
   read-only `gh` path and is refused a write.
 - [features/auth.md](features/auth.md): the chat API refuses callers without the admin token, a device token or an
   Access sign-in.
-- [features/device-tokens.md](features/device-tokens.md): a signed device token admits a named person to the API and the socket.
+- [features/device-tokens.md](features/device-tokens.md): a device token the Worker recorded admits a named person to
+  the API and the socket, until it is revoked.
 - [features/ui.md](features/ui.md): the Exact web app loads, signs in with a device token and follows a session live.
 - [features/app-tests.md](features/app-tests.md): the app's tests and screenshot run beside another checkout's fixture.
 - [features/app-shot.md](features/app-shot.md): `pnpm app:shot` writes the screenshot a visual change needs.
