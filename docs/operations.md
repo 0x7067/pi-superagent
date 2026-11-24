@@ -55,12 +55,14 @@ runs next to a rootful one:
 ### The web app
 
 The interface is one [Exact](https://github.com/expo/exact) app in `app/`: `app.contract` holds the screens and
-`app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command fetches
-Exact at the commit in `sandbox/EXACT_COMMIT` into `.exact/checkouts/` and sets up its toolchain (Rust and Chromium), which
-takes several minutes once. The CI image offers a preinstalled checkout through `EXACT_CACHE`.
-It is used only when it matches the pin. A stale cache falls back to a worktree- and pin-specific checkout under
-`~/.cache/pi-superagent/exact/`. An explicit `EXACT` must match, except for the old SDK exported at `/opt/exact`
-by the Linux sandbox image during the transition.
+`app.ts` the data logic, which reuses the session reducer in `src/client/`. The first `pnpm app:*` command on a
+machine fetches Exact at the commit in `sandbox/EXACT_COMMIT` into `~/.cache/pi-superagent/exact/<pin>` and sets up
+its toolchain (Rust and Chromium), which takes several minutes once per pin. Every checkout and worktree of the
+machine then shares that install and the build in its `target/`, so a new worktree's first app test takes seconds;
+while one install runs, the others wait for it. A checkout that already holds a ready `.exact/checkouts/<pin>` keeps
+using it, and `EXACT_PRIVATE=1` installs one there. The CI image offers a preinstalled checkout through
+`EXACT_CACHE`, used only when it matches the pin; a stale one falls back to the shared install. An explicit `EXACT`
+must match, except for the old SDK exported at `/opt/exact` by the Linux sandbox image during the transition.
 
 - `pnpm app:test` runs the app's web tests in headless Chromium. Exact starts a fresh `app/server/fixture.ts`
   process per case. `pnpm app:shot` lets Exact start that same server with the requested scenario. Both use a

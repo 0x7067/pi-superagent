@@ -4,6 +4,8 @@ From the repository root, run `pnpm app:exact --help` to prepare the pinned SDK 
 Use `pnpm app:exact <verb>` for Exact commands. The launcher sets `EXACT_FEEDBACK=0`; this project keeps no diary
 and sends no feedback to Exact's maintainers.
 
+A screen's view and logic go in a file of their own: the root AGENTS.md's "Where code goes" names it.
+
 For Contract changes, read `.exact/checkout/docs/start-here.md` from this directory. Use
 `pnpm app:exact contract vocab <name>` for a keyword or `pnpm app:exact docs <heading words>` for a guide section.
 
