@@ -2,11 +2,6 @@
 use getUserMedia, stopTrack, MediaStream, MediaStreamTrack from "@exact/media-capture"
 use startMediaRecorder, stopMediaRecorder, mediaRecorderState, MediaRecorderInfo, RecordedMedia from "@exact/recording"
 
-font "Geist"
-  400 = "assets/Geist-Regular.ttf"
-  500 = "assets/Geist-Medium.ttf"
-  600 = "assets/Geist-SemiBold.ttf"
-
 font "Ioskeley Mono"
   400 = "assets/IoskeleyMono-Regular.ttf"
   500 = "assets/IoskeleyMono-Medium.ttf"
@@ -2996,7 +2991,7 @@ component App
       stopTeach()
 
   view
-    main testId="root" key=globalKey interactive-widget=(onWeb ? "resizes-content" : "overlays-content") navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-family="Geist" font-size=body position="relative" -exact-layout-transition="175ms ease"
+    main testId="root" key=globalKey interactive-widget=(onWeb ? "resizes-content" : "overlays-content") navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-size=body position="relative" -exact-layout-transition="175ms ease"
       if blocked
         Gate(ident="token-screen", keys=keysUp)
           text "Sign in to pi-superagent" font-size=22 font-weight=600 role="heading" aria-level=1
@@ -3714,7 +3709,7 @@ component App
                             text d.allowLabel
                     // The fork's direction field, where the decision's answer sits: nothing starts until it is sent.
                     if forking
-                      column pointer-events="auto" border-radius="radius.float" border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="0 6px 24px rgba(0,0,0,0.08)" padding="12px 14px" gap=8 animation="fadein 410ms ease both" testId="fork-box"
+                      column pointer-events="auto" border-radius="radius.float" border-width=1 border-style="solid" border-color="line.hair" backgroundMaterial="glass" box-shadow="shadow.lift" padding="12px 14px" gap=8 animation="fadein 410ms ease both" testId="fork-box"
                         row gap=8 align-items="center" width="100%"
                           Icon(kind="branch", size=14)
                           text forkHeading flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId="fork-heading"
@@ -3793,7 +3788,7 @@ component App
               // computer. Beside the chat on a wide window, over its trailing edge where the window is narrower, and a
               // full-height sheet on a phone. Closed, it takes no space.
               if panelShown
-                column position="absolute" top=0 right=0 bottom=0 box-sizing="border-box" width=(panelSheet ? "100%" : 340) z-index=2 display="flex" flex-direction="column" background-color="surface.sidebar" border-left-width=(panelSheet ? 0 : 1) border-left-style="solid" border-left-color="line.hair" box-shadow=(panelInline or panelSheet ? "none" : "-12px 0 32px rgba(0,0,0,0.12)") role="complementary" aria-label="Conversation details" testId="details-panel"
+                column position="absolute" top=0 right=0 bottom=0 box-sizing="border-box" width=(panelSheet ? "100%" : 340) z-index=2 display="flex" flex-direction="column" background-color="surface.sidebar" border-left-width=(panelSheet ? 0 : 1) border-left-style="solid" border-left-color="line.hair" box-shadow=(panelInline or panelSheet ? "none" : "shadow.lift") role="complementary" aria-label="Conversation details" testId="details-panel"
                   row align-items="center" justify-content="flex-end" gap=4 padding="8px 10px 0" flex-shrink=0
                     // A bot of the person's own is shared as a template another workspace can import.
                     if activeOwn
@@ -3838,7 +3833,7 @@ component App
                           text live.activeTitle font-size=19 font-weight=600 color="text.primary" text-align="center" line-clamp=2 overflow-wrap="anywhere" testId="details-name"
                       row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.well" testId="details-tabs"
                         for t in ["details", "library", "computer"] key=t
-                          button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "0 1px 2px rgba(0,0,0,0.08)" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
+                          button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "shadow.low" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`
                             :hover
                               color="text.primary"
                             text (t == "details" ? "Details" : (t == "library" ? "Library" : "Computer"))

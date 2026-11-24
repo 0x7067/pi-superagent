@@ -1,41 +1,47 @@
 forma pi-superagent
 
 theme
-  AccentColor = light-dark(#a54019, #bc5b2d)
-  surface.page = light-dark(#fcf9f4, #171614)
-  surface.sidebar = light-dark(#f3ede4, #1e1b18)
-  surface.card = light-dark(#fffdf8, #25211d)
-  surface.card-hover = light-dark(#f7efe3, #302923)
-  surface.well = light-dark(#eee6db, #221e1a)
-  surface.hover = light-dark(#eee3d6, #342d26)
-  surface.mine = light-dark(#f7e6d7, #2c241d)
-  surface.chip = light-dark(#eae0d3, #322a23)
-  surface.selected = light-dark(#f4e0cf, #3c2b21)
-  surface.highlight = light-dark(#f8ebce, #382d1f)
-  scrim.clear = light-dark(rgba(252, 249, 244, 0), rgba(23, 22, 20, 0))
-  scrim.fade = light-dark(rgba(252, 249, 244, 0.92), rgba(23, 22, 20, 0.92))
-  text.primary = light-dark(#29231d, #f4efe7)  pair=surface.page
-  text.secondary = light-dark(#53483b, #c8bfb3)  pair=surface.page
-  text.tertiary = light-dark(#64584b, #a99e90)  pair=surface.page
-  signal.wait = light-dark(#805109, #f6c880)  pair=surface.page
-  signal.wait-soft = light-dark(#f7ebd4, #392c1e)
-  signal.fail = light-dark(#a82727, #ffaca6)  pair=surface.page
-  signal.fail-soft = light-dark(#fbe9e5, #3b2421)
-  signal.ok = light-dark(#56722a, #a9c47f)  pair=surface.page
-  signal.ok-soft = light-dark(#eef3dd, #262b18)
-  fill.accent = light-dark(#a13c19, #ffa36c)
-  fill.accent-hover = light-dark(#8f3611, #ffb98d)
-  ink.on-accent = light-dark(#ffffff, #2a160b)  pair=fill.accent
-  fill.ink = light-dark(#29231d, #f4efe7)
-  ink.on-fill = light-dark(#fffdf8, #171614)  pair=fill.ink
-  focus.ring = light-dark(#a13c19, #ffc39d)  pair=surface.page
-  line.hair = light-dark(#ded4c8, #3d352c)
-  line.mine = light-dark(#e0c7b1, #524030)
-  line.strong = light-dark(#b2a391, #796a58)
-  radius.tag: length = 5px
+  AccentColor = light-dark(#0a7c66, #13836c)
+  surface.page = light-dark(#fcfefd, #111312)
+  surface.sidebar = light-dark(#f2f5f4, #161918)
+  surface.card = light-dark(#ffffff, #1d2220)
+  surface.card-hover = light-dark(#f7faf8, #232826)
+  surface.well = light-dark(#f3f7f5, #171a19)
+  surface.hover = light-dark(rgba(20, 40, 32, 0.05), rgba(220, 240, 232, 0.07))
+  surface.mine = light-dark(#ecf0ee, #232825)
+  surface.chip = light-dark(rgba(20, 40, 32, 0.05), rgba(220, 240, 232, 0.07))
+  surface.selected = light-dark(rgba(20, 40, 32, 0.06), rgba(220, 240, 232, 0.08))
+  surface.highlight = light-dark(rgba(10, 124, 102, 0.10), rgba(60, 194, 162, 0.14))
+  surface.proof = light-dark(#f3f7f5, #171a19)
+  scrim.clear = light-dark(rgba(252, 254, 253, 0), rgba(17, 19, 18, 0))
+  scrim.fade = light-dark(rgba(252, 254, 253, 0.92), rgba(17, 19, 18, 0.92))
+  text.primary = light-dark(#141816, #e9ecea)  pair=surface.page
+  text.secondary = light-dark(#505754, #b6bcb9)  pair=surface.page
+  text.tertiary = light-dark(#646b68, #919794)  pair=surface.page
+  signal.wait = light-dark(#0a7c66, #3cc2a2)  pair=surface.page
+  signal.wait-soft = light-dark(rgba(10, 124, 102, 0.10), rgba(60, 194, 162, 0.14))
+  signal.fail = light-dark(#b42318, #ff8f85)  pair=surface.page
+  signal.fail-soft = light-dark(#fdf0ee, #3a1b18)
+  signal.ok = light-dark(#505754, #b6bcb9)  pair=surface.page
+  signal.ok-soft = light-dark(rgba(20, 40, 32, 0.05), rgba(220, 240, 232, 0.07))
+  fill.accent = light-dark(#0a7c66, #3cc2a2)
+  fill.accent-hover = light-dark(#08695a, #5fd2b5)
+  ink.on-accent = light-dark(#ffffff, #05231c)  pair=fill.accent
+  fill.ink = light-dark(#141816, #e9ecea)
+  ink.on-fill = light-dark(#ffffff, #111312)  pair=fill.ink
+  focus.ring = light-dark(#0a7c66, #5fd2b5)  pair=surface.page
+  line.hair = light-dark(rgba(20, 40, 32, 0.08), rgba(220, 240, 232, 0.08))
+  line.mine = light-dark(rgba(20, 40, 32, 0.10), rgba(220, 240, 232, 0.10))
+  line.strong = light-dark(rgba(20, 40, 32, 0.15), rgba(220, 240, 232, 0.16))
+  shade.lift = light-dark(rgba(16, 36, 28, 0.08), rgba(0, 0, 0, 0.50))
+  shade.low = light-dark(rgba(16, 36, 28, 0.07), rgba(0, 0, 0, 0.35))
+  shade.rim = light-dark(rgba(16, 36, 28, 0.06), rgba(255, 255, 255, 0.06))
+  shadow.lift: box-shadow = 0 0 0 1px shade.rim, 0 2px 4px shade.low, 0 12px 32px shade.lift
+  shadow.low: box-shadow = 0 1px 2px shade.low
+  radius.tag: length = 4px
   radius.row: length = 6px
-  radius.control: length = 8px
+  radius.control: length = 6px
   radius.card: length = 10px
-  radius.sheet: length = 14px
-  radius.float: length = 24px
+  radius.sheet: length = 12px
+  radius.float: length = 20px
   radius.pill: length = 999px
