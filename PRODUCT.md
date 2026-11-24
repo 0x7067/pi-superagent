@@ -51,7 +51,8 @@ austerity.
 ## Brand Commitments
 
 - Name: pi-superagent.
-- Native controls keep their platform material. The web workspace uses flat layers and clear dividers.
+- Native controls keep their platform material. The web workspace separates its regions by fill rather than by lines, and lifts
+  only what a person acts on.
 - The shared visual roles are recorded in [DESIGN.md](DESIGN.md).
 - Voice: short, plain statements; a failure is reported as a failure.
 
@@ -97,7 +98,7 @@ everything else stays quiet and legible without competing for attention.
 - **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
   phones), which takes the row's leftover width and ellipsizes there, so a long name never reaches the actions; a
   `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
-  `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Needs you` keeps its
+  `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Waiting on you` keeps its
   place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
   opens `Activity & Schedules`, `Approval rules` (Auto Review on or off, and its Ask first and Allow automatically
   rules, where a change that lets more run without asking is confirmed first), `Open the computer's screen` (the workspace's live browser, in a tab of its own),
@@ -105,7 +106,7 @@ everything else stays quiet and legible without competing for attention.
   confirmation, and `Connect another device`, which mints a one-time token with a 1-tap Copy button), and
   `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
 - **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
-  quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Needs you` cards by
+  quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Waiting on you` rows by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
   search runs across the main conversation and the person's own chats. Message matches render inline in
   the sidebar with bolded snippets; tapping a match opens its conversation, pages through history if needed, and
@@ -113,11 +114,15 @@ everything else stays quiet and legible without competing for attention.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill
   (`Reconnecting…` with `Retry`) appears in the workspace header after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
-- **Stuck and Needs you**: Tasks that cannot continue (`Stuck`) surface first in crimson. `Needs you` follows when
-  non-empty and takes zero space when clear. Each compact card is a call waiting at the approvals gate: what the bot
-  would do in plain unquoted prose, and `Needs approval` beneath it. Tapping it opens the conversation on its card.
-  - On wide sidebars up to three cards show vertically with `"Show N more"` to expand in place; on phones (`< 600pt`)
-    multiple cards form a horizontal peekable strip so `Main chat` and `Workspace` stay visible above the fold.
+- **Waiting on you**: What waits for the person leads the sidebar, under `Waiting on you` and a count, and takes no
+  space when nothing waits. It is one lifted card with a row per call waiting at the approvals gate: what the bot
+  would do in plain unquoted prose, and beneath it which bot and what it would send. A call one tap can answer carries
+  `Allow` and `Deny` in its row, so the person answers it there without opening the chat; tapping the words opens the
+  conversation on its card, where the full approval card waits. Up to three rows show, with `Show N more` to expand in
+  place.
+- **Bot rows with their state only**: A healthy bot's row shows only its mark and name. A row says a state only when
+  it has one, at its trailing edge: `Waiting` with a dot, a small ring while it runs, the time of its next scheduled
+  run, or `Failed`. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped work`.
 - **Stable conversations list**: `Main chat` leads, followed by the person's own chats — the pinned ones first,
   in the order pinned, then the rest newest first — then `Forks`, with the chats a person hid folded under
   `Hidden bots (N)` beneath them. `Hidden bots` keeps the room its rows take while it is folded, so opening or closing it
@@ -164,9 +169,9 @@ everything else stays quiet and legible without competing for attention.
     page instead, which stays as their view and the fallback.
 - **Secondary status strip**: Appears beneath the header only while a settings override is in force, saying which
   keys, who set it and since when.
-- **Editorial Thread (`48rem` measure)**:
-  - The viewer's own turns (`You`) sit on the right in snug rounded speaker blocks (`surface.mine` soft cobalt wash),
-    while teammates sit on the left along the reading spine (`surface.well`), each headed by a 22pt monogram, display
+- **Editorial Thread (one reading column, `680pt` at most)**:
+  - The viewer's own turns (`You`) sit on the right in snug rounded speaker blocks (`surface.mine`, a quiet neutral wash),
+    while teammates sit on the left along the reading spine (`surface.proof`), each headed by a 22pt monogram, display
     name, and quiet inline timestamp. A reply that quotes an earlier message carries the excerpt above its own
     words in quiet type on a hairline rule, under the quoted author's name, and never a bubble inside the bubble.
   - Queued messages appear in place in their speaker block (`You` on the right, teammates on the left) at `68%`
@@ -183,19 +188,18 @@ everything else stays quiet and legible without competing for attention.
     the bot's live screen in the details panel's Computer tab with the person in control; elsewhere it opens the
     take-over page.
   - Reports from the agent's own background work render as one-line milestone callouts (linking a ready pull request,
-    or showing a failure in crimson), and model-only time notes stay hidden.
+    or showing a failure under the word `Failed`), and model-only time notes stay hidden.
   - Every message carries a quiet `⋯` that reveals the row belonging to it: its exact time, and `Fork from here`,
     which continues the work from that message rather than starting it over. A message that cannot be forked (a tool
     result shown alone, a tool call with no words of its own, a line the host wrote) reveals its time and offers no
     fork.
-- **Inline Work Capsules**: Consecutive tool calls fold into one tactile neutral capsule on the reading spine:
-  - While running, the capsule morphs live with a spinner and the active step (`Running pnpm test… · step 4`).
+- **Inline Work Capsules**: Consecutive tool calls fold into one quiet grey caption on the reading spine:
+  - While running, the caption morphs live with a small grey ring and the active step (`Running pnpm test… · step 4`).
   - Once settled, it summarizes what happened in plain human words (`Read 3 files, edited 2, ran tests`, or
     `Checked subagents, completed quiet check` for internal orchestration tools).
-  - Expanded, it opens a vertical hairline timeline of verb steps (showing the first six with `"Show all N calls"` on
-    long groups); tapping a step reveals its monospace arguments, output, details and nested calls. Failed capsules
-    mark the pill with a crimson `×` and keep the failed step visible in a soft crimson callout below even while
-    closed. Worker/subagent message relays appear as quiet delivery lines unless they failed.
+  - Expanded, it opens a proof inset of verb steps (showing the first six with `"Show all N calls"` on
+    long groups); tapping a step reveals its monospace arguments, output, details and nested calls. A failed caption
+    carries the word `Failed` in red and keeps the failed step visible in its proof inset even while closed. Worker/subagent message relays appear as quiet delivery lines unless they failed.
 - **Smart auto-scroll**: A conversation opens at its latest turn. Streaming text and new turns keep the bottom in
   view only when the reader is already near the end; scrolling up or jumping to a search match holds the reader's
   place and shows a floating glass `↓ Latest` pill.
@@ -206,7 +210,8 @@ everything else stays quiet and legible without competing for attention.
   - **Approval card**: Appears above the composer while a call of the conversation waits at the approvals gate: the
     operation, its inputs, the message a person may edit before it goes, a deadline for background work, and
     `Allow once` (filled accent), `Always allow` and `Deny`. When several wait, a compact `1 of N` with `‹` `›`
-    steppers lets the person browse them.
+    steppers lets the person browse them. Once a call is decided, here or from the sidebar, the card leaves and the
+    call stays in the transcript where it was asked, stamped `Allowed` or `Denied`.
   - **Single-row composer**: One compact surface holding `+` (image attach), an auto-growing
     textarea, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Taking
     `Quote reply` on a message puts its author and first lines above the input row, in the same surface, with a
@@ -228,13 +233,15 @@ everything else stays quiet and legible without competing for attention.
 
 ### Colour, Type and Material
 
-- **Surfaces**: graphite chrome and a lighter transcript in dark mode. Warm paper carries the same hierarchy
-  in light mode. Hairlines separate work regions without stacks of inset cards.
-- **Accents**: orange fills the active controls, bright in dark mode and deep burnt orange in its light
-  equivalent. Amber marks work that needs a person, and crimson marks failures. Every text token meets at
-  least 4.5:1 against its ground.
-- **Typography**: `Geist` (400, 500, 600) for all interface chrome and prose; `Ioskeley Mono` (400, 500, 600) strictly
-  for code, paths, commands, tool outputs and tokens.
+- **Surfaces**: near-white and near-black neutrals with a slight green tint. Surfaces differ by fill rather than by
+  lines: the sidebar on its own fill, the chat on the page's, and the three things a person acts on (the Waiting on
+  you card, the approval card and the composer) lifted by a shadow. A hairline appears only where a fill cannot
+  separate two things. The evidence behind a claim sits in quiet proof insets.
+- **Accents**: green marks only where a person acts: what waits on them, `Allow`, `Allow once` and `Send`. Red marks
+  failure: the word `Failed` and the line that says why an action did not go through. Everything else is greyscale.
+  Every text token meets at least 4.5:1 against its ground.
+- **Typography**: the platform's own typeface for all interface chrome and prose; `Ioskeley Mono` (400, 500, 600)
+  strictly for code, paths, commands, tool outputs and tokens.
 
 ## Evidence on Hand
 
