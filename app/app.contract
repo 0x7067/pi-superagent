@@ -3126,7 +3126,7 @@ component App
                 // own box over the actions: min-width=0 lets this column shrink, and overflow=hidden is the hard stop.
                 if not phone
                   column display="flex" flex-direction="column" flex=1 min-width=0 overflow="hidden" padding-left=(wideWeb ? 2 : 4) testId="header-title"
-                    text (wide ? repoName : repoShort) font-size=15 font-weight=600 letter-spacing="-0.01em" line-clamp=1 role="heading" aria-level=1 testId="repo-name"
+                    text (wide ? repoName : repoShort) font-size=15 font-weight=600 line-height="18px" letter-spacing="-0.01em" line-clamp=1 role="heading" aria-level=1 testId="repo-name"
                 else
                   row flex=1 min-width=0
                 // The platform's own create affordance, at the top where a person looks first: a phone's 44-point target in
