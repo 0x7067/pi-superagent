@@ -7,6 +7,11 @@ font "Ioskeley Mono"
   500 = "assets/IoskeleyMono-Medium.ttf"
   600 = "assets/IoskeleyMono-SemiBold.ttf"
 
+// Code and commands read as written: the face draws no ligatures, so `>=` and `=>` stay two characters.
+style Mono
+  font-family = "Ioskeley Mono"
+  font-variant-ligatures = "none"
+
 shape Session
   id: string
   title: string
@@ -3380,7 +3385,7 @@ component App
                   if live.configKeys != ""
                     row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
                       text "Settings:" color="signal.wait" font-weight=500 testId="config-override-label"
-                      text live.configKeys font-family="Ioskeley Mono" font-size=12 color="text.primary" testId="config-override-keys"
+                      text live.configKeys class=Mono font-size=12 color="text.primary" testId="config-override-keys"
                       text `by ${live.configBy}` color="text.secondary" testId="config-override-by"
                       Stamp(at=live.configSince, day=today, offset=time.utcOffset, dateId="config-override-date", timeId="config-override-time", seconds=false)
                       button press=clearConfigOverride buttonStyle="glass" align-self="center" min-height=(wide ? 24 : 30) testId="config-override-clear"
@@ -3536,14 +3541,14 @@ component App
                             text "Event trigger" font-size=12 font-weight=600 color="text.secondary"
                             column gap=2
                               text "URL" font-size=11 font-weight=600 color="text.tertiary"
-                              text t.url user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-url-${t.card}`
+                              text t.url user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-url-${t.card}`
                             column gap=2
                               text "Key" font-size=11 font-weight=600 color="text.tertiary"
-                              text t.key user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-key-${t.card}`
+                              text t.key user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-key-${t.card}`
                             if t.email != ""
                               column gap=2
                                 text "Email" font-size=11 font-weight=600 color="text.tertiary"
-                                text t.email user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-email-${t.card}`
+                                text t.email user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId=`trigger-email-${t.card}`
                             row gap=10 align-items="center" flex-wrap="wrap"
                               button press=copyTriggerKey(t.card, t.key) appearance="none" display="flex" align-items="center" gap=6 flex-shrink=0 min-height=(phone ? 44 : 32) padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId=`trigger-copy-${t.card}`
                                 Icon(kind=(copiedTrigger == t.card ? "check" : "copy"), size=12)
@@ -3675,7 +3680,7 @@ component App
                             if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
                               row gap=12 align-items="center" flex-wrap="wrap" padding="2px 0 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
                                 if m.turnFailureRaw != ""
-                                  text m.turnFailureRaw color="text.secondary" font-family="Ioskeley Mono" font-size=12 line-height="18px" overflow-wrap="anywhere" testId=`turn-failure-raw-${m.id}`
+                                  text m.turnFailureRaw color="text.secondary" class=Mono font-size=12 line-height="18px" overflow-wrap="anywhere" testId=`turn-failure-raw-${m.id}`
                                 if m.turnCost != ""
                                   text m.turnCost font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-cost-${m.id}`
                                 if m.turnTokens != ""
@@ -3819,14 +3824,16 @@ component App
                                       if n == 0
                                         text i.value font-size=(phone ? 16 : 15) line-height="22px" color="text.primary" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`
                                       else
-                                        text i.value font-size=12 line-height="18px" color="text.secondary" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`
+                                        text i.value font-size=12 line-height="18px" color="text.secondary" class=Mono white-space="pre-wrap" overflow-wrap="anywhere" line-clamp=6 testId=`approval-input-${i.key}`
                             // The code is read whole, not clamped: the person approves exactly what it says.
                             if d.code.length > 0
                               column gap=4
                                 text d.codeLabel font-size=11 font-weight=600 color="text.tertiary" testId="approval-code-label"
                                 column max-height=(codeRoom) overflow="auto" padding="7px 12px" border-radius="radius.card" background-color="surface.proof" testId="approval-code"
                                   for c in d.code key=c.key
-                                    text c.text font-size=12 line-height="18px" font-family="Ioskeley Mono" white-space="pre-wrap" overflow-wrap="anywhere" color=(c.mark == "+" ? "signal.ok" : (c.mark == "-" ? "signal.fail" : (c.mark == "⋯" ? "text.tertiary" : "text.primary"))) testId=`approval-code-${c.key}`
+                                    text c.text font-size=12 line-height="18px" class=Mono white-space="pre-wrap" overflow-wrap="anywhere" color=(c.mark == "+" ? "signal.ok" : (c.mark == "-" ? "signal.fail" : (c.mark == "⋯" ? "text.tertiary" : "text.primary"))) testId=`approval-code-${c.key}`
+                            // The draft it would send, which the person may change first: a framed field, apart from the
+                            // read-only insets above.
                             if d.editable
                               column gap=4
                                 text d.bodyLabel font-size=11 font-weight=600 color="text.tertiary"
@@ -4117,12 +4124,12 @@ component App
                                 text "Webhook" font-size=12 font-weight=600 color="text.secondary"
                                 column gap=2
                                   text "POST to" font-size=11 font-weight=600 color="text.tertiary"
-                                  button press=copyHookUrl(h.id, h.url) appearance="none" text-align="left" padding="2px 0" font-family="Ioskeley Mono" font-size=12 line-height="17px" color=(hookCopied == h.id ? "fill.accent" : "text.primary") overflow-wrap="anywhere" aria-label="Copy the webhook's URL" testId="routine-webhook-url"
+                                  button press=copyHookUrl(h.id, h.url) appearance="none" text-align="left" padding="2px 0" class=Mono font-size=12 line-height="17px" color=(hookCopied == h.id ? "fill.accent" : "text.primary") overflow-wrap="anywhere" aria-label="Copy the webhook's URL" testId="routine-webhook-url"
                                     text h.url
                                   text (hookCopied == h.id ? "Copied" : "Click to copy") font-size=11 color=(hookCopied == h.id ? "fill.accent" : "text.tertiary") testId="routine-webhook-copied"
                                 column gap=2
                                   text "Header" font-size=11 font-weight=600 color="text.tertiary"
-                                  text "Authorization: Bearer <key>" font-family="Ioskeley Mono" font-size=12 color="text.primary" user-select="text"
+                                  text "Authorization: Bearer <key>" class=Mono font-size=12 color="text.primary" user-select="text"
                                 text "The key was shown once, when this routine was made. A lost key means making another." font-size=12 line-height="17px" color="text.tertiary" testId="routine-webhook-key"
                               row gap=8 flex-wrap="wrap"
                                 button press=draftRoutine(`Edit your routine: ${h.instruction} (${h.id})\n\n`) buttonStyle="bordered" testId="routine-edit"
@@ -4387,7 +4394,7 @@ component App
                       text mintFailure role="alert" color="signal.fail" font-size=13 testId="token-error"
                     if shownToken != ""
                       column gap=10 padding=12 border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="device-token-box"
-                        text shownToken font-family="Ioskeley Mono" font-size=13 overflow-wrap="anywhere" testId="device-token"
+                        text shownToken class=Mono font-size=13 overflow-wrap="anywhere" testId="device-token"
                         button press=copyDeviceToken appearance="none" min-height=40 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 align-self="flex-start" testId="copy-device-token"
                           text (tokenCopied ? "Copied token" : "Copy token")
                     button press=createToken disabled=pending(minted) buttonStyle="bordered" min-height=40 align-self="flex-start" testId="mint-again"
@@ -4448,8 +4455,8 @@ component App
                   if configInForce != ""
                     row gap=8 align-items="center" flex-wrap="wrap" padding="8px 12px" border-radius="radius.card" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="signal.wait" testId="config-in-force"
                       text `In force, by ${configBy}:` font-size=12 color="signal.wait" font-weight=600 testId="config-in-force-by"
-                      text configInForce font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
-                  textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" font-size=13 color="text.primary" testId="config-input"
+                      text configInForce class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId="config-in-force-text"
+                  textarea value=configDraft input=editConfigDraft aria-label="Workspace settings" placeholder="maxDailySpend: 5" min-height=140 padding="10px 12px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" class=Mono font-size=13 color="text.primary" testId="config-input"
                   if configError != ""
                     text configError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="config-error"
                   if configNotice != ""
@@ -4579,7 +4586,7 @@ component App
                     if machineLaptops.length == 0
                       text (pending(machineRead) ? "Looking for your machines…" : "None connected. Run the connector on a laptop with a device token from Settings → Devices: download /api/devices/laptop.mjs and run the command below. Bots then work there with its own sign-ins, each step after you approve it.") font-size=13 color="text.tertiary" overflow-wrap="anywhere" testId="machine-laptops-empty"
                       if not pending(machineRead)
-                        text ("PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>" + (scopeId == "" ? "" : " --workspace " + scopeId.slice(3))) user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="machine-laptops-command"
+                        text ("PI_SUPERAGENT_TOKEN=<token> node laptop.mjs <this address>" + (scopeId == "" ? "" : " --workspace " + scopeId.slice(3))) user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId="machine-laptops-command"
                     if laptopLink.available
                       row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-this-mac"
                         column flex=1 min-width=0 gap=2
@@ -4661,8 +4668,8 @@ component App
                         input value=customClientSecret input=editCustomClientSecret type="password" placeholder="OAuth Client Secret" aria-label="OAuth Client Secret" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-client-secret"
                       else
                         text "Runs on the workspace's computer." font-size=12 color="text.secondary"
-                        input value=customCommand input=editCustomCommand placeholder="Command, such as npx" aria-label="Command" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" testId="custom-command"
-                        input value=customArgs input=editCustomArgs placeholder="Arguments, such as -y @modelcontextprotocol/server-everything" aria-label="Arguments" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" font-family="Ioskeley Mono" testId="custom-args"
+                        input value=customCommand input=editCustomCommand placeholder="Command, such as npx" aria-label="Command" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" class=Mono testId="custom-command"
+                        input value=customArgs input=editCustomArgs placeholder="Arguments, such as -y @modelcontextprotocol/server-everything" aria-label="Arguments" min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" class=Mono testId="custom-args"
                       button press=submitCustom buttonStyle="bordered-prominent" align-self="flex-start" disabled=(not appsReady or pending(customAdded) or customName.trim() == "" or (customType == "remote" ? customUrl.trim() == "" : customCommand.trim() == "")) testId="custom-submit"
                         text "Add plugin"
 
@@ -4729,7 +4736,7 @@ component App
                       text "Answer in Slack" font-size=12 font-weight=600 color="text.secondary"
                       text "Mention a bot in a channel or DM it in your Slack app, and it answers in the thread. Paste this Request URL into the app's Event Subscriptions, after saving its signing secret here." font-size=13 color="text.secondary" testId="apps-slack-caption"
                       row gap=8 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair"
-                        text appsSlackUrl flex=1 min-width=0 user-select="text" font-family="Ioskeley Mono" font-size=12 color="text.primary" overflow-wrap="anywhere" testId="apps-slack-url"
+                        text appsSlackUrl flex=1 min-width=0 user-select="text" class=Mono font-size=12 color="text.primary" overflow-wrap="anywhere" testId="apps-slack-url"
                         button press=copySlackUrl buttonStyle="bordered" testId="apps-slack-copy"
                           text (slackUrlCopied ? "Copied" : "Copy") testId="apps-slack-copy-label"
                       if appsSlackConfigured
@@ -4756,7 +4763,7 @@ component App
                         for t in a.tools key=t.name
                           row gap=12 align-items="center" padding="8px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`plugin-tool-${t.name}`
                             column flex=1 min-width=0 gap=2
-                              text t.name font-family="Ioskeley Mono" font-size=13 overflow-wrap="anywhere"
+                              text t.name class=Mono font-size=13 overflow-wrap="anywhere"
                               if t.description != ""
                                 text t.description font-size=12 color="text.secondary" line-clamp=2
                             button press=toggleTool(a, t.name) buttonStyle=(t.on ? "bordered-prominent" : "bordered") aria-pressed=t.on aria-label=`${t.name} ${t.on ? "on" : "off"}` disabled=pending(appsChanged) testId=`plugin-tool-toggle-${t.name}`
@@ -4991,11 +4998,11 @@ component ReplyContent
     if block.kind == "code"
       column min-width=0 max-width="100%" border-radius="radius.card" background-color="surface.proof" overflow="hidden"
         row align-items="center" justify-content="space-between" gap=8 padding="1px 8px 0 14px"
-          text (block.detail == "" ? "Code" : block.detail) font-family="Ioskeley Mono" font-size=11 color="text.tertiary" min-width=0 overflow-wrap="anywhere" testId=`${node}-language`
+          text (block.detail == "" ? "Code" : block.detail) class=Mono font-size=11 color="text.tertiary" min-width=0 overflow-wrap="anywhere" testId=`${node}-language`
           button press=copy(node, block.text) appearance="none" display="flex" gap=6 align-items="center" min-height=36 padding="0 6px" color=(copied ? "text.primary" : "text.secondary") background-color="transparent" testId=`${node}-copy`
             Icon(kind=(copied ? "check" : "copy"), size=14)
             text (copied ? "Copied" : "Copy code") font-size=12 aria-live="polite" testId=`${node}-copy-label`
-        text block.text user-select="text" font-family="Ioskeley Mono" font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" padding="2px 14px 13px" selectionchange=selectBlock testId=node
+        text block.text user-select="text" class=Mono font-size=13 line-height="21px" white-space="pre-wrap" overflow-wrap="anywhere" color="text.primary" padding="2px 14px 13px" selectionchange=selectBlock testId=node
     if block.kind == "image"
       column align-items="flex-start" gap=5 min-width=0
         button press=viewImage(block.url) appearance="none" padding=0 max-width="100%" border-radius="radius.card" background-color="surface.proof" overflow="hidden" aria-label=(block.text == "" ? "View image" : `View ${block.text}`) testId=node
@@ -5213,7 +5220,7 @@ component RuleRow
     row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId=`rule-${r.id}`
       column flex=1 min-width=0 gap=2
         text r.when font-weight=500 overflow-wrap="anywhere" testId=`rule-when-${r.id}`
-        text r.detail font-family="Ioskeley Mono" font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`rule-detail-${r.id}`
+        text r.detail class=Mono font-size=12 color="text.secondary" overflow-wrap="anywhere" testId=`rule-detail-${r.id}`
       button press=remove disabled=busy buttonStyle="bordered" destructive=true testId=`rule-remove-${r.id}`
         text "Remove"
 
@@ -5492,20 +5499,20 @@ component Step
         if x.verb != x.name
           text x.verb font-size=12 font-weight=600 flex-shrink=0 color="text.primary" testId=`tool-verb-${mid}-${x.idx}`
         if open or x.verb == x.name
-          text x.name font-family="Ioskeley Mono" font-size=12 font-weight=(x.verb == x.name ? 600 : 400) color=(x.verb == x.name ? "text.primary" : "text.tertiary") flex-shrink=0 testId=`tool-name-${mid}-${x.idx}`
+          text x.name class=Mono font-size=12 font-weight=(x.verb == x.name ? 600 : 400) color=(x.verb == x.name ? "text.primary" : "text.tertiary") flex-shrink=0 testId=`tool-name-${mid}-${x.idx}`
         if x.hasArgs
           button press=toggleArgs aria-expanded=argsOpen appearance="none" flex=1 min-width=0 text-align="left" testId=`part-${mid}-${x.idx}-args`
-            text (x.summary != "" ? x.summary : "Arguments") font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" line-clamp=1 testId=`tool-summary-${mid}-${x.idx}`
+            text (x.summary != "" ? x.summary : "Arguments") class=Mono font-size=12 line-height="18px" color="text.secondary" line-clamp=1 testId=`tool-summary-${mid}-${x.idx}`
         else
-          text x.summary font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${x.idx}`
+          text x.summary class=Mono font-size=12 line-height="18px" color="text.secondary" line-clamp=1 flex=1 min-width=0 testId=`tool-summary-${mid}-${x.idx}`
         if x.where != ""
           text x.where font-size=12 flex-shrink=0 white-space="nowrap" color="text.tertiary" testId=`tool-where-${mid}-${x.idx}`
         if x.status != "completed"
           text x.statusLabel font-size=12 font-weight=(x.status == "failed" ? 600 : 400) flex-shrink=0 white-space="nowrap" color=(x.status == "failed" ? "signal.fail" : "text.secondary") testId=`tool-status-${mid}-${x.idx}`
       if argsOpen
-        text x.args white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" padding="2px 0 2px 20px" testId=`part-${mid}-${x.idx}-args-body`
+        text x.args white-space="pre-wrap" class=Mono font-size=12 line-height="18px" color="text.secondary" padding="2px 0 2px 20px" testId=`part-${mid}-${x.idx}-args-body`
       for q in x.lines key=q.key
-        text q.text font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" padding-left=20 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${x.idx}-${q.idx}`
+        text q.text class=Mono font-size=12 line-height="18px" color="text.secondary" padding-left=20 white-space="pre-wrap" line-clamp=(open ? 1000 : 2) testId=`tool-out-${mid}-${x.idx}-${q.idx}`
       // What the bot saw, the person sees: the images the step's result carries, as a script's image() or a screenshot
       // gave them to the model.
       if x.photos.length > 0
@@ -5534,7 +5541,7 @@ component Part
           color="text.primary"
         text title
       if open
-        text body white-space="pre-wrap" font-family="Ioskeley Mono" font-size=12 line-height="18px" color="text.secondary" testId=`${tid}-body`
+        text body white-space="pre-wrap" class=Mono font-size=12 line-height="18px" color="text.secondary" testId=`${tid}-body`
 
 component WorkRow
   props
