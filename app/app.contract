@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, AppItem, Apps, BatchPrepared, ChatMade, ComposerDraft, Config, Identity, Installed, Live, Name, Page, Plugin, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel from "./screens/shapes.contract"
+use Ack, AppItem, Apps, BatchPrepared, ChatMade, ComposerDraft, Config, Identity, Installed, Live, Name, Page, Plugin, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -1059,9 +1059,14 @@ component App
     nearEnd = true
     targetEntry = 0
     let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" or routeView(top(nav).name) == "rules" or routeView(top(nav).name) == "machine"
-    // The sheet of every bot, and the settings and the A-Z list inside it, give way to the conversation they open.
-    let inSheet = stackEntries.filter(e => routeView(e.name) == "all" or routeView(e.name) == "settings" or routeView(e.name) == "bots").length > 0
-    let base = inSheet ? go(nav, scopePath(scopeId, "/")) : (inModal ? back(nav) : nav)
+    // The sheet of every bot, and the settings and the A-Z list inside it, give way to the conversation they open: each
+    // is popped, the sheet's own stack holding no home for `go` to pop to.
+    let inSheet = sheeted(nav)
+    let b1 = inSheet ? back(nav) : nav
+    let b2 = sheeted(b1) ? back(b1) : b1
+    let b3 = sheeted(b2) ? back(b2) : b2
+    let b4 = sheeted(b3) ? back(b3) : b3
+    let base = inSheet ? b4 : (inModal ? back(nav) : nav)
     let onDetail = routeView(top(base).name) == "chat"
     // A link into another scope opens that scope's own stack, as loading its URL does: pushed onto this scope's stack,
     // it would leave this scope's home beneath it, and the app would go on reading this scope.
