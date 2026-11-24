@@ -36,6 +36,7 @@ test "a message is forked from here into a conversation of its own, keeping the 
   // and the direction as its first request there.
   expect text "conversation-heading" == "Retry the charge from the queue worker instead."
   expect tree has "conversation-901"
+  expect tree missing "fork-message-3"
   expect text "text-2-0" == "Fix the billing bug by retrying the charge."
   expect text "text-3-0" == "I retried the charge in the webhook handler."
   expect text "text-4-0" == "Retry the charge from the queue worker instead."

@@ -261,7 +261,7 @@ members App
     if focusMsg == id
       focusMsg = 0
   action startFork(id: number, text: string)
-    revealed = id
+    revealed = 0
     forkAt = id
     forkDirection = ""
     forkExcerpt = text

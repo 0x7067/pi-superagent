@@ -10,8 +10,6 @@ import {
 } from "@earendil-works/pi-durable";
 import { SandboxAssignment } from "./subagents.ts";
 
-/** A retained fork still reads its source. Close those sources until storage can remove them. */
-
 /** The task kinds the work-item machinery defined: its runs, its triage, its deliveries and its hand-back expiry. */
 export const RETIRED_TASK_KINDS = [
   "app.work-item-run",
