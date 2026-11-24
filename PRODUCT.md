@@ -36,12 +36,12 @@ austerity.
 
 ## Capabilities and Constraints
 
-- A two-pane workspace on wide windows (`>= 900pt` and macOS) and a two-step push stack on phones: the unified
-  sidebar (`/`), then an open conversation (`/chat/:id`). Sign-in (device token), the display-name
+- A two-pane workspace on wide windows (`>= 900pt` and macOS), the sidebar (`/`) beside an open conversation
+  (`/chat/:id`); a phone opens into the conversation, with `All` (`/all`) a sheet over it. Sign-in (device token), the display-name
   welcome and the sessions error are centered welcome cards before the workspace, and a deployment that serves no
   repository opens on `Your workspaces`, the person's list with `New workspace`.
-- Secondary workflows — `Activity & Schedules`, `Devices`, and `Change display name` — open as native
-  modal sheets from the sidebar header's `⋯` menu, rather than occupying top-level tabs.
+- Secondary workflows — `Activity & schedules`, `Devices`, `Display name` and the rest of the settings — open as
+  native modal sheets from the gear's `Settings` (`/settings`), rather than occupying top-level tabs.
 - A conversation holds a sticky translucent header (with its bot's name and an `ⓘ` that open its details panel), a
   conditional status
   strip (a settings override in force), the editorial transcript with expandable Work Capsules and a full-screen image
@@ -73,16 +73,16 @@ everything else stays quiet and legible without competing for attention.
   bot on the same computer.
   A message also offers one `Fork from here` action. It carries the history up to the message and opens a field for
   what to do differently, and the fork is a conversation of its own.
-- A person manages each chat they started from that row's own actions: a quiet `⋯` at the row's trailing edge (a
-  44-point target on a phone, 26 on a wide window) opens the platform's own menu with `Rename`, `Pin` or `Unpin`,
-  `Hide from sidebar` or `Show in sidebar` (Grok Bot's words for archiving), and `Delete`. Nothing of the four shows until the row is asked, and none of them opens
-  a screen. `Rename` is the platform's own alert with a field in it: the person's name wins over the agent's, and
-  clearing it leaves the chat unnamed, so the agent names it again from the person's next message. `Pin` sorts a chat
-  above the other chats, in the order pinned, and stays there through the state changes around it; unpinning puts it
-  back where its id places it. `Hide from sidebar` takes the row out of the active list into a `Hidden bots (N)`
-  fold of its own, keeping its rows' room: the chat is still readable and still answers at its address, and `Show in
-  sidebar` restores its row. A chat that is both pinned and hidden reads under `Hidden bots` — hiding wins over
-  pinning, and showing it again restores its pinned place.
+- A person manages each chat they started from its row: swiping the row reveals `Pin` (or `Unpin`) and `More`, and
+  a long press (a right click on the web) or `More` opens the platform's own menu with `Rename`, `Picture`, `Share as
+  template`, `Pin` or `Unpin`, `Hide from lists` or `Show in lists` (Grok Bot's words for archiving), and `Delete`.
+  Nothing of them shows until the row is asked, and none of them opens a screen. A long press on a chip pins or
+  unpins its bot too. `Rename` is the platform's own alert with a field in it: the person's name wins over the
+  agent's, and clearing it leaves the chat unnamed, so the agent names it again from the person's next message. `Pin`
+  keeps a bot in `Pinned` and ranks it among the chips, in the order pinned; unpinning lets it go back to wherever its
+  state places it. `Hide from lists` takes the bot out of every section: it is listed only under `All bots`, marked
+  `Hidden`, still readable and still answering at its address, and `Show in lists` restores it. A bot both pinned and
+  hidden is hidden: hiding wins over pinning, and showing it again restores its pinned place.
 - `Delete` is the platform's own confirmation, naming the chat and its transcript, and it is the only way a chat
   goes: confirming stops whatever still runs for it — its turn, the messages queued behind it, the subagents it
   started — and then removes its durable rows, so the chat is gone for good, for the agent as much as for the person.
@@ -91,59 +91,66 @@ everything else stays quiet and legible without competing for attention.
   carries none of them, because it belongs to the session, and a fork's own conversation belongs to the task that
   runs it.
 - An unknown `/chat/<id>` opens the main chat.
-- **Two-pane layout**: On wide windows and macOS, a `300pt` unified sidebar sits beside the open conversation (which
-  opens on `Main chat` by default). On wide web windows, a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds the
-  sidebar away for focus mode and persists across launches. On phones, the sidebar is the home screen and tapping any
-  conversation pushes it full-screen.
-- **Header and menu**: The sidebar header shows the repository name (`owner/repo` on wide windows, short name on
-  phones), which takes the row's leftover width and ellipsizes there, so a long name never reaches the actions; a
-  `New chat` compose action in the app's accent (the platform's own create affordance, in the header row beside the
-  `⋯` menu, on every host a 44-point target; the search field keeps its row beneath and `Waiting on you` keeps its
-  place), and a trailing `⋯` menu (44 points on a phone, 32 on a wide window). The menu shows the signed-in display name,
-  opens `Activity & Schedules`, `Approval rules` (Auto Review on or off, and its Ask first and Allow automatically
-  rules, where a change that lets more run without asking is confirmed first), `Open the computer's screen` (the workspace's live browser, in a tab of its own),
-  `Devices` (a sheet listing every device signed in with a device token, each with `Revoke` after the platform's own
-  confirmation, and `Connect another device`, which mints a one-time token with a 1-tap Copy button), and
-  `Change display name`, and offers `Disconnect device` when signed in with a stored device token.
-- **Unified Search**: A search field sits in the sidebar header (`Cmd+K` / `Ctrl+K` focuses it from anywhere, with a
-  quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters sidebar rows and `Waiting on you` rows by
+- **Conversation first**: A phone opens into a conversation, not a list: Main's, or the bot last open. Above it a row
+  of chips stands where a bar would: Main first, then the bots that matter now (three on a 390-point phone, one more
+  for each 52 points wider), then `All`. The open bot is a dark pill with its mark and name (156 points at most), which
+  opens its details; another is its mark in a circle with the one state it is in: a green dot waiting, a red dot
+  failed, a grey dot a new result, a ring running. `All` carries `+N` for the bots that wait, failed or have a new
+  result without a chip of their own. While work runs elsewhere, one line under the chips names it (`Rate limit and 2
+  more working ›`) and opens `All` at `Working`. Swiping the conversation sideways pages to the next chip's bot.
+- **Chip rules**: The chips are ranked in tiers: waiting (the oldest wait first), failed (newest first), a new result
+  (newest first), running (the longest first), pinned (in the order pinned), then the bots opened most recently. An
+  idle bot gets no chip of its own. The open bot always has one, in the last place when it ranks below the rest, and
+  its pill carries no state mark. The chips re-rank when a state changes, never while a finger pages between them. A
+  new result is a bot whose last line came after the person last opened it, kept on the device.
+- **All**: `All` opens a sheet at half height that pulls up to full. Its header holds the workspace's name (which opens
+  the switcher: the person's other workspaces with how much waits in each, `New workspace`, and `Disconnect device`
+  when signed in with a stored device token), a new bot, and the gear. Beneath it, `Search bots and messages`, then the
+  sections, each bot in the first that holds it and each section shown only while it holds one: `Needs you` (waiting,
+  then failed), `Working` (with a subagent folded under the bot that started it), `Scheduled` (with its next run),
+  `Pinned`, `Recent` (new results first, then the bots opened lately), and `All bots · N`, which pushes every bot A to
+  Z, the hidden ones included. A wide window and macOS keep the same content as a `300pt` sidebar beside the open
+  conversation, with no chips; on wide web windows a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds it away for
+  focus mode and persists across launches.
+- **Settings**: The gear opens a grouped list of 44-point rows, each with what it holds at its trailing edge: `Bots`
+  (`New group chat`, `Import a bot`), `Work` (`Activity & schedules` with how many are scheduled, `Library`),
+  `Computer` (`Screen`, the workspace's live browser in a tab of its own; `Computer settings`; `Devices` with their
+  count), `Access` (`Connect apps` with the connected app, `Vault`, `Approval rules` with their count), then
+  `Workspace settings` and `Display name`. `Approval rules` holds Auto Review on or off, and its Ask first and Allow
+  automatically rules, where a change that lets more run without asking is confirmed first. `Devices` lists every
+  device signed in with a device token, each with `Revoke` after the platform's own confirmation, and `Connect another
+  device`, which mints a one-time token with a 1-tap Copy button. `Replace primary bot` is in Main's details.
+- **Unified Search**: A search field sits under the header of `All` and of the sidebar (`Cmd+K` / `Ctrl+K` focuses it
+  from anywhere, with a quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters the bots by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
   search runs across the main conversation and the person's own chats. Message matches render inline in
   the sidebar with bolded snippets; tapping a match opens its conversation, pages through history if needed, and
   scrolls directly to the matched message, highlighting it briefly.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill
-  (`Reconnecting…` with `Retry`) appears in the workspace header after a `1.5s` grace period so momentary network
+  (`Reconnecting…` with `Retry`) appears in the chip row on a phone and the conversation header on a wide window after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
-- **Waiting on you**: What waits for the person leads the sidebar, under `Waiting on you` and a count, and takes no
-  space when nothing waits. It is one lifted card with a row per call waiting at the approvals gate: what the bot
-  would do in plain unquoted prose, and beneath it which bot and what it would send. A call one tap can answer carries
-  `Allow` and `Deny` in its row, so the person answers it there without opening the chat; tapping the words opens the
-  conversation on its card, where the full approval card waits. Up to three rows show, with `Show N more` to expand in
-  place.
-- **Bot rows with their state only**: A healthy bot's row shows only its mark and name. A row says a state only when
-  it has one, at its trailing edge: `Waiting` with a dot, a small ring while it runs, the time of its next scheduled
-  run, or `Failed`. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped work`.
-- **Stable conversations list**: `Main chat` leads, followed by the person's own chats — the pinned ones first,
-  in the order pinned, then the rest newest first — then `Forks`, with the chats a person hid folded under
-  `Hidden bots (N)` beneath them. `Hidden bots` keeps the room its rows take while it is folded, so opening or closing it
-  changes only what is inside it:
-  the toggle row, the sections above it and the reader's scroll offset stay where they are, and the rows open
-  downward from the toggle. The list also keeps the scrollbar's room whether or not it scrolls, so a list that grows
-  — a section opening, a message arriving — never narrows and never reflows its rows sideways.
-- **Background pulse and Activity sheet**: When a background `Subagent` runs, a quiet
-  1-line pulse appears at the foot of the sidebar and taps into the `Activity & Schedules` sheet; when idle, it takes
-  no space. The `Activity & Schedules` sheet lists `Stuck`, `Working`, `Waiting` (with next-look time), and
-  `Scheduled` jobs in plain words, hiding engine plumbing. A busy session never makes it jump: every row is one
-  height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its place
-  while the work it stands for stays in its section and only moves when that work moves to another one, an update
-  that changes nothing a person sees draws nothing, and a graph that empties for a moment neither blanks the sheet
-  nor blinks the pulse away — the empty line and the idle foot come once the gap outlasts its grace. A scheduled
-  row's long press (a right click on the web) opens the platform's own menu with `Pause instruction` (or
-  `Resume instruction` on a paused row, which says `Paused` where its next time was) and `Cancel instruction`: each
-  acts there and then, with no confirmation, because scheduling the instruction again undoes a cancel. A recurring
-  row that has run folds its own `Recent runs (N)` under it: the routine's last 20 runs, newest first, each `Running`,
-  `Succeeded` or `Failed` with its reason, and when it ran. The history belongs to the routine, so it stays under the
-  row through each new occurrence, a pause and a change of time, and goes with a cancel.
+- **Needs you and the deck**: What waits for the person leads `All` and the sidebar under `Needs you` and a count, and
+  takes no space when nothing waits: a bot per row, its mark with a green dot and what it waits on (`Draft · Post in
+  #releases`, `Asks: Close 4 stale issues?`), or a red dot and what went wrong. The row opens the conversation, where
+  the calls it waits on stand as a deck above the composer: `● N waiting`, a page dot per call, the call's title, its
+  draft and command in an inset, and its answers. The deck holds only the open conversation's calls; swiping it, or a
+  dot, pages between them.
+- **Bot rows with their state only**: A healthy bot's row shows its mark, name and last line. A row shows a state only
+  when it has one: a dot on its mark (green waiting, red failed, grey a new result), a ring while it runs, the time of
+  its next scheduled run. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped
+  work`.
+- **Activity sheet**: `Activity & schedules`, from the settings, lists `Stuck`, `Working`, `Waiting` (with next-look
+  time), and `Scheduled` jobs in plain words, hiding engine plumbing. A busy session never makes it jump: every row is
+  one height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its
+  place while the work it stands for stays in its section and only moves when that work moves to another one, an
+  update that changes nothing a person sees draws nothing, and a graph that empties for a moment does not blank the
+  sheet — the empty line comes once the gap outlasts its grace. A scheduled row's long press (a right click on the
+  web) opens the platform's own menu with `Pause instruction` (or `Resume instruction` on a paused row, which says
+  `Paused` where its next time was) and `Cancel instruction`: each acts there and then, with no confirmation, because
+  scheduling the instruction again undoes a cancel. A recurring row that has run folds its own `Recent runs (N)`
+  under it: the routine's last 20 runs, newest first, each `Running`, `Succeeded` or `Failed` with its reason, and
+  when it ran. The history belongs to the routine, so it stays under the row through each new occurrence, a pause and
+  a change of time, and goes with a cancel.
 
 ### Conversation Header and Editorial Thread
 
