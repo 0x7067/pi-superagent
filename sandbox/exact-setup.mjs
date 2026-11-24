@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // Print the pinned Exact checkout, provisioning it if needed. Images pass an install path;
 // their optional EXACT_CACHE only applies if it already holds the pin. An explicit EXACT must match.
+// Otherwise every checkout of this repository on the machine shares one install per pin,
+// ~/.cache/pi-superagent/exact/<pin>, so a new worktree builds nothing another one already built. A checkout that
+// already holds a ready .exact/checkouts/<pin> keeps using it, and EXACT_PRIVATE=1 installs there.
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  linkSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -73,36 +75,92 @@ if (cache && head(cache) === pin && existsSync(resolve(cache, "scripts/app-cli.m
   console.log(resolve(cache));
   process.exit(0);
 }
-const worktree = createHash("sha256").update(realpathSync(root)).digest("hex");
-const installRoot = cache
-  ? resolve(homedir(), ".cache/pi-superagent/exact", worktree)
-  : resolve(root, ".exact", "checkouts");
-const dir = resolve(destination ?? resolve(installRoot, pin));
 const marker = ".setup-complete";
-const complete = () =>
+const ready = (dir) =>
   head(dir) === pin &&
   existsSync(resolve(dir, marker)) &&
   readFileSync(resolve(dir, marker), "utf8").trim() === pin;
+const local = resolve(root, ".exact", "checkouts", pin);
+const shared = resolve(homedir(), ".cache/pi-superagent/exact", pin);
+const dir = resolve(
+  destination ?? (process.env.EXACT_PRIVATE === "1" || ready(local) ? local : shared),
+);
+const complete = () => ready(dir);
 const parent = dirname(dir);
 const prefix = `${basename(dir)}.tmp-`;
 mkdirSync(parent, { recursive: true });
-for (const entry of readdirSync(parent)) {
-  if (!entry.startsWith(prefix)) continue;
-  const pid = Number(/^(\d+)-/.exec(entry.slice(prefix.length))?.[1]);
-  if (!Number.isSafeInteger(pid) || pid < 1) continue;
+const alive = (pid) => {
   try {
     process.kill(pid, 0);
+    return true;
   } catch (error) {
-    if (error.code === "ESRCH") rmSync(resolve(parent, entry), { recursive: true, force: true });
+    return error.code !== "ESRCH";
   }
+};
+// What an installer that died left: its stage (<pin>.tmp-<pid>-…) and its claim on the lock (<pin>.lock.<pid>).
+for (const entry of readdirSync(parent)) {
+  const left = [prefix, `${basename(dir)}.lock.`].find((start) => entry.startsWith(start));
+  if (left === undefined) continue;
+  const pid = Number(/^(\d+)(-|$)/.exec(entry.slice(left.length))?.[1]);
+  if (Number.isSafeInteger(pid) && pid > 0 && !alive(pid))
+    rmSync(resolve(parent, entry), { recursive: true, force: true });
 }
 
-if (existsSync(dir)) {
+const useReady = () => {
+  if (!existsSync(dir)) return;
   if (!complete()) fail(`${dir} exists but is not a ready checkout at ${pin}`);
   console.error(`exact-setup: ${dir} is ready at ${pin.slice(0, 12)}`);
   console.log(dir);
   process.exit(0);
+};
+useReady();
+
+// One installer per checkout at a time. The others wait for its checkout rather than fetch and set up their own,
+// which would download Chromium again and race on the machine's Rust toolchain. A lock whose process is gone is
+// taken over; should two installers ever both hold it, the publish below still keeps one whole checkout.
+// The lock is a file holding its owner's process ID and start time, linked into place whole so no one reads it half
+// written. The start time tells the owner from a later process that got its ID, after a reboot for instance.
+const started = (pid) => {
+  const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
+  return result.status === 0 ? result.stdout.trim() : "";
+};
+const lock = `${dir}.lock`;
+const claim = `${lock}.${process.pid}`;
+writeFileSync(claim, `${process.pid}\n${started(process.pid)}\n`);
+const owner = () => {
+  try {
+    const [pid, start = ""] = readFileSync(lock, "utf8").split("\n");
+    return { pid: Number(pid), start };
+  } catch {
+    return { pid: 0, start: "" };
+  }
+};
+let waiting = false;
+for (;;) {
+  try {
+    linkSync(claim, lock);
+    break;
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+  }
+  const holder = owner();
+  if (
+    holder.pid > 0 &&
+    (!alive(holder.pid) || (holder.start && started(holder.pid) !== holder.start))
+  ) {
+    rmSync(lock, { force: true });
+    continue;
+  }
+  if (!waiting)
+    console.error(`exact-setup: waiting for process ${holder.pid}, which installs ${dir}`);
+  waiting = true;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
 }
+rmSync(claim);
+process.on("exit", () => {
+  if (owner().pid === process.pid) rmSync(lock, { force: true });
+});
+useReady();
 
 // Publish only after setup; concurrent installers can use the winner without replacing its checkout.
 const stage = mkdtempSync(resolve(parent, `${prefix}${process.pid}-`));

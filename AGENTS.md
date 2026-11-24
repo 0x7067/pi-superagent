@@ -31,6 +31,23 @@ through thin host adapters and replace local copies when touching them. If no pu
 pursue the missing capability upstream even when a local implementation would be quicker. Verify import and behavior
 on the affected hosts. Keep product policy, presentation, and platform integration in pi-superagent.
 
+### Where code goes
+
+Several agents change this repository at once, and their changes collide where every feature appends to one file:
+`app/app.contract`, `app/app.ts`, `app/server/fixture.ts` and `src/session.ts`. The target is one file per feature,
+so a feature's change stays in its own files:
+
+- A screen's view, with the state, derives, actions and tasks only it uses: `app/screens/<screen>.contract`, a child
+  component the root uses. Shapes and fns several files need go in `app/shapes.contract`, leaf components in
+  `app/parts.contract`. The root `app/app.contract` keeps the routes, the stack and shared state.
+- A screen's data sources from `app/app.ts`: `app/data/<feature>.ts`, gathered into `sources`.
+- A feature's fixture data and handlers: `app/server/features/<feature>.ts`.
+- A Worker feature's commands and methods: a module `src/<feature>.ts` that `Session` calls, as `src/schedule.ts` and
+  `src/triggers.ts` are.
+
+Put new code in its feature's file when that file or its pattern exists, and otherwise beside the feature's existing
+code in the shared file, for its split to move.
+
 ### Development and delivery
 
 The agent's production deployment serves this repository itself (`GITHUB_REPO`): a merge to `main` deploys to
