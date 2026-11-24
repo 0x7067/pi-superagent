@@ -168,6 +168,7 @@ component DetailsPanel
     activeRole: string
     askChatName: action
     askLabel: action
+    askPrimaryBot: action
     askRoutineDelete: action
     botHooks: Hook[]
     botLibrary: Lib[]
@@ -193,6 +194,7 @@ component DetailsPanel
     phone: bool
     routineOpen: string
     routineTestError: string
+    scopeId: string
     routineTesting: string
     screenHere: bool
     setChatPicture: action
@@ -261,6 +263,13 @@ component DetailsPanel
               // The bot the workspace opens on says so here, and nowhere in the sidebar.
               if live.active == live.primaryBot
                 text "Primary bot" font-size=12 color="text.tertiary" testId="details-primary"
+                // Main's details are where the workspace's primary bot is replaced by another of its bots.
+                if scopeId != "" and live.status == "live"
+                  button press=askPrimaryBot appearance="none" min-height=(phone ? 36 : 24) padding="0 8px" border-radius="radius.control" font-size=13 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="details-primary-bot"
+                    :hover
+                      background-color="surface.hover"
+                      color="text.primary"
+                    text "Replace primary bot"
             row role="tablist" aria-label="Details" align-self="center" gap=2 padding=3 border-radius="radius.pill" background-color="surface.chip" testId="details-tabs"
               for t in ["details", "library", "computer"] key=t
                 button press=showDetailsTab(t) role="tab" aria-selected=(detailsTab == t) appearance="none" min-height=(phone ? 36 : 28) padding="0 14px" border-radius="radius.pill" background-color=(detailsTab == t ? "surface.card" : "transparent") font-size=13 font-weight=(detailsTab == t ? 600 : 500) color=(detailsTab == t ? "text.primary" : "text.secondary") box-shadow=(detailsTab == t ? "shadow.low" : "none") transition="background-color 140ms ease, color 140ms ease" testId=`details-tab-${t}`

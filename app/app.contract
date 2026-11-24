@@ -7,13 +7,14 @@ use ConfigScreen, WorkspaceDeleteDialog from "./screens/config.contract"
 use DetailsDialogs from "./screens/details.contract"
 use DeviceConfirmDialog, DeviceScreen from "./screens/device.contract"
 use BotDialogs, ChatErrorDialog from "./screens/dialogs.contract"
-use HomeScreen from "./screens/home.contract"
+use HomeScreen, BotsScreen from "./screens/home.contract"
 use LibraryScreen from "./screens/library.contract"
 use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
 use Ack, AppItem, Apps, BatchPrepared, ChatMade, ComposerDraft, Config, Identity, Installed, Live, Name, Page, Plugin, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel from "./screens/shapes.contract"
+use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
 // `/chat/:id` and `/sessions/:session` are the repository workspace's links from before it moved under `/repo`.
@@ -33,6 +34,9 @@ routes nav
       repoVault "/repo/vault"
       repoRules "/repo/rules"
       repoMachine "/repo/machine"
+      repoAll "/repo/all"
+      repoSettings "/repo/settings"
+      repoBots "/repo/bots"
     workspaceHome "/ws/:workspace"
       workspaceChat "/ws/:workspace/chat/:id"
       workspaceActivity "/ws/:workspace/activity"
@@ -44,6 +48,9 @@ routes nav
       workspaceVault "/ws/:workspace/vault"
       workspaceRules "/ws/:workspace/rules"
       workspaceMachine "/ws/:workspace/machine"
+      workspaceAll "/ws/:workspace/all"
+      workspaceSettings "/ws/:workspace/settings"
+      workspaceBots "/ws/:workspace/bots"
 
 component App
   provide
@@ -55,13 +62,15 @@ component App
     activeRole
     addExtra
     addHost
+    addingAccount
     addName
     addSecret
-    addingAccount
-    aimLibrary
-    aimSchedule
+    aimChip
     aimedShared
-    appTokenDraft
+    aimLibrary
+    aimRow
+    aimSchedule
+    allRows
     approvalEdit
     approvalEditFor
     approvalError
@@ -78,9 +87,7 @@ component App
     appsSlackConfigured
     appsSlackReplies
     appsSlackUrl
-    archivedLines
-    archivedOpen
-    archivedRoom
+    appTokenDraft
     askAccount
     askChatDelete
     askChatName
@@ -97,22 +104,24 @@ component App
     attachImage
     authenticate
     availableDecisions
+    azBots
     back
     blurMessage
     botHooks
     botLibrary
-    botLines
     botScheds
     callsAll
     calm
-    canSend
     cancelFork
     cancelScheduled
     cancelTeach
+    canSend
     changeRule
     chatAimedTitle
     chatError
     chatNameDraft
+    chipAimedPinned
+    chipsOn
     chooseCustomType
     chooseRuleEffect
     chooseSlackBot
@@ -147,7 +156,6 @@ component App
     confirmRoutineDelete
     confirmRuleChange
     confirmWorkspaceDelete
-    connectedCount
     connectionLabel
     copiedCode
     copiedReply
@@ -174,7 +182,6 @@ component App
     customType
     customUrl
     decide
-    decideNeed
     decidedPending
     decisionIndex
     decisionRoom
@@ -197,8 +204,8 @@ component App
     editAddHost
     editAddName
     editAddSecret
-    editAppToken
     editApproval
+    editAppToken
     editChatName
     editConfigDraft
     editCustomArgs
@@ -235,22 +242,19 @@ component App
     endSignIn
     fadeRoom
     fillGap
-    filteredArchived
-    filteredNeeds
     filtering
     floatResized
+    focusedBotSetup
     focusMessage
     focusMsg
     focusStarterComposer
-    focusedBotSetup
     folded
     foldsOpen
     forkDirection
     forkExcerpt
     forkHeading
-    forkLines
-    forkSendable
     forking
+    forkSendable
     formError
     formFirst
     formSecond
@@ -279,14 +283,11 @@ component App
     laptopHere
     laptopLink
     laptopOn
-    lastNeeds
     libraryCopied
     lightboxSrc
-    listAnswer
     live
     loadEarlier
     loadMachine
-    looseStuck
     lost
     lostImmediate
     machineAsked
@@ -305,20 +306,25 @@ component App
     madePending
     manageAimed
     markSelection
+    matchBots
     message
-    mintFailure
     mintedPending
+    mintFailure
+    moreCount
     nearEnd
-    needLines
-    needsOpen
+    needBots
     newBot
     newBotDraft
     newWorkspace
     nextDecision
+    nowMs
     onTranscriptScroll
     onWeb
     openActivity
+    openAll
     openApps
+    openBots
+    openChip
     openComputer
     openConfig
     openDevice
@@ -327,17 +333,22 @@ component App
     openLibrary
     openLightbox
     openMachine
-    openNeed
     openPlugin
     openProfile
     openRequestedPlugin
     openRoutine
     openRules
     openScheds
+    openSettings
     openVault
     openWorkspace
+    pageBots
+    pageIds
     pageProposed
+    pagesDragged
     pageSentPending
+    pagesMoved
+    pagesSettled
     panelInline
     panelSheet
     panelShown
@@ -345,15 +356,18 @@ component App
     pauseScheduled
     personalFirstChat
     phone
-    pickPrimaryBot
+    pickDecision
     picked
+    pickPrimaryBot
+    pinAimedChip
+    pinBots
     pinned
     pluginIsSlack
     pluginPage
     pluginQuery
-    pluginTerm
     pluginsAll
     pluginsShown
+    pluginTerm
     post
     prevDecision
     primaryChangedPending
@@ -364,13 +378,13 @@ component App
     proposalLive
     proposalText
     proposalTooLong
-    pulse
     quoteAuthor
     quoteReply
     quoteSelection
     quoteText
-    recordVoice
+    recentBots
     recordingVoice
+    recordVoice
     refreshPlugin
     removeAccount
     removeApp
@@ -383,27 +397,27 @@ component App
     repoShort
     retryNow
     retrySpaces
-    revealMessage
     revealed
+    revealMessage
     routineAimed
     routineAimedTitle
     routineOpen
     routineTestError
     routineTesting
-    rowGap
     ruleContains
     ruleEffect
     ruleOperation
-    ruleTarget
-    ruleTool
-    ruleWhen
     rulesAllows
     rulesAsks
     rulesAuto
     rulesChangedPending
     rulesError
-    runSearch
+    ruleTarget
+    ruleTool
+    ruleWhen
+    runLine
     runningLine
+    runSearch
     runsOpen
     saveAppToken
     saveChatName
@@ -414,6 +428,7 @@ component App
     saveRename
     saveSlackSecret
     saveSpendPool
+    schedBots
     scheduleAimedPaused
     scopeId
     screenError
@@ -422,16 +437,16 @@ component App
     screenSrc
     scrollRoom
     searchDraft
+    searched
     searchError
     searchMore
     searchTerm
-    searched
     selEntry
     selShown
     selText
+    sendable
     sendProposal
     sendVoice
-    sendable
     setChatArchive
     setChatPicture
     setChatPin
@@ -446,6 +461,7 @@ component App
     signInApp
     signInTitle
     signInUrl
+    since
     slackSecretDraft
     slackUrlCopied
     spaceName
@@ -480,22 +496,20 @@ component App
     teachDraft
     teachElsewhere
     teachFromPanel
-    teachNote
     teaching
-    testRoutine
+    teachNote
     testedSchedulePending
+    testRoutine
     time
     today
     toggleAllPlugins
     toggleApprovalMore
-    toggleArchived
     toggleCalls
     toggleCustom
     toggleDetails
     toggleFold
     toggleGroupBot
     toggleLaptop
-    toggleNeeds
     toggleRuns
     toggleSidebar
     toggleTool
@@ -513,12 +527,14 @@ component App
     who
     wide
     wideWeb
+    workBots
     workingWork
+    workspaceDeletedPending
     workspaceDeleteDraft
     workspaceDeleteError
-    workspaceDeletedPending
     workspaceMadePending
     workspaceOpenedPending
+    workSubs
   state token = "" persist
   state username = "" persist
   state folded = false persist
@@ -555,7 +571,6 @@ component App
   state typingOn = false
   state typingIn = 0
   // The waiting call a person last answered from the list, whose refusal the list says; "" once a card answers.
-  state listAnswer = ""
   // The chat a person is managing: its id and the name its row shows, which the platform's own alerts name.
   state chatAimed = 0
   state chatAimedTitle = ""
@@ -780,7 +795,6 @@ component App
   derive filtering = searchLower != ""
   // What waits for the person, less a call they just answered from the list or its card: it leaves at once, and comes
   // back with the Worker's words if the answer is refused.
-  derive filteredNeeds = (filtering ? live.needs.filter(n => n.searchText.includes(searchLower)) : live.needs).filter(n => not answered.includes(n.key))
   derive wanted = searchParam(top(nav), "decision")
   derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not answered.includes(d.identity))
   derive decisionIndex = availableDecisions.length == 0 ? 0 : min(decisionCursor, availableDecisions.length - 1)
@@ -791,7 +805,7 @@ component App
   derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
   task opening mount
     after(1, start)
-  task landing when started and not atEntry and not landed and (wide or searchParam(top(nav), "open") == "primary") and routed == "" and not blocked and not askName and (scopeId == "" or live.status == "live") key="landing"
+  task landing when started and not atEntry and not landed and routed == "" and not blocked and not askName and (scopeId == "" or live.status == "live") key="landing"
     after(1, landOnMain)
   // `/` opens the person's own bots once per load: the workspace they had open last, else their newest, else a new one
   // with its first bot. Back at `/` afterwards, it lists their workspaces.
@@ -882,7 +896,9 @@ component App
   action landOnMain
     landed = true
     if routed == "" and routeView(top(nav).name) == "home"
-      nav = go(nav, scopePath(scopeId, `/chat/${live.primaryBot}`))
+      // A phone opens into the bot the person last had open in this workspace, else Main.
+      let to = lastBot != 0 and (not live.loaded or allRows.filter(r => r.id == lastBot).length > 0) ? lastBot : live.primaryBot
+      nav = go(nav, scopePath(scopeId, `/chat/${to}`))
   action back
     nav = back(nav)
   action showOfflineNow
@@ -1043,7 +1059,9 @@ component App
     nearEnd = true
     targetEntry = 0
     let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" or routeView(top(nav).name) == "rules" or routeView(top(nav).name) == "machine"
-    let base = inModal ? back(nav) : nav
+    // The sheet of every bot, and the settings and the A-Z list inside it, give way to the conversation they open.
+    let inSheet = stackEntries.filter(e => routeView(e.name) == "all" or routeView(e.name) == "settings" or routeView(e.name) == "bots").length > 0
+    let base = inSheet ? go(nav, scopePath(scopeId, "/")) : (inModal ? back(nav) : nav)
     let onDetail = routeView(top(base).name) == "chat"
     // A link into another scope opens that scope's own stack, as loading its URL does: pushed onto this scope's stack,
     // it would leave this scope's home beneath it, and the app would go on reading this scope.
@@ -1148,17 +1166,15 @@ component App
     silent = false
   action clearSearch
     searchDraft = ""
-  // The keyboard's focus goes on to what waits next, where the answer was given: the next call's own answer, in the
-  // list or on the card, else the composer (not on a phone, where it would raise the keyboard).
+  // The keyboard's focus goes on to what waits next: the next card's own answer, else the composer (not on a phone,
+  // where it would raise the keyboard).
   action afterDecided
     let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
     if refused != ""
       answered = answered.filter(a => a != approvalAnswering)
       approvalError = refused
     else
-      let nextNeed = match filteredNeeds.at(0) { case some(n) => n.quick ? `need-allow-${n.key}` : `need-${n.key}`, case none => "" }
-      let nextCard = match pinned.at(0) { case some(d) => d.question ? "approval-body" : "approval-allow", case none => "" }
-      let next = listAnswer != "" ? nextNeed : nextCard
+      let next = match pinned.at(0) { case some(d) => d.question ? "approval-body" : "approval-allow", case none => "" }
       if next != ""
         focus(next)
       else if not phone
@@ -1316,6 +1332,8 @@ component App
   members "./screens/machine.contract"
   members "./screens/profile.contract"
   members "./screens/rules.contract"
+  members "./screens/settings.contract"
+  members "./screens/switcher.contract"
   view
     main testId="root" key=globalKey interactive-widget=(onWeb ? "resizes-content" : "overlays-content") navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow width="100%" height="100%" display="flex" flex-direction="column" background-color="surface.sidebar" color="text.primary" font-size=body position="relative" -exact-layout-transition="175ms ease"
       if blocked
@@ -1380,11 +1398,28 @@ component App
         for e in stackEntries key=e.id
           if e.name == "repoHome" or e.name == "workspaceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
-              HomeScreen()
+              // Beneath the sheet of every bot a phone's home draws nothing, so each row is drawn once.
+              if wide or not sheetOpen
+                HomeScreen(sheet=false)
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" box-sizing="border-box" padding-right=panelRoom background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
               ChatScreen()
+
+          // Every bot of the workspace, in the sheet All opens on a phone: half height first, the whole height when the
+          // running line opens it at Working.
+          if routeView(e.name) == "all"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="medium large" navigationInitialDetent=(searchParam(e, "at") != "" ? "large" : "medium") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="all-sheet"
+              HomeScreen(sheet=true)
+
+          // The settings and every bot from A to Z: inside the sheet on a phone, the detail column on a wide window.
+          if routeView(e.name) == "settings"
+            column navigationKey=`${e.id}` navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
+              SettingsScreen()
+
+          if routeView(e.name) == "bots"
+            column navigationKey=`${e.id}` navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
+              BotsScreen()
 
           if routeView(e.name) == "activity"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-screen"

@@ -1,4 +1,4 @@
-use botPictures, initialOf from "./shapes.contract"
+use botPictures, initialOf, fadein from "./shapes.contract"
 
 component Gate
   props
@@ -229,3 +229,48 @@ component Icon
         path d="M11 6.2L9.2 8l1.8 1.8"
       if kind == "sidebar-unfold"
         path d="M9.2 6.2L11 8l-1.8 1.8"
+      // The settings list's row glyphs and the switcher's header, in the same line.
+      if kind == "gear"
+        circle cx=8 cy=8 r=2.1
+        path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1"
+      if kind == "people"
+        circle cx=6 cy=5.6 r=2.1
+        path d="M2.2 13c.4-2.2 1.9-3.4 3.8-3.4s3.4 1.2 3.8 3.4"
+        path d="M10.4 3.7a2 2 0 0 1 0 3.8M11.6 9.8c1.2.4 2 1.5 2.2 3.2"
+      if kind == "download"
+        path d="M8 2.4v7.8M4.9 7.2 8 10.3l3.1-3.1M2.8 12.6h10.4"
+      if kind == "book"
+        path d="M8 4.2c-1.3-1-3-1.5-5.2-1.5v9.4c2.2 0 3.9.5 5.2 1.5 1.3-1 3-1.5 5.2-1.5V2.7C11 2.7 9.3 3.2 8 4.2zM8 4.2v9.4"
+      if kind == "sliders"
+        path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"
+        circle cx=10 cy=5 r=1.5
+        circle cx=6 cy=11 r=1.5
+      if kind == "phone"
+        path d="M5 1.8h6a1 1 0 0 1 1 1v10.4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1zM7 12h2"
+      if kind == "plug"
+        path d="M5.6 2.2v3M10.4 2.2v3M4 5.2h8v2.2a4 4 0 0 1-8 0zM8 11.4v2.6"
+      if kind == "lock"
+        path d="M4 7.2h8v6.4H4zM5.6 7.2V5.2a2.4 2.4 0 0 1 4.8 0v2"
+      if kind == "shield"
+        path d="M8 1.9l5 1.9v3.9c0 3.1-2.1 5.3-5 6.4-2.9-1.1-5-3.3-5-6.4V3.8z"
+      if kind == "doc"
+        path d="M3.6 2.2h8.8v11.6H3.6zM6 5.2h4M6 8h4M6 10.8h2.4"
+      if kind == "person"
+        circle cx=8 cy=5.4 r=2.5
+        path d="M3.2 13.6c.5-2.6 2.4-4 4.8-4s4.3 1.4 4.8 4"
+      if kind == "pin"
+        path d="M6 2.2h4l-.6 4.2 2.4 2.2H4.2l2.4-2.2zM8 8.6v5.2"
+      if kind == "eye-off"
+        path d="M2 8s2.2-4 6-4c1 0 1.9.3 2.7.7M14 8s-2.2 4-6 4c-1 0-1.9-.3-2.7-.7M2.5 13.5l11-11"
+
+// The connection lost and coming back, with a Retry that reconnects at once.
+component LostPill
+  props
+    label: string
+    retry: action
+    ident: string
+  view
+    row gap=6 align-items="center" padding="4px 10px" border-radius="radius.pill" background-color="signal.wait-soft" border-width=1 border-style="solid" border-color="line.hair" animation="fadein 175ms ease both" testId=`connection-row${ident}`
+      text label font-size=12 font-weight=500 color="signal.wait" testId=`connection${ident}`
+      button press=retry appearance="none" min-height=24 padding="0 8px" border-radius="radius.pill" background-color="surface.card" font-size=12 font-weight=600 color="text.primary" testId=`connection-retry${ident}`
+        text "Retry"

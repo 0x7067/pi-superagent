@@ -1,0 +1,188 @@
+use BotGlyph, BotMark, Icon, LostPill from "./parts.contract"
+use Bot, Live, Row, botName, botOf, markId, markOf, ownerConv, ownerOf, phraseSig, heardNext, scopePath, routeView, sinceNext, fadein, turn from "./shapes.contract"
+
+// The switcher (conversation first): on a phone the open conversation fills the screen under a row of chips, Main
+// then the bots that matter now, ranked by the chip rules; All opens the sheet of every bot. The ranking is the app's
+// own: what a bot waits on, what failed and what runs come from the session, and what the person has not opened yet
+// from marks this device keeps.
+members App
+  // Per bot, when this device last opened it and the line it had then: `<scope>|<id>|<opened at>|<signature>`. A bot
+  // first seen gets 0 and its line, so only a line it says afterwards is a new result.
+  state marks: string[] = [] persist
+  // The bot each workspace had open last, which the app opens again: `<scope>|<id>|`.
+  state lastBots: string[] = [] persist
+  // When each bot's line last changed while the app watched, and when work was first seen failed (`f|<id>|<at>|`) or
+  // running (`r|…`): the newest result and failure first, the longest run first.
+  state heard: string[] = []
+  state since: string[] = []
+  // A drag of the pages holds the chips as they were, so nothing re-ranks under the finger.
+  state swiping = false
+  state heldChips: number[] = []
+  state pageLeft = 0
+  state pageWidth = 0
+  state chipAimed = 0
+  derive allRows = live.rows.concat(live.forks).concat(live.archivedRows)
+  derive needIds = live.needs.filter(n => not answered.includes(n.key)).map(n => ownerConv(n.conversationId, sheetWork))
+  derive failIds = stuckWork.map(w => ownerOf(w))
+  derive runIds = workingWork.map(w => ownerOf(w))
+  derive bots = allRows.map((r, i) => botOf(r, i, openId, live.active, marks, heard, since, needIds, failIds, runIds, live.needs, sheetWork, sheetScheduled))
+  derive mainId = live.primaryBot != 0 ? live.primaryBot : 1
+  // Chips on a window too narrow for the sidebar: three after Main on a 390-point phone, one more for each 52 points.
+  derive chipsOn = not wide
+  derive slots = 3 + max(0, floor((viewport.width - 390) / 52))
+  derive ranked = sortBy(bots.filter(b => b.tier > 0 and b.r.id != mainId), b => b.tier * 100000000000000 + b.order)
+  derive topChips = ranked.slice(0, slots).map(b => b.r.id)
+  derive activeIn = live.active != 0 and allRows.filter(r => r.id == live.active).length > 0
+  derive activeSig = match allRows.filter(r => r.id == live.active).at(0) { case some(r) => phraseSig(r.phrase), case none => "" }
+  // The open bot always has a chip: outside the top ones, it takes the last slot.
+  derive freshChips = (not activeIn or live.active == mainId or topChips.includes(live.active)) ? topChips : topChips.slice(0, slots - 1).concat([live.active])
+  derive chipIds = swiping ? heldChips : freshChips
+  derive pageIds = chipsOn and activeIn ? [mainId].concat(chipIds) : [live.active]
+  derive pageBots = sortBy(bots.filter(b => pageIds.includes(b.r.id)), b => pageIds.indexOf(b.r.id))
+  // All's count: the bots that wait, failed or have a new result and no chip to say so.
+  derive moreCount = bots.filter(b => b.tier >= 1 and b.tier <= 3 and not pageIds.includes(b.r.id)).length
+  // One quiet line while work runs elsewhere: the first other bot's name and how many more.
+  derive runOthers = sortBy(workingWork.filter(w => ownerOf(w) != live.active), w => (ownerOf(w) == mainId ? 1 : 0))
+  derive runLead = match runOthers.at(0) { case some(w) => (botName(ownerOf(w), allRows) != "" ? botName(ownerOf(w), allRows) : w.title), case none => "" }
+  derive runLine = runLead == "" ? "" : (workingWork.length > 1 ? `${runLead} and ${workingWork.length - 1} more working` : `${runLead} working`)
+  derive sigKey = allRows.map(r => `${r.id}:${phraseSig(r.phrase)}`).join(",")
+  derive unmarked = bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").length
+  derive chipAimedPinned = allRows.filter(r => r.id == chipAimed and r.pinned).length > 0
+  derive lastBot = match lastBots.filter(m => m.startsWith(`${openId}|`)).at(0) { case some(m) => markId(m), case none => 0 }
+  task baselining when live.loaded and unmarked > 0 key=`base-${openId}-${sigKey}`
+    after(1, baseline)
+  task hearing when live.loaded key=`hear-${openId}-${sigKey}`
+    after(1, hear)
+  task marking when live.loaded and activeIn key=`mark-${openId}-${live.active}-${activeSig}`
+    after(1, markOpened)
+  task noting when live.activityLoaded key=`since-${failIds.join(",")}-${runIds.join(",")}`
+    after(1, noteSince)
+  task paging when chipsOn and activeIn and not swiping key=`page-${live.active}-${pageIds.join(",")}-${viewport.width}`
+    after(1, alignPage)
+  action baseline
+    let all = marks.concat(bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").map(b => `${openId}|${b.r.id}|0|${phraseSig(b.r.phrase)}`))
+    marks = all.slice(max(0, all.length - 150))
+  action hear
+    let now = time.epochAtZero + performanceNow()
+    heard = allRows.map(r => heardNext(heard, `${openId}|${r.id}|`, phraseSig(r.phrase), now))
+  action markOpened
+    let now = time.epochAtZero + performanceNow()
+    let key = `${openId}|${live.active}|`
+    let all = marks.filter(m => not m.startsWith(key)).concat([`${key}${now}|${activeSig}`])
+    marks = all.slice(max(0, all.length - 150))
+    lastBots = lastBots.filter(m => not m.startsWith(`${openId}|`)).concat([key]).slice(max(0, lastBots.length - 30))
+  action noteSince
+    let now = time.epochAtZero + performanceNow()
+    since = failIds.map(id => sinceNext(since, `f|${id}|`, now)).concat(runIds.map(id => sinceNext(since, `r|${id}|`, now)))
+  action alignPage
+    scrollIntoView(`page-${live.active}`, block="nearest", inline="start", behavior="instant")
+  action openChip(id: number)
+    nearEnd = true
+    targetEntry = 0
+    let url = scopePath(scopeId, `/chat/${id}`)
+    nav = routeView(top(nav).name) == "chat" ? replace(nav, url) : go(nav, url)
+  // The sheet of every bot, at a section when the running line opened it.
+  action openAll(at: string)
+    haptic("selection")
+    nav = push(nav, scopePath(scopeId, "/all") + (at == "" ? "" : `?at=${at}`))
+  action pagesDragged
+    if not swiping
+      heldChips = freshChips
+      swiping = true
+  action pagesMoved(left: number, top: number, e: ScrollEvent)
+    pageLeft = left
+    pageWidth = e.clientWidth
+  // The pages came to rest: the one in view is the open conversation.
+  action pagesSettled
+    let i = pageWidth > 0 ? floor(pageLeft / pageWidth + 0.5) : 0
+    let target = match pageIds.at(i) { case some(id) => id, case none => 0 }
+    swiping = false
+    if chipsOn and target != 0 and target != live.active
+      haptic("selection")
+      openChip(target)
+  action aimChip(id: number)
+    chipAimed = id
+  action pinAimedChip(pinned: bool)
+    if chipAimed != 0
+      setChatPin(chipAimed, pinned)
+
+// The row of chips that stands where a phone's bar was: the open bot a dark pill with its name, the others its mark in
+// a circle with its state, then All with how many more need a look. Under it, one line while work runs elsewhere.
+component ChipBar
+  inject
+    aimChip: action
+    chipAimedPinned: bool
+    connectionLabel: string
+    live: Live
+    lost: bool
+    moreCount: number
+    openAll: action
+    openChip: action
+    pageBots: Bot[]
+    panelShown: bool
+    pinAimedChip: action
+    retryNow: action
+    runLine: string
+    toggleDetails: action
+  view
+    column flex-shrink=0 gap=2 padding="6px 0 4px" background-color="surface.page" testId="chip-bar"
+      row align-items="center" gap=8 padding="0 12px" min-height=44
+        row align-items="center" gap=8 flex=1 min-width=0 overflow="hidden" role="tablist" aria-label="Bots"
+          for b in pageBots key=b.r.id
+            if b.r.manageable
+              row flex-shrink=(b.r.id == live.active ? 1 : 0) min-width=0 contextmenu=aimChip(b.r.id) contextPopover="chip-menu"
+                Chip(b=b, open=(b.r.id == live.active), shown=panelShown, choose=openChip(b.r.id), details=toggleDetails)
+            else
+              Chip(b=b, open=(b.r.id == live.active), shown=panelShown, choose=openChip(b.r.id), details=toggleDetails)
+        if lost
+          LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
+        button press=openAll("") appearance="none" position="relative" flex-shrink=0 height=40 min-width=40 padding="0 13px" border-radius="radius.pill" background-color="surface.chip" font-size=15 font-weight=500 color="text.primary" aria-label=(moreCount > 0 ? `All bots, ${moreCount} more need a look` : "All bots") testId="all-chip"
+          text "All"
+          if moreCount > 0
+            text `+${moreCount}` position="absolute" top=-5 right=-6 min-width=18 height=18 box-sizing="border-box" padding="0 5px" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color="text.secondary" color="surface.page" font-size=10 font-weight=700 line-height="14px" text-align="center" font-variant-numeric="tabular-nums" testId="all-count"
+      if runLine != ""
+        button press=openAll("working") appearance="none" align-self="center" display="flex" align-items="center" gap=6 min-height=28 padding="0 10px" border-radius="radius.pill" font-size=13 color="text.secondary" animation="fadein 175ms ease both" testId="running-line"
+          row width=10 height=10 flex-shrink=0 border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation="turn 900ms linear infinite" aria-hidden=true
+          text runLine line-clamp=1 testId="running-line-text"
+          Icon(kind="chevron-right", size=10)
+      column id="chip-menu" popover="auto" role="menu" aria-label="Chip"
+        if chipAimedPinned
+          button press=pinAimedChip(false) popovertarget="chip-menu" popovertargetaction="hide" min-height=44 testId="chip-unpin"
+            text "Unpin"
+        else
+          button press=pinAimedChip(true) popovertarget="chip-menu" popovertargetaction="hide" min-height=44 testId="chip-pin"
+            text "Pin"
+
+// One chip: the open bot's dark pill (its name, and a tap opens its details), or another's mark in a circle with the
+// one state it is in: a green dot waiting, a red dot failed, a grey dot a new result, a ring running.
+component Chip
+  props
+    b: Bot
+    open: bool
+    shown: bool
+    choose: action
+    details: action
+  view
+    if open
+      button press=details appearance="none" display="flex" align-items="center" gap=7 height=40 max-width=156 min-width=0 box-sizing="border-box" padding="0 14px 0 12px" border-radius="radius.pill" background-color="fill.ink" color="ink.on-fill" role="tab" aria-selected=true aria-expanded=shown aria-label=`${b.r.title}: conversation details` testId=`chip-${b.r.id}`
+        BotGlyph(picture=b.r.picture, size=17)
+        text b.r.title font-size=16 font-weight=600 letter-spacing="-0.01em" line-clamp=1 min-width=0 role="heading" aria-level=2 testId="conversation-heading"
+    else
+      button press=choose appearance="none" position="relative" display="flex" align-items="center" justify-content="center" flex-shrink=0 width=40 height=40 padding=0 border-radius="radius.pill" background-color="surface.chip" color="text.secondary" role="tab" aria-selected=false aria-label=(b.state == "" ? b.r.title : `${b.r.title}, ${b.state == "new" ? "new result" : b.state}`) testId=`chip-${b.r.id}`
+        BotGlyph(picture=b.r.picture, size=18)
+        if b.state == "running"
+          row position="absolute" inset=-3 border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="transparent" border-top-color="text.secondary" border-right-color="text.secondary" animation="turn 1200ms linear infinite" aria-hidden=true testId=`chip-running-${b.r.id}`
+        else if b.state != ""
+          row position="absolute" top=0 right=0 width=10 height=10 box-sizing="border-box" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color=(b.state == "waiting" ? "signal.wait" : (b.state == "failed" ? "signal.fail" : "text.tertiary")) aria-hidden=true testId=`chip-${b.state}-${b.r.id}`
+
+// A neighbour's page while a swipe passes over it: its mark, its name and where it stands. Its conversation opens
+// when the page comes to rest.
+component PagePeek
+  props
+    b: Bot
+  view
+    column flex=1 align-items="center" justify-content="center" gap=10 padding=24 background-color="surface.page" testId=`page-peek-${b.r.id}`
+      BotMark(picture=b.r.picture, size=48, ident="")
+      text b.r.title font-size=20 font-weight=600 letter-spacing="-0.015em" line-clamp=1 max-width="100%"
+      if b.claim != ""
+        text b.claim font-size=15 color="text.secondary" text-align="center" line-clamp=3 max-width=300
