@@ -174,10 +174,17 @@ profile on disk. The evidence and the alternatives weighed are in
 [docs/research/vps-deploy.md](research/vps-deploy.md).
 
 **The machine.** 4 vCPU, 8 GB of memory and 40 GB of disk; no KVM. A stock Ubuntu or Debian kernel, Node.js 24,
-pnpm 11, and Docker with its buildx plugin (`docker-buildx-plugin`; wrangler builds the browser's image with
-`docker build --load`). Building the web app also takes Bun 1.4 and Rust, which the first build installs
-(about ten minutes, once). A public HTTPS hostname is needed for webhooks (Slack, triggers, sign-in callbacks) and
-shared pages; without one the agent still works for the people who reach it.
+pnpm 11, and, to build the web app, Bun 1.4 and Rust (rustup); the first build sets up Exact's toolchain once, in
+about ten minutes. A public HTTPS hostname is needed for webhooks (Slack, triggers, sign-in callbacks) and shared
+pages; without one the agent still works for the people who reach it.
+
+The browser needs **rootless Docker** for the user that runs the agent, with its buildx plugin
+(`dockerd-rootless-setuptool.sh install`, `loginctl enable-linger <user>`). Its Chrome runs with its sandbox on,
+which needs user namespaces in the container, and miniflare grants a container the privileges for them only on a
+rootless daemon (`containerPrivilegesAllowed`); on a rootful one Chrome exits with `setuid sandbox: failed to move
+to new namespaces`. `pnpm selfhost:start` uses the user's rootless daemon when `DOCKER_HOST` names none. Give it the
+settings in [The browser's container locally](#the-browsers-container-locally): the bridge and host-gateway settings
+always, and the `src_valid_mark` steps when Tailscale runs on the machine.
 
 ```sh
 git clone https://github.com/0x7067/pi-superagent && cd pi-superagent
@@ -214,39 +221,34 @@ agent.example.com {
 }
 ```
 
-**Run it as a service** under a user in the `docker` group, with `/etc/systemd/system/pi-superagent.service`:
+**Run it as a service** of the same user, beside its rootless Docker, in
+`~/.config/systemd/user/pi-superagent.service`, then `systemctl --user enable --now pi-superagent`:
 
 ```ini
 [Unit]
 Description=pi-superagent
-After=network-online.target docker.service
-Wants=network-online.target
+After=docker.service
+Wants=docker.service
 
 [Service]
-User=pi
-WorkingDirectory=/home/pi/pi-superagent
+WorkingDirectory=%h/pi-superagent
 ExecStart=/usr/bin/env pnpm selfhost:start
 Restart=on-failure
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
 ```
 
-Its log is the service's: `journalctl -u pi-superagent -f`.
+Its log is the service's: `journalctl --user -u pi-superagent -f`.
 
 **Back up** `STATE_DIR` while the service is stopped, or snapshot the disk. **Upgrade** with
-`git pull && pnpm install --frozen-lockfile && pnpm selfhost:build && systemctl restart pi-superagent`: a restart
+`git pull && pnpm install --frozen-lockfile && pnpm selfhost:build && systemctl --user restart pi-superagent`: a restart
 interrupts a command running on a computer, and the conversations resume their tasks. To roll back, check out the
 previous commit, build and restart; keep a copy of `STATE_DIR` from before an upgrade that changes a Durable Object.
 
 **What is off:** voice messages are not transcribed (Workers AI has no local form), the workspace has no email
 address, the bot cannot say which commit it runs (`version_metadata` has no tag), and `pnpm logs`, `pnpm status`,
 `deploy:watch` and the deploy's rollback do not apply.
-
-**Tailscale on the machine.** Tailscale 1.98 and newer sets `net.ipv4.conf.all.src_valid_mark=1`, every rootful
-container inherits it, and the browser never starts (its sidecar's traffic is dropped; see
-[tailscale#19796](https://github.com/tailscale/tailscale/issues/19796)). Either keep Tailscale off the machine or
-run the browser on rootless Docker as in [The browser's container locally](#the-browsers-container-locally).
 
 ## Serve a repository
 

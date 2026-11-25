@@ -1,0 +1,64 @@
+# What stands around the agent on a machine of your own (docs/operations.md, "Self-host"), in place of Cloudflare's
+# edge: TLS and the routes (Caddy), sign-in (Dex and oauth2-proxy, as Cloudflare Access) and voice transcription
+# (whisper.cpp, as Workers AI). `node scripts/selfhost.mjs edge` writes its files beside a copy of this one and starts
+# it; every service listens on the loopback interface only, Caddy excepted.
+name: pi-superagent-edge
+
+x-service: &service
+  network_mode: host
+  restart: unless-stopped
+  env_file: edge.env
+
+services:
+  caddy:
+    <<: *service
+    image: caddy:2.11
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site.d:/etc/caddy/site.d:ro
+      - ./caddy:/data
+
+  dex:
+    <<: *service
+    image: ghcr.io/dexidp/dex:v2.46.1
+    # Its database is a file in a directory this machine's user owns.
+    user: "0:0"
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./dex.json:/etc/dex/config.yaml:ro
+      - ./dex:/var/dex
+
+  oauth2-proxy:
+    <<: *service
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_CLIENT_ID: pi-superagent
+      OAUTH2_PROXY_HTTP_ADDRESS: 127.0.0.1:4180
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      # Dex lets in only the people it knows (`selfhost.mjs person`), whatever their address.
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      # The ID token goes to Caddy, which hands it to the agent as Access's assertion.
+      OAUTH2_PROXY_SET_AUTHORIZATION_HEADER: "true"
+      OAUTH2_PROXY_SCOPE: openid email profile offline_access
+      OAUTH2_PROXY_COOKIE_NAME: _pi_signin
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      # A fresh ID token every hour, well inside its lifetime, while the session lasts.
+      OAUTH2_PROXY_COOKIE_REFRESH: 1h
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_UPSTREAMS: static://202
+    # Until Caddy and Dex answer, its discovery of Dex fails and it starts again.
+
+  whisper:
+    <<: *service
+    image: ghcr.io/ggml-org/whisper.cpp:main
+    volumes:
+      - ./whisper:/models
+    # Production's model, quantized: the first start downloads it (about 550 MB) and the speech detector.
+    command:
+      - >-
+        set -e;
+        [ -f /models/ggml-large-v3-turbo-q5_0.bin ] || ./models/download-ggml-model.sh large-v3-turbo-q5_0 /models;
+        [ -f /models/ggml-silero-v5.1.2.bin ] || ./models/download-vad-model.sh silero-v5.1.2 /models;
+        exec whisper-server --host 127.0.0.1 --port 8178 --convert
+        -m /models/ggml-large-v3-turbo-q5_0.bin --vad -vm /models/ggml-silero-v5.1.2.bin

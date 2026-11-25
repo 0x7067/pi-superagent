@@ -1,0 +1,11 @@
+// The Workers AI binding on a machine of your own (selfhost/ai.mjs): `node scripts/selfhost.mjs start` serves it beside
+// the agent and binds the agent's `AI` to it.
+{
+  "name": "pi_superagent_selfhost_ai",
+  "main": "ai.mjs",
+  "compatibility_date": "2026-09-23",
+  "vars": {
+    // whisper.cpp's server (selfhost/compose.yml).
+    "WHISPER_URL": "http://127.0.0.1:8178",
+  },
+}
