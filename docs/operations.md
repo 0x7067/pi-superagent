@@ -166,6 +166,88 @@ To reset the served repository's workspace, send an admin bearer and the body `{
 `POST /api/sessions/repo/reset`. Use the exact repository name and a UUID. Reusing the UUID checks or resumes the
 same reset. The repository opens again with a fresh Main bot and its deployment defaults.
 
+## Self-host
+
+The agent also runs on one Linux machine of your own, without a Cloudflare account: `wrangler dev --local` serves
+the production build of both Workers in one workerd process, with every Durable Object, bucket and the browser's
+profile on disk. The evidence and the alternatives weighed are in
+[docs/research/vps-deploy.md](research/vps-deploy.md).
+
+**The machine.** 4 vCPU, 8 GB of memory and 40 GB of disk; no KVM. A stock Ubuntu or Debian kernel, Node.js 24,
+pnpm 11, and Docker with its buildx plugin (`docker-buildx-plugin`; wrangler builds the browser's image with
+`docker build --load`). Building the web app also takes Bun 1.4 and Rust, which the first build installs
+(about ten minutes, once). A public HTTPS hostname is needed for webhooks (Slack, triggers, sign-in callbacks) and
+shared pages; without one the agent still works for the people who reach it.
+
+```sh
+git clone https://github.com/0x7067/pi-superagent && cd pi-superagent
+pnpm install --frozen-lockfile
+cp .dev.vars.example .dev.vars            # the secrets, and PUBLIC_URL below
+pnpm selfhost:build                       # the web app for PUBLIC_URL, then both Workers
+pnpm selfhost:start                       # serves 127.0.0.1:8787; the first start builds the browser's image
+```
+
+`scripts/selfhost.mjs` reads `.dev.vars` (`SELFHOST_ENV` names another file), the environment winning:
+
+- `PUBLIC_URL`, required: the origin people reach, such as `https://agent.example.com`. The web app is built for
+  it, and the Workers see it as their own origin behind the proxy.
+- `STATE_DIR`: all state, `~/.local/share/pi-superagent` unless set.
+- `PORT`: the loopback port, 8787 unless set.
+- Any var of the Workers. The defaults differ from production's: no Cloudflare Access, no email and no repository
+  of the deployment's own (`GITHUB_REPO` empty, so the app opens on _Your workspaces_). Set `OAUTH_CLIENT_DOCUMENT`
+  empty, so app sign-ins name this deployment's own client document.
+
+On the first start it seeds the computer's runtimes (Python, clang and Ruby, from the `@nimbus-sh/runtime-*`
+packages) into the local runtime bucket and pins their catalog, which production does with `pnpm nimbus:runtimes`.
+A new package version seeds a new catalog on the next start.
+
+**Sign-in.** Without Cloudflare Access the app asks for a token: paste `ADMIN_TOKEN`. That suits one operator;
+device tokens are issued only after an Access sign-in, so there are none.
+
+**In front.** Caddy for TLS. Refuse `/cdn-cgi/*`: wrangler serves its local tools there (scheduled and email
+triggers, a storage explorer) to anyone who reaches it.
+
+```caddyfile
+agent.example.com {
+	respond /cdn-cgi/* 404
+	reverse_proxy 127.0.0.1:8787
+}
+```
+
+**Run it as a service** under a user in the `docker` group, with `/etc/systemd/system/pi-superagent.service`:
+
+```ini
+[Unit]
+Description=pi-superagent
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/pi-superagent
+ExecStart=/usr/bin/env pnpm selfhost:start
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Its log is the service's: `journalctl -u pi-superagent -f`.
+
+**Back up** `STATE_DIR` while the service is stopped, or snapshot the disk. **Upgrade** with
+`git pull && pnpm install --frozen-lockfile && pnpm selfhost:build && systemctl restart pi-superagent`: a restart
+interrupts a command running on a computer, and the conversations resume their tasks. To roll back, check out the
+previous commit, build and restart; keep a copy of `STATE_DIR` from before an upgrade that changes a Durable Object.
+
+**What is off:** voice messages are not transcribed (Workers AI has no local form), the workspace has no email
+address, the bot cannot say which commit it runs (`version_metadata` has no tag), and `pnpm logs`, `pnpm status`,
+`deploy:watch` and the deploy's rollback do not apply.
+
+**Tailscale on the machine.** Tailscale 1.98 and newer sets `net.ipv4.conf.all.src_valid_mark=1`, every rootful
+container inherits it, and the browser never starts (its sidecar's traffic is dropped; see
+[tailscale#19796](https://github.com/tailscale/tailscale/issues/19796)). Either keep Tailscale off the machine or
+run the browser on rootless Docker as in [The browser's container locally](#the-browsers-container-locally).
+
 ## Serve a repository
 
 A workspace serves a repository through the GitHub connector: the repository this deployment is built for

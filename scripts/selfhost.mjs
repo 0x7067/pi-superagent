@@ -60,6 +60,7 @@ const settings = () => {
   if (!["http:", "https:"].includes(url.protocol) || url.pathname !== "/" || url.search || url.hash)
     fail(`PUBLIC_URL must be an http(s) origin without a path, e.g. https://agent.example.com`);
   return {
+    file,
     url,
     state: resolve(pick("STATE_DIR", join(homedir(), ".local/share/pi-superagent"))),
     port: pick("PORT", "8787"),
@@ -145,23 +146,35 @@ function seed(state) {
   return pin;
 }
 
-const envLines = (vars) =>
-  Object.entries(vars)
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n") + "\n";
+/**
+ * Sets the Workers' vars in their built configs: production's deployment-specific ones emptied, the operator's
+ * settings over them, and the runtime catalog this machine seeded. Set here because `wrangler dev` gives `--env-file`
+ * values to the first Worker only, and the catalog's pin is the second's.
+ */
+function setVars(file, pin) {
+  const set = (config, own) => {
+    const built = JSON.parse(readFileSync(config, "utf8"));
+    const given = Object.fromEntries(
+      Object.keys(built.vars ?? {}).flatMap((key) => (key in file ? [[key, file[key]]] : [])),
+    );
+    built.vars = { ...built.vars, ...own.defaults, ...given, ...own.forced };
+    writeFileSync(config, JSON.stringify(built));
+  };
+  set(AGENT_CONFIG, { defaults: DEFAULTS });
+  set(SANDBOXES_CONFIG, { forced: { NIMBUS_RUNTIME_CATALOG_SHA256: pin } });
+}
 
 function start() {
-  const { url, state, port } = settings();
+  const { file, url, state, port } = settings();
   for (const config of [AGENT_CONFIG, SANDBOXES_CONFIG])
     if (!existsSync(config)) fail(`${config} is missing: run \`pnpm selfhost:build\` first.`);
   mkdirSync(state, { recursive: true });
-  const pin = seed(state);
-  const own = join(state, "selfhost");
-  // Later files win: the defaults, then the operator's settings, then the runtime catalog this machine seeded.
-  writeFileSync(join(own, "defaults.env"), envLines(DEFAULTS), { mode: 0o600 });
-  writeFileSync(join(own, "runtimes.env"), envLines({ NIMBUS_RUNTIME_CATALOG_SHA256: pin }), {
-    mode: 0o600,
-  });
+  setVars(file, seed(state));
+  // The browser's container takes the privileges its Chrome sandbox needs only from rootless Docker (miniflare's
+  // containerPrivilegesAllowed): this user's rootless daemon, when it runs one and DOCKER_HOST names none.
+  const rootless = `/run/user/${process.getuid?.()}/docker.sock`;
+  const docker =
+    !process.env.DOCKER_HOST && existsSync(rootless) ? { DOCKER_HOST: `unix://${rootless}` } : {};
   const args = [
     "dev",
     // The agent first: the first Worker takes the HTTP traffic.
@@ -183,11 +196,7 @@ function start() {
     "--persist-to",
     state,
     "--env-file",
-    join(own, "defaults.env"),
-    "--env-file",
     envFile,
-    "--env-file",
-    join(own, "runtimes.env"),
     "--show-interactive-dev-session=false",
     "--log-level",
     "info",
@@ -195,7 +204,7 @@ function start() {
   const child = spawn(wrangler, args, {
     cwd: root,
     stdio: "inherit",
-    env: { ...process.env, ...QUIET },
+    env: { ...process.env, ...QUIET, ...docker },
   });
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
   child.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
