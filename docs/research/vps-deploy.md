@@ -100,6 +100,12 @@ Measured on the 4-core, 8 GB test machine:
 - Node 24, pnpm 11, and the repository's `pnpm install`; Bun and Rust only to build the web app.
 - **In front:** a reverse proxy for TLS (Caddy), which must refuse `/cdn-cgi/*` from outside: `wrangler dev` serves
   `/cdn-cgi/local/{scheduled,email,explorer,platform-proxy}` to anyone who reaches it. Bind wrangler to `127.0.0.1`.
+- **Nothing private beside it.** workerd's outbound network under `wrangler dev` allows public and private addresses
+  (miniflare's `internet` service: `allow: ["public", "private", "240.0.0.0/4"]`), and the computer's egress hands
+  plain HTTP and sockets to it. From a workspace's computer on denguinho-server, `curl http://192.168.1.1/` answered
+  200, while `127.0.0.1:8787/cdn-cgi/local/explorer`, Dex on `127.0.0.1:5556` and `169.254.169.254` failed to
+  connect. So wrangler's local tools and cloud metadata stay out of reach, but a VPS's private network or LAN does
+  not, unlike production's; a firewall rule for the service's user should close it (not tried here).
 - **Upgrades:** `selfhost.mjs upgrade` (Every feature, self-hosted). The sandboxes and the agent restart together, so
   an upgrade interrupts a command running on the computer; pi-durable's checkpoints resume the conversation's tasks.
 
@@ -203,7 +209,9 @@ runs with one thread per core. On an idle 4-vCPU VPS a short note should take se
 
 - **Carlos's machine:** provider, size and domain. The plan assumes a KVM guest with a stock kernel, 4 vCPU, 8 GB and
   40 GB of disk, a DNS name with its MX record, and port 25 open inbound.
-- **Sign-in with GitHub or Google** instead of Dex's passwords is a Dex connector in `edge/dex.json`, with no code;
-  the default stays passwords, set with `selfhost.mjs person`.
+- **Sign-in with GitHub or Google** instead of Dex's passwords is a Dex connector in `edge/dex.json`, with no code,
+  limited to the operator's people (`orgs`, `hostedDomains`), since everyone Dex signs in is let in; the default
+  stays passwords, set with `selfhost.mjs person`.
 - **Merging `selfhost/` and `scripts/selfhost.mjs` into `main`** adds `mailauth` and `smtp-server` as devDependencies
-  and changes nothing production runs.
+  and changes nothing production runs but a transitive `undici` 7.30.1 → 7.30.2 under `pi-ai` and `pi-durable`, which
+  adding `mailauth` re-resolved.

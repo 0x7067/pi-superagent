@@ -12,12 +12,14 @@
 //                                              it, and goes back to the one before when it does not answer as itself
 //
 // Settings are read from SELFHOST_HOME/selfhost.env when it exists, else from `.dev.vars` (SELFHOST_ENV names another
-// file), with the environment winning: the secrets of `.dev.vars.example`, and
+// file). This script's own may also come from the environment, which wins:
 //   PUBLIC_URL     the origin people and webhooks reach, such as https://agent.example.com (required)
 //   STATE_DIR      where every Durable Object, bucket and the browser's profile live (default SELFHOST_HOME/state)
 //   PORT           the loopback port the reverse proxy forwards to (default 8787)
-//   EMAIL_DOMAIN   the domain whose mail reaches the workspaces, received on SMTP_PORT (default 25)
-// Any of the Workers' vars (GITHUB_REPO, MAIN_MODEL, ...) set there overrides this script's defaults below.
+//   SMTP_PORT      where mail for EMAIL_DOMAIN is received (default 25)
+// The Workers' secrets and vars come from the file alone, as wrangler hands them over: the secrets of
+// `.dev.vars.example`, EMAIL_DOMAIN (the domain whose mail reaches the workspaces), and any var (GITHUB_REPO,
+// MAIN_MODEL, ...), which overrides this script's defaults below.
 // SELFHOST_HOME (default ~/pi-superagent) holds the clone `repo`, the built `releases`, the served `current`, and `edge`.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -58,11 +60,11 @@ const QUIET = { WRANGLER_SEND_METRICS: "false", CLOUDFLARE_CF_FETCH_ENABLED: "fa
 // How long a new release has to answer as itself, the browser's image build on its first start included.
 const HEALTHY_WITHIN_MS = 15 * 60_000;
 
+const say = (message) => console.error(`selfhost: ${message}`);
 const fail = (message) => {
-  console.error(`selfhost: ${message}`);
+  say(message);
   process.exit(1);
 };
-const say = (message) => console.error(`selfhost: ${message}`);
 
 const home = resolve(process.env.SELFHOST_HOME ?? join(homedir(), "pi-superagent"));
 const envFile = process.env.SELFHOST_ENV
@@ -236,9 +238,10 @@ function fitConfigs({ file, url }, pin) {
 
 function start() {
   const config = settings();
-  const { pick, url, state, port } = config;
+  const { file, pick, url, state, port } = config;
   for (const built of [AGENT_CONFIG, SANDBOXES_CONFIG])
-    if (!existsSync(built)) fail(`${built} is missing: run \`pnpm selfhost:build\` first.`);
+    if (!existsSync(built))
+      fail(`${built} is missing: run \`node scripts/selfhost.mjs build\` first.`);
   mkdirSync(state, { recursive: true });
   fitConfigs(config, seed(state));
   const args = [
@@ -276,7 +279,8 @@ function start() {
       env: { ...process.env, ...QUIET, ...dockerEnv() },
     }),
   ];
-  const domain = pick("EMAIL_DOMAIN", "");
+  // From the file, as the agent's own EMAIL_DOMAIN is (fitConfigs), so the two never differ.
+  const domain = file.EMAIL_DOMAIN ?? "";
   if (domain)
     children.push(
       spawn("node", [join(root, "selfhost/smtp.mjs")], {
@@ -368,6 +372,7 @@ function edge() {
   writeFileSync(
     join(edgeDir, "edge.env"),
     [
+      `OAUTH2_PROXY_CLIENT_ID=${CLIENT_ID}`,
       `OAUTH2_PROXY_OIDC_ISSUER_URL=${url.origin}/dex`,
       `OAUTH2_PROXY_REDIRECT_URL=${url.origin}/oauth2/callback`,
       `OAUTH2_PROXY_CLIENT_SECRET=${secrets.client}`,
@@ -478,9 +483,10 @@ async function upgrade(ref = "origin/main") {
   if (await answersAs(commit, port, token)) {
     // The release served and the one before it stay, to go back to.
     const keep = new Set([release, previous]);
-    for (const name of readdirSync(join(home, "releases")))
-      if (!keep.has(join(home, "releases", name)))
-        run("git", ["worktree", "remove", "--force", join(home, "releases", name)], { cwd: repo });
+    for (const name of readdirSync(dirname(release))) {
+      const old = join(dirname(release), name);
+      if (!keep.has(old)) run("git", ["worktree", "remove", "--force", old], { cwd: repo });
+    }
     return say(`${commit.slice(0, 12)} is served`);
   }
   if (previous === undefined)

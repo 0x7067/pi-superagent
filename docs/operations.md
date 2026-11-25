@@ -188,7 +188,10 @@ The evidence and the alternatives weighed are in [docs/research/vps-deploy.md](r
 runs on the CPU. A stock Ubuntu or Debian kernel, Node.js 24, pnpm 11, Caddy (`apt install caddy`), and, to build
 the web app, Bun 1.4 and Rust (rustup); the first build sets up Exact's toolchain once, in about ten minutes. A DNS
 name for the machine, for TLS and for webhooks (Slack, triggers, sign-in callbacks) and shared pages, and its MX
-record when the workspaces receive mail.
+record when the workspaces receive mail. Nothing private beside it: the computer's programs reach the machine's
+private networks (10/8, 172.16/12, 192.168/16), which production's cannot, though not its loopback services or the
+cloud's metadata address. On a VPS with a private network or a LAN of its own, refuse them to the service's user
+in the firewall (not tried here).
 
 **Docker, rootless.** The browser needs rootless Docker for the user that runs the agent, with its buildx and
 compose plugins (`dockerd-rootless-setuptool.sh install`, `loginctl enable-linger <user>`). Its Chrome runs with its
@@ -233,7 +236,9 @@ systemctl --user daemon-reload && systemctl --user enable pi-superagent
 node ~/pi-superagent/repo/scripts/selfhost.mjs upgrade      # builds origin/main, serves it, checks it answers
 ```
 
-The settings, in `selfhost.env` (`SELFHOST_ENV` names another file), the environment winning:
+The settings, in `selfhost.env` (`SELFHOST_ENV` names another file). The script's own, `PUBLIC_URL`, `STATE_DIR`,
+`PORT`, `SMTP_PORT` and `TLS_*`, may also come from the environment, which wins; the Workers' secrets and vars come
+from the file alone, as wrangler hands them over:
 
 - `PUBLIC_URL`, required: the origin people reach, such as `https://agent.example.com`. The web app is built for
   it, Dex issues for it, and the Workers see it as their own origin behind Caddy.
@@ -253,7 +258,8 @@ then issues device tokens for the native clients as it does in production. Caddy
 production's Access application bypasses: the webhooks (`/api/hooks/*`), shared pages (`/api/p/*`), and the chat
 API for a device token. `selfhost.mjs person <email>` adds a person or changes their password, `--remove` removes
 them; to sign in with GitHub or Google instead, add a [Dex connector](https://dexidp.io/docs/connectors/) to
-`edge/dex.json`. `ADMIN_TOKEN` still works as in production.
+`edge/dex.json`, limited to your people (GitHub's `orgs`, Google's `hostedDomains`): oauth2-proxy and the agent let
+in anyone Dex signs in. `ADMIN_TOKEN` still works as in production.
 
 **Upgrade** with `node ~/pi-superagent/repo/scripts/selfhost.mjs upgrade [ref]`: it builds the commit in a release
 of its own while the current one keeps serving, serves it, and waits until the agent answers as that commit

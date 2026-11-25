@@ -18,8 +18,6 @@
     "sandboxes:dev": "vite -c vite.sandboxes.config.ts",
     "sandboxes:deploy": "node scripts/deploy-sandboxes.mjs",
     "sandboxes:deploy:verify": "CLOUDFLARE_ENV=verify node scripts/deploy-sandboxes.mjs",
-    "selfhost:build": "node scripts/selfhost.mjs build",
-    "selfhost:start": "node scripts/selfhost.mjs start",
     "preview": "vite preview",
     "test": "vitest --run",
     "lint": "oxlint --deny-warnings && node scripts/size-guard.mjs",

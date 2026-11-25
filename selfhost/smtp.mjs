@@ -64,7 +64,7 @@ const server = new SMTPServer({
     stream.on("end", async () => {
       if (stream.sizeExceeded) return done(smtpError("Message is larger than 25 MB", 552));
       const received = withMessageId(Buffer.concat(chunks));
-      const from = session.envelope.mailFrom ? session.envelope.mailFrom.address : "";
+      const from = session.envelope.mailFrom?.address ?? "";
       // SPF, DKIM and DMARC, as Cloudflare checks them; a check that cannot finish leaves the sender unverified.
       const verdict = await authenticate(received, {
         ip: session.remoteAddress,
@@ -75,7 +75,8 @@ const server = new SMTPServer({
         disableBimi: true,
       }).catch((error) => {
         console.error(`smtp: could not check mail from ${from || "<>"}: ${error.message}`);
-        return { headers: "" };
+        // Still on top, so an Authentication-Results the sender wrote is never read as this server's.
+        return { headers: `Authentication-Results: ${VERDICT_FROM}; dmarc=temperror\r\n` };
       });
       const raw = Buffer.concat([Buffer.from(verdict.headers), received]);
       try {
