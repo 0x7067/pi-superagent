@@ -209,7 +209,7 @@ runs with one thread per core. On an idle 4-vCPU VPS a short note should take se
 
 - **Carlos's machine:** provider, size and domain. The plan assumes a KVM guest with a stock kernel, 4 vCPU, 8 GB and
   40 GB of disk, a DNS name with its MX record, and port 25 open inbound.
-- **Sign-in with GitHub or Google** instead of Dex's passwords is a Dex connector in `edge/dex.json`, with no code,
+- **Sign-in with GitHub or Google** instead of Dex's passwords is a Dex connector in `.selfhost/edge/dex.json`, with no code,
   limited to the operator's people (`orgs`, `hostedDomains`), since everyone Dex signs in is let in; the default
   stays passwords, set with `selfhost.mjs person`.
 - **Merging `selfhost/` and `scripts/selfhost.mjs` into `main`** adds `mailauth` and `smtp-server` as devDependencies

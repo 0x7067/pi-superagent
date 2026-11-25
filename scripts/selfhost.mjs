@@ -11,16 +11,17 @@
 //   node scripts/selfhost.mjs upgrade [ref]    builds a commit (origin/main by default) beside the running one, serves
 //                                              it, and goes back to the one before when it does not answer as itself
 //
-// Settings are read from SELFHOST_HOME/selfhost.env when it exists, else from `.dev.vars` (SELFHOST_ENV names another
-// file). This script's own may also come from the environment, which wins:
+// The deployment is the clone this script runs from: its `.dev.vars` holds the settings, as for `pnpm dev`, and its
+// `.selfhost/` the built `releases` (worktrees of the clone, so a release's script finds the same clone), `current`
+// (the one served), the `state` of every Durable Object, bucket and the browser's profile, and the `edge`.
+//
+// This script's own settings may also come from the environment, which wins:
 //   PUBLIC_URL     the origin people and webhooks reach, such as https://agent.example.com (required)
-//   STATE_DIR      where every Durable Object, bucket and the browser's profile live (default SELFHOST_HOME/state)
 //   PORT           the loopback port the reverse proxy forwards to (default 8787)
 //   SMTP_PORT      where mail for EMAIL_DOMAIN is received (default 25)
 // The Workers' secrets and vars come from the file alone, as wrangler hands them over: the secrets of
 // `.dev.vars.example`, EMAIL_DOMAIN (the domain whose mail reaches the workspaces), and any var (GITHUB_REPO,
 // MAIN_MODEL, ...), which overrides this script's defaults below.
-// SELFHOST_HOME (default ~/pi-superagent) holds the clone `repo`, the built `releases`, the served `current`, and `edge`.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
@@ -36,7 +37,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseEnv } from "node:util";
@@ -66,12 +66,14 @@ const fail = (message) => {
   process.exit(1);
 };
 
-const home = resolve(process.env.SELFHOST_HOME ?? join(homedir(), "pi-superagent"));
-const envFile = process.env.SELFHOST_ENV
-  ? resolve(process.env.SELFHOST_ENV)
-  : existsSync(join(home, "selfhost.env"))
-    ? join(home, "selfhost.env")
-    : join(root, ".dev.vars");
+const commonDir = spawnSync("git", ["rev-parse", "--git-common-dir"], {
+  cwd: root,
+  encoding: "utf8",
+});
+if (commonDir.status !== 0) fail(`${root} is not a clone of the repository`);
+const clone = dirname(resolve(root, commonDir.stdout.trim()));
+const home = join(clone, ".selfhost");
+const envFile = join(clone, ".dev.vars");
 
 const settings = () => {
   if (!existsSync(envFile))
@@ -95,7 +97,7 @@ const settings = () => {
     file,
     pick,
     url,
-    state: resolve(pick("STATE_DIR", join(home, "state"))),
+    state: join(home, "state"),
     port: pick("PORT", "8787"),
   };
 };
@@ -458,9 +460,8 @@ async function upgrade(ref = "origin/main") {
   const token = pick("ADMIN_TOKEN");
   if (!token)
     fail(`ADMIN_TOKEN is not set in ${envFile}: the upgrade asks the agent which commit it serves`);
-  const unit = process.env.SELFHOST_UNIT ?? "pi-superagent";
-  const repo = join(home, "repo");
-  if (!existsSync(join(repo, ".git"))) fail(`${repo} is not a clone of the repository`);
+  const unit = "pi-superagent";
+  const repo = clone;
   run("git", ["fetch", "--quiet", "origin"], { cwd: repo });
   const commit = git(["rev-parse", "--verify", `${ref}^{commit}`], repo);
   if (commit === undefined) fail(`${ref} names no commit in ${repo}`);

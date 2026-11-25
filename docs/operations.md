@@ -202,15 +202,15 @@ the settings in [The browser's container locally](#the-browsers-container-locall
 settings always, and the `src_valid_mark` steps when Tailscale runs on the machine. For mail on port 25, let the
 user bind it: `sysctl net.ipv4.ip_unprivileged_port_start=25` (in `/etc/sysctl.d/`).
 
-**Install.** Everything lives under `SELFHOST_HOME`, `~/pi-superagent` unless set: the clone `repo`, the built
-`releases`, `current` (the one served), the settings `selfhost.env`, the `state` and the `edge`.
+**Install.** The clone is the deployment: its `.dev.vars` holds the settings, as for `pnpm dev`, and its
+`.selfhost/` the built `releases`, `current` (the one served), the `state` and the `edge`.
 
 ```sh
-git clone https://github.com/0x7067/pi-superagent ~/pi-superagent/repo
-cp ~/pi-superagent/repo/.dev.vars.example ~/pi-superagent/selfhost.env   # the secrets, and the settings below
-node ~/pi-superagent/repo/scripts/selfhost.mjs edge                      # sign-in and voice; prints Caddy's step
-sudo cp ~/pi-superagent/edge/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
-node ~/pi-superagent/repo/scripts/selfhost.mjs person you@example.com    # asks for a password
+git clone https://github.com/0x7067/pi-superagent ~/pi-superagent && cd ~/pi-superagent
+cp .dev.vars.example .dev.vars                   # the secrets, and the settings below
+node scripts/selfhost.mjs edge                   # sign-in and voice; prints Caddy's step
+sudo cp .selfhost/edge/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+node scripts/selfhost.mjs person you@example.com # asks for a password
 ```
 
 Then the service, in `~/.config/systemd/user/pi-superagent.service`, and the first release:
@@ -222,7 +222,7 @@ After=docker.service
 Wants=docker.service
 
 [Service]
-WorkingDirectory=%h/pi-superagent/current
+WorkingDirectory=%h/pi-superagent/.selfhost/current
 ExecStart=/usr/bin/env node scripts/selfhost.mjs start
 Restart=on-failure
 RestartSec=10
@@ -233,17 +233,16 @@ WantedBy=default.target
 
 ```sh
 systemctl --user daemon-reload && systemctl --user enable pi-superagent
-node ~/pi-superagent/repo/scripts/selfhost.mjs upgrade      # builds origin/main, serves it, checks it answers
+node scripts/selfhost.mjs upgrade                # builds origin/main, serves it, checks it answers
 ```
 
-The settings, in `selfhost.env` (`SELFHOST_ENV` names another file). The script's own, `PUBLIC_URL`, `STATE_DIR`,
-`PORT`, `SMTP_PORT` and `TLS_*`, may also come from the environment, which wins; the Workers' secrets and vars come
-from the file alone, as wrangler hands them over:
+The settings, in `.dev.vars`. The script's own, `PUBLIC_URL`, `PORT`, `SMTP_PORT` and `TLS_*`, may also come from
+the environment, which wins; the Workers' secrets and vars come from the file alone, as wrangler hands them over:
 
 - `PUBLIC_URL`, required: the origin people reach, such as `https://agent.example.com`. The web app is built for
   it, Dex issues for it, and the Workers see it as their own origin behind Caddy.
 - `EMAIL_DOMAIN`: the domain whose mail reaches the workspaces, received on `SMTP_PORT` (25 unless set).
-- `STATE_DIR` (`SELFHOST_HOME/state`) and `PORT` (8787), the loopback port Caddy forwards to.
+- `PORT` (8787), the loopback port Caddy forwards to.
 - `TLS_CERT` and `TLS_KEY`: a certificate of your own, when Caddy should not get one from Let's Encrypt.
 - Any var of the Workers, such as `GITHUB_REPO` for a repository of the deployment's own (empty, so the app opens
   on _Your workspaces_). Set `OAUTH_CLIENT_DOCUMENT` empty, so app sign-ins name this deployment's own client
@@ -258,17 +257,18 @@ then issues device tokens for the native clients as it does in production. Caddy
 production's Access application bypasses: the webhooks (`/api/hooks/*`), shared pages (`/api/p/*`), and the chat
 API for a device token. `selfhost.mjs person <email>` adds a person or changes their password, `--remove` removes
 them; to sign in with GitHub or Google instead, add a [Dex connector](https://dexidp.io/docs/connectors/) to
-`edge/dex.json`, limited to your people (GitHub's `orgs`, Google's `hostedDomains`): oauth2-proxy and the agent let
+`.selfhost/edge/dex.json`, limited to your people (GitHub's `orgs`, Google's `hostedDomains`): oauth2-proxy and the agent let
 in anyone Dex signs in. `ADMIN_TOKEN` still works as in production.
 
-**Upgrade** with `node ~/pi-superagent/repo/scripts/selfhost.mjs upgrade [ref]`: it builds the commit in a release
+**Upgrade** with `node scripts/selfhost.mjs upgrade [ref]` in the clone: it builds the commit in a release
 of its own while the current one keeps serving, serves it, and waits until the agent answers as that commit
 (`/api/sessions`' `version`). When it does not within 15 minutes, it serves the release before again and exits 1.
 A restart interrupts a command running on a computer, and the conversations resume their tasks. A Durable Object
-migration cannot be undone: keep a copy of `STATE_DIR` from before an upgrade that changes one.
+migration cannot be undone: keep a copy of `.selfhost/state` from before an upgrade that changes one.
 
 **Operate.** The log is the service's: `journalctl --user -u pi-superagent -f` (the edge's:
-`docker compose --project-directory ~/pi-superagent/edge logs -f`). Back up `STATE_DIR` and `edge/` while the service
+`docker compose --project-directory ~/pi-superagent/.selfhost/edge logs -f`). Back up `.selfhost/state` and
+`.selfhost/edge` while the service
 is stopped, or snapshot the disk. `pnpm logs`, `pnpm status` and `deploy:watch` are for production.
 
 ## Serve a repository

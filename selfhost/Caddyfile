@@ -1,7 +1,7 @@
 # The agent's front on a machine of your own (docs/operations.md, "Self-host"): TLS, and sign-in as Cloudflare Access
 # gives it in production. Dex signs people in and oauth2-proxy keeps their session; the ID token Dex issued reaches the
 # Worker as the Access assertion it checks (src/auth.ts), Dex's keys standing at the address Access keeps its own.
-# `node scripts/selfhost.mjs edge` fills in the @NAMES@ and writes the result to SELFHOST_HOME/edge/Caddyfile.
+# `node scripts/selfhost.mjs edge` fills in the @NAMES@ and writes the result to .selfhost/edge/Caddyfile.
 {
 	admin off
 }
