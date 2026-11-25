@@ -1,13 +1,13 @@
 # The agent's front on a machine of your own (docs/operations.md, "Self-host"): TLS, and sign-in as Cloudflare Access
 # gives it in production. Dex signs people in and oauth2-proxy keeps their session; the ID token Dex issued reaches the
 # Worker as the Access assertion it checks (src/auth.ts), Dex's keys standing at the address Access keeps its own.
-# `node scripts/selfhost.mjs edge` fills in the variables.
+# `node scripts/selfhost.mjs edge` fills in the @NAMES@ and writes the result to SELFHOST_HOME/edge/Caddyfile.
 {
 	admin off
 }
 
 (agent) {
-	reverse_proxy 127.0.0.1:{$AGENT_PORT} {
+	reverse_proxy 127.0.0.1:@AGENT_PORT@ {
 		# wrangler dev rewrites a request header's URL that names the incoming host; the Worker sees PUBLIC_URL anyway.
 		header_up Host {upstream_hostport}
 		header_up -Cf-Access-Jwt-Assertion
@@ -19,14 +19,14 @@
 	# oauth2-proxy answers a signed-in person with `Authorization: Bearer <ID token>`, copied here as X-Signed-In.
 	request_header Cf-Access-Jwt-Assertion {http.request.header.X-Signed-In}
 	request_header Cf-Access-Jwt-Assertion "Bearer " ""
-	reverse_proxy 127.0.0.1:{$AGENT_PORT} {
+	reverse_proxy 127.0.0.1:@AGENT_PORT@ {
 		header_up Host {upstream_hostport}
 		header_up -X-Signed-In
 	}
 }
 
-{$PUBLIC_HOST} {
-	import /etc/caddy/site.d/*.caddy
+@PUBLIC_HOST@ {
+	@TLS@
 
 	# wrangler's local tools (the scheduled and email triggers, a storage explorer) answer anyone who reaches them.
 	respond /cdn-cgi/* 404

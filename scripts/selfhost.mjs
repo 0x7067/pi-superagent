@@ -55,8 +55,6 @@ const RUNTIME_BUCKET = "nimbus-runtime-cache-public";
 const CLIENT_ID = "pi-superagent";
 // No usage reports to Cloudflare, and no fetch of workers.cloudflare.com/cf.json.
 const QUIET = { WRANGLER_SEND_METRICS: "false", CLOUDFLARE_CF_FETCH_ENABLED: "false" };
-// The edge's Caddy image, also the one that hashes a person's password.
-const CADDY = "caddy:2.11";
 // How long a new release has to answer as itself, the browser's image build on its first start included.
 const HEALTHY_WITHIN_MS = 15 * 60_000;
 
@@ -318,7 +316,7 @@ function writeDex(url, secrets) {
   const dex = {
     issuer: `${url.origin}/dex`,
     storage: { type: "sqlite3", config: { file: "/var/dex/dex.db" } },
-    web: { http: "127.0.0.1:5556" },
+    web: { http: "0.0.0.0:5556" },
     oauth2: { skipApprovalScreen: true, passwordConnector: "local" },
     expiry: { idTokens: "24h", refreshTokens: { validIfNotUsedFor: "720h" } },
     staticClients: [
@@ -340,25 +338,36 @@ function writeDex(url, secrets) {
   writeFileSync(join(edgeDir, "dex.json"), JSON.stringify(dex, null, 2), { mode: 0o600 });
 }
 
+/**
+ * Writes the edge's files and starts its services: Dex, oauth2-proxy and whisper.cpp in Docker, and the Caddyfile
+ * for the machine's Caddy, which serves PUBLIC_URL with a certificate of its own unless TLS_CERT and TLS_KEY name one.
+ */
 function edge() {
-  const { url, port } = settings();
+  const { url, port, pick } = settings();
   if (url.protocol !== "https:") fail("the edge serves PUBLIC_URL over TLS: make it https://");
-  mkdirSync(join(edgeDir, "site.d"), { recursive: true });
-  for (const dir of ["caddy", "dex", "whisper"]) mkdirSync(join(edgeDir, dir), { recursive: true });
+  for (const dir of ["dex", "whisper"]) mkdirSync(join(edgeDir, dir), { recursive: true });
   const secretsFile = join(edgeDir, "secrets.json");
   const secrets = readJson(secretsFile, {
     client: randomBytes(24).toString("base64url"),
     cookie: randomBytes(16).toString("hex"),
   });
   writeFileSync(secretsFile, JSON.stringify(secrets), { mode: 0o600 });
-  for (const name of ["compose.yml", "Caddyfile"])
-    cpSync(join(root, "selfhost", name), join(edgeDir, name));
+  cpSync(join(root, "selfhost/compose.yml"), join(edgeDir, "compose.yml"));
+  const [cert, key] = [pick("TLS_CERT"), pick("TLS_KEY")];
+  const fill = {
+    PUBLIC_HOST: url.host,
+    AGENT_PORT: port,
+    TLS: cert && key ? `tls ${cert} ${key}` : "",
+  };
+  const caddyfile = readFileSync(join(root, "selfhost/Caddyfile"), "utf8").replace(
+    /@([A-Z_]+)@/gu,
+    (_, name) => fill[name],
+  );
+  writeFileSync(join(edgeDir, "Caddyfile"), caddyfile);
   writeDex(url, secrets);
   writeFileSync(
     join(edgeDir, "edge.env"),
     [
-      `PUBLIC_HOST=${url.host}`,
-      `AGENT_PORT=${port}`,
       `OAUTH2_PROXY_OIDC_ISSUER_URL=${url.origin}/dex`,
       `OAUTH2_PROXY_REDIRECT_URL=${url.origin}/oauth2/callback`,
       `OAUTH2_PROXY_CLIENT_SECRET=${secrets.client}`,
@@ -368,8 +377,13 @@ function edge() {
     { mode: 0o600 },
   );
   compose(["up", "-d", "--remove-orphans"]);
-  // A changed configuration reaches a service already running only when it starts again.
-  compose(["restart", "caddy", "dex"]);
+  // A changed configuration reaches Dex only when it starts again.
+  compose(["restart", "dex"]);
+  const installed = "/etc/caddy/Caddyfile";
+  if (!existsSync(installed) || readFileSync(installed, "utf8") !== caddyfile)
+    say(
+      `serve PUBLIC_URL with it: sudo cp ${join(edgeDir, "Caddyfile")} ${installed} && sudo systemctl reload caddy`,
+    );
   if (readJson(peopleFile, []).length === 0)
     say("nobody can sign in yet: add a person with `node scripts/selfhost.mjs person <email>`");
 }
@@ -396,10 +410,7 @@ async function person(email, remove) {
     fail("there is no edge yet: run `node scripts/selfhost.mjs edge` first");
   let people = readJson(peopleFile, []).filter((one) => one.email !== email);
   if (!remove) {
-    const hash = run("docker", ["run", "--rm", "-i", CADDY, "caddy", "hash-password"], {
-      input: `${await password(email)}\n`,
-      env: dockerEnv(),
-    }).trim();
+    const hash = run("caddy", ["hash-password"], { input: `${await password(email)}\n` }).trim();
     people = [...people, { email, hash, id: randomUUID() }];
   }
   writeFileSync(peopleFile, JSON.stringify(people, null, 2), { mode: 0o600 });

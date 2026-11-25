@@ -1,29 +1,22 @@
 # What stands around the agent on a machine of your own (docs/operations.md, "Self-host"), in place of Cloudflare's
-# edge: TLS and the routes (Caddy), sign-in (Dex and oauth2-proxy, as Cloudflare Access) and voice transcription
-# (whisper.cpp, as Workers AI). `node scripts/selfhost.mjs edge` writes its files beside a copy of this one and starts
-# it; every service listens on the loopback interface only, Caddy excepted.
+# edge: sign-in (Dex and oauth2-proxy, as Cloudflare Access) and voice transcription (whisper.cpp, as Workers AI),
+# behind the machine's Caddy (selfhost/Caddyfile). `node scripts/selfhost.mjs edge` writes its files beside a copy of
+# this one and starts it. Each service answers on the machine's loopback interface only: rootless Docker's host
+# network is a namespace of its own, so ports are published rather than shared.
 name: pi-superagent-edge
 
 x-service: &service
-  network_mode: host
   restart: unless-stopped
   env_file: edge.env
 
 services:
-  caddy:
-    <<: *service
-    image: caddy:2.11
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./site.d:/etc/caddy/site.d:ro
-      - ./caddy:/data
-
   dex:
     <<: *service
     image: ghcr.io/dexidp/dex:v2.46.1
     # Its database is a file in a directory this machine's user owns.
     user: "0:0"
     command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports: ["127.0.0.1:5556:5556"]
     volumes:
       - ./dex.json:/etc/dex/config.yaml:ro
       - ./dex:/var/dex
@@ -34,7 +27,7 @@ services:
     environment:
       OAUTH2_PROXY_PROVIDER: oidc
       OAUTH2_PROXY_CLIENT_ID: pi-superagent
-      OAUTH2_PROXY_HTTP_ADDRESS: 127.0.0.1:4180
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
       OAUTH2_PROXY_REVERSE_PROXY: "true"
       # Dex lets in only the people it knows (`selfhost.mjs person`), whatever their address.
       OAUTH2_PROXY_EMAIL_DOMAINS: "*"
@@ -47,11 +40,13 @@ services:
       OAUTH2_PROXY_COOKIE_REFRESH: 1h
       OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
       OAUTH2_PROXY_UPSTREAMS: static://202
-    # Until Caddy and Dex answer, its discovery of Dex fails and it starts again.
+    ports: ["127.0.0.1:4180:4180"]
+    # It finds Dex at PUBLIC_URL, through Caddy; until that answers, it starts again.
 
   whisper:
     <<: *service
     image: ghcr.io/ggml-org/whisper.cpp:main
+    ports: ["127.0.0.1:8178:8178"]
     volumes:
       - ./whisper:/models
     # Production's model, quantized: the first start downloads it (about 550 MB) and the speech detector.
@@ -60,5 +55,5 @@ services:
         set -e;
         [ -f /models/ggml-large-v3-turbo-q5_0.bin ] || ./models/download-ggml-model.sh large-v3-turbo-q5_0 /models;
         [ -f /models/ggml-silero-v5.1.2.bin ] || ./models/download-vad-model.sh silero-v5.1.2 /models;
-        exec whisper-server --host 127.0.0.1 --port 8178 --convert
+        exec whisper-server --host 0.0.0.0 --port 8178 --convert
         -m /models/ggml-large-v3-turbo-q5_0.bin --vad -vm /models/ggml-silero-v5.1.2.bin
