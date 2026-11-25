@@ -1,0 +1,62 @@
+# What stands around the agent on a machine of your own (docs/operations.md, "Self-host"), in place of Cloudflare's
+# edge: sign-in (Dex and oauth2-proxy, as Cloudflare Access) and voice transcription (whisper.cpp, as Workers AI),
+# behind the machine's Caddy (selfhost/Caddyfile). `node scripts/selfhost.mjs edge` writes its files beside a copy of
+# this one and starts it. Each service answers on the machine's loopback interface only: rootless Docker's host
+# network is a namespace of its own, so ports are published rather than shared.
+name: pi-superagent-edge
+
+x-service: &service
+  restart: unless-stopped
+  env_file: edge.env
+
+services:
+  dex:
+    <<: *service
+    image: ghcr.io/dexidp/dex:v2.46.1
+    # Its database is a file in a directory this machine's user owns.
+    user: "0:0"
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    ports: ["127.0.0.1:5556:5556"]
+    volumes:
+      - ./dex.json:/etc/dex/config.yaml:ro
+      - ./dex:/var/dex
+
+  oauth2-proxy:
+    <<: *service
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      # Dex lets in only the people it knows (`selfhost.mjs person`), whatever their address.
+      OAUTH2_PROXY_EMAIL_DOMAINS: "*"
+      # The ID token goes to Caddy, which hands it to the agent as Access's assertion.
+      OAUTH2_PROXY_SET_AUTHORIZATION_HEADER: "true"
+      OAUTH2_PROXY_SCOPE: openid email profile offline_access
+      OAUTH2_PROXY_COOKIE_NAME: _pi_signin
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      # A fresh ID token every hour, well inside its lifetime, while the session lasts.
+      OAUTH2_PROXY_COOKIE_REFRESH: 1h
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # Dex's own approval screen stays off: oauth2-proxy would otherwise ask for consent at every sign-in.
+      OAUTH2_PROXY_APPROVAL_PROMPT: auto
+      OAUTH2_PROXY_UPSTREAMS: static://202
+    ports: ["127.0.0.1:4180:4180"]
+    # It finds Dex at PUBLIC_URL, through Caddy; until that answers, it starts again.
+
+  whisper:
+    <<: *service
+    # The build the voice evidence ran on (docs/research/vps-deploy.md); `main` moves, and its flags with it.
+    image: ghcr.io/ggml-org/whisper.cpp:main@sha256:3afa525ac34bb60ca2e86936b56da0f282bd9d048d4b129f60d3495502e3c8af
+    ports: ["127.0.0.1:8178:8178"]
+    volumes:
+      - ./whisper:/models
+    # Production's model, quantized: the first start downloads it (about 550 MB) and the speech detector. It
+    # transcribes on every core, which on a CPU is what keeps a voice note's wait short.
+    command:
+      - >-
+        set -e;
+        [ -f /models/ggml-large-v3-turbo-q5_0.bin ] || ./models/download-ggml-model.sh large-v3-turbo-q5_0 /models;
+        [ -f /models/ggml-silero-v5.1.2.bin ] || ./models/download-vad-model.sh silero-v5.1.2 /models;
+        exec whisper-server --host 0.0.0.0 --port 8178 --convert -t "$$(nproc)"
+        -m /models/ggml-large-v3-turbo-q5_0.bin --vad -vm /models/ggml-silero-v5.1.2.bin

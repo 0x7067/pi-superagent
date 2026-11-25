@@ -1,0 +1,79 @@
+# The agent's front on a machine of your own (docs/operations.md, "Self-host"): TLS, and sign-in as Cloudflare Access
+# gives it in production. Dex signs people in and oauth2-proxy keeps their session; the ID token Dex issued reaches the
+# Worker as the Access assertion it checks (src/auth.ts), Dex's keys standing at the address Access keeps its own.
+# `node scripts/selfhost.mjs edge` fills in the @NAMES@ and writes the result to .selfhost/edge/Caddyfile.
+{
+	admin off
+}
+
+(agent) {
+	reverse_proxy 127.0.0.1:@AGENT_PORT@ {
+		# wrangler dev rewrites a request header's URL that names the incoming host; the Worker sees PUBLIC_URL anyway.
+		header_up Host {upstream_hostport}
+		header_up -Cf-Access-Jwt-Assertion
+		header_up -X-Signed-In
+	}
+}
+
+(signed_in) {
+	# oauth2-proxy answers a signed-in person with `Authorization: Bearer <ID token>`, copied here as X-Signed-In.
+	request_header Cf-Access-Jwt-Assertion {http.request.header.X-Signed-In}
+	request_header Cf-Access-Jwt-Assertion "Bearer " ""
+	reverse_proxy 127.0.0.1:@AGENT_PORT@ {
+		header_up Host {upstream_hostport}
+		header_up -X-Signed-In
+	}
+}
+
+@PUBLIC_HOST@ {
+	@TLS@
+
+	# wrangler's local tools (the scheduled and email triggers, a storage explorer) answer anyone who reaches them.
+	@local path /cdn-cgi/* /__cf_local/*
+	handle @local {
+		respond 404
+	}
+
+	handle /dex/* {
+		rewrite /dex/cdn-cgi/access/certs /dex/keys
+		reverse_proxy 127.0.0.1:5556
+	}
+	handle /oauth2/* {
+		reverse_proxy 127.0.0.1:4180
+	}
+
+	# What Access lets through in production (docs/operations.md, "Cloudflare Access"): the Worker is their gate.
+	@open path /api/hooks /api/hooks/* /api/p /api/p/*
+	handle @open {
+		import agent
+	}
+	# The chat API: a native client's device token gets in as itself, a signed-in browser as its person.
+	@api path /api/sessions /api/sessions/* /api/identity /api/identity/* /api/workspaces /api/workspaces/* /api/devices /api/devices/*
+	handle @api {
+		route {
+			forward_auth 127.0.0.1:4180 {
+				uri /oauth2/auth
+				copy_headers Authorization>X-Signed-In
+				@out status 401
+				handle_response @out {
+					import agent
+				}
+			}
+			import signed_in
+		}
+	}
+	# Everything else, the app's pages among it, only for a person signed in.
+	handle {
+		route {
+			forward_auth 127.0.0.1:4180 {
+				uri /oauth2/auth
+				copy_headers Authorization>X-Signed-In
+				@out status 401
+				handle_response @out {
+					redir * /oauth2/start?rd={uri}
+				}
+			}
+			import signed_in
+		}
+	}
+}
