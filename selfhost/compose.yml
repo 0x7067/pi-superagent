@@ -51,11 +51,12 @@ services:
     ports: ["127.0.0.1:8178:8178"]
     volumes:
       - ./whisper:/models
-    # Production's model, quantized: the first start downloads it (about 550 MB) and the speech detector.
+    # Production's model, quantized: the first start downloads it (about 550 MB) and the speech detector. It
+    # transcribes on every core, which on a CPU is what keeps a voice note's wait short.
     command:
       - >-
         set -e;
         [ -f /models/ggml-large-v3-turbo-q5_0.bin ] || ./models/download-ggml-model.sh large-v3-turbo-q5_0 /models;
         [ -f /models/ggml-silero-v5.1.2.bin ] || ./models/download-vad-model.sh silero-v5.1.2 /models;
-        exec whisper-server --host 0.0.0.0 --port 8178 --convert
+        exec whisper-server --host 0.0.0.0 --port 8178 --convert -t "$$(nproc)"
         -m /models/ggml-large-v3-turbo-q5_0.bin --vad -vm /models/ggml-silero-v5.1.2.bin
