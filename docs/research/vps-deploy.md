@@ -9,30 +9,26 @@ code has moved since, [openorange-sandboxes.md](openorange-sandboxes.md),
 
 ## Bottom line
 
-- **It runs today, with no code change, as one `wrangler dev` process serving the production build of both
-  Workers.** On a clean Ubuntu machine with no `/dev/kvm` and no Cloudflare credentials, a real model turn ran `bash`
-  on the workspace's computer, Python came from a locally seeded runtime, `git clone` left through the computer's
-  egress, the web app signed in, and a restart kept the workspace, its files and the conversation (Proof, below).
-- **No KVM, gVisor or second sandbox service is needed.** The earlier notes assumed the computer needs a Linux
-  sandbox. It does not any more: the computer is Nimbus, which runs inside workerd through Worker Loader
-  (`src/sandbox/nimbus.ts`, `src/sandboxes.ts`), and workerd supports Worker Loader locally.
-- **Three things stand between that and a deployment someone else can follow:**
-  1. **Nimbus's runtimes.** Production reads them from a private R2 bucket (`nimbus-runtime-cache-public`, r2.dev
-     access off). A VPS must seed its local bucket. The npm packages `@nimbus-sh/runtime-cpython`, `-clang` and
-     `-ruby` hold the bytes; a 60-line script (below) seeds them in under a minute and prints the catalog pin.
-  2. **Values baked for this deployment.** `ACCESS_*`, `GITHUB_REPO`, the runtime catalog pin, and the web app's
-     backend origin (`AGENT_URL`, compiled into the app's network allow-list, so the app only talks to the host it was
-     built for).
-  3. **The browser.** It did not start in either test machine (Browser, below). Everything else works without it;
-     the browser is the one piece still unproven on a VPS.
-- **Sign-in:** without Access, a person pastes `ADMIN_TOKEN` into the app's "use a device token" field. That is one
-  shared secret, acceptable for one operator. Device tokens (`/api/tokens`) can only be minted by an Access sign-in, so
-  a VPS has none. For more than one person, see Decisions.
+- **Every feature production has runs on one Linux machine without a Cloudflare account**, through
+  `scripts/selfhost.mjs` and the files in `selfhost/` (docs/operations.md, "Self-host"). On denguinho-server
+  (Ubuntu 26.04, kernel 7.0, rootless Docker 29.9), behind Caddy with a Let's Encrypt certificate, everything in
+  [Every feature, self-hosted](#every-feature-self-hosted) was driven through the public HTTPS address: sign-in and
+  device tokens, a model turn on the computer, the browser and its live view, a voice note, inbound mail, the running
+  commit, and an upgrade that rolls back.
+- **The runtime is one `wrangler dev --local` process serving the production build of both Workers.** The computer
+  is Nimbus inside workerd (Worker Loader), so no KVM, gVisor or second sandbox service is needed.
+- **Standard parts stand in for the platform, through seams the agent already has:** Dex and oauth2-proxy for
+  Access (the agent checks Dex's ID tokens as Access's), whisper.cpp behind a small Worker bound as `AI`, an SMTP
+  server handing mail to the `email()` handler, `VERSION` set to the commit served, and `selfhost.mjs upgrade` for
+  the deploy's check and rollback. Nothing in `src/` changed; production behaves as before.
 - **It is a dev server in production.** `wrangler dev` and Miniflare are developer tools (Miniflare 5 is a beta), run
-  every Durable Object in one workerd process, and expose `/cdn-cgi/local/*`. workerd itself is offered "as an
-  application server, to self-host", but "is not a hardened sandbox"
+  every Durable Object in one workerd process, and expose `/cdn-cgi/local/*`, which Caddy refuses. workerd itself is
+  offered "as an application server, to self-host", but "is not a hardened sandbox"
   ([workerd README](https://github.com/cloudflare/workerd)): code the model writes runs in Worker Loader isolates in
-  that one process, so the VPS should hold nothing but this deployment.
+  that one process, so the machine should hold nothing but this deployment.
+- **OpenOrange is not an option yet**: Nimbus needs Worker Loader's `getDurableObjectClass()`, which OpenOrange 1.0.8
+  still throws on ([open-orange#19](https://github.com/rivet-dev/open-orange/issues/19), no ETA), and it has no
+  Containers for the browser.
 
 ## The runtime: `wrangler dev` over the built output
 
@@ -53,27 +49,28 @@ needs a Cloudflare login. Set `WRANGLER_SEND_METRICS=false` (wrangler reports us
 
 ## Every binding on a VPS
 
-| Binding or feature                                                      | Used for                                               | On the VPS                                                                                                                                                                                                                                                   |
-| ----------------------------------------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| SQLite Durable Objects (`Session`, `SessionIndex`, Nimbus, browser)     | All state                                              | Works; files under `--persist-to`/`v3/do`. Back that directory up while stopped, or snapshot the disk. Proven across a restart.                                                                                                                              |
-| `script_name` bindings between the Workers                              | The agent reaching the sandboxes, and the egress back  | Works, in one process.                                                                                                                                                                                                                                       |
-| `worker_loaders` (`LOADER`)                                             | Nimbus's sandboxes, and bot extensions                 | Works. Proven: `bash`, Python, files and `git clone` ran.                                                                                                                                                                                                    |
-| R2 `NIMBUS_RUNTIME_CACHE`                                               | Python, clang and Ruby runtimes                        | Local bucket, **must be seeded** (below). An unseeded bucket makes every install fail: Nimbus falls back to the bundled Python only when the read throws, not when the key is missing (`@nimbus-sh/worker` `runtime/runtime-catalog.js`).                    |
-| R2 `NPM_TARBALL_CACHE`, `NPM_PACKUMENT_CACHE`                           | npm caches                                             | Local and empty is fine: misses go to the registry.                                                                                                                                                                                                          |
-| Egress (`src/sandbox/egress.ts`)                                        | Every request a sandbox makes, signed per workspace    | Works. Proven: `git clone https://github.com/octocat/Hello-World` from the computer. A clone of a private repository is signed only when the workspace has a GitHub connection; `GITHUB_TOKEN` alone does not sign it (`signatureFor`, `src/connectors.ts`). |
-| `containers` (`BrowserComputer`)                                        | The workspace's browser                                | **Not working yet** (Browser, below).                                                                                                                                                                                                                        |
-| Assets with SPA fallback                                                | The web app                                            | Works; the app must be built for the VPS's own origin.                                                                                                                                                                                                       |
-| `ai` (Workers AI)                                                       | Voice transcription only (`src/session/prompt.ts:200`) | Remote only; under `--local` its calls fail. Voice messages are not transcribed. Nothing else uses it.                                                                                                                                                       |
-| Email routing (`EMAIL_DOMAIN`)                                          | The workspace's address                                | Off. Miniflare accepts mail only as an HTTP POST to `/cdn-cgi/local/email`; there is no SMTP listener.                                                                                                                                                       |
-| `version_metadata`                                                      | `deployed_version`, `pnpm status`, the deploy's check  | A random id with an empty tag: the bot cannot say which commit it runs.                                                                                                                                                                                      |
-| Cloudflare Access (`src/auth.ts`)                                       | Sign-in                                                | Off when `ACCESS_TEAM_DOMAIN`/`ACCESS_AUD` are empty: the admin token works, device tokens cannot be minted.                                                                                                                                                 |
-| Alarms, WebSockets                                                      | Routines, supervision, the app's socket                | Work (the socket is proven by every chat above). **UNVERIFIED:** an alarm due while the process is down fires after the restart.                                                                                                                             |
-| `observability`, `pnpm logs`, `deploy.yml`, `deploy:watch`              | Logs and delivery                                      | None. Logs are the process's stdout (journald under systemd). Upgrades are by hand.                                                                                                                                                                          |
-| Slack, triggers, OAuth callback (`/api/hooks`), shared pages (`/api/p`) | Inbound from the internet                              | Need a public HTTPS hostname in front; nothing else changes.                                                                                                                                                                                                 |
+| Binding or feature                                                      | Used for                                              | On the VPS                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| SQLite Durable Objects (`Session`, `SessionIndex`, Nimbus, browser)     | All state                                             | Works; files under `--persist-to`/`v3/do`. Back that directory up while stopped, or snapshot the disk. Proven across a restart.                                                                                                                              |
+| `script_name` bindings between the Workers                              | The agent reaching the sandboxes, and the egress back | Works, in one process.                                                                                                                                                                                                                                       |
+| `worker_loaders` (`LOADER`)                                             | Nimbus's sandboxes, and bot extensions                | Works. Proven: `bash`, Python, files and `git clone` ran.                                                                                                                                                                                                    |
+| R2 `NIMBUS_RUNTIME_CACHE`                                               | Python, clang and Ruby runtimes                       | Local bucket, **must be seeded** (below). An unseeded bucket makes every install fail: Nimbus falls back to the bundled Python only when the read throws, not when the key is missing (`@nimbus-sh/worker` `runtime/runtime-catalog.js`).                    |
+| R2 `NPM_TARBALL_CACHE`, `NPM_PACKUMENT_CACHE`                           | npm caches                                            | Local and empty is fine: misses go to the registry.                                                                                                                                                                                                          |
+| Egress (`src/sandbox/egress.ts`)                                        | Every request a sandbox makes, signed per workspace   | Works. Proven: `git clone https://github.com/octocat/Hello-World` from the computer. A clone of a private repository is signed only when the workspace has a GitHub connection; `GITHUB_TOKEN` alone does not sign it (`signatureFor`, `src/connectors.ts`). |
+| `containers` (`BrowserComputer`)                                        | The workspace's browser                               | Works on **rootless** Docker (Browser, below). Proven: the bot opened a page, and its live view streamed through Caddy.                                                                                                                                      |
+| Assets with SPA fallback                                                | The web app                                           | Works; the app must be built for the VPS's own origin.                                                                                                                                                                                                       |
+| `ai` (Workers AI)                                                       | Voice transcription only (`src/voice.ts`)             | A service binding to `selfhost/ai.mjs`, which answers `run()` for Whisper from whisper.cpp's server. Proven: a voice note came back as its text.                                                                                                             |
+| Email routing (`EMAIL_DOMAIN`)                                          | The workspace's address                               | `selfhost/smtp.mjs` receives SMTP, checks SPF, DKIM and DMARC (mailauth), and posts each message to `/cdn-cgi/local/email`, which calls `email()`. Proven: delivery, and refusals for unknown addresses and relaying.                                        |
+| `version_metadata`                                                      | `deployed_version`, `/api/sessions`' `version`        | A plain var `VERSION` with the commit as its id and tag. Proven: `/api/sessions` answered the commit served.                                                                                                                                                 |
+| Cloudflare Access (`src/auth.ts`)                                       | Sign-in                                               | Dex's ID token, handed on by oauth2-proxy and Caddy as `Cf-Access-Jwt-Assertion`; `ACCESS_TEAM_DOMAIN` is `<host>/dex`, whose `/cdn-cgi/access/certs` Caddy serves from Dex's keys. Proven: sign-in, identity and device tokens.                             |
+| Alarms, WebSockets                                                      | Routines, supervision, the app's socket               | Work (the socket is proven by every chat above). **UNVERIFIED:** an alarm due while the process is down fires after the restart.                                                                                                                             |
+| `observability`, `pnpm logs`, `deploy.yml`, `deploy:watch`              | Logs and delivery                                     | journald (`journalctl --user -u pi-superagent`), and `selfhost.mjs upgrade`: build beside the served release, switch, check it answers as its commit, go back when it does not.                                                                              |
+| Slack, triggers, OAuth callback (`/api/hooks`), shared pages (`/api/p`) | Inbound from the internet                             | Need a public HTTPS hostname in front; nothing else changes.                                                                                                                                                                                                 |
 
 ## Tied to this deployment
 
-A second operator changes these, and today has to edit files to do it:
+These are this deployment's values. `selfhost.mjs` fits the built configs to the machine (`fitConfigs`), so a second
+operator edits no file; the list stays as the record of what differs:
 
 - `wrangler.jsonc` `vars`: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` (this account's Access application), `GITHUB_REPO`
   (`0x7067/pi-superagent`; empty serves no repository and opens on _Your workspaces_).
@@ -103,11 +100,10 @@ Measured on the 4-core, 8 GB test machine:
 - Node 24, pnpm 11, and the repository's `pnpm install`; Bun and Rust only to build the web app.
 - **In front:** a reverse proxy for TLS (Caddy), which must refuse `/cdn-cgi/*` from outside: `wrangler dev` serves
   `/cdn-cgi/local/{scheduled,email,explorer,platform-proxy}` to anyone who reaches it. Bind wrangler to `127.0.0.1`.
-- **Upgrades:** stop, pull, build, start. The sandboxes and the agent restart together, so an upgrade interrupts a
-  running command on the computer; pi-durable's checkpoints resume the conversation's tasks. There is no rollback
-  beyond checking out the previous commit and keeping a copy of the state directory.
+- **Upgrades:** `selfhost.mjs upgrade` (Every feature, self-hosted). The sandboxes and the agent restart together, so
+  an upgrade interrupts a command running on the computer; pi-durable's checkpoints resume the conversation's tasks.
 
-## Proof
+## First pass (2026-11-24): the bare runtime
 
 Two bb-boxes, Ubuntu 24.04, 4 cores, 8 GB: `lucky-canyon` (a microVM, kernel 6.12.111, no `/dev/kvm`) and
 `fair-ember` (a container with its own Docker on a stock Ubuntu kernel 7.0). Neither had Cloudflare credentials. The
@@ -147,121 +143,67 @@ What came back, driven with `scripts/live-chat.mjs` against a workspace made wit
 - A clone of the private `0x7067/pi-superagent-local` failed with `could not read Username`, as it should in a
   workspace with no GitHub connection: the request reached GitHub unsigned.
 
-The runtime seed script (`seed-nimbus-runtimes.mjs`, run from the repository):
-
-```js
-// node seed-nimbus-runtimes.mjs <persist-dir> <wrangler-config> [package...]
-import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { execFileSync } from "node:child_process";
-
-const [persist, config, ...given] = process.argv.slice(2);
-const packages = given.length
-  ? given
-  : ["@nimbus-sh/runtime-cpython", "@nimbus-sh/runtime-clang", "@nimbus-sh/runtime-ruby"];
-const BUCKET = "nimbus-runtime-cache-public";
-const require = createRequire(join(process.cwd(), "package.json"));
-const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-const put = (key, file, type) =>
-  execFileSync("node_modules/.bin/wrangler", [
-    "r2",
-    "object",
-    "put",
-    `${BUCKET}/${key}`,
-    "--file",
-    file,
-    "--local",
-    "--persist-to",
-    persist,
-    "-c",
-    config,
-    ...(type ? ["--content-type", type] : []),
-  ]);
-
-const runtimes = {};
-for (const pkg of packages) {
-  const manifestPath = require.resolve(`${pkg}/manifest.json`);
-  const bytes = readFileSync(manifestPath);
-  const { name, version, license, files } = JSON.parse(bytes.toString("utf8"));
-  const manifest = `manifests/${name}-${version}.json`;
-  for (const { content } of files) put(content, join(dirname(manifestPath), content));
-  put(manifest, manifestPath, "application/json");
-  runtimes[name] = {
-    default: version,
-    versions: {
-      [version]: {
-        manifest,
-        manifest_sha256: sha256(bytes),
-        license,
-        size_bytes: files.reduce((total, file) => total + file.size, 0),
-      },
-    },
-  };
-}
-const catalog = JSON.stringify({ version: 1, runtimes });
-const pin = sha256(catalog);
-const file = join(mkdtempSync(join(tmpdir(), "catalog-")), "catalog.json");
-writeFileSync(file, catalog);
-put(`catalog/sha256/${pin}.json`, file, "application/json");
-console.log(pin);
-```
+The runtime seed this pass used by hand is now `seed()` in `scripts/selfhost.mjs`, which `start` runs.
 
 It uses the catalog shape `vite.sandboxes.config.ts` already builds for the bundled Python fallback. Production's
 catalog also has Pyodide's `python` 0.29.4, which is not on npm; the agent's profile preinstalls `python`, which the
 cpython runtime answered as `python3`.
 
-## Browser
+## Every feature, self-hosted
 
-The browser did not start on either machine; every `browser_*` call answered `exec() cannot be called on a container
-that is not running`.
+2026-11-25, branch `docs/vps-deploy`. The machine: denguinho-server, Ubuntu 26.04, kernel 7.0, 20 cores, rootless
+Docker 29.9 with buildx, Caddy as a user service with a Let's Encrypt certificate for
+`denguinho-server.tail.denguinho.org` (reachable on the tailnet, not the internet), served at port 18443. It was set
+up as docs/operations.md, "Self-host", says: `selfhost.mjs edge`, `person`, the systemd user unit, then `upgrade`.
+Everything below went through `PUBLIC_URL`, the HTTPS address, unless it says otherwise.
 
-- On `lucky-canyon`, the sidecar exited with `RTNETLINK answers: Not supported`: its kernel has no policy routing
-  (`ip rule add fwmark 1 lookup 100` failed) and no TPROXY. That is the machine, not the design; a stock kernel has
-  both.
-- On `fair-ember`, all three rules succeed, the sidecar starts and logs `Ingress listener accepting CONNECT on
-  0.0.0.0:39001`, its ingress and the egress port it calls back on are both reachable, and the image is built. Yet
-  workerd never asks Docker to create the browser's own container: `BrowserComputer`'s start ends in workerd with `kj/timer.c++:30: overloaded:
-  operation timed out`. This machine's Docker runs inside a container, which a VPS's does not, so the cause may again
-  be the machine. **UNVERIFIED** either way.
-- `docs/operations.md` describes the browser locally only on rootless Docker. Whether rootful Docker on a VPS works
-  is **UNVERIFIED**.
+| Feature               | What stands in                                      | Evidence                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign-in               | Dex, oauth2-proxy, Caddy                            | Headless Chromium opened `/`, got Dex's form, signed in as `carlos@pi.test`, and landed in a workspace's chat. `/api/identity` answered `{"username":"carlos"}`.                                                                                                                                                                                          |
+| Device tokens         | The app's own, unchanged                            | `POST /api/tokens` from the signed-in page answered 200 with a token; that token alone, without the cookie, got 200 from `/api/sessions` and `/api/devices`, which listed it.                                                                                                                                                                             |
+| The computer          | Nimbus in workerd, runtimes seeded locally          | A real model turn ran `echo A=$(cat notes.txt) B=$(python3 -c "print(6*7)") C=$(ruby -e "puts 7*6") … E=$(ls hw)` on the computer, after a turn that wrote `notes.txt` and cloned `octocat/Hello-World` into `hw`: `A=ready B=42 C=42 … E=README`. clang came from the seeded bucket on `nimbus install clang`, then compiled a C program that exited 42. |
+| The browser           | Containers on rootless Docker                       | The bot opened `https://example.com`; the browser's own screenshot showed it.                                                                                                                                                                                                                                                                             |
+| The live view         | The same, through Caddy                             | The take-over page streamed the bot's Chrome. A foreign `Origin` is still refused.                                                                                                                                                                                                                                                                        |
+| Voice                 | whisper.cpp (`large-v3-turbo-q5_0`) behind `ai.mjs` | `POST /api/workspaces/<id>/voice-notes` with a 2.3 s WAV answered `{"ok":true,"text":"Please list the files in the current folder."}`.                                                                                                                                                                                                                    |
+| Inbound mail          | `smtp.mjs` and wrangler's local email trigger       | Mail from `carlos@example.com` to the workspace's address (`bots-7w94qewz@pi.test`, which the bot gave) was delivered; asked, the bot gave its sender, subject and code word, sender **not verified**.                                                                                                                                                    |
+| Mail refusals         | The `email()` handler's verdicts, as SMTP replies   | An unknown address got `550 Address does not exist`; another domain got `550 Relay access denied`.                                                                                                                                                                                                                                                        |
+| The running version   | `VERSION`, a plain var                              | `/api/sessions` answered `"version":"a14cb47f52d9397234c6341459a9664399c92239"`, the commit served.                                                                                                                                                                                                                                                       |
+| Upgrade               | `selfhost.mjs upgrade`                              | A fresh clone was built beside nothing, served under systemd, and answered as `b41141c`; later upgrades replaced it the same way.                                                                                                                                                                                                                         |
+| A build that fails    | The same                                            | `659fa4b` failed to build (two copies of `pi-ai`); the upgrade exited 1 and `b41141c` kept serving, untouched.                                                                                                                                                                                                                                            |
+| A release that breaks | The same                                            | `3e4736e`, a test commit whose Worker throws on every API request, built and was served, never answered as itself for 15 minutes, and the upgrade served `a14cb47` again, which answered as itself; the upgrade exited 1.                                                                                                                                 |
+| Local tools           | Caddy                                               | `/cdn-cgi/*` and `/__cf_local/*` answer 404 to everyone, signed in or not.                                                                                                                                                                                                                                                                                |
 
-The next step is one run on a real VM with a stock kernel (a Hetzner CX or any KVM guest), rootful Docker first and
-rootless second, with `--log-level debug` and `docker events` open. If it still times out, read miniflare's container
-start (`miniflare/dist/src/index.js`, around its `containerEngine` handling) for what it waits on after the sidecar.
-Until then a VPS runs without the browser: `browser_*` calls fail with that error, and the bots can still fetch pages
-over HTTP from the computer.
+Two fixes it took beyond the parts themselves:
 
-## Tasks, in order, for one pull request
+- **The live view's 403.** wrangler's dev proxy rewrites a request header's URL when it names the incoming `Host`
+  (`templates/startDevWorker/ProxyWorker.ts`), so the `Origin` of the stream's upgrade reached the Worker changed,
+  and its origin check refused it. Caddy now sends wrangler its own loopback `Host`, and `--local-upstream` with
+  `--upstream-protocol` gives the Worker `PUBLIC_URL` as its origin anyway.
+- **The browser needs rootless Docker.** Its Chrome runs with its sandbox on, which needs user namespaces in the
+  container; miniflare grants a container the privileges for them only on a rootless daemon
+  (`containerPrivilegesAllowed`), and on a rootful one Chrome exits with `setuid sandbox: failed to move to new
+  namespaces`. The first pass's two test machines failed earlier, on their own kernels and nested Docker.
 
-1. **Seed script**: `scripts/vps-seed-runtimes.mjs` as above, and `@nimbus-sh/runtime-clang` and `-ruby` as
-   devDependencies beside `-cpython`.
-2. **A self-hosted target without edited files**: a `selfhost` environment in both Wrangler configs (no `ai`, no
-   remote R2, empty `ACCESS_*` and `EMAIL_DOMAIN`), reading `GITHUB_REPO` and `NIMBUS_RUNTIME_CATALOG_SHA256` from
-   `.dev.vars` rather than the config, and `pnpm selfhost:build` / `pnpm selfhost:start` wrapping the commands above
-   (`WRANGLER_SEND_METRICS=false`, `--local`, `--persist-to`).
-3. **The web app for any host**: let the web build talk to its own origin when `AGENT_URL` is unset or `same-origin`,
-   so one CI artifact serves every host and a VPS never builds Rust. Until then, `AGENT_URL=https://<host>
-   pnpm app:build`. This touches Exact's network allow-list and needs a look at how Exact derives it.
-4. **Operations**: a _Self-host_ section in `docs/operations.md`: requirements, the systemd unit, the Caddyfile
-   (TLS, `/cdn-cgi/*` refused), backup of the state directory, upgrade, and what is off (browser until proven,
-   email, voice transcription, device tokens, the deployed version).
-5. **The browser on a real VM** (Browser, above), then remove it from the "off" list.
-6. **Sign-in for more than one person**, once chosen (Decisions).
+Voice is slow on a CPU. The note above took 63 s on this machine while its load average was 23 to 32 on 20 cores;
+`whisper-cli` on the same clip took 32 s with 4 threads (whisper.cpp's default) and 18 s with 12, so the server now
+runs with one thread per core. On an idle 4-vCPU VPS a short note should take seconds, which is **UNVERIFIED**.
 
-Nothing here touches `.github/workflows/`, a Durable Object class or `browser/`.
+## Not verified
+
+- **A public VPS.** The machine was on a tailnet, so Slack's events, a trigger's webhook and an OAuth callback from
+  the internet, and mail on port 25 from another server, did not reach it. Each enters through a path proven here
+  (`/api/hooks/*` unsigned, SMTP), but none was sent from outside.
+- **A verified sender.** Mail from a domain whose DKIM and DMARC pass should reach the bots as verified; that needs a
+  real domain's DNS and was not sent. The unverified case is proven.
+- **Outbound mail.** Production has no `send_email` binding today, so the bots send no mail there either.
+- **An alarm due while the process is down** fires after the restart.
+- **The first pass's microVM and nested-Docker machines** were not retried with rootless Docker.
 
 ## Decisions for the owner
 
-- **The VPS itself:** provider, size, whether it has a domain. The plan assumes a KVM guest with a stock kernel, 4 vCPU,
-  8 GB, 40 GB disk, and a domain for TLS and webhooks.
-- **Sign-in beyond one operator:** the admin token works today for one person. For more:
-  [sign-in-without-access.md](sign-in-without-access.md) recommends _Sign in with GitHub_ in the Worker (1–2 days);
-  Cloudflare Tunnel + Access needs no code but a Cloudflare account and domain; Tailscale Serve suits one person on
-  their own devices but leaves webhooks needing a public entry.
-- **Fully self-hosted or a hybrid:** keeping the sandbox Worker on Cloudflare would bring the browser and the shared
-  runtime bucket back but needs a Cloudflare account, which this plan avoids. Recommended: fully self-hosted, browser
-  off until task 5 lands.
+- **Carlos's machine:** provider, size and domain. The plan assumes a KVM guest with a stock kernel, 4 vCPU, 8 GB and
+  40 GB of disk, a DNS name with its MX record, and port 25 open inbound.
+- **Sign-in with GitHub or Google** instead of Dex's passwords is a Dex connector in `edge/dex.json`, with no code;
+  the default stays passwords, set with `selfhost.mjs person`.
+- **Merging `selfhost/` and `scripts/selfhost.mjs` into `main`** adds `mailauth` and `smtp-server` as devDependencies
+  and changes nothing production runs.
