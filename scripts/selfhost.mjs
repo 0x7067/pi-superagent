@@ -361,7 +361,7 @@ function edge() {
   };
   const caddyfile = readFileSync(join(root, "selfhost/Caddyfile"), "utf8").replace(
     /@([A-Z_]+)@/gu,
-    (_, name) => fill[name],
+    (match, name) => fill[name] ?? match,
   );
   writeFileSync(join(edgeDir, "Caddyfile"), caddyfile);
   writeDex(url, secrets);

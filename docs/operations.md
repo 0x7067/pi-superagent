@@ -168,61 +168,49 @@ same reset. The repository opens again with a fresh Main bot and its deployment 
 
 ## Self-host
 
-The agent also runs on one Linux machine of your own, without a Cloudflare account: `wrangler dev --local` serves
-the production build of both Workers in one workerd process, with every Durable Object, bucket and the browser's
-profile on disk. The evidence and the alternatives weighed are in
-[docs/research/vps-deploy.md](research/vps-deploy.md).
+The agent also runs on one Linux machine of your own, without a Cloudflare account, with every feature production
+has. `wrangler dev --local` serves the production build of both Workers in one workerd process, with every Durable
+Object, bucket and the browser's profile on disk, and standard parts stand in for Cloudflare's platform:
 
-**The machine.** 4 vCPU, 8 GB of memory and 40 GB of disk; no KVM. A stock Ubuntu or Debian kernel, Node.js 24,
-pnpm 11, and, to build the web app, Bun 1.4 and Rust (rustup); the first build sets up Exact's toolchain once, in
-about ten minutes. A public HTTPS hostname is needed for webhooks (Slack, triggers, sign-in callbacks) and shared
-pages; without one the agent still works for the people who reach it.
+| Production                    | On your machine                                                               |
+| ----------------------------- | ----------------------------------------------------------------------------- |
+| Cloudflare's edge and TLS     | Caddy, from `selfhost/Caddyfile`                                              |
+| Cloudflare Access             | Dex (people and passwords) and oauth2-proxy; the agent checks Dex's ID tokens |
+|                               | as it checks Access's (`ACCESS_TEAM_DOMAIN` is `<host>/dex`)                  |
+| Workers AI (voice)            | whisper.cpp's server, behind `selfhost/ai.mjs`, a Worker bound as `AI`        |
+| Email Routing                 | `selfhost/smtp.mjs`, an SMTP server handing mail to the agent's `email()`     |
+| The deploy's tag and rollback | `selfhost.mjs upgrade`, which serves the commit and goes back when it fails   |
+| Containers                    | the machine's rootless Docker                                                 |
 
-The browser needs **rootless Docker** for the user that runs the agent, with its buildx plugin
-(`dockerd-rootless-setuptool.sh install`, `loginctl enable-linger <user>`). Its Chrome runs with its sandbox on,
-which needs user namespaces in the container, and miniflare grants a container the privileges for them only on a
-rootless daemon (`containerPrivilegesAllowed`); on a rootful one Chrome exits with `setuid sandbox: failed to move
-to new namespaces`. `pnpm selfhost:start` uses the user's rootless daemon when `DOCKER_HOST` names none. Give it the
-settings in [The browser's container locally](#the-browsers-container-locally): the bridge and host-gateway settings
-always, and the `src_valid_mark` steps when Tailscale runs on the machine.
+The evidence and the alternatives weighed are in [docs/research/vps-deploy.md](research/vps-deploy.md).
+
+**The machine.** 4 vCPU, 8 GB of memory and 40 GB of disk; no KVM. More cores make voice notes faster: whisper.cpp
+runs on the CPU. A stock Ubuntu or Debian kernel, Node.js 24, pnpm 11, Caddy (`apt install caddy`), and, to build
+the web app, Bun 1.4 and Rust (rustup); the first build sets up Exact's toolchain once, in about ten minutes. A DNS
+name for the machine, for TLS and for webhooks (Slack, triggers, sign-in callbacks) and shared pages, and its MX
+record when the workspaces receive mail.
+
+**Docker, rootless.** The browser needs rootless Docker for the user that runs the agent, with its buildx and
+compose plugins (`dockerd-rootless-setuptool.sh install`, `loginctl enable-linger <user>`). Its Chrome runs with its
+sandbox on, which needs user namespaces in the container, and miniflare grants a container the privileges for them
+only on a rootless daemon (`containerPrivilegesAllowed`); on a rootful one Chrome exits with `setuid sandbox: failed
+to move to new namespaces`. `selfhost.mjs` uses the user's rootless daemon when `DOCKER_HOST` names none. Give it
+the settings in [The browser's container locally](#the-browsers-container-locally): the bridge and host-gateway
+settings always, and the `src_valid_mark` steps when Tailscale runs on the machine. For mail on port 25, let the
+user bind it: `sysctl net.ipv4.ip_unprivileged_port_start=25` (in `/etc/sysctl.d/`).
+
+**Install.** Everything lives under `SELFHOST_HOME`, `~/pi-superagent` unless set: the clone `repo`, the built
+`releases`, `current` (the one served), the settings `selfhost.env`, the `state` and the `edge`.
 
 ```sh
-git clone https://github.com/0x7067/pi-superagent && cd pi-superagent
-pnpm install --frozen-lockfile
-cp .dev.vars.example .dev.vars            # the secrets, and PUBLIC_URL below
-pnpm selfhost:build                       # the web app for PUBLIC_URL, then both Workers
-pnpm selfhost:start                       # serves 127.0.0.1:8787; the first start builds the browser's image
+git clone https://github.com/0x7067/pi-superagent ~/pi-superagent/repo
+cp ~/pi-superagent/repo/.dev.vars.example ~/pi-superagent/selfhost.env   # the secrets, and the settings below
+node ~/pi-superagent/repo/scripts/selfhost.mjs edge                      # sign-in and voice; prints Caddy's step
+sudo cp ~/pi-superagent/edge/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+node ~/pi-superagent/repo/scripts/selfhost.mjs person you@example.com    # asks for a password
 ```
 
-`scripts/selfhost.mjs` reads `.dev.vars` (`SELFHOST_ENV` names another file), the environment winning:
-
-- `PUBLIC_URL`, required: the origin people reach, such as `https://agent.example.com`. The web app is built for
-  it, and the Workers see it as their own origin behind the proxy.
-- `STATE_DIR`: all state, `~/.local/share/pi-superagent` unless set.
-- `PORT`: the loopback port, 8787 unless set.
-- Any var of the Workers. The defaults differ from production's: no Cloudflare Access, no email and no repository
-  of the deployment's own (`GITHUB_REPO` empty, so the app opens on _Your workspaces_). Set `OAUTH_CLIENT_DOCUMENT`
-  empty, so app sign-ins name this deployment's own client document.
-
-On the first start it seeds the computer's runtimes (Python, clang and Ruby, from the `@nimbus-sh/runtime-*`
-packages) into the local runtime bucket and pins their catalog, which production does with `pnpm nimbus:runtimes`.
-A new package version seeds a new catalog on the next start.
-
-**Sign-in.** Without Cloudflare Access the app asks for a token: paste `ADMIN_TOKEN`. That suits one operator;
-device tokens are issued only after an Access sign-in, so there are none.
-
-**In front.** Caddy for TLS. Refuse `/cdn-cgi/*`: wrangler serves its local tools there (scheduled and email
-triggers, a storage explorer) to anyone who reaches it.
-
-```caddyfile
-agent.example.com {
-	respond /cdn-cgi/* 404
-	reverse_proxy 127.0.0.1:8787
-}
-```
-
-**Run it as a service** of the same user, beside its rootless Docker, in
-`~/.config/systemd/user/pi-superagent.service`, then `systemctl --user enable --now pi-superagent`:
+Then the service, in `~/.config/systemd/user/pi-superagent.service`, and the first release:
 
 ```ini
 [Unit]
@@ -231,24 +219,51 @@ After=docker.service
 Wants=docker.service
 
 [Service]
-WorkingDirectory=%h/pi-superagent
-ExecStart=/usr/bin/env pnpm selfhost:start
+WorkingDirectory=%h/pi-superagent/current
+ExecStart=/usr/bin/env node scripts/selfhost.mjs start
 Restart=on-failure
+RestartSec=10
 
 [Install]
 WantedBy=default.target
 ```
 
-Its log is the service's: `journalctl --user -u pi-superagent -f`.
+```sh
+systemctl --user daemon-reload && systemctl --user enable pi-superagent
+node ~/pi-superagent/repo/scripts/selfhost.mjs upgrade      # builds origin/main, serves it, checks it answers
+```
 
-**Back up** `STATE_DIR` while the service is stopped, or snapshot the disk. **Upgrade** with
-`git pull && pnpm install --frozen-lockfile && pnpm selfhost:build && systemctl --user restart pi-superagent`: a restart
-interrupts a command running on a computer, and the conversations resume their tasks. To roll back, check out the
-previous commit, build and restart; keep a copy of `STATE_DIR` from before an upgrade that changes a Durable Object.
+The settings, in `selfhost.env` (`SELFHOST_ENV` names another file), the environment winning:
 
-**What is off:** voice messages are not transcribed (Workers AI has no local form), the workspace has no email
-address, the bot cannot say which commit it runs (`version_metadata` has no tag), and `pnpm logs`, `pnpm status`,
-`deploy:watch` and the deploy's rollback do not apply.
+- `PUBLIC_URL`, required: the origin people reach, such as `https://agent.example.com`. The web app is built for
+  it, Dex issues for it, and the Workers see it as their own origin behind Caddy.
+- `EMAIL_DOMAIN`: the domain whose mail reaches the workspaces, received on `SMTP_PORT` (25 unless set).
+- `STATE_DIR` (`SELFHOST_HOME/state`) and `PORT` (8787), the loopback port Caddy forwards to.
+- `TLS_CERT` and `TLS_KEY`: a certificate of your own, when Caddy should not get one from Let's Encrypt.
+- Any var of the Workers, such as `GITHUB_REPO` for a repository of the deployment's own (empty, so the app opens
+  on _Your workspaces_). Set `OAUTH_CLIENT_DOCUMENT` empty, so app sign-ins name this deployment's own client
+  document.
+
+On its first start it seeds the computer's runtimes (Python, clang and Ruby, from the `@nimbus-sh/runtime-*`
+packages) into the local runtime bucket and pins their catalog, which production does with `pnpm nimbus:runtimes`,
+and builds the browser's image; the edge's first start downloads Whisper's model (about 550 MB).
+
+**Sign-in.** A person opening `PUBLIC_URL` signs in with Dex's form, and oauth2-proxy keeps the session; the app
+then issues device tokens for the native clients as it does in production. Caddy lets through, unsigned, what
+production's Access application bypasses: the webhooks (`/api/hooks/*`), shared pages (`/api/p/*`), and the chat
+API for a device token. `selfhost.mjs person <email>` adds a person or changes their password, `--remove` removes
+them; to sign in with GitHub or Google instead, add a [Dex connector](https://dexidp.io/docs/connectors/) to
+`edge/dex.json`. `ADMIN_TOKEN` still works as in production.
+
+**Upgrade** with `node ~/pi-superagent/repo/scripts/selfhost.mjs upgrade [ref]`: it builds the commit in a release
+of its own while the current one keeps serving, serves it, and waits until the agent answers as that commit
+(`/api/sessions`' `version`). When it does not within 15 minutes, it serves the release before again and exits 1.
+A restart interrupts a command running on a computer, and the conversations resume their tasks. A Durable Object
+migration cannot be undone: keep a copy of `STATE_DIR` from before an upgrade that changes one.
+
+**Operate.** The log is the service's: `journalctl --user -u pi-superagent -f` (the edge's:
+`docker compose --project-directory ~/pi-superagent/edge logs -f`). Back up `STATE_DIR` and `edge/` while the service
+is stopped, or snapshot the disk. `pnpm logs`, `pnpm status` and `deploy:watch` are for production.
 
 ## Serve a repository
 

@@ -29,8 +29,10 @@
 	@TLS@
 
 	# wrangler's local tools (the scheduled and email triggers, a storage explorer) answer anyone who reaches them.
-	respond /cdn-cgi/* 404
-	respond /__cf_local/* 404
+	@local path /cdn-cgi/* /__cf_local/*
+	handle @local {
+		respond 404
+	}
 
 	handle /dex/* {
 		rewrite /dex/cdn-cgi/access/certs /dex/keys

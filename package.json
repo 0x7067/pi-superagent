@@ -57,6 +57,7 @@
     "@nimbus-sh/runtime-cpython": "3.13.14-4",
     "@nimbus-sh/runtime-ruby": "3.3.4",
     "@oxlint/plugins": "1.93.0",
+    "mailauth": "8.1.0",
     "oxfmt": "0.78.0",
     "oxlint": "1.93.0",
     "portless": "0.17.0",

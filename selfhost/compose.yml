@@ -39,6 +39,8 @@ services:
       # A fresh ID token every hour, well inside its lifetime, while the session lasts.
       OAUTH2_PROXY_COOKIE_REFRESH: 1h
       OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      # Dex's own approval screen stays off: oauth2-proxy would otherwise ask for consent at every sign-in.
+      OAUTH2_PROXY_APPROVAL_PROMPT: auto
       OAUTH2_PROXY_UPSTREAMS: static://202
     ports: ["127.0.0.1:4180:4180"]
     # It finds Dex at PUBLIC_URL, through Caddy; until that answers, it starts again.

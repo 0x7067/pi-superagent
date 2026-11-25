@@ -24,7 +24,8 @@ export default class extends WorkerEntrypoint {
     if (typeof text !== "string")
       throw new Error(`Whisper answered no text: ${error ?? body.slice(0, 200)}`);
     return {
-      text: text.trim(),
+      // whisper.cpp ends each segment with a line break; Workers AI joins them with spaces.
+      text: text.replace(/\s*\n\s*/gu, " ").trim(),
       ...(typeof duration === "number" ? { transcription_info: { duration } } : {}),
     };
   }

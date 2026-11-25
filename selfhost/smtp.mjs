@@ -3,6 +3,7 @@
 // (src/email-route.ts) through wrangler's local email trigger, and answers the sender with the handler's verdict.
 //
 //   node selfhost/smtp.mjs   with EMAIL_DOMAIN, AGENT_PORT (the agent's loopback port) and SMTP_PORT (default 25)
+import { authenticate } from "mailauth";
 import { SMTPServer } from "smtp-server";
 
 const domain = (process.env.EMAIL_DOMAIN ?? "").toLowerCase();
@@ -10,6 +11,9 @@ const agent = `http://127.0.0.1:${process.env.AGENT_PORT ?? "8787"}`;
 const port = Number(process.env.SMTP_PORT ?? "25");
 // Production's bound (src/email-route.ts): Cloudflare takes no larger message.
 const MAX_BYTES = 25 * 1024 * 1024;
+// The handler reads a sender's DMARC verdict from the first Authentication-Results, under the name of the MX it trusts
+// (src/email-route.ts, dmarcPassed): this server is that MX here, so it writes its verdict under that name, on top.
+const VERDICT_FROM = "mx.cloudflare.net";
 
 if (domain === "") {
   console.error("smtp: EMAIL_DOMAIN is not set");
@@ -59,8 +63,21 @@ const server = new SMTPServer({
     stream.on("data", (chunk) => chunks.push(chunk));
     stream.on("end", async () => {
       if (stream.sizeExceeded) return done(smtpError("Message is larger than 25 MB", 552));
-      const raw = withMessageId(Buffer.concat(chunks));
+      const received = withMessageId(Buffer.concat(chunks));
       const from = session.envelope.mailFrom ? session.envelope.mailFrom.address : "";
+      // SPF, DKIM and DMARC, as Cloudflare checks them; a check that cannot finish leaves the sender unverified.
+      const verdict = await authenticate(received, {
+        ip: session.remoteAddress,
+        helo: session.hostNameAppearsAs,
+        sender: from,
+        mta: VERDICT_FROM,
+        disableArc: true,
+        disableBimi: true,
+      }).catch((error) => {
+        console.error(`smtp: could not check mail from ${from || "<>"}: ${error.message}`);
+        return { headers: "" };
+      });
+      const raw = Buffer.concat([Buffer.from(verdict.headers), received]);
       try {
         for (const { address } of session.envelope.rcptTo) await deliver(from, address, raw);
         console.error(
