@@ -68,9 +68,15 @@ importers:
       '@nimbus-sh/cli':
         specifier: 0.2.13
         version: 0.2.13(@nimbus-sh/core@0.28.0)
+      '@nimbus-sh/runtime-clang':
+        specifier: 8.0.1
+        version: 8.0.1(@nimbus-sh/core@0.28.0)
       '@nimbus-sh/runtime-cpython':
         specifier: 3.13.14-4
         version: 3.13.14-4(@nimbus-sh/core@0.28.0)
+      '@nimbus-sh/runtime-ruby':
+        specifier: 3.3.4
+        version: 3.3.4(@nimbus-sh/core@0.28.0)
       '@oxlint/plugins':
         specifier: 1.93.0
         version: 1.93.0
@@ -715,10 +721,20 @@ packages:
   '@nimbus-sh/platform@0.15.1':
     resolution: {integrity: sha512-GigFcfupkZ1I+R+mRVsPo5jzC8Psib90mCfUg2agPEmw8Y6XR5LtvNGIQ8j5OLML9jt5IFRjfT7Gv3JnDQ7vSw==}
 
+  '@nimbus-sh/runtime-clang@8.0.1':
+    resolution: {integrity: sha512-OdhqND6hvkax24B7EzHmM3/WxSIeKNMq3dsgbLUqkneowyqax9YFUZkS9gn/l18b1pjq6NOmRYRrhFofk60j2Q==}
+    peerDependencies:
+      '@nimbus-sh/core': '>=0.4.0'
+
   '@nimbus-sh/runtime-cpython@3.13.14-4':
     resolution: {integrity: sha512-qdccynKkZexJ8peieD3Tr4Ep6eHLzgST3h79QKlkqVMW0yP2ptIspgM9+KtBmfLMF2ofbzYzliUWBJdeUWkSBQ==}
     peerDependencies:
       '@nimbus-sh/core': '>=0.27.1'
+
+  '@nimbus-sh/runtime-ruby@3.3.4':
+    resolution: {integrity: sha512-oZhKfRMUuvyfXfMwJ0CBD5Az7qbkcBP9YFnKgIUeavpacs398kimfmcHeCj6ol/Z6848YiR8rsk1Uqb3UQY9oA==}
+    peerDependencies:
+      '@nimbus-sh/core': '>=0.4.0'
 
   '@nimbus-sh/sdk@0.22.0':
     resolution: {integrity: sha512-Qvpy0HBjLY6jbG5mjDNoZqQQdZURsbfBWw5phtBuLsPKaQdtgvjV9A/ywc/MQjVwlWsF7q5HCiJUe93S5dG2MQ==}
@@ -3236,7 +3252,15 @@ snapshots:
 
   '@nimbus-sh/platform@0.15.1': {}
 
+  '@nimbus-sh/runtime-clang@8.0.1(@nimbus-sh/core@0.28.0)':
+    dependencies:
+      '@nimbus-sh/core': 0.28.0
+
   '@nimbus-sh/runtime-cpython@3.13.14-4(@nimbus-sh/core@0.28.0)':
+    dependencies:
+      '@nimbus-sh/core': 0.28.0
+
+  '@nimbus-sh/runtime-ruby@3.3.4(@nimbus-sh/core@0.28.0)':
     dependencies:
       '@nimbus-sh/core': 0.28.0
 
