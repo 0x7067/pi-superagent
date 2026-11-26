@@ -67,6 +67,7 @@ members App
             ruleOperation = ""
             ruleTarget = ""
             ruleContains = ""
+            ruleMore = false
       case none
         rulesError = ""
 

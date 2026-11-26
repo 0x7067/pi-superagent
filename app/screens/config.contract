@@ -26,11 +26,16 @@ members App
   action toggleDryRun
     configDraft = configWith(configDraft, "record", configLine(configDraft, "record") == "true" ? "false" : "true")
     configNotice = ""
+  // Saving nothing where settings are in force, as when the only one was cleared from its control, clears them.
   action saveConfigOverride
     if configDraft.trim() != ""
       configError = ""
       configNotice = ""
       send configSaved = saveConfig(token, scopeId, configDraft)
+    else if configInForce != ""
+      configError = ""
+      configNotice = ""
+      send configCleared = clearConfig(token, scopeId)
   action afterConfigSave
     match configSaved
       case some(r)
@@ -129,7 +134,7 @@ component ConfigScreen
       button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
         image "symbol:close"
       text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
-      button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "") testId="config-save"
+      button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "" and configInForce == "") testId="config-save"
         text "Save"
     scroll id="config-scroll" overflow-y="scroll" flex=1 min-height=0 padding="16px 20px"
       column gap=10 box-sizing="border-box" max-width="30rem" width="100%" margin="0 auto"
@@ -156,18 +161,22 @@ component ConfigScreen
             text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
           if spendNotice != ""
             text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
-        text "This workspace's own settings, over the repository's settings file: a daily limit on what it spends on models, and a dry run." font-size=14 color="text.secondary" testId="config-caption"
-        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="config-daily"
-          column flex=1 min-width=0 gap=2
-            text "Daily spend limit" font-weight=500
-            text "US dollars a UTC day on models; empty for none" font-size=12 color="text.secondary"
-          input value=configLine(configDraft, "maxDailySpend") input=editDailyLimit inputmode="decimal" placeholder="No limit" aria-label="Daily spend limit in US dollars" width=120 min-height=44 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="config-daily-input"
-        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="config-dry-run"
-          column flex=1 min-width=0 gap=2
-            text "Dry run" font-weight=500
-            text (configLine(configDraft, "record") == "true" ? "On: bots say what they would do and act on nothing" : "Off: bots act") font-size=12 color=(configLine(configDraft, "record") == "true" ? "signal.wait" : "text.secondary") testId="config-dry-run-state"
-          button press=toggleDryRun buttonStyle="bordered" testId="config-dry-run-toggle"
-            text (configLine(configDraft, "record") == "true" ? "Turn off" : "Turn on")
+        text "This workspace's own settings: a daily limit on what it spends on models, and a dry run." font-size=14 color="text.secondary" testId="config-caption"
+        // Text the controls cannot rewrite line by line (a flow mapping or list) is edited as text alone.
+        if configPlain(configDraft)
+          row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="config-daily"
+            column flex=1 min-width=0 gap=2
+              text "Daily spend limit" font-weight=500
+              text "US dollars a UTC day on models; empty for none" font-size=12 color="text.secondary"
+            input value=configLine(configDraft, "maxDailySpend") input=editDailyLimit inputmode="decimal" placeholder="No limit" aria-label="Daily spend limit in US dollars" width=120 min-height=44 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="config-daily-input"
+          row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="config-dry-run"
+            column flex=1 min-width=0 gap=2
+              text "Dry run" font-weight=500
+              text (configLine(configDraft, "record") == "true" ? "On: bots say what they would do and act on nothing" : "Off: bots act") font-size=12 color=(configLine(configDraft, "record") == "true" ? "signal.wait" : "text.secondary") testId="config-dry-run-state"
+            button press=toggleDryRun buttonStyle="bordered" testId="config-dry-run-toggle"
+              text (configLine(configDraft, "record") == "true" ? "Turn off" : "Turn on")
+        else
+          text "These settings are written in a form only the text below can change." font-size=13 color="text.secondary" testId="config-text-only"
         text "As text" font-size=12 font-weight=600 color="text.secondary" margin-top=4
         if configFileKeys != ""
           text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
@@ -214,7 +223,9 @@ component WorkspaceDeleteDialog
       button commandfor="workspace-delete" command="close" testId="workspace-delete-cancel"
         text "Cancel"
 
-// The value a line of the settings text gives a key, or "" when no line names it.
-fn configLine(text: string, key: string): string = match text.split("\n").filter(l => l.trim().startsWith(`${key}:`)).at(0) { case some(l) => match l.split(":").at(1) { case some(v) => v.trim(), case none => "" }, case none => "" }
+// The value a line of the settings text gives a key, without a trailing comment, or "" when no line names it.
+fn configLine(text: string, key: string): string = match text.split("\n").filter(l => l.trim().startsWith(`${key}:`)).at(0) { case some(l) => match l.split(":").at(1) { case some(v) => match v.split("#").at(0) { case some(w) => w.trim(), case none => "" }, case none => "" }, case none => "" }
+// Settings text the controls can rewrite line by line: one `key: value` a line, no flow mapping or list.
+fn configPlain(text: string): bool = not text.includes("{") and not text.includes("[")
 // The settings text with a key's line replaced by `key: value`, or dropped when the value is "".
 fn configWith(text: string, key: string, value: string): string = [text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith(`${key}:`)).join("\n"), value == "" ? "" : `${key}: ${value}`].filter(s => s != "").join("\n")

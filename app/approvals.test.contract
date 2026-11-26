@@ -1,4 +1,4 @@
-// covers: approval chat
+// covers: approval chat rules
 // A call parked at the approvals gate is a card in its conversation and a row under Needs you: the operation, its
 // inputs, the message a person may edit, a deadline for background work, and Allow once, Always allow or Deny.
 test "a parked call shows its operation and inputs, and Allow once answers that call"
