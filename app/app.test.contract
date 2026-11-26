@@ -1301,10 +1301,19 @@ test "a config override says so in the status strip with who and when, and the c
   clock data
   type "config-input" "# limit for the launch\nmaxDailySpend: 5"
   type "config-daily-input" ""
-  expect state configDraft == "# limit for the launch"
+  expect state configDraft == ""
   tap "config-save"
   clock data
   expect text "config-saved" == "Settings cleared."
+  // Text that is not blank goes to the Worker to judge, even when it looks like a comment: saving never clears it.
+  type "config-input" "maxDailySpend: 5"
+  tap "config-save"
+  clock data
+  type "config-input" " # maxDailySpend: 10"
+  tap "config-save"
+  clock data
+  // (The fixture keeps any text; the Worker refuses this one. What matters here: it was sent, not cleared.)
+  expect text "config-saved" == "Settings saved."
   // A flow mapping is left to the text.
   type "config-input" "{record: true}"
   expect tree missing "config-dry-run"
