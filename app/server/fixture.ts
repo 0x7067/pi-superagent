@@ -187,6 +187,9 @@ const routed = (
 const server = Bun.serve<Data>({
   hostname: "127.0.0.1",
   port: PORT,
+  // A held answer (`primary: "hold"`) stays held until a test releases it: Bun's default 10 s idle timeout would
+  // drop it on a slow runner and end the hold the test is about.
+  idleTimeout: 0,
   fetch(request, srv) {
     const url = new URL(request.url);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
