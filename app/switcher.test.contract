@@ -503,6 +503,22 @@ test "on a wide window the settings and every bot are the sidebar's destinations
   expect tree missing "bots-screen"
   expect state paneDest == ""
 
+test "on a phone on its side All opens at full height, so the places a person goes leave room for the bots"
+  at "/repo"
+  size 844x390
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  tap "all-chip"
+  clock settle
+  expect layout "all-sheet" height >= 340
+  expect tree has "destinations"
+  tap "row-title-4"
+  clock settle
+  expect state live.active == 4
+
 test "a new workspace's only bot is listed once: no All bots until there is a second"
   at "/repo"
   size 1280x840

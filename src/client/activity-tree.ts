@@ -3,7 +3,7 @@ import { type ActivityGraph, type ActivityTask, TASK_KIND } from "../protocol.ts
 
 /** Why a task cannot go on, in words a person reads: what an update did to it, and what they can do. */
 export const BLOCKED_REASON: Readonly<Record<BlockedReason, string>> = {
-  missing_task: "Stopped by an update that removed this kind of work. Ask again to redo it.",
+  missing_task: "Stopped: what runs this kind of work was removed. It goes on once that is back.",
   task_too_old: "Stopped when an older version took over. Ask again to redo it.",
   migration_failed: "Stopped: an update could not carry it over. Ask again to redo it.",
 };

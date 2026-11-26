@@ -59,7 +59,7 @@ everything else stays quiet and legible without competing for attention.
   `Pinned` and `Recent` (new results first, then the bots opened lately). Below the list, held in view however long
   it grows, the places a person goes: `All bots · N`, which pushes every bot A to Z, the hidden ones included, and
   shows only once there is a second bot; `Activity` (with how many are scheduled); `Library`; and `Screen` (the
-  workspace's live browser, in a tab of its own). A phone's sheet puts them in one row of icons over names. A wide window and macOS keep the same content as a `300pt` sidebar beside the open
+  workspace's live browser, in a tab of its own). A phone's sheet puts them in one row of icons over names, without the counts. A wide window and macOS keep the same content as a `300pt` sidebar beside the open
   conversation, with no chips; on wide web windows a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds it away for
   focus mode and persists across launches.
 - **Settings**: The gear opens a grouped list of 44-point rows of what the workspace is set up with (on a phone, a sheet
@@ -93,8 +93,8 @@ everything else stays quiet and legible without competing for attention.
   its next scheduled run. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped
   work`.
 - **Activity sheet**: `Activity`, from below the bot list, lists `Stuck`, `Working`, `Waiting` (with next-look
-  time), and `Scheduled` jobs in plain words, hiding engine plumbing: a stuck task says what an update did to it and
-  that asking again redoes it. A busy session never makes it jump: every row is
+  time), and `Scheduled` jobs in plain words, hiding engine plumbing: a stuck task says what an update did to it and what
+  brings it back: asking again, or restoring what runs that kind of work. A busy session never makes it jump: every row is
   one height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its
   place while the work it stands for stays in its section and only moves when that work moves to another one, an
   update that changes nothing a person sees draws nothing, and a graph that empties for a moment does not blank the

@@ -771,6 +771,8 @@ component App
   derive mac = not onWeb and viewport.pointer == "fine"
   derive wide = viewport.width >= 900 or mac
   derive phone = viewport.width < 600 and not mac
+  // A window too short for half a sheet to hold anything usable below its header: a phone on its side.
+  derive shortView = viewport.height < 500 and not wide
   derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
   // The software keyboard's height on a native host, which draws the keys over the page and reports them there. The
   // browser shrinks the page itself (`resizes-content`) and reports none, so the app clears only what it is told:
@@ -1444,9 +1446,10 @@ component App
               ChatScreen()
 
           // Every bot of the workspace, in the sheet All opens on a phone: half height first, the whole height when the
-          // running line opens it at Working, or on the web when its grabber makes it tall.
+          // running line opens it at Working, on the web when its grabber makes it tall, or on a window too short for
+          // half of it to hold the header, the search, the places a person goes and a row of bots (a phone on its side).
           if routeView(e.name) == "all"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent=(onWeb and sheetTall ? "large" : "medium large") navigationInitialDetent=(searchParam(e, "at") != "" and not onWeb ? "large" : "medium") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="all-sheet"
+            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent=(onWeb and (sheetTall or shortView) ? "large" : "medium large") navigationInitialDetent=((searchParam(e, "at") != "" and not onWeb) or shortView ? "large" : "medium") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="all-sheet"
               HomeScreen(sheet=true)
 
           // The settings and every bot from A to Z: a sheet of their own at full height over the sheet of every bot on a
