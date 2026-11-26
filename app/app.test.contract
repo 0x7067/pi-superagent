@@ -1299,8 +1299,9 @@ test "a config override says so in the status strip with who and when, and the c
   type "config-input" "maxDailySpend: 5"
   tap "config-save"
   clock data
+  type "config-input" "# limit for the launch\nmaxDailySpend: 5"
   type "config-daily-input" ""
-  expect state configDraft == ""
+  expect state configDraft == "# limit for the launch"
   tap "config-save"
   clock data
   expect text "config-saved" == "Settings cleared."

@@ -218,6 +218,9 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   clock data
   expect text "rules-allows-heading" == "Allow automatically (1 of 20)"
   expect text "rule-detail-2" == "bash · gh pr comment"
+  // The added rule's optional conditions fold away for the next one.
+  expect tree has "rules-add-more"
+  expect tree missing "rules-add-operation"
   // A removal asks first too.
   tap "rule-remove-1"
   clock data

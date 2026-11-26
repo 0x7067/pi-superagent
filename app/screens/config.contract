@@ -28,7 +28,7 @@ members App
     configNotice = ""
   // Saving nothing where settings are in force, as when the only one was cleared from its control, clears them.
   action saveConfigOverride
-    if configDraft.trim() != ""
+    if not configEmpty(configDraft)
       configError = ""
       configNotice = ""
       send configSaved = saveConfig(token, scopeId, configDraft)
@@ -134,7 +134,7 @@ component ConfigScreen
       button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
         image "symbol:close"
       text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
-      button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configDraft.trim() == "" and configInForce == "") testId="config-save"
+      button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configEmpty(configDraft) and configInForce == "") testId="config-save"
         text "Save"
     scroll id="config-scroll" overflow-y="scroll" flex=1 min-height=0 padding="16px 20px"
       column gap=10 box-sizing="border-box" max-width="30rem" width="100%" margin="0 auto"
@@ -229,3 +229,5 @@ fn configLine(text: string, key: string): string = match text.split("\n").filter
 fn configPlain(text: string): bool = not text.includes("{") and not text.includes("[")
 // The settings text with a key's line replaced by `key: value`, or dropped when the value is "".
 fn configWith(text: string, key: string, value: string): string = [text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith(`${key}:`)).join("\n"), value == "" ? "" : `${key}: ${value}`].filter(s => s != "").join("\n")
+// Settings text that sets nothing: blank, or only comments.
+fn configEmpty(text: string): bool = text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith("#")).length == 0
