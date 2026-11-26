@@ -218,6 +218,8 @@ shape Message
   turnWorkShown: bool
   turnFailed: bool
   turnFailure: string
+  // What the person asked to open a turn that failed, which Try again sends again; empty when it cannot be.
+  turnRetry: string
   turnFailureRaw: string
   workOnly: bool
   // The bot handed the person the browser's screen (browser_take_over): what it asks them to do there.

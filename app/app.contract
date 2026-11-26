@@ -167,6 +167,7 @@ component App
     copyDeviceToken
     copyHookUrl
     copyReply
+    tryAgain
     copyShared
     copySlackUrl
     copyTriggerKey

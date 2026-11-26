@@ -152,6 +152,10 @@ everything else stays quiet and legible without competing for attention.
   - Expanded, it opens a proof inset of verb steps (showing the first six with `"Show all N calls"` on
     long groups); tapping a step reveals its monospace arguments, output, details and nested calls. A failed caption
     carries the word `Failed` in red and keeps the failed step visible in its proof inset even while closed. Worker/subagent message relays appear as quiet delivery lines unless they failed.
+- **Failed turn**: A turn the run stopped ends in `Failed ·` and one plain line of what happened and what the person
+  can do (`out of usage for now`, `the provider refused the workspace's key`), never the model's or provider's raw
+  error, which stays one tap inside the turn. While the bot can take a message, a quiet `Try again` beside it sends
+  the turn's words again.
 - **Smart auto-scroll**: A conversation opens at its latest turn. Streaming text and new turns keep the bottom in
   view only when the reader is already near the end; scrolling up or jumping to a search match holds the reader's
   place and shows a floating glass `↓ Latest` pill.
@@ -161,11 +165,12 @@ everything else stays quiet and legible without competing for attention.
 - Floating at the foot of the conversation above a bottom fade. Native views retain the shared `glassGroup`:
   - **Approval card**: Appears above the composer while a call of the conversation waits at the approvals gate: the
     operation, its inputs, the message a person may edit before it goes, a deadline for background work, and
-    `Allow once` (filled accent), `Always allow` and `Deny`. When several wait, a compact `1 of N` with `‹` `›`
+    `Allow once` (filled accent), `Always allow` and `Deny`. A message's card names its filled button after what it
+    does to the draft (`Post comment`, `Open pull request`, `Send email`), never a bare `Send` above the composer's. When several wait, a compact `1 of N` with `‹` `›`
     steppers lets the person browse them. Once a call is decided, here or from the sidebar, the card leaves and the
     call stays in the transcript where it was asked, stamped `Allowed` or `Denied`.
   - **Single-row composer**: One compact surface holding `+` (image attach), an auto-growing
-    textarea, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Taking
+    textarea, a microphone that records a voice note the Worker transcribes into the person's message, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Taking
     `Quote reply` on a message puts its author and first lines above the input row, in the same surface, with a
     dismiss control that leaves the draft intact; the quote travels with the reply as a marked excerpt above the
     person's words, and a quote with no words of its own cannot be sent. Images can be picked, pasted from the

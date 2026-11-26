@@ -172,6 +172,8 @@ component ChipBar
 // One chip: the open bot's dark pill (its name, and a tap opens its details), or another's mark in a circle with the
 // one state it is in: a green dot waiting, a red dot failed, a grey dot a new result, a ring running.
 component Chip
+  inject
+    calm: bool
   props
     b: Bot
     open: bool
@@ -187,7 +189,7 @@ component Chip
       button press=choose appearance="none" position="relative" display="flex" align-items="center" justify-content="center" flex-shrink=0 width=44 height=44 padding=0 border-radius="radius.pill" background-color="surface.chip" color="text.secondary" role="tab" aria-selected=false aria-label=(b.state == "" ? b.r.title : `${b.r.title}, ${b.state == "new" ? "new result" : b.state}`) testId=`chip-${b.r.id}`
         BotGlyph(picture=b.r.picture, size=18)
         if b.state == "running"
-          row position="absolute" inset=-3 border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="transparent" border-top-color="text.secondary" border-right-color="text.secondary" animation="turn 1200ms linear infinite" aria-hidden=true testId=`chip-running-${b.r.id}`
+          row position="absolute" inset=2 box-sizing="border-box" border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" border-right-color="text.secondary" animation=(calm ? "none" : "turn 1200ms linear infinite") aria-hidden=true testId=`chip-running-${b.r.id}`
         else if b.state != ""
           row position="absolute" top=0 right=0 width=10 height=10 box-sizing="border-box" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color=(b.state == "waiting" ? "signal.wait" : (b.state == "failed" ? "signal.fail" : "text.tertiary")) aria-hidden=true testId=`chip-${b.state}-${b.r.id}`
 

@@ -793,13 +793,34 @@ const durationLabel = (ms: number): string => {
 };
 
 /**
- * Why a turn failed, after the footer's one red word "Failed": the category the run reported, in the product's own
- * voice ("the model request failed"). The raw provider text stays one tap inside the turn's disclosure, so the
- * footer never shouts a model's error at a reader.
+ * Why a turn failed, after the footer's one red word "Failed": what happened and what the person can do, in the
+ * product's own voice. A provider's error is read for the few causes a person acts on (usage ran out, the provider
+ * refused the key, it was busy), and the model is never named. The raw text stays one tap inside the turn's
+ * disclosure, so the footer never shouts a provider's error at a reader.
  */
+const FAILURE_LINES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/quota|insufficient|billing|credit|usage limit/iu, "out of usage for now"],
+  [/\b429\b|rate.?limit|too many requests/iu, "too many requests at once"],
+  [
+    /\b40[13]\b|unauthori[sz]ed|forbidden|api key|invalid.*key/iu,
+    "the provider refused the workspace's key",
+  ],
+  [/overloaded|\b5\d\d\b|unavailable|timed? ?out/iu, "the provider was busy"],
+];
+const HEAD_LINES: Readonly<Record<string, string>> = {
+  "The model request failed": "no answer came back",
+  "No model is available": "no model is set up for this workspace",
+  "The run was aborted": "it was stopped",
+  "The server stopped while the model was answering": "the server restarted mid-answer",
+};
 const failureHeadline = (message: string): string => {
-  const head = (message.split(": ")[0] ?? message).trim();
-  return `${head.charAt(0).toLowerCase()}${head.slice(1)}`;
+  const split = message.indexOf(": ");
+  const head = (split === -1 ? message : message.slice(0, split)).trim();
+  const detail = split === -1 ? "" : message.slice(split + 2);
+  const known = FAILURE_LINES.find(([pattern]) => pattern.test(detail));
+  if (known !== undefined) return known[1];
+  const line = HEAD_LINES[head] ?? head;
+  return `${line.charAt(0).toLowerCase()}${line.slice(1)}`;
 };
 
 const messagesOf = (
@@ -827,6 +848,8 @@ const messagesOf = (
   // Each row's own work, step by step, as its capsule draws it.
   const rowWork = new Map<number, CapsuleToolInput[]>();
   const turnDrawn = new Set<number>();
+  // What the person asked to open each turn, so a failed turn can be asked again as it was.
+  const turnAsked = new Map<number, string>();
   // A failure the run reported belongs to the turn it stopped: the last one, whose footer carries it.
   const failingTurn =
     failure === undefined ? 0 : (rows.findLast((row) => row.turn !== undefined)?.turn?.number ?? 0);
@@ -979,6 +1002,7 @@ const messagesOf = (
       (role === "user" || role === "assistant") &&
       label !== "" &&
       detail !== "Tool request";
+    if (role === "user" && row.turnStart === true) turnAsked.set(turnId, paragraphs.join("\n\n"));
     messages.push({
       id: row.id,
       entryIds: [...row.entryIds],
@@ -1032,6 +1056,7 @@ const messagesOf = (
       turnWorkShown: turnDrawn.has(turnId),
       turnFailed: (turn?.failed ?? false) || turnFailure !== undefined,
       turnFailure: turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
+      turnRetry: turnFailure === undefined ? "" : (turnAsked.get(turnId) ?? ""),
       turnFailureRaw:
         turnFailure === undefined ? "" : `${turnFailure.kind} failed: ${turnFailure.message}`,
       at: row.at,
@@ -1382,6 +1407,23 @@ const codeLines = (
         text,
       }));
 
+/**
+ * What a message card's filled button does to the draft, in a person's words: "Post comment", "Open pull request".
+ * It never reads only "Send", so it is told apart from the composer's send just below it.
+ */
+const MESSAGE_VERBS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\b(pr|issue) comment\b/u, "Post comment"],
+  [/\bpr review\b/u, "Post review"],
+  [/\bpr create\b/u, "Open pull request"],
+  [/\bissue create\b/u, "Open issue"],
+  [/\brelease create\b/u, "Publish release"],
+  [/\bgist create\b/u, "Create gist"],
+  [/^send_email$/u, "Send email"],
+  [/^post_message$/u, "Post message"],
+];
+const messageVerb = (action: string): string =>
+  MESSAGE_VERBS.find(([pattern]) => pattern.test(action))?.[1] ?? "Post";
+
 /** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
 const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
   key: `a-${taskId}`,
@@ -1402,13 +1444,15 @@ const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decis
   question: card.kind === "question",
   offerAlways: card.offerAlways,
   allowLabel:
-    card.kind === "message" || card.kind === "question"
-      ? "Send"
-      : card.kind === "extension"
-        ? "Load"
-        : card.offerAlways
-          ? "Allow once"
-          : "Allow",
+    card.kind === "message"
+      ? messageVerb(card.action)
+      : card.kind === "question"
+        ? "Send"
+        : card.kind === "extension"
+          ? "Load"
+          : card.offerAlways
+            ? "Allow once"
+            : "Allow",
   denyLabel: card.kind === "message" ? "Discard" : card.kind === "question" ? "Skip" : "Deny",
   expiresAt: card.expiresAt ?? 0,
 });

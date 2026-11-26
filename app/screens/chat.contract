@@ -93,6 +93,12 @@ members App
       nearEnd = e.scrollHeight - (top + e.clientHeight) <= 140
   action clearHighlight
     highlighted = 0
+  // A failed turn is asked again as it was: the person's words go back to the bot, and the thread follows them.
+  action tryAgain(text: string)
+    if canSend and text != ""
+      nearEnd = true
+      haptic("impact-light")
+      send submitted = submitPrompt(openId, live.active, text, noShots, "", "")
   action copyReply(id: number, body: string)
     if body != ""
       copyText(body)
@@ -304,6 +310,7 @@ component ChatScreen
     blurMessage: action
     callsAll: string
     calm: bool
+    canSend: bool
     clearConfigOverride: action
     clearSelection: action
     connectionLabel: string
@@ -312,6 +319,7 @@ component ChatScreen
     copiedTrigger: string
     copyCode: action
     copyReply: action
+    tryAgain: action
     copyTriggerKey: action
     declineForm: action
     discardProposal: action
@@ -427,7 +435,7 @@ component ChatScreen
         // A config override is in force: which keys, who set it, since when, and the action that clears it.
         if live.configKeys != ""
           row gap=8 align-items="center" flex-wrap="wrap" testId="config-override-line"
-            text "Settings:" color="signal.wait" font-weight=500 testId="config-override-label"
+            text "Settings:" color="text.secondary" font-weight=600 testId="config-override-label"
             text live.configKeys class=Mono font-size=12 color="text.primary" testId="config-override-keys"
             text `by ${live.configBy}` color="text.secondary" testId="config-override-by"
             Stamp(at=live.configSince, day=today, offset=time.utcOffset, dateId="config-override-date", timeId="config-override-time", seconds=false)
@@ -667,26 +675,26 @@ component ChatScreen
                         if not phone
                           row position="absolute" top="100%" left=(m.mine ? "auto" : -8) right=(m.mine ? -6 : "auto") gap=0 align-items="center" opacity=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? 1 : 0) pointer-events=(hoverMsg == m.id or focusMsg == m.id or revealed == m.id or copiedReply == m.id ? "auto" : "none") transition="opacity 140ms ease" testId=`reply-actions-${m.id}`
                             if m.role == "assistant"
-                              button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
+                              button press=copyReply(m.id, m.text) appearance="none" display="flex" align-items="center" gap=5 min-height=28 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color=(copiedReply == m.id ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Copy agent reply" testId=`copy-reply-${m.id}`
                                 :hover
                                   color="text.primary"
                                   background-color="surface.hover"
                                 Icon(kind=(copiedReply == m.id ? "check" : "copy"), size=12)
                                 text (copiedReply == m.id ? "Copied" : "Copy") testId=`copy-reply-label-${m.id}`
-                              button press=quoteReply((m.speakerName != "" ? m.speakerName : replyName), m.quoteBody) appearance="none" display="flex" align-items="center" gap=5 min-height=24 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
+                              button press=quoteReply((m.speakerName != "" ? m.speakerName : replyName), m.quoteBody) appearance="none" display="flex" align-items="center" gap=5 min-height=28 padding="0 8px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote agent reply" testId=`quote-reply-${m.id}`
                                 :hover
                                   color="text.primary"
                                   background-color="surface.hover"
                                 Icon(kind="reply", size=12)
                                 text "Quote reply"
                             else
-                              button press=quoteReply((m.mine ? who : m.author), m.quoteBody) appearance="none" display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
+                              button press=quoteReply((m.mine ? who : m.author), m.quoteBody) appearance="none" display="flex" align-items="center" justify-content="center" min-width=28 min-height=28 padding=0 border-radius="radius.row" background-color="transparent" color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-label="Quote reply" title="Quote reply" testId=`quote-reply-${m.id}`
                                 :hover
                                   color="text.primary"
                                   background-color="surface.hover"
                                 Icon(kind="reply", size=13)
                             if m.forkable
-                              button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=24 min-height=24 padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
+                              button press=revealMessage(m.id) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" min-width=28 min-height=28 padding=0 border-radius="radius.row" color=(revealed == m.id ? "text.primary" : "text.tertiary") background-color=(revealed == m.id ? "surface.hover" : "transparent") transition="background-color 140ms ease, color 140ms ease" aria-label="Message actions" aria-expanded=(revealed == m.id) testId=`message-actions-${m.id}`
                                 :hover
                                   background-color="surface.hover"
                                   color="text.primary"
@@ -739,6 +747,11 @@ component ChatScreen
                                 if m.turnFailure != ""
                                   text "·" color="text.tertiary" aria-hidden=true
                                   text m.turnFailure color="text.secondary" testId=`turn-failure-reason-${m.id}`
+                                if m.turnRetry != "" and canSend
+                                  button press=tryAgain(m.turnRetry) appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) margin=(phone ? "-10px 0" : "-4px 0") padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=600 color="text.primary" testId=`turn-retry-${m.id}`
+                                    :hover
+                                      background-color="surface.hover"
+                                    text "Try again"
                             // The caption is the fold's own button when the turn folds, so the words open it too.
                             if m.turnFolds
                               button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" gap=5 min-height=(phone ? 44 : 24) min-width=(phone ? 44 : 24) margin=(phone ? "-10px 0 -10px -6px" : "0 0 0 -6px") padding="0 6px" border-radius="radius.row" font-size=12 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
