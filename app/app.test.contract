@@ -195,7 +195,7 @@ test "a terminal connection failure does not keep counting a retained running tu
   expect state live.status == "failed"
   expect text "live-status" == "Running shell make test… · 2s"
 
-test "a failed run says so in its turn's footer, in crimson, and keeps the model's words one tap inside"
+test "a failed run says in its turn's footer what happened, offers Try again, and keeps the provider's words one tap inside"
   at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-failed"}
   reload
@@ -204,10 +204,15 @@ test "a failed run says so in its turn's footer, in crimson, and keeps the model
   // The failure belongs to the turn it stopped: the banner is left for a failure with no turn to own it.
   expect tree missing "failure"
   expect tree has "turn-failure-3"
-  expect text "turn-failure-reason-3" == "the model request failed"
+  // The provider's quota error reads as what the person can act on, and never names the model.
+  expect text "turn-failure-reason-3" == "out of usage for now"
   expect tree missing "turn-failure-raw-3"
   tap "turn-toggle-3"
   expect text "turn-failure-raw-3" == "Run failed: The model request failed: quota exceeded"
+  // Try again sends the turn's own words again.
+  expect text "turn-retry-3" == "Try again"
+  tap "turn-retry-3"
+  request GET "/test/prompt/1/Is%20the%20disk%20fix%20in%3F"
 
 test "a completed turn ends in one quiet line: how long it took, its cost one tap inside"
   at "/repo/chat/1"
@@ -247,7 +252,7 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
   expect tree has "relay-12-0"
   expect tree missing "failure"
   expect tree has "turn-failure-15"
-  expect text "turn-failure-reason-15" == "the model request failed"
+  expect text "turn-failure-reason-15" == "out of usage for now"
   expect tree missing "turn-time-15"
   expect tree missing "fold-16"
   // The last turn's caption sits at the transcript's foot: the person scrolls it out from under the composer.

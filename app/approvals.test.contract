@@ -21,6 +21,8 @@ test "a parked call shows its operation and inputs, and Allow once answers that 
   tap "approval-more"
   expect text "approval-more" == "Hide command"
   expect text "approval-label-31-1" == "Command"
+  // The filled button says what it does to the draft, so it is never a second Send above the composer's.
+  expect text "approval-allow" == "Post comment"
   tap "approval-allow"
   request GET "/test/decided/31/allow"
   clock until state live.decisions.length == 1 within 15000
