@@ -464,6 +464,7 @@ component App
     sheetOpen
     sheetScheduled
     sheetTall
+    shortView
     sheetWork
     shotError
     shots

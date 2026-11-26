@@ -515,6 +515,30 @@ test "on a phone on its side All opens at full height, so the places a person go
   clock settle
   expect layout "all-sheet" height >= 340
   expect tree has "destinations"
+  // No half height to offer: the grabber closes the sheet.
+  tap "sheet-grabber"
+  clock settle
+  expect tree missing "all-sheet"
+  tap "all-chip"
+  clock settle
+  tap "row-title-4"
+  clock settle
+  expect state live.active == 4
+
+test "turning a phone with All open at half height takes it to full height"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock settle
+  tap "all-chip"
+  clock settle
+  expect layout "all-sheet" height <= 520
+  resize 844x390
+  clock settle
+  expect layout "all-sheet" height >= 340
   tap "row-title-4"
   clock settle
   expect state live.active == 4

@@ -19,14 +19,20 @@ members App
   // makes it tall, and tapped or dragged down makes it half height again, or closes it from there.
   state sheetTall = false
   state grabDy = 0
+  // A window too short for half a sheet holds All at full height: the grabber closes it rather than offer a height.
   action toggleSheetTall
-    sheetTall = not sheetTall
+    if shortView
+      nav = back(nav)
+    else
+      sheetTall = not sheetTall
   action grabMoved(dx: number, dy: number)
     grabDy = grabDy + dy
   action grabReleased(vx: number, vy: number)
     let dy = grabDy
     grabDy = 0
-    if dy < -24
+    if dy > 24 and shortView
+      nav = back(nav)
+    else if dy < -24
       sheetTall = true
     else if dy > 24 and sheetTall
       sheetTall = false
@@ -255,6 +261,7 @@ component HomeScreen
     time: Time
     today: string
     sheetTall: bool
+    shortView: bool
     toggleSheetTall: action
     toggleSidebar: action
     token: string
@@ -270,7 +277,7 @@ component HomeScreen
     // The workspace's name opens the switcher; a new bot and the settings at the trailing edge, quiet.
     header position="relative" display="flex" align-items="center" gap=2 padding=(big ? "14px 10px 4px 16px" : "12px 8px 6px 12px") border-bottom-width=0 background-color=(sheet ? "surface.page" : "surface.sidebar") testId="sidebar-header"
       if sheet and onWeb
-        button press=toggleSheetTall pan=grabMoved panrelease=grabReleased appearance="none" position="absolute" top=0 left="50%" margin-left=-44 width=88 height=20 padding=0 display="flex" align-items="flex-start" justify-content="center" touch-action="none" aria-label=(sheetTall ? "Half height" : "Full height") aria-expanded=sheetTall testId="sheet-grabber"
+        button press=toggleSheetTall pan=grabMoved panrelease=grabReleased appearance="none" position="absolute" top=0 left="50%" margin-left=-44 width=88 height=20 padding=0 display="flex" align-items="flex-start" justify-content="center" touch-action="none" aria-label=(shortView ? "Close" : sheetTall ? "Half height" : "Full height") aria-expanded=sheetTall testId="sheet-grabber"
           row width=36 height=5 margin-top=6 border-radius="radius.pill" background-color="line.strong" aria-hidden=true
       if wideWeb and not sheet
         SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
