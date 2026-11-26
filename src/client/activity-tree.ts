@@ -1,11 +1,11 @@
 import type { BlockedReason } from "@earendil-works/pi-durable";
 import { type ActivityGraph, type ActivityTask, TASK_KIND } from "../protocol.ts";
 
-/** Why a task cannot go on, in words a person reads: what happened to the version that runs it. */
+/** Why a task cannot go on, in words a person reads: what an update did to it, and what they can do. */
 export const BLOCKED_REASON: Readonly<Record<BlockedReason, string>> = {
-  missing_task: "Stopped: the running version no longer has this kind of task",
-  task_too_old: "Stopped: started by a newer version than the one running",
-  migration_failed: "Stopped: could not be carried over to the running version",
+  missing_task: "Stopped by an update that removed this kind of work. Ask again to redo it.",
+  task_too_old: "Stopped when an older version took over. Ask again to redo it.",
+  migration_failed: "Stopped: an update could not carry it over. Ask again to redo it.",
 };
 
 /** Where a piece of work stands: it cannot go on, something runs now, or all of it sleeps or waits its turn. */

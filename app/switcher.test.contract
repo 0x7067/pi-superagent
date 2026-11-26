@@ -432,7 +432,10 @@ test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned an
   expect tree has "row-new-12"
   // Each bot once: a waiting bot is not listed again under Pinned or Recent, and an idle one only in All bots.
   expect tree missing "conversation-20"
-  expect text "all-bots-count" == "30"
+  expect state azBots.length == 30
+  // However long the list, the places a person goes stay in view below it, in one row on a phone.
+  expect tree has "destinations"
+  expect tree has "nav-activity"
   tap "all-bots"
   clock settle
   expect tree has "bots-screen"
@@ -500,6 +503,18 @@ test "on a wide window the settings and every bot are the sidebar's destinations
   expect tree missing "bots-screen"
   expect state paneDest == ""
 
+test "a new workspace's only bot is listed once: no All bots until there is a second"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-new"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state azBots.length == 1
+  expect tree missing "all-bots"
+  expect tree has "nav-activity"
+  expect tree has "nav-library"
+
 test "the settings reach everything the workspace is set up with, and nothing a person goes to or makes"
   at "/repo"
   size 390x844
@@ -509,8 +524,8 @@ test "the settings reach everything the workspace is set up with, and nothing a 
   clock until state live.status == "live" within 15000
   tap "all-chip"
   clock settle
-  // On a phone the destinations are in the sheet too, a finger's row each.
-  expect layout "nav-library" height == 48
+  // On a phone the destinations are in the sheet too, each a finger's target.
+  expect layout "nav-library" height >= 44
   tap "settings-button"
   clock settle
   expect tree has "settings-screen"
