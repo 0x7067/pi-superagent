@@ -1141,6 +1141,21 @@ describe("chat application", () => {
     expect(
       await refused({ type: "conversation.open", requestId: "open-chat", conversationId: chat }),
     ).toMatchObject({ ok: true });
+    // Its prompt reaches no model here, so its run fails: the row tells every client so, as it happens.
+    const rowFailed = new Promise<void>((resolve) => {
+      socket.addEventListener("message", (event) => {
+        const frame = JSON.parse(String(event.data)) as {
+          type?: string;
+          conversation?: { id: number; failed?: boolean };
+        };
+        if (
+          frame.type === "conversation.created" &&
+          frame.conversation?.id === chat &&
+          frame.conversation.failed === true
+        )
+          resolve();
+      });
+    });
     const prompted = await refused({
       type: "prompt.submit",
       requestId: "prompt-chat",
@@ -1168,6 +1183,7 @@ describe("chat application", () => {
     expect(items.length).toBeGreaterThan(0);
     expect(items.every(({ conversationId }) => conversationId === chat)).toBe(true);
     expect(JSON.stringify(items)).not.toContain("Hello agent");
+    await rowFailed;
 
     // The sweep that removes the chats an older version left keeps this one when the session starts again: it carries
     // the chat document, and the leftover does not.
@@ -1183,9 +1199,10 @@ describe("chat application", () => {
     reopenedSocket.accept();
     const swept = await reopenedMessages.nextMatching<{
       type: string;
-      session: { conversations: Array<{ id: number }> };
+      session: { conversations: Array<{ id: number; failed?: boolean }> };
     }>(({ type }) => type === "session.snapshot");
-    expect(swept.session.conversations).toEqual([
+    // Its prompt reached no model here, so its row may say its run failed: the sweep is about which rows stay.
+    expect(swept.session.conversations.map(({ failed: _failed, ...row }) => row)).toEqual([
       { id: 1 },
       { id: chat, picture: defaultBotPicture(chat) },
     ]);

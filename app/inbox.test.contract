@@ -1,4 +1,4 @@
-// covers: home
+// covers: home switcher
 // What waits for a person is one section: Needs you holds each bot with a question asked with `ask`, a call parked at
 // the approvals gate or a Secure Form waiting, and the person's workspaces show how much waits in each.
 test "a question puts its bot under Needs you, and its card is answered in its own field, which Send carries"
@@ -62,3 +62,28 @@ test "the person's workspaces show how much waits in each, those with something 
   clock data
   clock settle
   expect text "menu-workspace-ws-taxes" == "Taxes · 2 waiting"
+
+test "a bot whose newest run failed waits under Needs you with a red dot"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-failed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect text "section-needs-heading" == "Needs you"
+  expect text "section-needs-count" == "1"
+  expect tree has "row-failed-1"
+  expect text "row-claim-1" == "The last run failed"
+
+test "a failed bot the person hid from lists stays out of Needs you and keeps its place in All bots"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-failed-hidden"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree missing "section-needs-heading"
+  expect tree missing "row-failed-2"
+  tap "all-bots"
+  clock settle
+  expect text "az-title-2" == "Deploy"

@@ -79,7 +79,9 @@ everything else stays quiet and legible without competing for attention.
   #releases`, `Asks: Close 4 stale issues?`), or a red dot and what went wrong. The row opens the conversation, where
   the calls it waits on stand as a deck above the composer: `● N waiting`, a page dot per call, the call's title, its
   draft and command in an inset, and its answers. The deck holds only the open conversation's calls; swiping it, or a
-  dot, pages between them.
+  dot, pages between them. A bot is failed while work of its own is stuck or its newest run ended without
+  an answer (`The last run failed`), until a later run starts, from a new message or `Try again`; opening the chat
+  leaves it there. A run the person stopped or reset is no failure.
 - **Bot rows with their state only**: A healthy bot's row shows its mark, name and last line. A row shows a state only
   when it has one: a dot on its mark (green waiting, red failed, grey a new result), a ring while it runs, the time of
   its next scheduled run. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped

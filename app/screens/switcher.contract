@@ -24,7 +24,9 @@ members App
   state chipAimed = 0
   derive allRows = live.rows.concat(live.forks).concat(live.archivedRows)
   derive needIds = live.needs.filter(n => not answered.includes(n.key)).map(n => ownerConv(n.conversationId, sheetWork))
-  derive failIds = stuckWork.map(w => ownerOf(w))
+  // A bot is failed while work of its own is stuck or its newest run failed (the row says so); a bot the person hid
+  // from lists keeps its failure to All bots.
+  derive failIds = stuckWork.map(w => ownerOf(w)).concat(allRows.filter(r => r.failed and not r.archived).map(r => r.id))
   derive runIds = workingWork.map(w => ownerOf(w))
   derive bots = allRows.map((r, i) => botOf(r, i, openId, live.active, marks, heard, since, needIds, failIds, runIds, live.needs, sheetWork, sheetScheduled))
   derive mainId = live.primaryBot != 0 ? live.primaryBot : 1

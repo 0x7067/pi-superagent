@@ -35,7 +35,9 @@ const botsOf = (id: string): Readonly<Record<number, string>> =>
         ? { 2: "Answer the second question" }
         : id === "s-said"
           ? { 2: "Release notes" }
-          : {};
+          : id === "s-failed-hidden"
+            ? { 2: "Deploy" }
+            : {};
 
 export const conversationsOf = (id: string): ConversationRow[] => {
   // A busy session's six pieces of work: four bots' conversations, a subagent's, and the one a second subagent takes
@@ -49,7 +51,7 @@ export const conversationsOf = (id: string): ConversationRow[] => {
           ? [1, 5, 6, 7, 8, 9]
           : id === "s-fork"
             ? [1, 2, 4]
-            : ["s-multi", "s-quiet", "s-people", "s-said"].includes(id)
+            : ["s-multi", "s-quiet", "s-people", "s-said", "s-failed-hidden"].includes(id)
               ? [1, 2]
               : [1];
   const bots = botsOf(id);
@@ -89,7 +91,16 @@ export const conversations: Feature = {
   rows: (socket: Socket) =>
     conversationsOf(socket.data.id).map((row) => {
       const said = SAID[socket.data.id]?.[row.id];
-      return said === undefined ? row : { ...row, said };
+      // A failed run lists its bot's row as failed, as the Worker lists it (src/row-failure.ts).
+      // A bot the person hid from lists whose run failed: it keeps the failure to All bots.
+      const hidden = socket.data.id === "s-failed-hidden" && row.id === 2;
+      const failed = (socket.data.id === "s-failed" && row.id === 1) || hidden;
+      return {
+        ...row,
+        ...(said === undefined ? {} : { said }),
+        ...(failed ? { failed } : {}),
+        ...(hidden ? { archived: true } : {}),
+      };
     }),
   connected(socket: Socket) {
     if (socket.data.id === "s-page-lost" && socket.data.connection > 1 && lostPage !== undefined) {

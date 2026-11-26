@@ -1213,6 +1213,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       branches: [],
       title: MAIN_BOT_NAME,
       phrase,
+      failed: main.failed === true,
       searchText: `${MAIN_BOT_NAME} main chat bot ${phrase}`.toLowerCase(),
       manageable: false,
       pinned: false,
@@ -1246,6 +1247,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       branches: [],
       title,
       phrase,
+      failed: chat.failed === true,
       searchText: `${title} ${chat.label ?? ""} ${phrase} chat bot`.toLowerCase(),
       // The four things a person may do to a chat of their own reach this row and no other: the main chat and a fork
       // belong to the session and the task that owns them.
@@ -1271,6 +1273,7 @@ const homeOf = (state: SessionState): { rows: Row[]; forks: Row[]; archivedRows:
       branches: [],
       title,
       phrase,
+      failed: conversation.failed === true,
       searchText: `${title} ${phrase}`.toLowerCase(),
       manageable: false,
       pinned: false,
