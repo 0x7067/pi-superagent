@@ -17,7 +17,7 @@ THESIS: Claim and proof. Every thing a bot says it did is followed by the eviden
 
 OWN-WORLD: One neutral scale with a slight green tint, near-black ink on near-white (dark: near-white on near-black), following the system appearance. Regions differ by fill, not lines; a hairline only where a fill cannot separate two things. Only what a person acts on is lifted by a shadow. One green accent used only where a person acts: what waits on you, Allow, the primary send. Red only for failure. Evidence sits in quiet proof insets. The platform typeface in sentence case; Ioskeley Mono only in proof. DESIGN.md holds the tokens.
 
-STORY: The visitor sees what waits on them at the top of the sidebar and answers it there; every bot row tells its state in one line; opening a bot shows its claims each with proof, and the approval above the composer.
+STORY: The visitor sees what waits on them at the top of the sidebar, under Needs you; every bot row tells its state in one line; the row opens the bot's conversation, which shows its claims each with proof and the calls it waits on as a deck above the composer, answered there.
 
 FIRST VIEWPORT: 300pt sidebar on its own fill (workspace switcher, search, Needs you rows, the bot sections with state lines). Right: sticky header with the bot's name and its details; 680pt reading column; reply, capsule caption, proof inset; approval card above the composer with Allow once as the only filled button.
 
