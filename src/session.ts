@@ -16,6 +16,8 @@ import {
   type Storage,
   type EntryId,
   Harness,
+  LiveDoc,
+  type LiveState,
   type TaskGraph,
   type Tx,
   type Wake,
@@ -145,6 +147,7 @@ import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { selectApprovals } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { entrySaid, lastSaidBack } from "./said.ts";
+import { FailedRows, rowFailed } from "./row-failure.ts";
 import {
   apiBase,
   type CommandHandlers,
@@ -427,6 +430,7 @@ export class Session extends DurableObject<SessionEnv> {
    * list, a deep link, a prompt — is refused until the restart that removes their rows from storage.
    */
   readonly #deleting = new Set<ConversationId>();
+  readonly #failedRows = new FailedRows();
 
   /**
    * The workspace was deleted: its erasure began, or finished before this object opened. Nothing opens, every entry
@@ -1038,6 +1042,19 @@ export class Session extends DurableObject<SessionEnv> {
               if (change.record.kind === PausedSchedules.definition.kind) {
                 const { paused } = change.value as unknown as { paused: ScheduledInstruction[] };
                 scheduledChanged = this.#scheduled.pause(paused) || scheduledChanged;
+                continue;
+              }
+              // A bot's newest run failed, or a later run cleared it: its row waits under Needs you, or no longer does.
+              if (
+                change.record.kind === LiveDoc.definition.kind &&
+                change.conversationId !== undefined
+              ) {
+                const id = change.conversationId;
+                const failed = rowFailed(change.value as unknown as LiveState);
+                if (this.#failedRows.turned(id, failed))
+                  void this.#sayInRow(id, failed).catch((error: unknown) =>
+                    reportError("Sending a row's failed state failed", error),
+                  );
                 continue;
               }
               // A chat a person started, named by its first message or by the person: the row and the open heading
@@ -2073,7 +2090,14 @@ export class Session extends DurableObject<SessionEnv> {
         chat?.chat === true ||
         forkTitles[String(record.id)] !== undefined;
       const said = shown ? await this.#lastSaid(record.id) : "";
-      conversations.push(said === "" ? summary : { ...summary, said });
+      const failed =
+        shown && rowFailed(await this.#harness.snapshot(LiveDoc, record.id, BACKGROUND_CONTEXT));
+      this.#failedRows.turned(record.id, failed);
+      conversations.push({
+        ...summary,
+        ...(said === "" ? {} : { said }),
+        ...(failed ? { failed } : {}),
+      });
     }
     return conversations;
   }
@@ -2083,7 +2107,7 @@ export class Session extends DurableObject<SessionEnv> {
    * is the frame every client takes (`conversation.created`), whatever version it runs. A conversation no row shows, a
    * subagent's, sends nothing.
    */
-  async #sayInRow(conversationId: ConversationId): Promise<void> {
+  async #sayInRow(conversationId: ConversationId, failed?: boolean): Promise<void> {
     if (this.#deleting.has(conversationId)) return;
     const { record, forkTitle } = await this.#harness.commit(
       async (tx) => ({
@@ -2104,10 +2128,14 @@ export class Session extends DurableObject<SessionEnv> {
             : { title: forkTitle };
     if (row === undefined) return;
     const said = await this.#lastSaid(conversationId);
-    if (said === "") return;
+    if (said === "" && failed === undefined) return;
     this.#broadcast({
       type: "conversation.created",
-      conversation: { ...conversationSummary(record, row), said },
+      conversation: {
+        ...conversationSummary(record, row),
+        ...(said === "" ? {} : { said }),
+        ...(failed === undefined ? {} : { failed }),
+      },
     });
   }
 

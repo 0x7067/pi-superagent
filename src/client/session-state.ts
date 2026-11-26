@@ -262,13 +262,19 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     case "session.forms":
       return { ...state, forms: event.forms };
     case "conversation.created": {
-      // A row changed. A change of its attributes alone carries no line: the last thing its bot said stays.
-      const said = state.conversations.find(({ id }) => id === event.conversation.id)?.said;
+      // A row changed. A change of its attributes alone carries no line and no failed state: the last ones stay.
+      const was = state.conversations.find(({ id }) => id === event.conversation.id);
       const conversations = [
         ...state.conversations.filter(({ id }) => id !== event.conversation.id),
-        event.conversation.said === undefined && said !== undefined
-          ? { ...event.conversation, said }
-          : event.conversation,
+        {
+          ...event.conversation,
+          ...(event.conversation.said === undefined && was?.said !== undefined
+            ? { said: was.said }
+            : {}),
+          ...(event.conversation.failed === undefined && was?.failed !== undefined
+            ? { failed: was.failed }
+            : {}),
+        },
       ].sort((left, right) => left.id - right.id);
       return { ...state, conversations };
     }

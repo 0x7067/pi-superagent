@@ -89,7 +89,9 @@ export const conversations: Feature = {
   rows: (socket: Socket) =>
     conversationsOf(socket.data.id).map((row) => {
       const said = SAID[socket.data.id]?.[row.id];
-      return said === undefined ? row : { ...row, said };
+      // A failed run lists its bot's row as failed, as the Worker lists it (src/row-failure.ts).
+      const failed = socket.data.id === "s-failed" && row.id === 1;
+      return { ...row, ...(said === undefined ? {} : { said }), ...(failed ? { failed } : {}) };
     }),
   connected(socket: Socket) {
     if (socket.data.id === "s-page-lost" && socket.data.connection > 1 && lostPage !== undefined) {

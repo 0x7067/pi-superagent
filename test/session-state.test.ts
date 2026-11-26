@@ -940,6 +940,43 @@ describe("session state", () => {
     ]);
   });
 
+  it("marks a row failed when its bot's run fails, keeps it through a rename, and clears it when a run starts", () => {
+    const at = (state: SessionState, frame: unknown) =>
+      sessionReducer(state, { type: "event", event: event(frame) });
+    let state = at(initialSessionState, {
+      type: "session.snapshot",
+      session: {
+        conversations: [
+          { id: 1, failed: true },
+          { id: 4, title: "Notes" },
+        ],
+      },
+    });
+    expect(state.conversations[0]?.failed).toBe(true);
+    // The row of another bot fails, then is renamed: the change of its attributes carries no failed state.
+    state = at(state, {
+      type: "conversation.created",
+      conversation: { id: 4, title: "Notes", failed: true },
+    });
+    state = at(state, {
+      type: "conversation.created",
+      conversation: { id: 4, title: "Release notes" },
+    });
+    expect(state.conversations[1]).toEqual({ id: 4, title: "Release notes", failed: true });
+    // A later run started: the row says so, and no longer waits.
+    state = at(state, {
+      type: "conversation.created",
+      conversation: { id: 4, title: "Release notes", failed: false },
+    });
+    expect(state.conversations[1]?.failed).toBe(false);
+  });
+
+  it("rejects a row whose failed state is not a boolean", () => {
+    expect(() =>
+      event({ type: "conversation.created", conversation: { id: 4, failed: "yes" } }),
+    ).toThrow("Conversation failed is invalid");
+  });
+
   it("rejects command results without a valid command discriminator", () => {
     expect(() =>
       event({

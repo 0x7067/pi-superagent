@@ -62,3 +62,15 @@ test "the person's workspaces show how much waits in each, those with something 
   clock data
   clock settle
   expect text "menu-workspace-ws-taxes" == "Taxes · 2 waiting"
+
+test "a bot whose newest run failed waits under Needs you with a red dot"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-failed"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  expect text "section-needs-heading" == "Needs you"
+  expect text "section-needs-count" == "1"
+  expect tree has "row-failed-1"
+  expect text "row-claim-1" == "The last run failed"

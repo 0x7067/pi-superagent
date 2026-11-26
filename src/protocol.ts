@@ -708,6 +708,12 @@ export interface ConversationSummary {
    * name. Absent while it has said nothing, and on a conversation no row shows.
    */
   readonly said?: string;
+  /**
+   * Whether the bot's newest run failed and no later run has started (src/row-failure.ts): its row waits under Needs
+   * you. The list sends it only when true; a row change sends it only when it turns, and a client keeps the last one it
+   * had when a change does not carry it.
+   */
+  readonly failed?: boolean;
 }
 
 /** What a person asked for one of their bots, as the app sends it: one of the verbs on a chat of their own. */
@@ -1595,6 +1601,10 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   if (value.said !== undefined) {
     if (typeof value.said !== "string") throw new Error("Conversation said is invalid");
     if (value.said !== "") summary.said = value.said;
+  }
+  if (value.failed !== undefined) {
+    if (typeof value.failed !== "boolean") throw new Error("Conversation failed is invalid");
+    summary.failed = value.failed;
   }
   return summary;
 };

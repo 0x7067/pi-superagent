@@ -356,6 +356,8 @@ shape Row
   kind: string
   title: string
   phrase: string
+  // Its bot's newest run failed and no later run has started: it waits under Needs you with a red dot.
+  failed: bool
   searchText: string
   // A chat a person started carries the four things they may do to it; no other row does, and the row's own menu is
   // the only place they appear.
@@ -733,7 +735,7 @@ fn botTier(state: string, r: Row, opened: number): number = state == "waiting" ?
 fn botOrder(tier: number, r: Row, i: number, waits: number[], since: string[], heardAt: number, opened: number): number = tier == 1 ? waits.indexOf(r.id) : (tier == 2 ? 0 - markAt(markOf(since, `f|${r.id}|`)) : (tier == 3 ? 0 - heardAt : (tier == 4 ? markAt(markOf(since, `r|${r.id}|`)) : (tier == 5 ? i : 0 - opened))))
 // What a row claims: the waiting call; for a failure the bot's own last line, else why its run stopped; for a run what
 // it is doing; else its last line.
-fn botClaim(state: string, r: Row, needs: Need[], work: Work[]): string = state == "waiting" ? needClaim(needs, r.id) : (state == "failed" ? (r.phrase != "" ? r.phrase : workDoing(work, r.id, "stuck")) : ((state == "running" and workDoing(work, r.id, "working") != "") ? workDoing(work, r.id, "working") : r.phrase))
+fn botClaim(state: string, r: Row, needs: Need[], work: Work[]): string = state == "waiting" ? needClaim(needs, r.id) : (state == "failed" ? (r.failed ? "The last run failed" : (r.phrase != "" ? r.phrase : workDoing(work, r.id, "stuck"))) : ((state == "running" and workDoing(work, r.id, "working") != "") ? workDoing(work, r.id, "working") : r.phrase))
 fn botWith(r: Row, i: number, state: string, opened: number, heardAt: number, waits: number[], since: string[], needs: Need[], work: Work[], sched: Sched[]): Bot = Bot(r=r, state=state, tier=botTier(state, r, opened), order=botOrder(botTier(state, r, opened), r, i, waits, since, heardAt, opened), claim=botClaim(state, r, needs, work), tone=(state == "failed" ? "fail" : (state == "running" ? "run" : "")), at=heardAt, next=nextRun(r.id, work, sched), opened=opened)
 fn botOf(r: Row, i: number, scope: string, active: number, marks: string[], heard: string[], since: string[], waits: number[], fails: number[], runs: number[], needs: Need[], work: Work[], sched: Sched[]): Bot = botWith(r, i, botState(r, scope, active, marks, waits, fails, runs), markAt(markOf(marks, `${scope}|${r.id}|`)), markAt(markOf(heard, `${scope}|${r.id}|`)), waits, since, needs, work, sched)
 // When a bot began to wait on the person: the earliest of its open calls' and forms' times (0 when none says).
