@@ -180,3 +180,29 @@ test "the chat picker keeps a draft in the bot it was written to"
   expect state live.active == 1
   expect state message == ""
   expect tree missing "shot-0"
+
+test "the group sheet fits the window with thirty bots: the list scrolls and Create stays in reach"
+  at "/repo"
+  size 1440x900
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "new-bot"
+  clock settle
+  tap "picker-group"
+  clock settle
+  expect layout "new-group-list" height <= 352
+  expect layout "new-group" height <= 860
+  tap "new-group-cancel"
+  clock settle
+  resize 844x390
+  clock settle
+  tap "all-chip"
+  clock settle
+  tap "new-bot"
+  clock settle
+  tap "picker-group"
+  clock settle
+  expect layout "new-group-list" height <= 132
+  expect layout "new-group" height <= 390

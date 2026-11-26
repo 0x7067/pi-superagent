@@ -268,6 +268,7 @@ component App
     grabMoved
     grabReleased
     groupCandidates
+    groupListRoom
     groupName
     groupPick
     groupPicked
@@ -651,6 +652,8 @@ component App
   // confirming the revocation of.
   state devicesError = ""
   state stalled = false
+  // Attempts in a row that never opened: two say the connection is failing, however short each wait between them.
+  state stallCount = 0
   // A silence the app itself measured (a probe or a submission left unanswered), not one the handshake gave up on.
   state silent = false
   state stallMs = 0
@@ -765,8 +768,10 @@ component App
   derive down = started and (live.status == "offline" or (stalled and live.status != "failed"))
   derive connection = not started ? "" : (down ? "offline" : (live.status == "" ? "connecting" : live.status))
   // Terminal failures show at once; transient offline waits 1.5 s before surfacing so brief hiccups never flash.
-  derive lost = connection == "failed" or (connection == "offline" and offlineShown)
-  derive connectionLabel = connection == "offline" ? "Reconnecting…" : (connection == "failed" ? "Connection failed" : "")
+  // Failing to open, attempt after attempt, is lost too: each wait between attempts is shorter than the grace below.
+  derive failingToOpen = stallCount >= 2 and live.status != "live" and connection != "failed"
+  derive lost = connection == "failed" or (connection == "offline" and offlineShown) or failingToOpen
+  derive connectionLabel = connection == "failed" ? "Connection failed" : (failingToOpen ? "Can't connect. Trying again…" : (connection == "offline" ? "Reconnecting…" : ""))
   derive trying = started and not atEntry and who != "" and not pending(list) and not blocked and not noRepo and not stalled and (waiting or pending(live))
   derive canSend = live.status == "live" and live.active != 0
   derive mac = not onWeb and viewport.pointer == "fine"
@@ -856,6 +861,8 @@ component App
     after(1, showOfflineNow)
   task offlineClear when connection != "offline" and offlineShown key="online"
     after(1, hideOfflineNow)
+  task stallClear when live.status == "live" and stallCount > 0 key="opened"
+    after(1, clearStallCount)
   task uncopyingShared when libraryCopied != "" key=`lib-${libraryCopied}`
     after(2000, clearLibraryCopied)
   task untokenCopying when tokenCopied key="tok-copy"
@@ -935,6 +942,8 @@ component App
     offlineShown = true
   action hideOfflineNow
     offlineShown = false
+  action clearStallCount
+    stallCount = 0
   action holdRows
     rememberedKey = workKey
     heldWork = live.work
@@ -962,6 +971,7 @@ component App
   action afterAbandon
     stallMs = match abandoned { case some(r) => r.retryMs, case none => 0 }
     stalled = true
+    stallCount = stallCount + 1
     waited = 0
   action confirmOpen
     send confirmed = confirmOpen(openId, attempt)
@@ -1396,10 +1406,10 @@ component App
               text "Save token"
       else if list.state == "error"
         Gate(ident="list-screen", keys=keysUp)
-          text "Connection unavailable" font-size=22 font-weight=600 role="heading" aria-level=1
-          text "Could not load sessions." color="signal.fail" testId="list-error"
+          text "Can't reach pi-superagent" font-size=22 font-weight=600 role="heading" aria-level=1
+          text "The server didn't answer. Check your connection, then try again." color="text.secondary" testId="list-error"
           button press=retryList appearance="none" min-height=44 padding="0 20px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="list-retry"
-            text "Retry"
+            text "Try again"
       else if pending(list)
         Gate(ident="list-screen", keys=keysUp)
           text "Loading…" color="text.secondary" testId="loading-list"

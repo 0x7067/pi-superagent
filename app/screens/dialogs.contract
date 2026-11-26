@@ -9,6 +9,9 @@ members App
   // The bots a group can hold: Main and every bot a person keeps, never another group.
   derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
   derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
+  // The group sheet's list of bots scrolls in what the window leaves after its name, hint and buttons, so they stay in
+  // view however many bots there are.
+  derive groupListRoom = max(132, min(352, viewport.height - 300))
   action editImport(v: string)
     importDraft = v
   action importBot
@@ -108,6 +111,7 @@ component BotDialogs
     startImportFromPicker: action
     startWithBot: action
     toggleGroupBot: action
+    groupListRoom: number
   view
     dialog id="primary-bot" aria-label="Replace primary bot" padding=20 border-radius="radius.float" max-width="26rem" width="calc(100% - 28px)" box-sizing="border-box" testId="primary-picker"
       column gap=12
@@ -116,11 +120,11 @@ component BotDialogs
         scroll max-height=260 aria-label="Active bots"
           column gap=4
             for r in groupCandidates key=r.id
-              button press=pickPrimaryBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 background-color=(primaryPick == r.id ? "surface.selected" : "transparent") aria-pressed=(primaryPick == r.id) testId=`primary-choice-${r.id}`
-                BotMark(picture=r.picture, size=24, ident=`primary-picture-${r.id}`)
-                text r.title min-width=0 overflow-wrap="anywhere"
-        if primaryError != ""
-          text primaryError role="alert" color="signal.fail" font-size=13 testId="primary-error"
+                button press=pickPrimaryBot(r.id) min-height=44 padding="0 10px" border-radius="radius.row" display="flex" align-items="center" gap=8 background-color=(primaryPick == r.id ? "surface.selected" : "transparent") aria-pressed=(primaryPick == r.id) testId=`primary-choice-${r.id}`
+                  BotMark(picture=r.picture, size=24, ident=`primary-picture-${r.id}`)
+                  text r.title min-width=0 overflow-wrap="anywhere"
+          if primaryError != ""
+            text primaryError role="alert" color="signal.fail" font-size=13 testId="primary-error"
         row gap=8 justify-content="flex-end"
           button commandfor="primary-bot" command="close" buttonStyle="bordered" min-height=44
             text "Cancel"
@@ -162,13 +166,14 @@ component BotDialogs
         text "New group chat" font-size=17 font-weight=600 role="heading" aria-level=2
         input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
         text "Pick two to six bots. Each reads what you write here and answers in its own name." font-size=13 color="text.secondary" testId="new-group-hint"
-        column gap=4
-          for r in groupCandidates key=r.id
-            button press=toggleGroupBot(r.id) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=44 padding="0 12px" border-radius="radius.row" background-color=(groupPick.includes(`|${r.id}|`) ? "surface.selected" : "transparent") aria-pressed=groupPick.includes(`|${r.id}|`) testId=`new-group-bot-${r.id}`
-              BotMark(picture=r.picture, size=24, ident=`new-group-picture-${r.id}`)
-              text r.title flex=1 min-width=0 text-align="left" font-size=14 line-clamp=1
-              if groupPick.includes(`|${r.id}|`)
-                Icon(kind="check", size=14)
+        scroll overflow-y="auto" max-height=groupListRoom testId="new-group-list"
+          column gap=4
+            for r in groupCandidates key=r.id
+              button press=toggleGroupBot(r.id) appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=44 padding="0 12px" border-radius="radius.row" background-color=(groupPick.includes(`|${r.id}|`) ? "surface.selected" : "transparent") aria-pressed=groupPick.includes(`|${r.id}|`) testId=`new-group-bot-${r.id}`
+                BotMark(picture=r.picture, size=24, ident=`new-group-picture-${r.id}`)
+                text r.title flex=1 min-width=0 text-align="left" font-size=14 line-clamp=1
+                if groupPick.includes(`|${r.id}|`)
+                  Icon(kind="check", size=14)
         row gap=8 justify-content="flex-end"
           button commandfor="new-group" command="close" buttonStyle="bordered" testId="new-group-cancel"
             text "Cancel"
