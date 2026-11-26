@@ -1450,16 +1450,16 @@ component App
               HomeScreen(sheet=true)
 
           // The settings and every bot from A to Z: a sheet of their own at full height over the sheet of every bot on a
-          // phone, the detail column on a wide window.
+          // phone, the detail column on a wide window, where they are the sidebar's destinations: no bar, so no Back.
           if routeView(e.name) == "settings" and wide
-            column navigationKey=`${e.id}` navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
+            column navigationKey=`${e.id}` navigationBar="none" navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
               SettingsScreen()
           else if routeView(e.name) == "settings"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
               SettingsScreen()
 
           if routeView(e.name) == "bots" and wide
-            column navigationKey=`${e.id}` navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
+            column navigationKey=`${e.id}` navigationBar="none" navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
               BotsScreen()
           else if routeView(e.name) == "bots"
             column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
