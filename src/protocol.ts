@@ -627,7 +627,8 @@ export const PERSON_CARD_TOOLS: readonly string[] = [
  */
 export const APPROVAL_DECIDED_KIND = "app.approval-decided";
 export type ApprovalDecided = {
-  readonly decision: "allowed" | "denied";
+  /** Always: allowed, and an Allow rule saved so the same call no longer asks. */
+  readonly decision: "allowed" | "always" | "denied";
   /** The card's sentence: what was decided. */
   readonly title: string;
   readonly at: number;
@@ -639,7 +640,9 @@ export function approvalDecided(entry: {
   if (
     entry.kind !== APPROVAL_DECIDED_KIND ||
     !isRecord(entry.data) ||
-    (entry.data.decision !== "allowed" && entry.data.decision !== "denied") ||
+    (entry.data.decision !== "allowed" &&
+      entry.data.decision !== "always" &&
+      entry.data.decision !== "denied") ||
     typeof entry.data.title !== "string" ||
     typeof entry.data.at !== "number"
   )

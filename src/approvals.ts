@@ -1028,7 +1028,8 @@ export async function decideApproval(
   // words, which its call's result carries, so it is neither.
   if (result === "delivered" && card.kind !== "question") {
     const data: ApprovalDecided = {
-      decision: input.decision === "deny" ? "denied" : "allowed",
+      decision:
+        input.decision === "deny" ? "denied" : input.decision === "always" ? "always" : "allowed",
       title: card.title,
       at: input.now,
     };

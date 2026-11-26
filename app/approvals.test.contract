@@ -239,16 +239,19 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
 
 // An answered card leaves the conversation as a quiet stamp where the call was asked: Allowed or Denied, what was
 // decided, and when. It stays when the turn folds its work away.
-test "a decided approval stays in the transcript as Allowed or Denied with what was decided"
+test "a decided approval stays in the transcript as Allowed, Always allowed or Denied with what was decided"
   at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-decided"}
   reload
   clock settle
   clock until state live.loaded == true within 15000
   expect tree has "decided-4"
-  expect text "decided-label-4" == "Allowed"
+  expect text "decided-label-4" == "Always allowed"
   expect text "decided-title-4" == "Push branch fix/retry-deploy"
   expect tree has "decided-time-4"
+  // Always allow saved a rule: the stamp leads to the rules, where it can be taken back.
+  expect tree has "decided-rules-4"
+  expect tree missing "decided-rules-7"
   expect tree has "decided-7"
   expect text "decided-label-7" == "Denied"
   expect text "decided-title-7" == "Comment on pull request #12"
@@ -268,3 +271,7 @@ test "a decided approval stays in the transcript as Allowed or Denied with what 
   expect text "tool-verb-6-0" == "Run"
   expect tree missing "tool-out-6-0-0"
   expect tree missing "tool-diag-6-0-0"
+  // The stamp of a saved rule opens the rules.
+  tap "decided-rules-4"
+  clock settle
+  expect tree has "rules-screen"

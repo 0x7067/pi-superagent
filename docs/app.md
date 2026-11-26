@@ -177,7 +177,8 @@ everything else stays quiet and legible without competing for attention.
     `Allow once` (filled accent), `Always allow` and `Deny`. A message's card names its filled button after what it
     does to the draft (`Post comment`, `Open pull request`, `Send email`), never a bare `Send` above the composer's. When several wait, a compact `1 of N` with `‹` `›`
     steppers lets the person browse them. Once a call is decided, here or from the sidebar, the card leaves and the
-    call stays in the transcript where it was asked, stamped `Allowed` or `Denied`.
+    call stays in the transcript where it was asked, stamped `Allowed`, `Denied`, or `Always allowed` with a
+    `Rules` link to the Approval rules, where the saved rule can be taken back.
   - **Single-row composer**: One compact surface holding `+` (image attach), an auto-growing
     textarea, a microphone that records a voice note the Worker transcribes into the person's message, and `↑` Send, with removable thumbnail previews above the input row when images are attached. Taking
     `Quote reply` on a message puts its author and first lines above the input row, in the same surface, with a
