@@ -42,6 +42,7 @@ builds for macOS and iOS.
 
 - [docs/architecture.md](docs/architecture.md): workspaces, bots, the computer, approvals, supervision, durability
   and the source layout.
+- [docs/app.md](docs/app.md): the app's behaviour, screen by screen.
 - [docs/integrations.md](docs/integrations.md): Slack, event triggers, email, a person's own machines, connected apps
   and the vault.
 - [docs/operations.md](docs/operations.md): local setup in detail, deploy, Cloudflare Access, configuration and CI.
