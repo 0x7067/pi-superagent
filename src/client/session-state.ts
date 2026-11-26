@@ -100,7 +100,7 @@ export interface TranscriptEntry {
   /** Who said it, when a bot spoke in a group chat: its picture and name, which the row shows above its words. */
   readonly speaker?: { readonly name: string; readonly picture: string };
   /** A person's answer to an approval card, kept as a quiet line: Allowed or Denied, and what was decided. */
-  readonly decided?: Pick<ApprovalDecided, "decision" | "title">;
+  readonly decided?: Pick<ApprovalDecided, "decision" | "title" | "savedRule">;
 }
 
 /** Entries the client has not loaded, between two it has: `after` and `upTo` are exclusive. */
@@ -566,7 +566,11 @@ function transcriptEntry(entry: EntryRecord): TranscriptEntry {
       ...base,
       role: "system",
       text: "",
-      decided: { decision: decided.decision, title: decided.title },
+      decided: {
+        decision: decided.decision,
+        title: decided.title,
+        ...(decided.savedRule === true ? { savedRule: true } : {}),
+      },
       timestamp: decided.at,
     };
   if (CompactionEntry.is(entry)) {

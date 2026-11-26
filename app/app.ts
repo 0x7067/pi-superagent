@@ -875,7 +875,7 @@ const messagesOf = (
       label =
         row.decided.decision === "denied"
           ? "Denied"
-          : row.decided.decision === "always"
+          : row.decided.savedRule === true
             ? "Always allowed"
             : "Allowed";
       detail = row.decided.title;

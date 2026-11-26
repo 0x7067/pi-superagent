@@ -401,7 +401,11 @@ describe("approvals", () => {
     ]);
     // The transcript says a rule was saved, not only that this call was allowed.
     expect(await decisions(harness, root)).toEqual([
-      expect.objectContaining({ decision: "always", title: "Comment on pull request #12" }),
+      expect.objectContaining({
+        decision: "allowed",
+        savedRule: true,
+        title: "Comment on pull request #12",
+      }),
     ]);
 
     await ask(harness, root, "[Alice]\nThank them again", "turn-2");
