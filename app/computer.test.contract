@@ -1,5 +1,6 @@
+// covers: home settings
 // The workspace's computer: a bot hands its browser's screen to the person for a step only they can do, and the person
-// opens the same live screen from the workspace menu whenever they want to watch.
+// opens the same live screen from the foot of the bot list whenever they want to watch.
 test "a bot's hand-over of the browser's screen shows a Take over button with what to do there"
   at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-computer"}
@@ -15,19 +16,17 @@ test "a bot's hand-over of the browser's screen shows a Take over button with wh
   // The hand-over waits for the person, so it stays in view when the turn folds its work away.
   expect tree has "take-over-3"
 
-test "the settings open the computer's screen"
+test "the foot of the bot list opens the computer's screen"
   at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-alpha"}
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "settings-button"
-  clock settle
-  expect text "settings-computer" == "Screen"
-  // It is a row like the rest of the settings: their 48 points.
-  expect layout "settings-computer" height == 48
-  expect layout "settings-library" height == 48
+  expect text "nav-screen" == "Screen"
+  // It is a row like the destinations beside it.
+  expect layout "nav-screen" height == 32
+  expect layout "nav-library" height == 32
 
 test "every item of the workspace switcher is a finger's 44 points on a phone"
   at "/repo"

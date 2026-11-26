@@ -63,6 +63,7 @@ test "a refused request asks for a device token in a welcome card, keeps it, and
   expect text "signin-hint" == "Your sign-in could not be confirmed."
   expect tree has "signin-reload"
   expect text "token-hint" == "Or use a device token"
+  expect text "token-source" == "Get one on a device that is signed in: Settings › Devices › Connect another device."
   type "token-input" "pst_wrong"
   tap "token-save"
   clock data
@@ -819,7 +820,7 @@ test "a person without an Access identity is welcomed for a display name once, a
   expect tree missing "name-screen"
   expect state username == "Kim Lee"
 
-test "Activity & schedules opens from the settings, and the sidebar names a failed bot and the work running"
+test "Activity opens from the foot of the bot list, and the sidebar names a failed bot and the work running"
   time-zone "UTC"
   locale "en-US"
   at "/repo"
@@ -831,9 +832,7 @@ test "Activity & schedules opens from the settings, and the sidebar names a fail
   // A failed bot is in Needs you with its red mark, and the work running has a section of its own.
   expect tree has "row-failed-8"
   expect tree has "section-working"
-  tap "settings-button"
-  clock settle
-  tap "settings-activity"
+  tap "nav-activity"
   clock settle
   expect tree has "activity-screen"
   expect text "stuck-heading" == "Stuck"
@@ -862,9 +861,7 @@ test "a routine on chosen days names its timezone when the viewer is in another,
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "settings-button"
-  clock settle
-  tap "settings-activity"
+  tap "nav-activity"
   clock settle
   // 08:00 is Lisbon's. London shares its offset in November but not its rules, so the row says whose time it is.
   expect text "scheduled-cadence-sch1" == "Weekdays at 08:00 Lisbon time"
@@ -879,9 +876,7 @@ test "a routine on chosen days in the viewer's own timezone shows its time alone
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "settings-button"
-  clock settle
-  tap "settings-activity"
+  tap "nav-activity"
   clock settle
   // The fixture names the zone Portugal; this host spells it Europe/Lisbon, the viewer's own, so no zone is named.
   expect text "scheduled-cadence-sch1" == "Weekdays at 08:00"
@@ -896,9 +891,7 @@ test "a scheduled row's long press offers the platform's own Cancel, and cancell
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "settings-button"
-  clock settle
-  tap "settings-activity"
+  tap "nav-activity"
   clock settle
   expect tree has "scheduled-sch1"
   // The row itself keeps its words; its menu is the platform's own, opened by a long press (a right click here).
@@ -921,9 +914,7 @@ test "a scheduled row's menu pauses and resumes it, and its Recent runs say how 
   reload
   clock settle
   clock until state live.scheduled.length == 2 within 15000
-  tap "settings-button"
-  clock settle
-  tap "settings-activity"
+  tap "nav-activity"
   clock settle
   // The routine's own runs fold under its row; a one-off that has not run has none.
   expect tree missing "runs-toggle-sch2"
@@ -1038,9 +1029,7 @@ test "Activity holds its rows through a momentary gap in the session's tasks"
   clock until state live.work.length == 6 within 15000
   tap "all-chip"
   clock settle
-  tap "settings-button"
-  clock settle
-  tap "settings-activity"
+  tap "nav-activity"
   clock settle
   // A graph that empties for a moment leaves the sheet's rows where they are.
   request POST "/test/activity" {"tasks": "none"}

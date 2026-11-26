@@ -144,11 +144,21 @@ members App
           rulesAllows = r.allows
       case none
         rulesError = ""
-  // The settings list, pushed from the gear: inside the sheet on a phone, the detail column on a wide window.
+  // The settings list, from the gear: a sheet of its own at full height on a phone, the detail column on a wide window.
+  // On a wide window the settings and every bot from A to Z are the sidebar's own destinations: one takes the other's
+  // place rather than stacking on it, so the sidebar's highlight says where the person is and no Back is needed.
+  derive paneDest = wide and (routeView(top(nav).name) == "settings" or routeView(top(nav).name) == "bots") ? routeView(top(nav).name) : ""
   action openSettings
-    nav = push(nav, scopePath(scopeId, "/settings"))
+    if not wide
+      sheetTall = true
+    openDest("/settings")
   action openBots
-    nav = push(nav, scopePath(scopeId, "/bots"))
+    if not wide
+      sheetTall = true
+    openDest("/bots")
+  action openDest(route: string)
+    let url = scopePath(scopeId, route)
+    nav = paneDest != "" ? replace(nav, url) : push(nav, url)
   action openHit(h: Hit)
     // `follow` pops the sheet and forgets any earlier target; the hit's own target is set after it.
     follow(scopePath(scopeId, `/chat/${h.conversationId}`))
@@ -214,10 +224,13 @@ component HomeScreen
     newWorkspace: action
     nowMs: number
     onWeb: bool
+    openActivity: action
     openBots: action
     openHit: action
+    openLibrary: action
     openSettings: action
     openWorkspace: action
+    paneDest: string
     phone: bool
     pinBots: Bot[]
     recentBots: Bot[]
@@ -273,22 +286,24 @@ component HomeScreen
           background-color="surface.hover"
           color="text.primary"
         Icon(kind="compose", size=(big ? 20 : 16))
-      button press=openSettings appearance="none" width=(big ? 44 : 30) height=(big ? 44 : 30) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Settings" testId="settings-button"
+      button press=openSettings appearance="none" aria-current=(paneDest == "settings" ? "page" : "false") background-color=(paneDest == "settings" ? "surface.selected" : "transparent") width=(big ? 44 : 30) height=(big ? 44 : 30) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Settings" testId="settings-button"
         :hover
           background-color="surface.hover"
           color="text.primary"
         Icon(kind="gear", size=(big ? 20 : 16))
-    // Every workspace of the person's, the repository's first, the open one checked, and a new one: where a person
-    // switches.
+    // Every workspace of the person's, the repository's first and marked as the team's, the open one checked, and a new
+    // one: where a person switches.
     column id="workspace-menu" popover="auto" role="menu" aria-label="Workspaces"
       if spaceRepo != "" and scopeId != ""
         link href="/repo/chat/1" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="workspace-repo"
           :hover
             background-color="surface.hover"
           text spaceRepo
+          text "Team" margin-left="auto" padding-left=12 font-size=13 color="text.tertiary" testId="workspace-repo-kind"
       else if spaceRepo != ""
-        button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true min-height=(phone ? 44 : 30) testId="workspace-repo"
+        button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true display="flex" align-items="center" min-height=(phone ? 44 : 30) testId="workspace-repo"
           text spaceRepo
+          text "Team" margin-left="auto" padding-left=12 font-size=13 color="text.tertiary" testId="workspace-repo-kind"
       for w in spaceRows key=w.id
         if scopeId != `ws:${w.id}`
           button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceOpenedPending testId=`menu-workspace-${w.id}`
@@ -298,7 +313,7 @@ component HomeScreen
             text spaceLabel(w)
       hr
       button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceMadePending testId="menu-new-workspace"
-        text "Create workspace…"
+        text "New workspace"
       if token != ""
         hr
         button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-disconnect"
@@ -390,7 +405,7 @@ component HomeScreen
               for b, i in recentBots key=b.r.id
                 BotRow(b=b, tag="row", claim=(b.state == "new" ? b.r.phrase : ""), tone="", stamp=whenShort(max(b.at, b.opened), nowMs, time.utcOffset), first=(i == 0), big=big)
           if allRows.length > 0
-            button press=openBots appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId="all-bots"
+            button press=openBots appearance="none" aria-current=(paneDest == "bots" ? "page" : "false") background-color=(paneDest == "bots" ? "surface.selected" : "transparent") box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId="all-bots"
               :hover
                 background-color="surface.hover"
               text "All bots" font-size=(big ? 17 : 13) font-weight=600
@@ -398,6 +413,46 @@ component HomeScreen
               row flex=1
               row color="text.tertiary"
                 Icon(kind="chevron-right", size=(big ? 13 : 11))
+          // The places a person goes, below what waits for them: not settings, so not behind the gear.
+          column testId="destinations"
+            NavRow(icon="clock", label="Activity", detail=(sheetScheduled.length > 0 ? `${sheetScheduled.length} scheduled` : ""), press=openActivity, href="", big=big, ident="nav-activity")
+            NavRow(icon="book", label="Library", detail="", press=openLibrary, href="", big=big, ident="nav-library")
+            // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
+            if live.computerUrl != ""
+              NavRow(icon="monitor", label="Screen", detail="", press=openLibrary, href=live.computerUrl, big=big, ident="nav-screen")
+
+// A destination at the foot of the list: its icon, its name, a quiet count, and a chevron, or an arrow for a page that
+// opens outside the app.
+component NavRow
+  props
+    icon: string
+    label: string
+    detail: string
+    press: action
+    href: string
+    big: bool
+    ident: string
+  view
+    if href != ""
+      link href=href target="_blank" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId=ident
+        :hover
+          background-color="surface.hover"
+        row width=(big ? 22 : 16) flex-shrink=0 justify-content="center" color="text.secondary"
+          Icon(kind=icon, size=(big ? 17 : 13))
+        text label flex=1 font-size=(big ? 17 : 13)
+        row color="text.tertiary"
+          Icon(kind="external", size=(big ? 12 : 10))
+    else
+      button press=press appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId=ident
+        :hover
+          background-color="surface.hover"
+        row width=(big ? 22 : 16) flex-shrink=0 justify-content="center" color="text.secondary"
+          Icon(kind=icon, size=(big ? 17 : 13))
+        text label flex=1 text-align="left" font-size=(big ? 17 : 13)
+        if detail != ""
+          text detail font-size=(big ? 15 : 12) color="text.tertiary" font-variant-numeric="tabular-nums" testId=`${ident}-detail`
+        row color="text.tertiary"
+          Icon(kind="chevron-right", size=(big ? 13 : 11))
 
 // Every bot from A to Z, hidden ones too, each with its swipe and its menu: what the sections leave out is here.
 component BotsScreen
@@ -448,6 +503,7 @@ component BotRow
     live: Live
     needIds: number[]
     failIds: number[]
+    paneDest: string
     scopeId: string
     setChatArchive: action
     setChatPicture: action
@@ -460,7 +516,7 @@ component BotRow
     if b.r.manageable
       scroll swipeContent="row" swipeTrailing="pin more" display="flex" overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory" testId=`${tag}-swipe-${b.r.id}`
         row id="row" width="100%" flex-shrink=0 scroll-snap-align="start" box-sizing="border-box" contextmenu=aimRow(b.r.id) contextPopover=menu
-          BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and b.r.id == live.active), scope=scopeId)
+          BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and paneDest == "" and b.r.id == live.active), scope=scopeId)
         button id="pin" press=setChatPin(b.r.id, not b.r.pinned) appearance="none" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 width=76 flex-shrink=0 scroll-snap-align="start" padding=0 background-color="text.secondary" color="surface.page" font-size=12 font-weight=500 aria-label=(b.r.pinned ? "Unpin" : "Pin") testId=`${tag}-pin-${b.r.id}`
           Icon(kind="pin", size=16)
           text (b.r.pinned ? "Unpin" : "Pin")
@@ -501,7 +557,7 @@ component BotRow
         button press=askChatDelete(b.r.id, b.r.title) destructive=true popovertarget=menu popovertargetaction="hide" min-height=(big ? 44 : 28) testId=`${items}-delete-${b.r.id}`
           text "Delete"
     else
-      BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and b.r.id == live.active), scope=scopeId)
+      BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and paneDest == "" and b.r.id == live.active), scope=scopeId)
     if b.r.branches.length > 0 and (tag == "az" or not filtering)
       column role="group" aria-label=`Forks of ${b.r.title}` testId=`${tag}-branches-${b.r.id}`
         for f in b.r.branches key=f.id

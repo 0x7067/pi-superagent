@@ -491,7 +491,7 @@ component ChatScreen
                               button press=newBot(true) disabled=(live.status != "live" or madePending) appearance="none" min-height=(phone ? 44 : 32) padding=(phone ? "0 16px" : "0 14px") border-radius="radius.pill" background-color="surface.chip" color="text.primary" font-size=(phone ? 15 : 13) font-weight=500 transition="background-color 140ms ease" testId="starter-bot"
                                 :hover
                                   background-color="surface.hover"
-                                text "Set up a focused bot"
+                                text "Create a bot"
                   else if emptyChat
                     column flex=1 align-items="center" justify-content="center" gap=6 padding="48px 16px"
                       BotMark(picture=activePicture, size=48, ident="empty-bot-picture")

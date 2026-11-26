@@ -279,14 +279,17 @@ component BackBar
     back: action
     phone: bool
     sheetOpen: bool
+    wide: bool
   view
+    // On a wide window its pages are the sidebar's destinations, which the sidebar leaves: no Back.
     header display="flex" align-items="center" flex-shrink=0 min-height=(phone ? 52 : 48) padding="0 8px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
       row width=(phone ? 66 : 88) flex-shrink=0
-        button id="back" press=back appearance="none" display="flex" align-items="center" gap=2 min-height=44 padding="0 10px 0 4px" border-radius="radius.control" background-color="transparent" font-size=17 color="text.primary" transition="background-color 140ms ease" aria-label=(sheetOpen ? "Back to all bots" : "Back") testId=`${ident}-back`
-          :hover
-            background-color="surface.hover"
-          Icon(kind="chevron-left", size=18)
-          text (sheetOpen ? "Bots" : "Back")
+        if not wide
+          button id="back" press=back appearance="none" display="flex" align-items="center" gap=2 min-height=44 padding="0 10px 0 4px" border-radius="radius.control" background-color="transparent" font-size=17 color="text.primary" transition="background-color 140ms ease" aria-label=(sheetOpen ? "Back to all bots" : "Back") testId=`${ident}-back`
+            :hover
+              background-color="surface.hover"
+            Icon(kind="chevron-left", size=18)
+            text (sheetOpen ? "Bots" : "Back")
       text title flex=1 min-width=0 font-size=17 font-weight=600 text-align="center" line-clamp=1 role="heading" aria-level=2 testId=`${ident}-title`
       row width=(phone ? 66 : 88) flex-shrink=0 aria-hidden=true
 

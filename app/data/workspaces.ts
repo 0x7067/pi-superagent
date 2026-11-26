@@ -50,7 +50,7 @@ const listWorkspaces = async (token: string): Promise<Result<"listWorkspaces">> 
               title:
                 "title" in value && typeof value.title === "string" && value.title !== ""
                   ? value.title
-                  : "New workspace",
+                  : "My workspace",
               // What waits for the person there, as its session last counted: absent while nothing does.
               pending:
                 "pending" in value && typeof value.pending === "number" && value.pending > 0

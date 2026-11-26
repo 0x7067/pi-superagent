@@ -9,6 +9,7 @@ import {
 } from "./devices.ts";
 import { newTemplateCode, parseTemplate, type TemplateStore } from "./templates.ts";
 import {
+  placeholderName,
   RETIRED_INSTANCE_PREFIX,
   type WorkspaceId,
   type WorkspaceOwner,
@@ -50,13 +51,14 @@ type WorkspaceRow = {
   readonly title: string | null;
   readonly created_at: number;
   readonly pending: number;
+  readonly ordinal: number;
 };
 
 const workspaceSummary = (row: WorkspaceRow): WorkspaceSummary => {
   const title = row.name !== "" ? row.name : (row.title ?? "");
   return {
     id: row.id,
-    ...(title === "" ? {} : { title }),
+    title: title !== "" ? title : placeholderName(row.ordinal),
     createdAt: row.created_at,
     ...(row.pending > 0 ? { pending: row.pending } : {}),
   };
@@ -171,6 +173,17 @@ export class SessionIndex extends DurableObject<Env> {
     // `pending` came later still: what waits for the person in it, as its session last counted.
     if (!columns.includes("pending"))
       sql.exec("ALTER TABLE workspaces ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
+    // `ordinal` came after that: which of its person's workspaces each one is, in the order they were made, given once
+    // so its placeholder name never shifts. Those made before it are numbered by when they were made.
+    if (!columns.includes("ordinal")) {
+      sql.exec("ALTER TABLE workspaces ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0");
+      sql.exec(`UPDATE workspaces SET ordinal = (
+        SELECT COUNT(*) FROM workspaces AS earlier
+        WHERE earlier.owner = workspaces.owner
+          AND (earlier.created_at < workspaces.created_at
+            OR (earlier.created_at = workspaces.created_at AND earlier.id <= workspaces.id))
+      )`);
+    }
     this.#workspacesReady = true;
     return sql;
   }
@@ -189,11 +202,14 @@ export class SessionIndex extends DurableObject<Env> {
     if (sql.exec("SELECT 1 FROM deleted_workspaces WHERE id = ?", id).toArray().length > 0)
       return undefined;
     sql.exec(
-      "INSERT INTO workspaces (id, owner, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+      `INSERT INTO workspaces (id, owner, name, created_at, ordinal)
+        VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM workspaces WHERE owner = ?))
+        ON CONFLICT (id) DO NOTHING`,
       id,
       owner,
       name,
       at,
+      owner,
     );
     return this.ownedWorkspace(owner, id);
   }
@@ -201,7 +217,7 @@ export class SessionIndex extends DurableObject<Env> {
   ownedWorkspace(owner: WorkspaceOwner, id: WorkspaceId): WorkspaceSummary | undefined {
     const row = this.#workspaceDirectory()
       .exec<WorkspaceRow>(
-        "SELECT id, name, title, created_at, pending FROM workspaces WHERE owner = ? AND id = ? AND deleting_at IS NULL",
+        "SELECT id, name, title, created_at, pending, ordinal FROM workspaces WHERE owner = ? AND id = ? AND deleting_at IS NULL",
         owner,
         id,
       )
@@ -212,7 +228,7 @@ export class SessionIndex extends DurableObject<Env> {
   listWorkspaces(owner: WorkspaceOwner): WorkspaceSummary[] {
     return this.#workspaceDirectory()
       .exec<WorkspaceRow>(
-        "SELECT id, name, title, created_at, pending FROM workspaces WHERE owner = ? AND deleting_at IS NULL ORDER BY created_at DESC, id",
+        "SELECT id, name, title, created_at, pending, ordinal FROM workspaces WHERE owner = ? AND deleting_at IS NULL ORDER BY created_at DESC, id",
         owner,
       )
       .toArray()

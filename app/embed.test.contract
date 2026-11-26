@@ -95,10 +95,7 @@ test "a page removed from the Library takes its waiting proposal along, and anot
   clock settle
   clock until state live.loaded == true within 15000
   clock until state proposalText == "Mark step 2 done" within 15000
-  tap "settings-button"
-  clock settle
-  clock settle
-  tap "settings-library"
+  tap "nav-library"
   clock settle
   tap "library-p50" contextmenu
   clock settle

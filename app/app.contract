@@ -55,6 +55,7 @@ routes nav
 component App
   provide
     failIds
+    paneDest
     needIds
     accountLabel
     activeForms
@@ -735,7 +736,9 @@ component App
   derive needsSignin = not pending(list) and (list.state == "signin" or (list.state == "token" and token == "" and page.navigationType != ""))
   derive blocked = needsToken or needsSignin
   derive noRepo = not pending(list) and list.state == "none"
-  derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : s.title, case none => "" }
+  // A workspace's name comes from the person's list, which names an untitled one (My workspace, Workspace 2, …).
+  derive scopeTitle = match spaces.workspaces.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
+  derive repoName = match first(list.sessions) { case some(s) => s.repo != "" ? s.repo : (scopeTitle != "" ? scopeTitle : s.title), case none => "" }
   resource identity = loadIdentity(token, scopeId) with username when not blocked and not noRepo as shape Identity else empty()
   // The person's workspaces, wherever they are: the gate offers them when nothing is served, and the menu lists them.
   resource spaces = listWorkspaces(token) when not blocked as shape WorkspaceList else empty()
@@ -1378,7 +1381,9 @@ component App
                 text "Sign in again"
             text "Or use a device token" testId="token-hint" font-size=13 color="text.secondary" padding-top=6
           else
-            text (token == "" ? "Paste a device token from an active session to continue." : "That token was refused. Paste a new one.") testId="token-hint" color=(token == "" ? "text.secondary" : "signal.fail")
+            text (token == "" ? "Paste a device token to continue." : "That token was refused. Paste a new one.") testId="token-hint" color=(token == "" ? "text.secondary" : "signal.fail")
+          // Where a token comes from, so a person without one knows where to get it.
+          text "Get one on a device that is signed in: Settings › Devices › Connect another device." font-size=13 color="text.secondary" testId="token-source"
           input value=tokenDraft input=editTokenDraft submit=saveToken placeholder="Device token" aria-label="Device token" type="password" min-height=44 padding="0 14px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="token-input"
           if needsSignin and onWeb
             button press=saveToken buttonStyle="bordered" min-height=44 testId="token-save"

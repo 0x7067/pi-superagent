@@ -6,6 +6,8 @@ import { deletedChats, personChats } from "./chats.ts";
 export let primaryHeld: (() => void)[] = [];
 /** The workspaces the person made in this run, newest first, with what waits for them in each. */
 export const workspaces: Array<{ id: string; title: string; pending?: number }> = [];
+/** How many workspaces the person has made in this run, for an unnamed one's placeholder name, as the Worker numbers it. */
+let made = 0;
 const workspacePrimaryBots = new Map<string, number>();
 
 export const workspacesFeature: Feature = {
@@ -22,7 +24,7 @@ export const workspacesFeature: Feature = {
     // while it opens; scripts/app-shot.mjs waits for a live chat, so it is taken with `exact-build.mjs shot` directly.
     mode.primary = scenario === "s-entry-held" ? "hold" : "ok";
     if (scenario === "s-entry-held")
-      workspaces.splice(0, workspaces.length, { id: "ws-a", title: "New workspace" });
+      workspaces.splice(0, workspaces.length, { id: "ws-a", title: "My workspace" });
   },
   snapshot: (socket: Socket) =>
     workspacePrimaryBots.has(socket.data.workspace)
@@ -38,10 +40,16 @@ export const workspacesFeature: Feature = {
             .catch(() => ({}))
             .then((body: { id?: unknown }) => {
               const id = typeof body.id === "string" ? body.id : `ws-${workspaces.length + 1}`;
-              if (!workspaces.some((each) => each.id === id))
-                workspaces.unshift({ id, title: "New workspace" });
+              if (!workspaces.some((each) => each.id === id)) {
+                made = workspaces.length === 0 ? 1 : made + 1;
+                workspaces.unshift({
+                  id,
+                  title: made === 1 ? "My workspace" : `Workspace ${made}`,
+                });
+              }
+              const title = workspaces.find((each) => each.id === id)?.title ?? "";
               return json({
-                workspace: { id, title: "New workspace", url: `/ws/${id}?open=primary` },
+                workspace: { id, title, url: `/ws/${id}?open=primary` },
               });
             });
         return json({
@@ -97,7 +105,14 @@ export const workspacesFeature: Feature = {
     (request, { path, workspace }) => {
       if (workspace !== undefined && path === "/api/sessions")
         return json({
-          sessions: [{ id: "repo", title: "New workspace", repo: "", activeAt: 2000 }],
+          sessions: [
+            {
+              id: "repo",
+              title: workspaces.find((each) => each.id === workspace)?.title ?? "",
+              repo: "",
+              activeAt: 2000,
+            },
+          ],
         });
       return undefined;
     },
