@@ -466,7 +466,7 @@ describe("every kind of entry the reducer makes", () => {
   });
 
   // pi-durable writes the model's system prompt, and each change to it, into the transcript for the model. The chat
-  // shows people's words and the bots' answers (PRODUCT.md), so none of it is a row: not the prompt that opens a new
+  // shows people's words and the bots' answers (docs/app.md), so none of it is a row: not the prompt that opens a new
   // bot's conversation, and not the clock that moves on between two requests.
   it("leaves the model's system prompt and its updates out of the chat", () => {
     const snapshot = conversationSnapshot(1, view(entries));

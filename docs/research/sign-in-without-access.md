@@ -33,7 +33,7 @@ From `src/auth.ts` and `src/index.ts` at `62a7ddf`:
   (`src/index.ts:127-135`), and `withVerifiedIdentity` passes it to the session as `x-superagent-identity`.
 - **Device tokens come only from an interactive sign-in.** `/api/tokens` mints one only for `via: "access"`
   (`src/index.ts:138-152`), so a device token cannot renew itself. The native apps sign in by pasting one
-  (`PRODUCT.md:162`).
+  (PRODUCT.md, Capabilities and Constraints).
 - **Some routes stay public.** `/api/github/webhook` and `/api/slack/events` check their own signatures before
   `authorize()` runs (`src/index.ts:27`, `src/index.ts:52`), so they must stay reachable without sign-in.
 
@@ -123,7 +123,7 @@ leave the webhook routes public.
 
 ### `ADMIN_TOKEN` only
 
-- **Fit.** Works today with no change: the web sign-in screen already has a token field (`PRODUCT.md:162`).
+- **Fit.** Works today with no change: the web sign-in screen already has a token field (PRODUCT.md, Capabilities and Constraints).
 - **Limits.** One shared secret, no per-person name (`/api/identity` returns 404), and no way to revoke one device.
 
 ## UNVERIFIED

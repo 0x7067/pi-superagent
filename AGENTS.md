@@ -15,7 +15,7 @@ possible, and give as much value as possible_, decides every design question her
   pull request; the bots' departures are approved in ADR 0001.
 
 [README.md](README.md) gives the overview and how to run, test and deploy it; `docs/architecture.md`,
-`docs/integrations.md` and `docs/operations.md` hold the detail.
+`docs/app.md`, `docs/integrations.md` and `docs/operations.md` hold the detail.
 
 ## Working on this repository
 
