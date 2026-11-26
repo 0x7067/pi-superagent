@@ -869,10 +869,15 @@ const messagesOf = (
       role = "note";
       detail = "failed";
     }
-    // A person's answer to an approval card: a quiet stamp of Allowed or Denied, and what was decided.
+    // A person's answer to an approval card: a quiet stamp of Allowed, Always allowed or Denied, and what was decided.
     if (row.decided !== undefined) {
       role = "decided";
-      label = row.decided.decision === "denied" ? "Denied" : "Allowed";
+      label =
+        row.decided.decision === "denied"
+          ? "Denied"
+          : row.decided.savedRule === true
+            ? "Always allowed"
+            : "Allowed";
       detail = row.decided.title;
       paragraphs = [];
     }

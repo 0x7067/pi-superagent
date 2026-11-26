@@ -628,6 +628,11 @@ export const PERSON_CARD_TOOLS: readonly string[] = [
 export const APPROVAL_DECIDED_KIND = "app.approval-decided";
 export type ApprovalDecided = {
   readonly decision: "allowed" | "denied";
+  /**
+   * Allowed with Always allow: an Allow rule was saved, so the same call no longer asks. A field of its own, so an
+   * older app that knows only `allowed` and `denied` still draws the stamp.
+   */
+  readonly savedRule?: boolean;
   /** The card's sentence: what was decided. */
   readonly title: string;
   readonly at: number;
@@ -644,7 +649,12 @@ export function approvalDecided(entry: {
     typeof entry.data.at !== "number"
   )
     return undefined;
-  return { decision: entry.data.decision, title: entry.data.title, at: entry.data.at };
+  return {
+    decision: entry.data.decision,
+    title: entry.data.title,
+    at: entry.data.at,
+    ...(entry.data.savedRule === true ? { savedRule: true } : {}),
+  };
 }
 
 /** A user input waiting in a conversation's inbox for the current turn to finish. */

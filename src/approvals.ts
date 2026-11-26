@@ -1029,6 +1029,7 @@ export async function decideApproval(
   if (result === "delivered" && card.kind !== "question") {
     const data: ApprovalDecided = {
       decision: input.decision === "deny" ? "denied" : "allowed",
+      ...(input.decision === "always" ? { savedRule: true } : {}),
       title: card.title,
       at: input.now,
     };

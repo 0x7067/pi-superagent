@@ -542,11 +542,16 @@ export const view = (socket: Socket, conversationId: number): unknown => {
   }
   if (socket.data.id === "s-decided" && conversationId === 1) {
     // As src/approvals.ts writes a person's answer: a passive entry beside the call, outside the model's context.
-    const decided = (id: number, decision: "allowed" | "denied", title: string) => ({
+    const decided = (
+      id: number,
+      decision: "allowed" | "denied",
+      title: string,
+      savedRule = false,
+    ) => ({
       id,
       conversationId: 1,
       kind: "app.approval-decided",
-      data: { decision, title, at: stamp(id) },
+      data: { decision, title, at: stamp(id), ...(savedRule ? { savedRule: true } : {}) },
     });
     const push = {
       id: "p1",
@@ -561,7 +566,7 @@ export const view = (socket: Socket, conversationId: number): unknown => {
     entries = [
       user(2, 1, "[kim]\nPush the retry fix and answer Ana's review on #12."),
       requesting(3, "", [push]),
-      decided(4, "allowed", "Push branch fix/retry-deploy"),
+      decided(4, "allowed", "Push branch fix/retry-deploy", true),
       resulting(
         5,
         push,

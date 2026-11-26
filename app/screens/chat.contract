@@ -359,6 +359,7 @@ component ChatScreen
     openConfig: action
     openLightbox: action
     openRequestedPlugin: action
+    openRules: action
     pageProposed: action
     pageSentPending: bool
     panelShown: bool
@@ -565,6 +566,13 @@ component ChatScreen
                             text "·" flex-shrink=0 aria-hidden=true
                             row flex-shrink=0
                               Stamp(at=m.at, day=today, offset=time.utcOffset, dateId=`decided-date-${m.id}`, timeId=`decided-time-${m.id}`, seconds=false)
+                          // Always allow saved a rule that outlives this call: where to see it and take it back.
+                          if m.label == "Always allowed"
+                            text "·" flex-shrink=0 aria-hidden=true
+                            button press=openRules appearance="none" flex-shrink=0 min-height=(phone ? 44 : 24) padding="0 4px" border-radius="radius.row" background-color="transparent" font-size=12 font-weight=500 color="text.secondary" text-decoration="underline" aria-label="Approval rules" testId=`decided-rules-${m.id}`
+                              :hover
+                                color="text.primary"
+                              text "Rules"
                       if m.role != "user" and m.role != "note" and m.role != "decided" and m.label != ""
                         column gap=10 testId=`prose-${m.id}`
                           // In a group chat, each answer wears the name and picture of the bot that gave it.
@@ -748,10 +756,12 @@ component ChatScreen
                                   text "·" color="text.tertiary" aria-hidden=true
                                   text m.turnFailure color="text.secondary" testId=`turn-failure-reason-${m.id}`
                                 if m.turnRetry != "" and canSend
-                                  button press=tryAgain(m.turnRetry) appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) margin=(phone ? "-10px 0" : "-4px 0") padding="0 10px" border-radius="radius.pill" background-color="surface.chip" font-size=12 font-weight=600 color="text.primary" testId=`turn-retry-${m.id}`
-                                    :hover
-                                      background-color="surface.hover"
-                                    text "Try again"
+                                  // A finger's target on a phone, drawn at the caption's size: the pill sits inside it.
+                                  button press=tryAgain(m.turnRetry) appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) margin=(phone ? "-10px 0" : "-4px 0") padding=0 background-color="transparent" font-size=12 font-weight=600 color="text.primary" testId=`turn-retry-${m.id}`
+                                    row align-items="center" height=28 padding="0 10px" border-radius="radius.pill" background-color="surface.chip"
+                                      :hover
+                                        background-color="surface.hover"
+                                      text "Try again"
                             // The caption is the fold's own button when the turn folds, so the words open it too.
                             if m.turnFolds
                               button press=toggleTurn(m.turnId) appearance="none" retainFocus=true display="flex" align-items="center" justify-content="center" gap=5 min-height=(phone ? 44 : 24) min-width=(phone ? 44 : 24) margin=(phone ? "-10px 0 -10px -6px" : "0 0 0 -6px") padding="0 6px" border-radius="radius.row" font-size=12 color="text.tertiary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(foldsOpen.includes(`|t${m.turnId}|`)) aria-label=(foldsOpen.includes(`|t${m.turnId}|`) ? "Hide the turn's work" : "Show the turn's work") testId=`turn-toggle-${m.id}`
