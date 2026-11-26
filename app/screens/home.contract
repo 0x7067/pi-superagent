@@ -19,14 +19,20 @@ members App
   // makes it tall, and tapped or dragged down makes it half height again, or closes it from there.
   state sheetTall = false
   state grabDy = 0
+  // A window too short for half a sheet holds All at full height: the grabber closes it rather than offer a height.
   action toggleSheetTall
-    sheetTall = not sheetTall
+    if shortView
+      nav = back(nav)
+    else
+      sheetTall = not sheetTall
   action grabMoved(dx: number, dy: number)
     grabDy = grabDy + dy
   action grabReleased(vx: number, vy: number)
     let dy = grabDy
     grabDy = 0
-    if dy < -24
+    if dy > 24 and shortView
+      nav = back(nav)
+    else if dy < -24
       sheetTall = true
     else if dy > 24 and sheetTall
       sheetTall = false
@@ -255,6 +261,7 @@ component HomeScreen
     time: Time
     today: string
     sheetTall: bool
+    shortView: bool
     toggleSheetTall: action
     toggleSidebar: action
     token: string
@@ -270,7 +277,7 @@ component HomeScreen
     // The workspace's name opens the switcher; a new bot and the settings at the trailing edge, quiet.
     header position="relative" display="flex" align-items="center" gap=2 padding=(big ? "14px 10px 4px 16px" : "12px 8px 6px 12px") border-bottom-width=0 background-color=(sheet ? "surface.page" : "surface.sidebar") testId="sidebar-header"
       if sheet and onWeb
-        button press=toggleSheetTall pan=grabMoved panrelease=grabReleased appearance="none" position="absolute" top=0 left="50%" margin-left=-44 width=88 height=20 padding=0 display="flex" align-items="flex-start" justify-content="center" touch-action="none" aria-label=(sheetTall ? "Half height" : "Full height") aria-expanded=sheetTall testId="sheet-grabber"
+        button press=toggleSheetTall pan=grabMoved panrelease=grabReleased appearance="none" position="absolute" top=0 left="50%" margin-left=-44 width=88 height=20 padding=0 display="flex" align-items="flex-start" justify-content="center" touch-action="none" aria-label=(shortView ? "Close" : sheetTall ? "Half height" : "Full height") aria-expanded=sheetTall testId="sheet-grabber"
           row width=36 height=5 margin-top=6 border-radius="radius.pill" background-color="line.strong" aria-hidden=true
       if wideWeb and not sheet
         SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
@@ -404,7 +411,21 @@ component HomeScreen
             Section(title="Recent", count=0, key="recent", big=big)
               for b, i in recentBots key=b.r.id
                 BotRow(b=b, tag="row", claim=(b.state == "new" ? b.r.phrase : ""), tone="", stamp=whenShort(max(b.at, b.opened), nowMs, time.utcOffset), first=(i == 0), big=big)
-          if allRows.length > 0
+    // The places a person goes, held in view below the list however long it grows, and below what waits for them:
+    // not settings, so not behind the gear. A phone's sheet puts them in one row, so the list keeps its room.
+    if searchTerm.length < 2
+      column flex-shrink=0 padding="6px 8px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color=(sheet ? "surface.page" : "surface.sidebar") testId="destinations"
+        if big
+          row gap=4
+            if azBots.length > 1
+              NavTile(icon="chat", label="All bots", press=openBots, href="", ident="all-bots")
+            NavTile(icon="clock", label="Activity", press=openActivity, href="", ident="nav-activity")
+            NavTile(icon="book", label="Library", press=openLibrary, href="", ident="nav-library")
+            if live.computerUrl != ""
+              NavTile(icon="monitor", label="Screen", press=openLibrary, href=live.computerUrl, ident="nav-screen")
+        else
+          // With one bot the list already shows it: All bots would only name it twice.
+          if azBots.length > 1
             button press=openBots appearance="none" aria-current=(paneDest == "bots" ? "page" : "false") background-color=(paneDest == "bots" ? "surface.selected" : "transparent") box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId="all-bots"
               :hover
                 background-color="surface.hover"
@@ -413,13 +434,35 @@ component HomeScreen
               row flex=1
               row color="text.tertiary"
                 Icon(kind="chevron-right", size=(big ? 13 : 11))
-          // The places a person goes, below what waits for them: not settings, so not behind the gear.
-          column testId="destinations"
-            NavRow(icon="clock", label="Activity", detail=(sheetScheduled.length > 0 ? `${sheetScheduled.length} scheduled` : ""), press=openActivity, href="", big=big, ident="nav-activity")
-            NavRow(icon="book", label="Library", detail="", press=openLibrary, href="", big=big, ident="nav-library")
-            // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
-            if live.computerUrl != ""
-              NavRow(icon="monitor", label="Screen", detail="", press=openLibrary, href=live.computerUrl, big=big, ident="nav-screen")
+          NavRow(icon="clock", label="Activity", detail=(sheetScheduled.length > 0 ? `${sheetScheduled.length} scheduled` : ""), press=openActivity, href="", big=big, ident="nav-activity")
+          NavRow(icon="book", label="Library", detail="", press=openLibrary, href="", big=big, ident="nav-library")
+          // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
+          if live.computerUrl != ""
+            NavRow(icon="monitor", label="Screen", detail="", press=openLibrary, href=live.computerUrl, big=big, ident="nav-screen")
+
+// A destination on a phone's sheet: its icon over its name, an equal share of the row each.
+component NavTile
+  props
+    icon: string
+    label: string
+    press: action
+    href: string
+    ident: string
+  view
+    if href != ""
+      link href=href target="_blank" flex=1 min-width=0 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=4 min-height=56 border-radius="radius.control" color="text.primary" testId=ident
+        :hover
+          background-color="surface.hover"
+        row color="text.secondary"
+          Icon(kind=icon, size=19)
+        text label font-size=12 line-clamp=1
+    else
+      button press=press appearance="none" flex=1 min-width=0 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=4 min-height=56 padding=0 border-radius="radius.control" background-color="transparent" color="text.primary" testId=ident
+        :hover
+          background-color="surface.hover"
+        row color="text.secondary"
+          Icon(kind=icon, size=19)
+        text label font-size=12 line-clamp=1
 
 // A destination at the foot of the list: its icon, its name, a quiet count, and a chevron, or an arrow for a page that
 // opens outside the app.

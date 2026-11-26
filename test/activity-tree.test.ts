@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildActivity } from "../src/client/activity-tree.ts";
+import { BLOCKED_REASON, buildActivity } from "../src/client/activity-tree.ts";
 import { type ActivityGraph, ROOT_CONVERSATION_ID, TASK_KIND } from "../src/protocol.ts";
 
 const task = (id: number, kind: string, conversationId: number, fields: object = {}) => ({
@@ -65,8 +65,8 @@ describe("the Activity tab's pieces of work", () => {
     expect(
       activity.units.map(({ conversationId, section, doing }) => [conversationId, section, doing]),
     ).toEqual([
-      [ROOT, "stuck", "Stopped: the running version no longer has this kind of task"],
-      [5, "stuck", "Stopped: started by a newer version than the one running"],
+      [ROOT, "stuck", BLOCKED_REASON.missing_task],
+      [5, "stuck", BLOCKED_REASON.task_too_old],
     ]);
   });
 
@@ -193,7 +193,7 @@ describe("the Activity tab's pieces of work", () => {
         role: "chat",
         label: "",
         section: "stuck",
-        doing: "Stopped: the running version no longer has this kind of task",
+        doing: BLOCKED_REASON.missing_task,
         wakeAt: 0,
       },
       {

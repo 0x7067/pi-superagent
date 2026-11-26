@@ -56,9 +56,10 @@ everything else stays quiet and legible without competing for attention.
   picker that starts a chat with a bot, creates a bot or a group chat, or imports a bot, and the gear. Beneath it, `Search bots and messages`, then the
   sections, each bot in the first that holds it and each section shown only while it holds one: `Needs you` (waiting,
   then failed), `Working` (with a subagent folded under the bot that started it), `Scheduled` (with its next run),
-  `Pinned`, `Recent` (new results first, then the bots opened lately), and `All bots · N`, which pushes every bot A to
-  Z, the hidden ones included. At the foot, below what waits for a person, the places they go: `Activity` (with how
-  many are scheduled), `Library` and `Screen` (the workspace's live browser, in a tab of its own). A wide window and macOS keep the same content as a `300pt` sidebar beside the open
+  `Pinned` and `Recent` (new results first, then the bots opened lately). Below the list, held in view however long
+  it grows, the places a person goes: `All bots · N`, which pushes every bot A to Z, the hidden ones included, and
+  shows only once there is a second bot; `Activity` (with how many are scheduled); `Library`; and `Screen` (the
+  workspace's live browser, in a tab of its own). A phone's sheet puts them in one row of icons over names, without the counts. A wide window and macOS keep the same content as a `300pt` sidebar beside the open
   conversation, with no chips; on wide web windows a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds it away for
   focus mode and persists across launches.
 - **Settings**: The gear opens a grouped list of 44-point rows of what the workspace is set up with (on a phone, a sheet
@@ -91,8 +92,9 @@ everything else stays quiet and legible without competing for attention.
   when it has one: a dot on its mark (green waiting, red failed, grey a new result), a ring while it runs, the time of
   its next scheduled run. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped
   work`.
-- **Activity sheet**: `Activity`, from the foot of the bot list, lists `Stuck`, `Working`, `Waiting` (with next-look
-  time), and `Scheduled` jobs in plain words, hiding engine plumbing. A busy session never makes it jump: every row is
+- **Activity sheet**: `Activity`, from below the bot list, lists `Stuck`, `Working`, `Waiting` (with next-look
+  time), and `Scheduled` jobs in plain words, hiding engine plumbing: a stuck task says what an update did to it and what
+  brings it back: asking again, or restoring what runs that kind of work. A busy session never makes it jump: every row is
   one height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its
   place while the work it stands for stays in its section and only moves when that work moves to another one, an
   update that changes nothing a person sees draws nothing, and a graph that empties for a moment does not blank the
