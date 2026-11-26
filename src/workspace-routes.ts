@@ -126,7 +126,7 @@ export async function workspaceApi(
         sessions: [
           {
             id: REPO_SESSION_ID,
-            title: workspace.title ?? "New workspace",
+            title: workspace.title ?? "",
             repo: "",
             createdAt: workspace.createdAt,
             activeAt: workspace.createdAt,

@@ -59,8 +59,13 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   // The workspace's name at the head of All opens the switcher, which reaches the other one and the repository's.
   tap "all-chip"
   clock settle
+  // Untitled workspaces are named by when they were made, never like a command; the repository's is the team's.
+  expect text "repo-name" == "Workspace 2"
   tap "header-title"
   expect tree has "workspace-repo"
+  expect text "workspace-repo-kind" == "Team"
+  expect text "menu-workspace-ws-a" == "My workspace"
+  expect text "menu-new-workspace" == "New workspace"
   tap "menu-workspace-ws-a"
   clock settle
   clock until state scopeId == "ws:ws-a" within 15000
@@ -75,7 +80,7 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   tap "settings-config"
   clock settle
   tap "workspace-delete"
-  type "workspace-delete-input" "New workspace"
+  type "workspace-delete-input" "My workspace"
   tap "workspace-delete-confirm"
   clock settle
   clock data

@@ -459,7 +459,48 @@ test "search filters the sheet to the bots that match"
   expect tree has "conversation-9"
   expect tree missing "section-needs"
 
-test "the settings reach everything the workspace menu held"
+test "the foot of the bot list reaches Activity and the Library, which are places rather than settings"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "nav-activity-detail" == "3 scheduled"
+  tap "nav-activity"
+  clock settle
+  expect tree has "activity-screen"
+  back
+  clock settle
+  tap "nav-library"
+  clock settle
+  expect tree has "library-screen"
+
+test "on a wide window the settings and every bot are the sidebar's destinations: highlighted there, with no Back, one in the other's place"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "settings-button"
+  clock settle
+  expect tree has "settings-screen"
+  expect tree missing "settings-back"
+  expect state paneDest == "settings"
+  tap "all-bots"
+  clock settle
+  expect tree has "bots-screen"
+  expect tree missing "bots-back"
+  expect state paneDest == "bots"
+  // All bots took the settings' place: one step back leaves both.
+  back
+  clock settle
+  expect tree missing "settings-screen"
+  expect tree missing "bots-screen"
+  expect state paneDest == ""
+
+test "the settings reach everything the workspace is set up with, and nothing a person goes to or makes"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
@@ -468,21 +509,15 @@ test "the settings reach everything the workspace menu held"
   clock until state live.status == "live" within 15000
   tap "all-chip"
   clock settle
+  // On a phone the destinations are in the sheet too, a finger's row each.
+  expect layout "nav-library" height == 48
   tap "settings-button"
   clock settle
   expect tree has "settings-screen"
-  expect text "settings-activity-detail" == "3 scheduled"
-  expect layout "settings-library" height == 48
-  tap "settings-activity"
-  clock settle
-  expect tree has "activity-screen"
-  back
-  clock settle
-  tap "settings-library"
-  clock settle
-  expect tree has "library-screen"
-  back
-  clock settle
+  expect tree missing "settings-activity"
+  expect tree missing "settings-library"
+  expect tree missing "settings-new-group"
+  expect tree missing "settings-import-bot"
   tap "settings-machine"
   clock settle
   expect tree has "machine-screen"
@@ -516,11 +551,6 @@ test "the settings reach everything the workspace menu held"
   tap "settings-profile"
   clock settle
   expect tree has "profile-screen"
-  back
-  clock settle
-  tap "settings-new-group"
-  clock settle
-  expect tree has "new-group"
 
 test "a wide window keeps every bot in the sidebar, with no chips, and the deck above the composer"
   at "/repo/chat/2"

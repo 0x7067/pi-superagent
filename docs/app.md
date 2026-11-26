@@ -10,7 +10,9 @@ everything else stays quiet and legible without competing for attention.
 
 - A workspace holds a person's bots, their chats and one computer. The deployment's repository has one, and a person
   makes more of their own from the app (New workspace), which serve no repository and keep their settings (the spend
-  ceiling and the mute) in the workspace.
+  ceiling and the mute) in the workspace. Until a person or its main bot names one, a person's first workspace is `My
+  workspace` and later ones `Workspace 2`, `Workspace 3`: a number given once, when it is made, so the name never
+  shifts and never reads like a command.
 - A person writes in the workspace's main chat, whose bot works on the workspace's computer. A person may also start
   a chat of their own — a fresh conversation in
   the same session, with its own transcript, its own row in the list and a title the agent gives it after its first
@@ -49,18 +51,21 @@ everything else stays quiet and legible without competing for attention.
   its pill carries no state mark. The chips re-rank when a state changes, never while a finger pages between them. A
   new result is a bot whose last line came after the person last opened it, kept on the device.
 - **All**: `All` opens a sheet at half height that pulls up to full. Its header holds the workspace's name (which opens
-  the switcher: the person's other workspaces with how much waits in each, `New workspace`, and `Disconnect device`
-  when signed in with a stored device token), a new bot, and the gear. Beneath it, `Search bots and messages`, then the
+  the switcher: the repository's workspace marked `Team`, the person's other workspaces with how much waits in each,
+  `New workspace`, and `Disconnect device` when signed in with a stored device token), the ✎, which opens the one
+  picker that starts a chat with a bot, creates a bot or a group chat, or imports a bot, and the gear. Beneath it, `Search bots and messages`, then the
   sections, each bot in the first that holds it and each section shown only while it holds one: `Needs you` (waiting,
   then failed), `Working` (with a subagent folded under the bot that started it), `Scheduled` (with its next run),
   `Pinned`, `Recent` (new results first, then the bots opened lately), and `All bots · N`, which pushes every bot A to
-  Z, the hidden ones included. A wide window and macOS keep the same content as a `300pt` sidebar beside the open
+  Z, the hidden ones included. At the foot, below what waits for a person, the places they go: `Activity` (with how
+  many are scheduled), `Library` and `Screen` (the workspace's live browser, in a tab of its own). A wide window and macOS keep the same content as a `300pt` sidebar beside the open
   conversation, with no chips; on wide web windows a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds it away for
   focus mode and persists across launches.
-- **Settings**: The gear opens a grouped list of 44-point rows, each with what it holds at its trailing edge: `Bots`
-  (`New group chat`, `Import a bot`), `Work` (`Activity & schedules` with how many are scheduled, `Library`),
-  `Computer` (`Screen`, the workspace's live browser in a tab of its own; `Computer settings`; `Devices` with their
-  count), `Access` (`Connect apps` with the connected app, `Vault`, `Approval rules` with their count), then
+- **Settings**: The gear opens a grouped list of 44-point rows of what the workspace is set up with (on a phone, a sheet
+  at full height). On a wide window the settings and `All bots` are the sidebar's own destinations: the gear or the row
+  is highlighted while its page fills the detail column, the page has no Back, and opening one takes the other's
+  place rather than stacking on it. Each row has what it holds at its trailing edge:
+  `Computer` (`Computer settings`; `Devices` with their count), `Access` (`Connect apps` with the connected app, `Vault`, `Approval rules` with their count), then
   `Workspace settings` and `Display name`. `Approval rules` holds Auto Review on or off, and its Ask first and Allow
   automatically rules, where a change that lets more run without asking is confirmed first. `Devices` lists every
   device signed in with a device token, each with `Revoke` after the platform's own confirmation, and `Connect another
@@ -86,7 +91,7 @@ everything else stays quiet and legible without competing for attention.
   when it has one: a dot on its mark (green waiting, red failed, grey a new result), a ring while it runs, the time of
   its next scheduled run. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped
   work`.
-- **Activity sheet**: `Activity & schedules`, from the settings, lists `Stuck`, `Working`, `Waiting` (with next-look
+- **Activity sheet**: `Activity`, from the foot of the bot list, lists `Stuck`, `Working`, `Waiting` (with next-look
   time), and `Scheduled` jobs in plain words, hiding engine plumbing. A busy session never makes it jump: every row is
   one height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its
   place while the work it stands for stays in its section and only moves when that work moves to another one, an

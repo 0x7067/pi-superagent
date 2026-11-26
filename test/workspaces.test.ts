@@ -60,6 +60,32 @@ describe("workspaces without a repository", () => {
     vi.unstubAllGlobals();
   });
 
+  it("names an unnamed workspace by when it was made, and keeps that name when another is named or deleted", async () => {
+    const ana = as(person());
+    const first = await create(ana);
+    const second = await create(ana);
+    const third = await create(ana);
+    expect([first.title, second.title, third.title]).toEqual([
+      "My workspace",
+      "Workspace 2",
+      "Workspace 3",
+    ]);
+    // The first goes: the others keep their names, and the next is numbered after them.
+    const deleted = await ana(`/api/workspaces/${first.id}`, { method: "DELETE" });
+    expect(deleted.status).toBeLessThan(300);
+    const fourth = await create(ana);
+    const listed = (await (await ana("/api/workspaces")).json()) as { workspaces: Listed[] };
+    expect(new Map(listed.workspaces.map(({ id, title }) => [id, title]))).toEqual(
+      new Map([
+        [fourth.id, "Workspace 4"],
+        [third.id, "Workspace 3"],
+        [second.id, "Workspace 2"],
+      ]),
+    );
+    // Another person's first is their own "My workspace".
+    expect((await create(as(person()))).title).toBe("My workspace");
+  });
+
   it("is created by a person, listed for them alone, and reached by no one else", async () => {
     const ana = as(person());
     const bob = as(person());

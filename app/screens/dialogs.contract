@@ -136,7 +136,7 @@ component BotDialogs
           text "Start a chat" font-size=17 font-weight=600 role="heading" aria-level=2
           row gap=8 flex-wrap="wrap"
             button press=startGroupFromPicker buttonStyle="glass" min-height=44 testId="picker-group"
-              text "Create group chat"
+              text "New group chat"
             button press=startImportFromPicker buttonStyle="glass" min-height=44 testId="picker-import"
               text "Import a bot"
           if groupCandidates.length > 0

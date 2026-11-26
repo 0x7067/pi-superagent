@@ -66,7 +66,10 @@ export function workspaceOwner(authorization: {
 /** One workspace as its person's list shows it. */
 export type WorkspaceSummary = {
   readonly id: WorkspaceId;
-  /** The name the person gave it, else the one its main bot gave it after its first request; absent until then. */
+  /**
+   * The name the person gave it, else the one its main bot gave it after its first request, else its placeholder
+   * (`placeholderName`).
+   */
   readonly title?: string;
   readonly createdAt: number;
   /**
@@ -75,6 +78,14 @@ export type WorkspaceSummary = {
    */
   readonly pending?: number;
 };
+
+/**
+ * The name of a workspace nobody has named yet, from which of its person's workspaces it is: the first is "My
+ * workspace", later ones "Workspace 2", "Workspace 3". Its number is given once, when it is made, so the name never
+ * shifts when another is named or deleted, and never reads like a command.
+ */
+export const placeholderName = (ordinal: number): string =>
+  ordinal <= 1 ? "My workspace" : `Workspace ${ordinal}`;
 
 /** The most characters a workspace's name keeps. */
 export const MAX_WORKSPACE_NAME = 80;

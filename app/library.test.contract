@@ -10,10 +10,7 @@ test "the Library lists what the bots made, newest first, with the bot that made
   reload
   clock settle
   clock until state live.library.length == 3 within 15000
-  tap "settings-button"
-  clock settle
-  clock settle
-  tap "settings-library"
+  tap "nav-library"
   clock settle
   expect tree has "library-screen"
   expect text "library-title" == "Library"

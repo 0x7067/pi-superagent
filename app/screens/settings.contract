@@ -1,5 +1,5 @@
 use BackBar, Icon from "./parts.contract"
-use DeviceItem, Installed, Live, Rule, Sched, routeView from "./shapes.contract"
+use DeviceItem, Installed, Rule, routeView from "./shapes.contract"
 
 members App
   // The settings read what their rows count whenever they open, a reload on their own address included.
@@ -10,20 +10,16 @@ members App
     loadApps()
     readRulesNow()
 
-// Everything the workspace is set up with, in a grouped list a person reaches from the gear: what the old workspace
-// menu held, each row with a count or a name where one helps.
+// Everything the workspace is set up with, in a grouped list a person reaches from the gear, each row with a count or a
+// name where one helps. Places a person goes (Activity, Library, the computer's Screen) are at the foot of the bot list,
+// and making a bot, a group or an import is the ✎'s.
 component SettingsScreen
   inject
     appsInstalled: Installed[]
-    askImport: action
-    askNewGroup: action
     devicesList: DeviceItem[]
-    live: Live
-    openActivity: action
     openApps: action
     openConfig: action
     openDevice: action
-    openLibrary: action
     openMachine: action
     openProfile: action
     openRules: action
@@ -33,7 +29,6 @@ component SettingsScreen
     rulesAllows: Rule[]
     rulesAsks: Rule[]
     scopeId: string
-    sheetScheduled: Sched[]
     who: string
     wide: bool
   derive connected = appsInstalled.filter(a => a.status == "connected")
@@ -42,25 +37,8 @@ component SettingsScreen
     BackBar(title="Settings", ident="settings")
     scroll id="settings-scroll" flex=1 min-height=0 padding="20px 16px 32px" background-color="surface.page"
       column display="grid" grid-template-columns=(wide ? "repeat(auto-fit, minmax(260px, 1fr))" : "minmax(0, 1fr)") align-items="start" gap=22 max-width=(wide ? 800 : 560) width="100%" margin="0 auto" testId="settings"
-        Group(title="Bots")
-          SettingsRow(icon="people", label="New group chat", detail="", press=askNewGroup, ident="settings-new-group", first=true)
-          SettingsRow(icon="download", label="Import a bot", detail="", press=askImport, ident="settings-import-bot", first=false)
-        Group(title="Work")
-          SettingsRow(icon="clock", label="Activity & schedules", detail=(sheetScheduled.length > 0 ? `${sheetScheduled.length} scheduled` : ""), press=openActivity, ident="settings-activity", first=true)
-          SettingsRow(icon="book", label="Library", detail="", press=openLibrary, ident="settings-library", first=false)
         Group(title="Computer")
-          // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
-          if live.computerUrl != ""
-            link href=live.computerUrl target="_blank" box-sizing="border-box" display="flex" align-items="center" gap=12 min-height=48 padding="0 0 0 12px" color="text.primary" transition="background-color 140ms ease" testId="settings-computer"
-              :hover
-                background-color="surface.hover"
-              row width=22 flex-shrink=0 justify-content="center" color="text.secondary"
-                Icon(kind="monitor", size=17)
-              row flex=1 min-width=0 align-self="stretch" align-items="center" gap=8 padding="0 12px 0 0"
-                text "Screen" flex=1 font-size=(phone ? 17 : 14)
-                row color="text.tertiary"
-                  Icon(kind="external", size=12)
-          SettingsRow(icon="sliders", label="Computer settings", detail="", press=openMachine, ident="settings-machine", first=(live.computerUrl == ""))
+          SettingsRow(icon="sliders", label="Computer settings", detail="", press=openMachine, ident="settings-machine", first=true)
           SettingsRow(icon="phone", label="Devices", detail=(devicesList.length > 0 ? `${devicesList.length}` : ""), press=openDevice, ident="settings-devices", first=false)
         Group(title="Access")
           SettingsRow(icon="plug", label="Connect apps", detail=appsDetail, press=openApps, ident="settings-apps", first=true)
