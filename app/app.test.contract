@@ -1279,9 +1279,18 @@ test "a config override says so in the status strip with who and when, and the c
   clock settle
   clock data
   expect tree has "config-screen"
-  expect text "config-caption" == "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting."
+  expect text "config-caption" == "This workspace's own settings, over the repository's settings file: a daily limit on what it spends on models, and a dry run."
   expect text "config-file-keys" == "The settings: maxDailySpend, record"
   expect text "config-in-force-text" == "record: true"
+  // The two settings as controls: each rewrites its own line of the text the sheet saves.
+  expect text "config-dry-run-state" == "On: bots say what they would do and act on nothing"
+  tap "config-dry-run-toggle"
+  expect text "config-dry-run-state" == "Off: bots act"
+  type "config-daily-input" "5"
+  expect state configDraft == "record: false\nmaxDailySpend: 5"
+  tap "config-save"
+  clock data
+  expect text "config-saved" == "Settings saved."
   // A key that is no setting is refused, with the message, and the sheet keeps what was typed.
   type "config-input" "merge: auto"
   tap "config-save"

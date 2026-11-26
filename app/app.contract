@@ -213,6 +213,7 @@ component App
     editAppToken
     editChatName
     editConfigDraft
+    editDailyLimit
     editCustomArgs
     editCustomClientId
     editCustomClientSecret
@@ -417,6 +418,7 @@ component App
     routineTesting
     ruleContains
     ruleEffect
+    ruleMore
     ruleOperation
     rulesAllows
     rulesAsks
@@ -521,9 +523,11 @@ component App
     toggleCalls
     toggleCustom
     toggleDetails
+    toggleDryRun
     toggleFold
     toggleGroupBot
     toggleLaptop
+    toggleRuleMore
     toggleRuns
     toggleSheetTall
     toggleSidebar

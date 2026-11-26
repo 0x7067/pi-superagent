@@ -19,6 +19,13 @@ members App
   action editConfigDraft(v: string)
     configDraft = v
     configNotice = ""
+  // The two settings as controls, each rewriting its own line of the text the sheet saves.
+  action editDailyLimit(v: string)
+    configDraft = configWith(configDraft, "maxDailySpend", v.trim())
+    configNotice = ""
+  action toggleDryRun
+    configDraft = configWith(configDraft, "record", configLine(configDraft, "record") == "true" ? "false" : "true")
+    configNotice = ""
   action saveConfigOverride
     if configDraft.trim() != ""
       configError = ""
@@ -100,6 +107,7 @@ component ConfigScreen
     configInForce: string
     configNotice: string
     editConfigDraft: action
+    editDailyLimit: action
     editSpendDraft: action
     live: Live
     saveConfigOverride: action
@@ -112,6 +120,7 @@ component ConfigScreen
     spendNotice: string
     spendSetPending: bool
     time: Time
+    toggleDryRun: action
     today: string
     workspaceDeleteError: string
     workspaceDeletedPending: bool
@@ -147,7 +156,19 @@ component ConfigScreen
             text spendError role="alert" color="signal.fail" font-size=13 overflow-wrap="anywhere" testId="spend-error"
           if spendNotice != ""
             text spendNotice color="text.secondary" font-size=13 testId="spend-notice"
-        text "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting." font-size=14 color="text.secondary" testId="config-caption"
+        text "This workspace's own settings, over the repository's settings file: a daily limit on what it spends on models, and a dry run." font-size=14 color="text.secondary" testId="config-caption"
+        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="config-daily"
+          column flex=1 min-width=0 gap=2
+            text "Daily spend limit" font-weight=500
+            text "US dollars a UTC day on models; empty for none" font-size=12 color="text.secondary"
+          input value=configLine(configDraft, "maxDailySpend") input=editDailyLimit inputmode="decimal" placeholder="No limit" aria-label="Daily spend limit in US dollars" width=120 min-height=44 padding="0 12px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.page" testId="config-daily-input"
+        row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="config-dry-run"
+          column flex=1 min-width=0 gap=2
+            text "Dry run" font-weight=500
+            text (configLine(configDraft, "record") == "true" ? "On: bots say what they would do and act on nothing" : "Off: bots act") font-size=12 color=(configLine(configDraft, "record") == "true" ? "signal.wait" : "text.secondary") testId="config-dry-run-state"
+          button press=toggleDryRun buttonStyle="bordered" testId="config-dry-run-toggle"
+            text (configLine(configDraft, "record") == "true" ? "Turn off" : "Turn on")
+        text "As text" font-size=12 font-weight=600 color="text.secondary" margin-top=4
         if configFileKeys != ""
           text `The settings: ${configFileKeys}` font-size=12 color="text.secondary" overflow-wrap="anywhere" testId="config-file-keys"
         if configFileProblem != ""
@@ -192,3 +213,8 @@ component WorkspaceDeleteDialog
         text "Delete"
       button commandfor="workspace-delete" command="close" testId="workspace-delete-cancel"
         text "Cancel"
+
+// The value a line of the settings text gives a key, or "" when no line names it.
+fn configLine(text: string, key: string): string = match text.split("\n").filter(l => l.trim().startsWith(`${key}:`)).at(0) { case some(l) => match l.split(":").at(1) { case some(v) => v.trim(), case none => "" }, case none => "" }
+// The settings text with a key's line replaced by `key: value`, or dropped when the value is "".
+fn configWith(text: string, key: string, value: string): string = [text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith(`${key}:`)).join("\n"), value == "" ? "" : `${key}: ${value}`].filter(s => s != "").join("\n")

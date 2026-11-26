@@ -202,6 +202,7 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   tap "rules-add-allow"
   type "rules-add-when" "Comments on pull requests"
   type "rules-add-tool" "bash"
+  tap "rules-add-more"
   type "rules-add-operation" "gh pr comment"
   tap "rules-add-submit"
   clock data
