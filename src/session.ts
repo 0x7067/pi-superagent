@@ -147,7 +147,7 @@ import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { selectApprovals } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import { entrySaid, lastSaidBack } from "./said.ts";
-import { FailedRows, rowFailed } from "./row-failure.ts";
+import { chatFailed, FailedRows } from "./row-failure.ts";
 import {
   apiBase,
   type CommandHandlers,
@@ -1050,9 +1050,14 @@ export class Session extends DurableObject<SessionEnv> {
                 change.conversationId !== undefined
               ) {
                 const id = change.conversationId;
-                const failed = rowFailed(change.value as unknown as LiveState);
-                if (this.#failedRows.turned(id, failed))
-                  void this.#sayInRow(id, failed).catch((error: unknown) =>
+                const live = change.value as unknown as LiveState;
+                void this.#failedRows
+                  .note(
+                    id,
+                    () => this.#chatFailed(live),
+                    (failed) => this.#sayInRow(id, failed),
+                  )
+                  .catch((error: unknown) =>
                     reportError("Sending a row's failed state failed", error),
                   );
                 continue;
@@ -2091,7 +2096,10 @@ export class Session extends DurableObject<SessionEnv> {
         forkTitles[String(record.id)] !== undefined;
       const said = shown ? await this.#lastSaid(record.id) : "";
       const failed =
-        shown && rowFailed(await this.#harness.snapshot(LiveDoc, record.id, BACKGROUND_CONTEXT));
+        shown &&
+        (await this.#chatFailed(
+          await this.#harness.snapshot(LiveDoc, record.id, BACKGROUND_CONTEXT),
+        ));
       this.#failedRows.turned(record.id, failed);
       conversations.push({
         ...summary,
@@ -2100,6 +2108,11 @@ export class Session extends DurableObject<SessionEnv> {
       });
     }
     return conversations;
+  }
+
+  /** Whether a conversation's newest run failed in its own chat, not in a group's turn (src/row-failure.ts). */
+  #chatFailed(live: LiveState | undefined): Promise<boolean> {
+    return chatFailed(live, (id) => this.#harness.commit((tx) => tx.entry(id), BACKGROUND_CONTEXT));
   }
 
   /**
