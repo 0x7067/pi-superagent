@@ -1,12 +1,6 @@
 import { sameSecret } from "./signatures.ts";
-import {
-  DEVICE_SIGNED_OUT,
-  deviceDirectory,
-  deviceLabel,
-  devicePerson,
-  olderDevicesOf,
-} from "./devices.ts";
-import type { SessionIndex } from "./session-index.ts";
+import { DEVICE_SIGNED_OUT, deviceLabel, devicePerson, olderDevicesOf } from "./devices.ts";
+import { deviceDirectory, type SessionIndex } from "./session-index.ts";
 
 /** What the Worker needs to decide who may use the chat API. */
 export type AuthEnv = {

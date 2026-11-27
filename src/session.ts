@@ -30,7 +30,7 @@ import {
   DRAFT_PRINCIPAL_HEADER,
   IDENTITY_HEADER,
 } from "./auth.ts";
-import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
+import { DEVICE_SIGNED_OUT, deviceTag } from "./devices.ts";
 import { LaptopHub, type Laptops } from "./laptop/hub.ts";
 import { LAPTOP_PING, LAPTOP_PONG } from "./laptop/protocol.ts";
 import { normalizeUsername } from "./identity.ts";
@@ -73,6 +73,7 @@ import { MadeForks } from "./fork.ts";
 import { RETIRED_TASK_KINDS, retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
 import {
   deleteTemplatesFrom,
+  deviceDirectory,
   instanceDirectory,
   sessionIndex,
   templateStore,

@@ -14,7 +14,6 @@
  * everywhere. A Worker isolate remembers only refusals, which never turn back into admissions (a revoked id stays
  * revoked, and an id the directory does not know was never issued), so an admission always asks the directory.
  */
-import type { SessionIndex } from "./session-index.ts";
 import { DEVICE_SIGNED_OUT } from "./protocol.ts";
 
 export { DEVICE_SIGNED_OUT };
@@ -387,7 +386,3 @@ export class DeviceDirectory {
     this.#written.delete(`older:${person}`);
   }
 }
-
-/** The deployment's one device directory. */
-export const deviceDirectory = (env: Pick<Env, "SESSION_INDEX">): DurableObjectStub<SessionIndex> =>
-  env.SESSION_INDEX.getByName("device-directory");
