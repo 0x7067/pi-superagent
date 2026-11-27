@@ -406,7 +406,9 @@ describe("a machine's socket", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   const path = () => `/api/workspaces/${workspace}/sessions/repo/laptop`;
-  const session = () => bindings.SESSIONS.getByName(workspaceSessionName(workspace));
+  // These tests inspect the object inside workerd. They only need its address from the RPC stub.
+  const session = (): DurableObjectStub =>
+    bindings.SESSIONS.getByName(workspaceSessionName(workspace));
 
   /** The machine's end of a socket it opened: the frames it got, and a way to answer each call. */
   async function dial(answer: (frame: Frame) => unknown = () => null, origin = ORIGIN) {
