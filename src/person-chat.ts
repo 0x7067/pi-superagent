@@ -167,9 +167,6 @@ export function applyChatChange(chat: PersonChatValue, change: ChatChange, now: 
   }
 }
 
-/** The document kind that marks a chat a person started; the storage sweep reads it by name. */
-export const PERSON_CHAT_KIND = "app.person-chat";
-
 /**
  * Whether a conversation is a chat a person started in this session. It reads the document without touching it: a
  * `tx.doc` read would create an empty document on a conversation that is not a chat, and the sweep that removes the

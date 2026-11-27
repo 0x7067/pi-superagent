@@ -24,7 +24,7 @@ import { EMPTY_ANSWER_NUDGE } from "../src/empty-answer.ts";
 import { botPost, GROUP_RELAY_KIND } from "../src/protocol.ts";
 import { MAX_REPLIES_PER_RUN, repliesSince } from "../src/reply.ts";
 import { searchConversations } from "../src/search.ts";
-import { lastSaid, lastSaidBack } from "../src/said.ts";
+import { lastSaidBack } from "../src/said.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" } as const;
@@ -126,7 +126,6 @@ describe("a bot's reply", () => {
       "assistant: Nothing is scheduled.",
     ]);
     expect(await rowLine(world.harness)).toBe("Nothing is scheduled.");
-    expect(lastSaid(await entriesOf(world.harness))).toBe("Nothing is scheduled.");
     await world.harness.close(context);
   });
 

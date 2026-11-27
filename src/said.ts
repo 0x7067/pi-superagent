@@ -34,32 +34,8 @@ export function entrySaid(entry: {
 }
 
 /**
- * The last thing a bot said in its own chat, among entries oldest first, or "" when nothing was. A turn a group's
- * message opened is the group's (`turnOpener`): what the bot said in it is not its chat's. In a turn that sent a reply
- * (src/reply.ts), the reply is what the bot said, and its working notes are not.
- */
-export const lastSaid = (entries: readonly Parameters<typeof entrySaid>[0][]): string => {
-  let said = "";
-  let group = false;
-  let replied = false;
-  for (const entry of entries) {
-    const opens = turnOpener(entry);
-    if (opens !== undefined) {
-      group = opens === "group";
-      replied = false;
-    }
-    const line = group ? undefined : entrySaid(entry);
-    if (line === undefined) continue;
-    const reply = botPost(entry) !== undefined;
-    if (reply || !replied) said = line;
-    if (reply) replied = true;
-  }
-  return said;
-};
-
-/**
- * The same, read from the newest entry back, as a store pages a transcript: `next` gives each entry, newest first, and
- * `undefined` past the oldest it will read. A line counts once the turn it is in is known not to be a group's.
+ * The last thing a bot said in its own chat, read from the newest entry back. A group's turn belongs to the group.
+ * In a turn that sent a reply, the reply is what the bot said. An empty string means the transcript had no line.
  */
 export async function lastSaidBack(
   next: () => Promise<Parameters<typeof entrySaid>[0] | undefined>,
