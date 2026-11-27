@@ -1,4 +1,4 @@
-// covers: approval chat
+// covers: approval chat rules
 // A call parked at the approvals gate is a card in its conversation and a row under Needs you: the operation, its
 // inputs, the message a person may edit, a deadline for background work, and Allow once, Always allow or Deny.
 test "a parked call shows its operation and inputs, and Allow once answers that call"
@@ -202,6 +202,7 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   tap "rules-add-allow"
   type "rules-add-when" "Comments on pull requests"
   type "rules-add-tool" "bash"
+  tap "rules-add-more"
   type "rules-add-operation" "gh pr comment"
   tap "rules-add-submit"
   clock data
@@ -217,6 +218,9 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   clock data
   expect text "rules-allows-heading" == "Allow automatically (1 of 20)"
   expect text "rule-detail-2" == "bash · gh pr comment"
+  // The added rule's optional conditions fold away for the next one.
+  expect tree has "rules-add-more"
+  expect tree missing "rules-add-operation"
   // A removal asks first too.
   tap "rule-remove-1"
   clock data

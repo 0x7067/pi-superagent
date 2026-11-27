@@ -68,7 +68,10 @@ everything else stays quiet and legible without competing for attention.
   place rather than stacking on it. Each row has what it holds at its trailing edge:
   `Computer` (`Computer settings`; `Devices` with their count), `Access` (`Connect apps` with the connected app, `Vault`, `Approval rules` with their count), then
   `Workspace settings` and `Display name`. `Approval rules` holds Auto Review on or off, and its Ask first and Allow
-  automatically rules, where a change that lets more run without asking is confirmed first. `Devices` lists every
+  automatically rules, where a change that lets more run without asking is confirmed first; a new rule asks for when
+  (in the person's words) and the tool, with operation, target and contained text folded under `More conditions`.
+  `Workspace settings` shows its two settings as controls, a daily spend limit and a dry run (`Turn on` / `Turn off`),
+  each rewriting its line of the settings text, which stays editable below them. `Devices` lists every
   device signed in with a device token, each with `Revoke` after the platform's own confirmation, and `Connect another
   device`, which mints a one-time token with a 1-tap Copy button. `Replace primary bot` is in Main's details.
 - **Unified Search**: A search field sits under the header of `All` and of the sidebar (`Cmd+K` / `Ctrl+K` focuses it

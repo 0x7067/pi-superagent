@@ -251,7 +251,7 @@ component AppsScreen
                 text "GitHub · Connected" font-size=12 color="text.secondary"
         row align-items="center" gap=8 padding="0 12px" min-height=40 border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well"
           Icon(kind="search", size=14)
-          input value=pluginQuery input=editPluginQuery type="search" placeholder="Search plugins" aria-label="Search plugins" flex=1 min-width=0 min-height=38 border-width=0 background-color="transparent" outline="none" color="text.primary" testId="plugins-search"
+          input value=pluginQuery input=editPluginQuery type="search" placeholder="Search apps" aria-label="Search apps" flex=1 min-width=0 min-height=38 border-width=0 background-color="transparent" outline="none" color="text.primary" testId="plugins-search"
         if appsInstalled.length > 0 and pluginTerm == ""
           column gap=6 testId="plugins-installed"
             text "Installed" font-size=12 font-weight=600 color="text.secondary"

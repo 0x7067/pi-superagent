@@ -1,3 +1,4 @@
+// covers: config
 test "the app opens on the repository: its name alone, its main chat, and zero Needs you space when clear"
   at "/repo"
   size 390x844
@@ -1279,9 +1280,49 @@ test "a config override says so in the status strip with who and when, and the c
   clock settle
   clock data
   expect tree has "config-screen"
-  expect text "config-caption" == "This workspace's own settings: maxDailySpend is the most it may spend on models in a UTC day, in US dollars, and record: true mutes it. Nothing else is a setting."
+  expect text "config-caption" == "This workspace's own settings: a daily limit on what it spends on models, and a dry run."
   expect text "config-file-keys" == "The settings: maxDailySpend, record"
   expect text "config-in-force-text" == "record: true"
+  // The two settings as controls: each rewrites its own line of the text the sheet saves.
+  expect text "config-dry-run-state" == "On: bots say what they would do and act on nothing"
+  tap "config-dry-run-toggle"
+  expect text "config-dry-run-state" == "Off: bots act"
+  type "config-daily-input" "5"
+  expect state configDraft == "record: false\nmaxDailySpend: 5"
+  tap "config-save"
+  clock data
+  expect text "config-saved" == "Settings saved."
+  // A comment after a value is still read as the value.
+  type "config-input" "record: true # maintenance"
+  expect text "config-dry-run-state" == "On: bots say what they would do and act on nothing"
+  // Clearing the only setting from its control and saving clears the settings.
+  type "config-input" "maxDailySpend: 5"
+  tap "config-save"
+  clock data
+  type "config-input" "# limit for the launch\nmaxDailySpend: 5"
+  type "config-daily-input" ""
+  expect state configDraft == "# limit for the launch"
+  tap "config-save"
+  clock data
+  expect text "config-saved" == "Settings cleared."
+  // Retyping a limit keeps the comments around it: emptying the field on the way leaves them in the text.
+  type "config-input" "# limit for the launch\nmaxDailySpend: 5"
+  type "config-daily-input" ""
+  type "config-daily-input" "6"
+  expect state configDraft == "# limit for the launch\nmaxDailySpend: 6"
+  // Text that is not blank goes to the Worker to judge, even when it looks like a comment: saving never clears it.
+  type "config-input" "maxDailySpend: 5"
+  tap "config-save"
+  clock data
+  type "config-input" " # maxDailySpend: 10"
+  tap "config-save"
+  clock data
+  // (The fixture keeps any text; the Worker refuses this one. What matters here: it was sent, not cleared.)
+  expect text "config-saved" == "Settings saved."
+  // A flow mapping is left to the text.
+  type "config-input" "{record: true}"
+  expect tree missing "config-dry-run"
+  expect tree has "config-text-only"
   // A key that is no setting is refused, with the message, and the sheet keeps what was typed.
   type "config-input" "merge: auto"
   tap "config-save"
