@@ -91,3 +91,45 @@ describe("the web app's paths", () => {
     await api.body?.cancel();
   });
 });
+
+describe("authenticated workspace HTTP paths", () => {
+  const call = (path: string, init?: RequestInit, GITHUB_REPO = "architecture-test/repo") =>
+    worker.fetch(new Request(`https://agent.example${path}`, init), { ...env, GITHUB_REPO });
+
+  it("keeps the configuration errors and caching policy of each workspace address", async () => {
+    const created = await call("/api/workspaces", { method: "POST" });
+    expect(created.status).toBe(200);
+    const { workspace } = await created.json<{ workspace: { id: string } }>();
+    const personal = `/api/workspaces/${workspace.id}`;
+    const put = { method: "PUT", body: "{" };
+
+    const repo = await call("/api/config", put);
+    expect(repo.status).toBe(400);
+    expect(repo.headers.get("Cache-Control")).toBeNull();
+    expect(await repo.json()).toEqual({ error: "invalid JSON" });
+    expect((await call("/api/config/", put)).status).toBe(404);
+
+    const own = await call(`${personal}/config/`, put);
+    expect(own.status).toBe(400);
+    expect(own.headers.get("Cache-Control")).toBe("no-store");
+    expect(await own.json()).toEqual({ error: "the settings need a text document" });
+  });
+
+  it("retains redirects and method errors when no repository is served", async () => {
+    const browser = await call("/api/computer?chat=3", undefined, "");
+    expect(browser.status).toBe(308);
+    expect(browser.headers.get("Location")).toBe("/api/computer/");
+    expect((await call("/api/computer/", undefined, "")).status).toBe(404);
+
+    const page = await call("/api/pages/missing/", { method: "POST" }, "");
+    expect(page.status).toBe(405);
+    expect(page.headers.get("Allow")).toBe("GET");
+    expect((await call("/api/pages/missing/", undefined, "")).status).toBe(404);
+    expect(await (await call("/api/triggers/", undefined, "")).json()).toEqual({
+      error: "No repository is served",
+    });
+    expect(await (await call("/api/triggers//", undefined, "")).json()).toEqual({
+      error: "Not found",
+    });
+  });
+});

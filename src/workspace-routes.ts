@@ -1,15 +1,9 @@
 import { type Authorization, withVerifiedIdentity } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { workspaceDirectory } from "./session-index.ts";
-import { triggerApi } from "./trigger-routes.ts";
-import { BROWSER_PATH, browserRoute } from "./browser.ts";
-import { grantRedirect } from "./pages.ts";
-import type { BrowserComputer } from "./sandbox/browser.ts";
-import { spendRoute } from "./spend-route.ts";
-import { computerAction, computerRoute } from "./computer-route.ts";
+import { workspaceSessionRoute } from "./workspace-session-routes.ts";
+import { BROWSER_PATH } from "./browser.ts";
 import { laptopRoute } from "./laptop/route.ts";
-import { voiceNoteRoute } from "./voice-route.ts";
-import { appsApi } from "./workspace-apps.ts";
 import {
   isWorkspaceId,
   REPO_SESSION_ID,
@@ -111,8 +105,7 @@ export async function workspaceApi(
   }
   const workspace = await directory.ownedWorkspace(owner, id);
   if (workspace === undefined) return reply({ error: "Not found" }, 404);
-  const session = env.SESSIONS.getByName(workspaceSessionName(id));
-  const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
+  const session = () => env.SESSIONS.getByName(workspaceSessionName(id));
 
   if (operation === undefined) {
     if (request.method !== "GET")
@@ -139,7 +132,8 @@ export async function workspaceApi(
     );
   }
   if (operation === "primary-bot") {
-    if (request.method === "GET") return reply({ conversationId: await session.primaryBot() }, 200);
+    if (request.method === "GET")
+      return reply({ conversationId: await session().primaryBot() }, 200);
     if (request.method !== "PUT")
       return reply({ error: "Method not allowed" }, 405, { Allow: "GET, PUT" });
     const input: unknown = await request.json().catch(() => null);
@@ -153,7 +147,7 @@ export async function workspaceApi(
       conversationId < 1
     )
       return reply({ error: "Choose a valid conversation id." }, 400);
-    const result = await session.choosePrimaryBot(conversationId);
+    const result = await session().choosePrimaryBot(conversationId);
     return reply(result, result.ok ? 200 : 400);
   }
   if (operation === "identity" && request.method === "GET") {
@@ -165,70 +159,21 @@ export async function workspaceApi(
   // A person's own machine, connected as a computer of the workspace (ADR 0003): only a device token opens it.
   if (operation === `sessions/${REPO_SESSION_ID}/laptop`)
     return laptopRoute(request, authorization, () =>
-      session.fetch(withVerifiedIdentity(request, authorization)),
+      session().fetch(withVerifiedIdentity(request, authorization)),
     );
   if (operation === `sessions/${REPO_SESSION_ID}` && request.method === "GET") {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
       return reply({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
-    return session.fetch(withVerifiedIdentity(request, authorization));
+    return session().fetch(withVerifiedIdentity(request, authorization));
   }
-  if (operation === "config") {
-    if (request.method === "GET") return reply(await session.configView(), 200);
-    if (request.method === "DELETE") return reply(await session.clearConfigOverride(by), 200);
-    if (request.method !== "PUT")
-      return reply({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
-    const input: unknown = await request.json().catch(() => null);
-    const text =
-      typeof input === "object" && input !== null ? (input as { text?: unknown }).text : undefined;
-    if (typeof text !== "string") return reply({ error: "the settings need a text document" }, 400);
-    const result = await session.setConfigOverride({ text, by });
-    return reply(result, result.ok ? 200 : 400);
-  }
-  const triggers = /^triggers(?:\/([^/]+))?$/u.exec(operation);
-  if (triggers !== null) return triggerApi(request, session, by, triggers[1]);
-  // The workspace's weekly pool of model spend.
-  if (operation === "spend")
-    return spendRoute(request.method, () => request.text(), session, by, reply);
-  // A voice note a person recorded: its bytes come over HTTP, as no socket frame should carry them.
-  if (operation === "voice-notes")
-    return voiceNoteRoute(
+  return (
+    (await workspaceSessionRoute(
       withVerifiedIdentity(request, authorization),
-      session,
-      normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
-    );
-  // The workspace's computer: its disk, Recover and Reset.
-  const machine = computerAction(operation);
-  if (machine !== undefined) return computerRoute(request.method, machine, session, by, reply);
-  // The workspace's connected apps, MCP servers and vault.
-  if (operation === "apps" || operation.startsWith("apps/"))
-    return appsApi(request, session, by, operation.slice(4));
-  // A Library item the person opens: the grant that shows it on the public pages path.
-  const pageItem = /^pages\/([^/]+)$/u.exec(operation)?.[1];
-  if (pageItem !== undefined) {
-    if (request.method !== "GET")
-      return reply({ error: "Method not allowed" }, 405, { Allow: "GET" });
-    return grantRedirect(await session.pageGrant(pageItem));
-  }
-  // The workspace's browser: its person watches the screen and takes it over (src/browser.ts). Its stream answers only
-  // this origin's own page.
-  if (operation === BROWSER_PATH.slice(0, -1))
-    return new Response(null, { status: 308, headers: { Location: `${url.pathname}/` } });
-  if (operation.startsWith(BROWSER_PATH)) {
-    if (
-      request.headers.get("Upgrade")?.toLowerCase() === "websocket" &&
-      request.headers.get("Origin") !== url.origin
-    )
-      return reply({ error: "Cross-origin request" }, 403);
-    return browserRoute(
-      withVerifiedIdentity(request, authorization),
-      env.BROWSER as DurableObjectNamespace<BrowserComputer>,
-      env.SESSIONS.idFromName(workspaceSessionName(id)).toString(),
-      operation.slice(BROWSER_PATH.length),
-      {
-        session,
-        author: normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
-      },
-    );
-  }
-  return reply({ error: "Not found" }, 404);
+      env,
+      authorization,
+      { kind: "personal", id },
+      operation,
+      reply,
+    )) ?? reply({ error: "Not found" }, 404)
+  );
 }

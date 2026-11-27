@@ -3,18 +3,13 @@ import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts
 import { instanceDirectory, sessionIndex, templateStore } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
 import { normalizeUsername } from "./identity.ts";
-import { spendRoute } from "./spend-route.ts";
-import { computerAction, computerRoute } from "./computer-route.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
-import { hookRoute, slackCall, slackHookRoute, triggerApi, triggerCall } from "./trigger-routes.ts";
-import { grantRedirect, PAGE_ROUTE, servePage } from "./pages-route.ts";
-import { BROWSER_PATH, browserRoute } from "./browser.ts";
-import type { BrowserComputer } from "./sandbox/browser.ts";
+import { hookRoute, slackCall, slackHookRoute, triggerCall } from "./trigger-routes.ts";
+import { PAGE_ROUTE, servePage } from "./pages-route.ts";
 import { routeEmail } from "./email-route.ts";
-import { voiceNoteRoute } from "./voice-route.ts";
-import { appsApi, appsRoute } from "./workspace-apps.ts";
 import { oauthCall, oauthRoute } from "./oauth-routes.ts";
 import { workspaceApi, workspaceRoute } from "./workspace-routes.ts";
+import { workspaceSessionRoute } from "./workspace-session-routes.ts";
 import { devicesApi, devicesRoute } from "./device-routes.ts";
 import { connectorScript, LAPTOP_CONNECTOR_PATH, laptopRoute } from "./laptop/route.ts";
 import { conversationFromLink } from "./client/conversation-link.ts";
@@ -37,10 +32,6 @@ const legacyChatPath = /^\/chat\/([^/]+)$/u;
 const legacySessionPath = /^\/sessions\/[^/]+$/u;
 
 const sessionSocketRoute = /^\/api\/sessions\/([^/]+)\/?$/;
-const triggersRoute = /^\/api\/triggers(?:\/([^/]+))?\/?$/;
-/** The served repository's workspace browser: its take-over page, screen and recovery (src/browser.ts). */
-const browserPrefix = `/api/${BROWSER_PATH}`;
-
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -78,12 +69,10 @@ export default {
     // Every chat route spends model credits: only Cloudflare Access users and the admin token get through.
     const authorization = await authorize(request, env);
     if (!authorization.ok) return json({ error: authorization.reason }, 401);
-    const verified = withVerifiedIdentity(request, authorization);
-
     // The workspaces a person creates, which serve no repository: listed, created and reached under their own path.
-    // `verified` holds the request's body now: the request it was made from has none left to read.
     const workspace = workspaceRoute.exec(url.pathname);
-    if (workspace !== null) return workspaceApi(verified, env, authorization, workspace);
+    if (workspace !== null) return workspaceApi(request, env, authorization, workspace);
+    const verified = withVerifiedIdentity(request, authorization);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
       if (request.method !== "GET") {
@@ -167,31 +156,6 @@ export default {
       if (template === undefined) return json({ error: "No template has this code" }, 404);
       return json({ code: templateMatch[1], template }, 200);
     }
-    if (url.pathname === browserPrefix.slice(0, -1))
-      return new Response(null, { status: 308, headers: { Location: browserPrefix } });
-    if (url.pathname.startsWith(browserPrefix)) {
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      // Access adds its assertion to a request another site's page makes with a person's cookie, too: what changes
-      // the browser, and its stream, answer only this origin's own page. A token is never sent by a browser on its own.
-      if (
-        authorization.via === "access" &&
-        (request.method !== "GET" ||
-          request.headers.get("Upgrade")?.toLowerCase() === "websocket") &&
-        request.headers.get("Origin") !== url.origin
-      )
-        return json({ error: "Cross-origin request" }, 403);
-      return browserRoute(
-        verified,
-        env.BROWSER as DurableObjectNamespace<BrowserComputer>,
-        env.SESSIONS.idFromName(repoSessionName(env.GITHUB_REPO)).toString(),
-        url.pathname.slice(browserPrefix.length),
-        {
-          session: env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
-          author: normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
-        },
-      );
-    }
-
     // Lets the chat name a signed-in person without asking: the part of their Access email before the @.
     if (url.pathname === "/api/identity") {
       if (request.method !== "GET") {
@@ -237,124 +201,6 @@ export default {
       return devicesApi(verified, env, authorization, devices[1]);
     }
 
-    /**
-     * The repository workspace's settings (src/settings.ts): the spend ceiling and the mute, kept in the session. Read by
-     * the app's settings screen, written by a signed-in person or the admin token.
-     */
-    if (url.pathname === "/api/config") {
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-      // The name the settings show as their author: the signed-in person, or the token that wrote them.
-      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
-      const body = request.method === "PUT" ? await verified.text() : "";
-      if (request.method === "GET") {
-        return json(await session.configView(), 200);
-      }
-      if (request.method === "DELETE") {
-        return json(await session.clearConfigOverride(by), 200);
-      }
-      if (request.method === "PUT") {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(body);
-        } catch {
-          return json({ error: "invalid JSON" }, 400);
-        }
-        if (
-          typeof parsed !== "object" ||
-          parsed === null ||
-          typeof (parsed as { text?: unknown }).text !== "string"
-        ) {
-          return json({ error: "the override needs a text document" }, 400);
-        }
-        const result = await session.setConfigOverride({
-          text: (parsed as { text: string }).text,
-          by,
-        });
-        return json(result, result.ok ? 200 : 400);
-      }
-      return json({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
-    }
-
-    // The workspace's event triggers, as a person manages them: list, make (the key is answered once) and delete.
-    const triggers = triggersRoute.exec(url.pathname);
-    if (triggers !== null) {
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
-      return triggerApi(
-        verified,
-        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
-        by,
-        triggers[1],
-      );
-    }
-
-    /**
-     * The workspace's weekly pool of model spend: `GET` reads the week's spend, the pool and its reset; `PUT`
-     * `{"usd": 50}` sets the pool and `DELETE` clears it. Written by an admitted person or the admin token.
-     */
-    if (url.pathname === "/api/spend") {
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
-      return spendRoute(request.method, () => verified.text(), session, by, json);
-    }
-
-    // The workspace's computer, as Settings → Computer manages it: its disk, Recover and Reset.
-    const machine = url.pathname.startsWith("/api/")
-      ? computerAction(url.pathname.slice("/api/".length).replace(/\/$/u, ""))
-      : undefined;
-    if (machine !== undefined) {
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      // Recover and Reset answer only this origin's own app, as the browser's controls do: Access adds its assertion
-      // to another site's request too.
-      if (
-        authorization.via === "access" &&
-        request.method !== "GET" &&
-        request.headers.get("Origin") !== url.origin
-      )
-        return json({ error: "Cross-origin request" }, 403);
-      const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
-      return computerRoute(request.method, machine, session, by, json);
-    }
-
-    // A Library item the signed-in person opens: the grant that shows it, good for a few hours.
-    const pageItem = /^\/api\/pages\/([^/]+)\/?$/u.exec(url.pathname)?.[1];
-    if (pageItem !== undefined) {
-      if (request.method !== "GET") {
-        return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
-      }
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      return grantRedirect(
-        await env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).pageGrant(pageItem),
-      );
-    }
-
-    // A voice note a person recorded: its bytes come over HTTP, as no socket frame should carry them.
-    if (url.pathname === "/api/voice-notes") {
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      return voiceNoteRoute(
-        verified,
-        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
-        normalizeUsername(authorization.email?.split("@")[0] ?? "") || "Guest",
-      );
-    }
-
-    // The workspace's connected apps, MCP servers and vault, and the answers to its Secure Forms, as a person manages
-    // them in Settings. A credential arrives here over HTTPS and leaves the Session only sealed.
-    const apps = appsRoute.exec(url.pathname);
-    if (apps !== null) {
-      if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      const by = normalizeUsername(authorization.email?.split("@")[0] ?? "") || "the admin token";
-      return appsApi(
-        verified,
-        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)),
-        by,
-        apps[1] ?? "",
-      );
-    }
-
     // A person's own machine, connected as a computer of the repository's workspace (ADR 0003).
     if (url.pathname === `/api/sessions/${REPO_SESSION_ID}/laptop`) {
       if (env.GITHUB_REPO === "") return json({ error: "No such session" }, 404);
@@ -377,7 +223,16 @@ export default {
       return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(verified);
     }
 
-    return json({ error: "Not found" }, 404);
+    return (
+      (await workspaceSessionRoute(
+        verified,
+        env,
+        authorization,
+        { kind: "repository", repository: env.GITHUB_REPO },
+        url.pathname.slice("/api/".length),
+        json,
+      )) ?? json({ error: "Not found" }, 404)
+    );
   },
 
   /** Mail to a workspace's address, from Cloudflare Email Routing: see src/email-route.ts. */

@@ -1,5 +1,4 @@
 import { isShareToken, pageHeaders, WORKSPACE_PAGE_PREFIX } from "./pages.ts";
-export { grantRedirect } from "./pages.ts";
 import {
   isWorkspaceId,
   REPO_SESSION_ID,
