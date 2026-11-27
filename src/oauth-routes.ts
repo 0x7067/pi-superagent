@@ -4,11 +4,12 @@ import {
   CLIENT_DOCUMENT_PATH,
   clientDocument,
   COOKIE_PREFIX,
+  type openSignIn,
   selectorOf,
   SIGN_IN_MS,
-  type WorkspaceSelector,
 } from "./oauth.ts";
-import { type HookEnv, workspaceSession } from "./trigger-routes.ts";
+import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-session.ts";
+import type { WorkspaceSelector } from "./workspaces.ts";
 
 /**
  * The public half of a sign-in (docs/adr/0002-connectors.md, "Why `/api/hooks`"): three paths under `/api/hooks/oauth`,
@@ -26,12 +27,7 @@ export const oauthRoute = /^\/api\/hooks\/oauth\/(client\.json|callback|start\/(
 
 /** What the routes reach of a workspace's Session. */
 export type OAuthSession = {
-  oauthStart(
-    id: string,
-  ): Promise<
-    | { readonly location: string; readonly cookie: string; readonly name: string }
-    | { readonly error: string }
-  >;
+  oauthStart(id: string): ReturnType<typeof openSignIn>;
   oauthCallback(callback: Callback): Promise<CallbackOutcome>;
 };
 
@@ -73,10 +69,10 @@ export function signInCookies(header: string | null): Record<string, string> {
 /** The answer to one of the three routes. `find` is the workspace lookup; tests pass their own Session. */
 export async function oauthCall(
   request: Request,
-  env: HookEnv,
+  env: WorkspaceLookupEnv,
   match: RegExpExecArray,
   find: (selector: WorkspaceSelector) => Promise<OAuthSession | undefined> = (selector) =>
-    workspaceSession(env, selector) as Promise<OAuthSession | undefined>,
+    findWorkspaceSession(env, selector) as Promise<OAuthSession | undefined>,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response(null, { status: 405, headers: { Allow: "GET" } });

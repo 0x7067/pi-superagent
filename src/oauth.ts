@@ -26,6 +26,7 @@ import {
 import type { CatalogEntry } from "./catalog.ts";
 import type { FetchLike, Signer, TokenSource } from "./connectors.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
+import { isWorkspaceId, type WorkspaceSelector } from "./workspaces.ts";
 
 /**
  * OAuth for the apps' MCP servers (docs/adr/0002-connectors.md, "The sign-in, end to end"). The Session holds every
@@ -199,16 +200,7 @@ const randomHex = (bytes: number): string =>
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
 
-/**
- * Which workspace a sign-in belongs to, in its id and its `state`, so the public routes find its Session without a
- * sign-in of their own: `r` the served repository's, `w<uuid>` a workspace a person created.
- */
-export type WorkspaceSelector =
-  | { readonly kind: "repo" }
-  | { readonly kind: "workspace"; readonly id: string };
-
-const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
-
+/** The tag an OAuth sign-in id or state uses to name its workspace. */
 export const selectorTag = (selector: WorkspaceSelector): string =>
   selector.kind === "repo" ? "r" : `w${selector.id}`;
 
@@ -217,7 +209,7 @@ export function selectorOf(value: string): WorkspaceSelector | undefined {
   const tag = value.split(".")[0] ?? "";
   if (tag === "r") return { kind: "repo" };
   const id = tag.slice(1);
-  if (!UUID.test(id)) return undefined;
+  if (!isWorkspaceId(id)) return undefined;
   if (tag.startsWith("w")) return { kind: "workspace", id };
   return undefined;
 }

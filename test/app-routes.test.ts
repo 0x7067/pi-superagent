@@ -132,4 +132,17 @@ describe("authenticated workspace HTTP paths", () => {
       error: "Not found",
     });
   });
+
+  it("distinguishes a missing workspace from an expired OAuth start in an existing workspace", async () => {
+    const created = await call("/api/workspaces", { method: "POST" });
+    expect(created.status).toBe(200);
+    const { workspace } = await created.json<{ workspace: { id: string } }>();
+    const start = (id: string) => `/api/hooks/oauth/start/w${id}.unused`;
+    const missing = await call(start("00000000-0000-4000-8000-000000000000"));
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toContain("Sign-in not found");
+    const expired = await call(start(workspace.id));
+    expect(expired.status).toBe(410);
+    expect(await expired.text()).toContain("Sign-in expired");
+  });
 });

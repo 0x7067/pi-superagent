@@ -43,8 +43,8 @@ import {
   type OAuthHost,
   SignInRefusal,
   startSignIn,
-  type WorkspaceSelector,
 } from "./oauth.ts";
+import type { WorkspaceSelector } from "./workspaces.ts";
 import { type SecretBox, SecretsUnavailable, SecretUnreadable } from "./secrets.ts";
 import { removeSlack, setSlack, SlackRefusal, type SlackView, slackView } from "./slack.ts";
 import {
