@@ -1,6 +1,5 @@
 import { boundedText } from "./bounded-text.ts";
-import { isWorkspaceId, repoSessionName, workspaceSessionName } from "./workspaces.ts";
-import { workspaceDirectory } from "./session-index.ts";
+import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-session.ts";
 import type { Session } from "./session.ts";
 import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
 import { SLACK_EVENTS_HOOK, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
@@ -45,34 +44,15 @@ const presentedKey = (request: Request, url: URL): string => {
   return bearer?.[1] ?? url.searchParams.get("key") ?? "";
 };
 
-export type HookEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
-
 /**
  * The workspace a trigger call names: a workspace a person created (`?workspace=`), or the served repository's.
  */
-async function workspace(env: HookEnv, url: URL) {
+async function workspace(env: WorkspaceLookupEnv, url: URL) {
   const created = url.searchParams.get("workspace");
-  return workspaceSession(
+  return findWorkspaceSession(
     env,
     created !== null ? { kind: "workspace", id: created } : { kind: "repo" },
   );
-}
-
-/** The Session of the workspace a selector names, once it exists; undefined for one nobody made. */
-export async function workspaceSession(
-  env: HookEnv,
-  selector: { readonly kind: "repo" } | { readonly kind: "workspace"; readonly id: string },
-) {
-  const created = selector.kind === "workspace" ? selector.id : null;
-  if (created !== null) {
-    // A workspace exists once the directory holds it; an id nobody created opens no session.
-    if (!isWorkspaceId(created) || !(await workspaceDirectory(env).hasWorkspace(created)))
-      return undefined;
-    return env.SESSIONS.getByName(workspaceSessionName(created));
-  }
-  return env.GITHUB_REPO === ""
-    ? undefined
-    : env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
 }
 
 /**
@@ -85,7 +65,7 @@ export async function workspaceSession(
  */
 export async function triggerCall(
   request: Request,
-  env: HookEnv,
+  env: WorkspaceLookupEnv,
   triggerId: string,
 ): Promise<Response> {
   if (request.method !== "POST")
@@ -165,8 +145,8 @@ type SlackSession = { slackEvent(request: SlackRequest): Promise<SlackEventOutco
  */
 export async function slackCall(
   request: Request,
-  env: HookEnv,
-  find: (env: HookEnv, url: URL) => Promise<SlackSession | undefined> = workspace,
+  env: WorkspaceLookupEnv,
+  find: (env: WorkspaceLookupEnv, url: URL) => Promise<SlackSession | undefined> = workspace,
 ): Promise<Response> {
   if (request.method !== "POST")
     return reply({ error: "Method not allowed" }, 405, { Allow: "POST" });

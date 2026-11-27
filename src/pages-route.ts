@@ -1,12 +1,6 @@
 import { isShareToken, pageHeaders, WORKSPACE_PAGE_PREFIX } from "./pages.ts";
-export { grantRedirect } from "./pages.ts";
-import {
-  isWorkspaceId,
-  REPO_SESSION_ID,
-  repoSessionName,
-  workspaceSessionName,
-} from "./workspaces.ts";
-import { workspaceDirectory } from "./session-index.ts";
+import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-session.ts";
+import { REPO_SESSION_ID, type WorkspaceSelector } from "./workspaces.ts";
 
 /**
  * `/api/p/<workspace>/<capability>/<path>`: a published page's files, opened by a share token or a grant, with no
@@ -20,26 +14,17 @@ const notFound = (): Response =>
     headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
   });
 
-type PageEnv = Pick<Env, "SESSIONS" | "SESSION_INDEX" | "GITHUB_REPO">;
-
-/**
- * The session a page path's workspace names: `repo` for the served repository's, or `w-<id>` for a workspace a person
- * created. A workspace opens only once it was created, so a link naming one before holds no page, and opens no session.
- */
-async function workspaceSession(env: PageEnv, workspace: string) {
-  if (workspace === REPO_SESSION_ID)
-    return env.GITHUB_REPO === ""
-      ? undefined
-      : env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
-  if (!workspace.startsWith(WORKSPACE_PAGE_PREFIX)) return undefined;
-  const id = workspace.slice(WORKSPACE_PAGE_PREFIX.length);
-  if (!isWorkspaceId(id) || !(await workspaceDirectory(env).hasWorkspace(id))) return undefined;
-  return env.SESSIONS.getByName(workspaceSessionName(id));
+/** Page paths name the repository as `repo` and a personal workspace as `w-<id>`. */
+function pageWorkspace(workspace: string): WorkspaceSelector | undefined {
+  if (workspace === REPO_SESSION_ID) return { kind: "repo" };
+  if (workspace.startsWith(WORKSPACE_PAGE_PREFIX))
+    return { kind: "workspace", id: workspace.slice(WORKSPACE_PAGE_PREFIX.length) };
+  return undefined;
 }
 
 export async function servePage(
   request: Request,
-  env: PageEnv,
+  env: WorkspaceLookupEnv,
   match: RegExpExecArray,
 ): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD")
@@ -53,7 +38,8 @@ export async function servePage(
       headers: { Location: `${url.pathname}/`, "Cache-Control": "no-store" },
     });
   }
-  const session = await workspaceSession(env, workspace);
+  const selector = pageWorkspace(workspace);
+  const session = selector === undefined ? undefined : await findWorkspaceSession(env, selector);
   if (session === undefined) return notFound();
   const file = await session.pageFile(capability, rest.slice(1));
   if (file === undefined) return notFound();

@@ -41,6 +41,11 @@ export function workspaceFromSessionName(name?: string): WorkspaceId | undefined
   return isWorkspaceId(id) ? id : undefined;
 }
 
+/** A public route's workspace address, before the directory checks that the workspace exists. */
+export type WorkspaceSelector =
+  | { readonly kind: "repo" }
+  | { readonly kind: "workspace"; readonly id: string };
+
 /** Prefix of a retired shared instance's workspace. */
 export const RETIRED_INSTANCE_PREFIX = "instance:";
 
