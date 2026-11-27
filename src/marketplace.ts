@@ -1,6 +1,5 @@
 import { boundedText } from "./bounded-body.ts";
 import { MAIN_BOT_PICTURE } from "./protocol.ts";
-import type { BotTemplate } from "./templates.ts";
 
 /** Rebuild the URL from its public listing slug. Queries, fragments and tracking never reach xAI. */
 export function marketplaceListing(input: string): URL | undefined {
@@ -76,7 +75,7 @@ function findListing(rows: unknown[], matches: (t: Record<string, unknown>) => b
   throw invalid();
 }
 
-export function readMarketplaceListing(html: string, slug: string): BotTemplate {
+export function readMarketplaceListing(html: string, slug: string) {
   const { rows, words } = marketplaceData(html);
   const t = findListing(rows, (item) => item.id === slug);
   const instructions = [
@@ -100,7 +99,7 @@ export function readMarketplaceListing(html: string, slug: string): BotTemplate 
   }));
   if (new Set(skills.map((s) => s.name)).size !== skills.length) throw invalid();
   return {
-    version: 1,
+    version: 1 as const,
     name: words(t.name),
     picture: MAIN_BOT_PICTURE,
     instructions,
@@ -117,7 +116,7 @@ async function marketplacePage(url: URL): Promise<string> {
   return html;
 }
 
-export async function fetchMarketplaceListing(url: URL): Promise<BotTemplate> {
+export async function fetchMarketplaceListing(url: URL) {
   if (url.pathname.startsWith("/bot/marketplace/bots/"))
     return readMarketplaceListing(await marketplacePage(url), url.pathname.split("/").at(-1)!);
   const index = await marketplacePage(new URL("https://x.ai/bot/marketplace"));

@@ -21,7 +21,16 @@ import {
 import { claimSend, handoffInput } from "./handoff.ts";
 import { fetchMarketplaceListing, marketplaceListing } from "./marketplace.ts";
 import { addNote, BotMemory, MAX_BOT_NOTES } from "./memory.ts";
-import { chatName, createChat, PersonChat, pictureOf } from "./person-chat.ts";
+import {
+  type BotAgent,
+  chatName,
+  createChat,
+  MAX_AGENT_INSTRUCTIONS,
+  MAX_AGENT_NAMES,
+  parseBotAgent,
+  PersonChat,
+  pictureOf,
+} from "./person-chat.ts";
 import {
   type BotPicture,
   isBotPicture,
@@ -91,23 +100,6 @@ export type BotTemplate = {
   readonly extensions?: readonly { readonly name: string; readonly code: string }[];
 };
 
-/**
- * The agent of a bot made from a template (ADR 0001, "A template is how a bot starts"): names, as pi-durable stores a
- * conversation's agent (`AgentState`), of extensions and tools the app already registers. Each field narrows or
- * replaces the main agent's own; an absent one keeps it. The chat itself, the workspace's apps and the approvals gate
- * stay in every bot (src/chat.ts).
- */
-export type BotAgent = {
-  /** The main agent's extensions this bot selects, by name. */
-  readonly extensions?: string[];
-  /** The main agent's tools this bot enables, by name. */
-  readonly tools?: string[];
-  /** `<provider>/<model id>`, as `MAIN_MODEL` names one. */
-  readonly model?: string;
-  /** Rendered after the extensions' sections, as pi-durable renders `AgentState.instructions`. */
-  readonly instructions?: string;
-};
-
 /** Where templates live: one store for the deployment, so a template outlives the workspace that shared it. */
 export type TemplateStore = {
   /** Stores a template under `code`, or under a new code when none is given; answers the code. */
@@ -123,10 +115,6 @@ export const MAX_TEMPLATE_SKILLS = 10;
 export const MAX_TEMPLATE_ROUTINES = 20;
 export const MAX_TEMPLATE_INSTRUCTIONS = 50;
 export const MAX_TEMPLATE_EXTENSIONS = 5;
-/** How many extensions or tools an agent may name, and how long its instructions may be. */
-export const MAX_AGENT_NAMES = 200;
-export const MAX_AGENT_INSTRUCTIONS = 4_000;
-
 /** `t_` and ten letters and digits: short enough to say, long enough not to guess. */
 export const TEMPLATE_CODE = /^t_[a-z0-9]{10}$/u;
 export const newTemplateCode = (): string => {
@@ -140,39 +128,6 @@ export const templateCodeOf = (words: string): string | undefined =>
   /t_[a-z0-9]{10}/u.exec(words.trim())?.[0];
 
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
-/** `<provider>/<model id>`, as `modelRef` reads it. */
-const MODEL_NAME = /^[^/]+\/.+$/u;
-
-/**
- * A stored agent, read back, or `undefined` when it does not hold together. A name that is no string is left out, which
- * only narrows what the bot runs; anything else that is wrong rejects the agent whole, never widening it to the main one.
- */
-export function parseBotAgent(value: unknown): BotAgent | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const v = value as Record<string, unknown>;
-  const names = (list: unknown): string[] | undefined =>
-    Array.isArray(list)
-      ? list.filter((name): name is string => typeof name === "string").slice(0, MAX_AGENT_NAMES)
-      : undefined;
-  const extensions = names(v.extensions);
-  const tools = names(v.tools);
-  if (v.extensions !== undefined && extensions === undefined) return undefined;
-  if (v.tools !== undefined && tools === undefined) return undefined;
-  if (v.model !== undefined && (typeof v.model !== "string" || !MODEL_NAME.test(v.model)))
-    return undefined;
-  if (
-    v.instructions !== undefined &&
-    (typeof v.instructions !== "string" || v.instructions.length > MAX_AGENT_INSTRUCTIONS)
-  )
-    return undefined;
-  return {
-    ...(extensions === undefined ? {} : { extensions }),
-    ...(tools === undefined ? {} : { tools }),
-    ...(v.model === undefined ? {} : { model: v.model }),
-    ...(v.instructions === undefined ? {} : { instructions: v.instructions }),
-  };
-}
-
 /** A stored template, read back: anything that does not hold together is no template. */
 export function parseTemplate(value: unknown): BotTemplate | undefined {
   if (typeof value !== "object" || value === null) return undefined;

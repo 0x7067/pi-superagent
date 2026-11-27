@@ -21,6 +21,7 @@ import {
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { CODING_DIRECT_EXTENSION } from "./coding.ts";
 import { shellCommands, simpleCommands } from "./guard.ts";
+import { type Call, describeOutwardCall, type Operation, type Outward } from "./outward.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { dismissForms } from "./vault.ts";
 import {
@@ -107,24 +108,11 @@ export const ApprovalRules = defineDoc<ApprovalRulesState>({
   checkpointWhen: () => false,
 });
 
-/** Why a call asks: what a card says it would do, and the inputs it shows. */
-export type OperationKind = ApprovalKind;
-/**
- * What a call would do. A call that makes several writes (a shell line) lists each in `parts`, so a rule covers the call
- * only when it covers every one of them.
- */
-export type Operation = ApprovalOperation & { readonly parts?: readonly ApprovalOperation[] };
-
-/** A call's arguments, as every reader here takes them. */
-type Args = Readonly<Record<string, unknown>>;
-/** A tool call, as the gate and a card read it. */
-export type Call = { readonly name: string; readonly arguments: Args };
-
 const text = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value);
 
 /** What `gh` writes, by subcommand: a message to someone, a change, or a deletion. Anything else `gh` runs only reads. */
-const GH_WRITES: Readonly<Record<string, OperationKind>> = {
+const GH_WRITES: Readonly<Record<string, ApprovalKind>> = {
   "pr comment": "message",
   "pr create": "message",
   "pr review": "message",
@@ -331,7 +319,7 @@ function describeWrites(command: string): ApprovalOperation[] {
 const indexesOf = (words: readonly string[], word: string): number[] =>
   words.flatMap((each, index) => (each === word ? [index] : []));
 
-const SEVERITY: Readonly<Record<OperationKind, number>> = {
+const SEVERITY: Readonly<Record<ApprovalKind, number>> = {
   question: 0,
   extension: 0,
   message: 1,
@@ -369,10 +357,10 @@ export function describeCommand(command: string): Operation | undefined {
  * tool's call of such a change parks at the gate, and the app's asks the person to confirm it first.
  */
 export const loosensRules = (change: ApprovalRulesChange): boolean =>
-  describeRuleChange(change as unknown as Args) !== undefined;
+  describeRuleChange(change as unknown as Call["arguments"]) !== undefined;
 
 /** A change to the rules that lets more run without asking: it asks first itself. */
-function describeRuleChange(args: Args): Operation | undefined {
+function describeRuleChange(args: Call["arguments"]): Operation | undefined {
   if (args.action === "auto_review" && args.on === false) {
     return {
       kind: "settings",
@@ -406,31 +394,6 @@ function describeRuleChange(args: Args): Operation | undefined {
     };
   }
   return undefined;
-}
-
-/**
- * What one tool's call would do outward, or undefined when it acts on nothing outside. `name` is the tool's, for a line
- * that covers several tools by a prefix.
- */
-export type Describe = (args: Args, name: string) => Operation | undefined;
-/**
- * The outward tools by name. A key ending in `*` covers every tool whose name starts with the rest, for tools a
- * workspace adds by name, such as an MCP server's (`mcp__*`); a tool's own name wins over a prefix.
- */
-export type Outward = Readonly<Record<string, Describe>>;
-
-/** The line of `outward` that describes the tool `name`: its own, else the longest prefix that covers it. */
-export function outwardLine(outward: Outward, name: string): Describe | undefined {
-  const own = outward[name];
-  if (own !== undefined) return own;
-  let found: { readonly prefix: string; readonly describe: Describe } | undefined;
-  for (const [key, describe] of Object.entries(outward)) {
-    if (!key.endsWith("*")) continue;
-    const prefix = key.slice(0, -1);
-    if (name.startsWith(prefix) && (found === undefined || prefix.length > found.prefix.length))
-      found = { prefix, describe };
-  }
-  return found?.describe;
 }
 
 /**
@@ -469,7 +432,7 @@ export function review(
   state: ApprovalRulesState,
   outward: Outward = OUTWARD,
 ): { readonly operation: Operation; readonly asked?: ApprovalRule } | undefined {
-  const described = outwardLine(outward, call.name)?.(call.arguments, call.name);
+  const described = describeOutwardCall(outward, call);
   // Turning Auto Review back on, or anything stricter, needs no one's OK; loosening always asks.
   if (described?.kind === "settings") return { operation: described };
   if (state.autoReview === false) return undefined;

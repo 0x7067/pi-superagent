@@ -165,6 +165,77 @@
         "no-restricted-globals": "off",
         "no-restricted-properties": "off"
       }
+    },
+    {
+      "files": ["src/person-chat.ts", "src/marketplace.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["./templates", "./templates.ts", "./templates.js"],
+                "message": "Templates consume bot configuration and marketplace listings. Keep those modules independent of template tools."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/apps.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "./connectors",
+                  "./connectors.ts",
+                  "./connectors.js",
+                  "./mcp",
+                  "./mcp.ts",
+                  "./mcp.js"
+                ],
+                "message": "Apps owns the records that signing and MCP consume. Keep the app model independent of its transports."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/connectors.ts", "src/email.ts", "src/laptop/tools.ts", "src/mcp.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/approvals", "**/approvals.ts", "**/approvals.js"],
+                "message": "Tool adapters describe outward operations through outward.ts. The approval gate consumes those descriptions."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/subagents.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["./coding", "./coding.ts", "./coding.js"],
+                "message": "The host supplies worker configuration to subagents. Keep subagent lifecycle independent of coding tools."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

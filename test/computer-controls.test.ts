@@ -1,3 +1,4 @@
+import type { McpServer } from "../src/apps.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
@@ -17,12 +18,7 @@ import {
   parseBiggest,
   parseDf,
 } from "../src/computer.ts";
-import {
-  MCP_BRIDGE_PATH,
-  type McpPort,
-  type McpServer,
-  relaunchCommandServers,
-} from "../src/mcp.ts";
+import { MCP_BRIDGE_PATH, type McpPort, relaunchCommandServers } from "../src/mcp.ts";
 import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { restoreComputer } from "../src/computer-restore.ts";

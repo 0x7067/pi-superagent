@@ -43,8 +43,7 @@ import {
   computerId,
 } from "./computer.ts";
 import { SandboxAssignment, Subagents } from "./subagents.ts";
-import { isChat, PersonChat, PrimaryBot } from "./person-chat.ts";
-import type { BotAgent } from "./templates.ts";
+import { type BotAgent, isChat, PersonChat, PrimaryBot } from "./person-chat.ts";
 import { readDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import {

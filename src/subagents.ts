@@ -1,6 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
+  type AgentChange,
   AssistantEntry,
   type ConversationId,
   configure,
@@ -14,7 +15,6 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
-import type { WorkerCoding } from "./coding.ts";
 import { guardExtension } from "./guard.ts";
 import type { SpendGate } from "./model-spend.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
@@ -393,7 +393,10 @@ export type SubagentExtensions = {
 
 export function createSubagentExtensions(
   options: SubagentOptions,
-  coding: WorkerCoding,
+  configureWorker: (
+    extensions: readonly Extension[],
+    tools: readonly ToolRegistration[],
+  ) => Required<Pick<AgentChange, "extensions" | "tools">>,
 ): SubagentExtensions {
   type RunInput = { id: string; message: string };
   /**
@@ -622,7 +625,7 @@ export function createSubagentExtensions(
     tools: [reportTool],
     sections: [section("subagent", () => CHILD_GUIDE, { tag: false })],
   });
-  const workerAgent = coding.agent([worker, guardExtension], [reportTool]);
+  const workerAgent = configureWorker([worker, guardExtension], [reportTool]);
 
   const find = async (api: ToolApi, id: string, context: CallContext): Promise<SubagentRecord> => {
     const registry = await api.snapshot(Subagents, api.conversationId, context);

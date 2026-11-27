@@ -22,12 +22,11 @@ import { BotExtensions, readBotExtensions } from "../src/extensions.ts";
 import { computerId } from "../src/computer.ts";
 import { HANDOFF_PREFIX, listBots, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
 import { BotMemory } from "../src/memory.ts";
-import { createChat, PersonChat } from "../src/person-chat.ts";
+import { createChat, MAX_AGENT_INSTRUCTIONS, PersonChat } from "../src/person-chat.ts";
 import { DeliverScheduledInstruction, liveDeliveries } from "../src/schedule.ts";
 import { SkillLibrary } from "../src/skills.ts";
 import {
   type BotTemplate,
-  MAX_AGENT_INSTRUCTIONS,
   newTemplateCode,
   parseTemplate,
   TEMPLATE_CODE,

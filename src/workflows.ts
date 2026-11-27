@@ -16,7 +16,8 @@ import {
 import { createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { obj, str } from "@earendil-works/pi-schema";
-import { ApprovalRules, type Outward, review } from "./approvals.ts";
+import { ApprovalRules, review } from "./approvals.ts";
+import type { Outward } from "./outward.ts";
 import { SKILLS_DIRECTORY } from "./skills.ts";
 
 /**

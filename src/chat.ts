@@ -35,7 +35,7 @@ import {
 import type { GitHubPort } from "./github/client.ts";
 import { fetchUrlTool } from "./fetch.ts";
 import { createGroupExtension } from "./group.ts";
-import { type BotAgent, createTemplateExtension, type TemplateStore } from "./templates.ts";
+import { createTemplateExtension, type TemplateStore } from "./templates.ts";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
   connectorOutward,
@@ -90,7 +90,7 @@ import {
   type SessionTitles,
   type SessionTitlePort,
 } from "./session-title.ts";
-import { createPersonChatTitles, type PersonChatTitles } from "./person-chat.ts";
+import { type BotAgent, createPersonChatTitles, type PersonChatTitles } from "./person-chat.ts";
 import {
   createCancelScheduleTool,
   pauseScheduleTool,
@@ -346,7 +346,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
         : { progressThrottleMs: config.progressThrottleMs }),
       spend,
     },
-    coding,
+    coding.agent,
   );
   const versionTool = deployedVersionTool(config.version ?? "");
   const sessionHarness = (): Harness | undefined => config.harness?.();

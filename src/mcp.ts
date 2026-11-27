@@ -12,7 +12,8 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { connectorHost, type FetchLike, scrubbedDeep } from "./connectors.ts";
-import type { Outward } from "./approvals.ts";
+import type { McpServer, McpTool } from "./apps.ts";
+import type { Outward } from "./outward.ts";
 import { enableBeforeLaptopTools } from "./laptop/tools.ts";
 import type { SandboxPort, SandboxServers } from "./sandbox/port.ts";
 import MCP_BRIDGE from "./mcp-bridge.mjs?raw";
@@ -33,55 +34,8 @@ import MCP_BRIDGE from "./mcp-bridge.mjs?raw";
  * the workspace's document, so the extension is built again from it at every start without asking the servers, and is
  * replaced in the registry in place (`Registry.install`) whenever the list changes.
  *
- * A server started by a command (stdio) runs on the workspace's computer: see {@link McpTransportKind}.
+ * A server started by a command (stdio) runs on the workspace's computer: see the app's MCP transport.
  */
-
-/**
- * How a server was added. `http`: by its URL, Streamable HTTP. `command`: a stdio server the Session started on the
- * workspace's computer behind a bridge (src/mcp-bridge.mjs) that serves Streamable HTTP on one of the computer's ports,
- * so it is reached the same way, at `http://localhost:<port>/mcp`. A stdio session is one stream for the process's
- * life, which the Session, holding no invocation across its evictions, cannot keep; the bridge keeps it on the
- * computer, where Nimbus starts the bridge again when it fails and after a reset.
- *
- * `http://localhost:<port>/…` is the workspace's computer: the Session reaches that port over the computer's binding
- * ({@link SandboxServers.fetch}), never over the internet, so a server a bot started there is added by its URL too.
- */
-export type McpTransportKind = "http" | "command";
-
-/** One tool a server offers, as it answered `tools/list`. */
-export type McpTool = {
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: JsonObject;
-};
-
-/** The MCP server of an app (src/apps.ts), as the registry builds its tools from it. */
-export type McpServer = {
-  /** The app's id. */
-  readonly id: string;
-  /** The short name in its tools' names: `mcp__<name>__<tool>`. */
-  readonly name: string;
-  readonly transport: McpTransportKind;
-  readonly url: string;
-  /** A `command` server's command line, which the bridge runs on the computer. */
-  readonly command?: string;
-  /** The app's accounts: with more than one, each tool takes `app_account`, one of their labels. */
-  readonly accounts?: readonly McpAccount[];
-  /** The server's own words on how to use it (`instructions` of its initialize answer), cut. */
-  readonly instructions: string;
-  readonly tools: McpTool[];
-  readonly by: string;
-  /** When it was added, and when its tools were last listed; Unix milliseconds. */
-  readonly at: number;
-  readonly listedAt: number;
-};
-
-/** One account of an app, as its tools name it. */
-export type McpAccount = {
-  readonly id: string;
-  readonly label: string;
-  readonly status: "connected" | "disconnected";
-};
 
 /** The argument an app's tools take when it has several accounts: the label of the one to use. */
 export const APP_ACCOUNT_ARGUMENT = "app_account";
