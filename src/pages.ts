@@ -11,6 +11,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { encodeBase64Url } from "./base64url.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { GRANT_TTL_MS, PERSON_INPUT_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -230,16 +231,9 @@ async function collect(
   return { ok: true, files, entry: "index.html", source };
 }
 
-const randomToken = (): string => {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
-};
-
 /** A new share token: 256 random bits, so a link cannot be guessed. */
-export const newShareToken = randomToken;
+export const newShareToken = (): string =>
+  encodeBase64Url(crypto.getRandomValues(new Uint8Array(32)));
 
 export type PublishOptions = {
   readonly api: ToolExecutionApi;
@@ -281,7 +275,7 @@ async function publish(options: PublishOptions) {
   const bytes = collected.files.reduce((sum, file) => sum + file.bytes.byteLength, 0);
   const outcome = await api.commit(async (tx) => {
     const library = await tx.doc(Library);
-    if (library.key === "") library.key = randomToken();
+    if (library.key === "") library.key = newShareToken();
     const item = library.items.find((candidate) => candidate.id === id);
     if (item === undefined) {
       if (library.items.length >= MAX_LIBRARY_ITEMS) return "full" as const;
@@ -535,10 +529,7 @@ const hmac = async (key: string, message: string): Promise<string> => {
     ["sign"],
   );
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(message)));
-  return btoa(String.fromCharCode(...mac))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
+  return encodeBase64Url(mac);
 };
 
 /**

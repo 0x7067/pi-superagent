@@ -1,3 +1,4 @@
+import { decodeBase64Url, encodeBase64Url } from "./base64url.ts";
 import { sameSecret } from "./signatures.ts";
 import { DEVICE_SIGNED_OUT, deviceLabel, devicePerson, olderDevicesOf } from "./devices.ts";
 import { deviceDirectory, type SessionIndex } from "./session-index.ts";
@@ -43,13 +44,6 @@ type Jwk = JsonWebKey & { readonly kid?: string };
 
 const encoder = new TextEncoder();
 
-const base64Url = (value: string): Uint8Array<ArrayBuffer> => {
-  const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
-};
-
 const parseJson = (bytes: Uint8Array): Record<string, unknown> | undefined => {
   try {
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
@@ -66,12 +60,6 @@ const PERSON_TOKEN_PREFIX = "pst_";
 
 /** How long a device token stays valid after it is issued: 90 days. */
 export const PERSON_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
-
-const base64UrlEncode = (bytes: Uint8Array): string =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
 
 const personKey = (secret: string, usage: "sign" | "verify"): Promise<CryptoKey> =>
   crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
@@ -105,13 +93,13 @@ export function personKeyId(secret: string): Promise<string> {
 }
 
 const signPersonToken = async (secret: string, claims: object): Promise<string> => {
-  const payload = base64UrlEncode(encoder.encode(JSON.stringify(claims)));
+  const payload = encodeBase64Url(encoder.encode(JSON.stringify(claims)));
   const mac = await crypto.subtle.sign(
     "HMAC",
     await personKey(secret, "sign"),
     encoder.encode(payload),
   );
-  return `${PERSON_TOKEN_PREFIX}${payload}.${base64UrlEncode(new Uint8Array(mac))}`;
+  return `${PERSON_TOKEN_PREFIX}${payload}.${encodeBase64Url(new Uint8Array(mac))}`;
 };
 
 /** What issuing a device token needs: the secret that signs it and the directory that records it. */
@@ -169,7 +157,7 @@ export async function verifyPersonToken(
   const payload = parts[0]!;
   let mac: Uint8Array<ArrayBuffer>;
   try {
-    mac = base64Url(parts[1]!);
+    mac = decodeBase64Url(parts[1]!);
   } catch {
     return null;
   }
@@ -184,7 +172,7 @@ export async function verifyPersonToken(
 
   let claims: Record<string, unknown> | undefined;
   try {
-    claims = parseJson(base64Url(payload));
+    claims = parseJson(decodeBase64Url(payload));
   } catch {
     return null;
   }
@@ -262,9 +250,9 @@ export async function verifyAccessJwt(
   let claims: Record<string, unknown> | undefined;
   let signature: Uint8Array<ArrayBuffer>;
   try {
-    header = parseJson(base64Url(parts[0]!));
-    claims = parseJson(base64Url(parts[1]!));
-    signature = base64Url(parts[2]!);
+    header = parseJson(decodeBase64Url(parts[0]!));
+    claims = parseJson(decodeBase64Url(parts[1]!));
+    signature = decodeBase64Url(parts[2]!);
   } catch {
     return { ok: false, reason: "malformed Access token" };
   }
