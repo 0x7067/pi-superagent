@@ -1137,7 +1137,7 @@ test "no repository and failed session list show clear welcome cards"
   reload
   clock settle
   clock data
-  expect text "list-error" == "Could not load sessions."
+  expect text "list-error" == "Your workspaces couldn't be loaded. Check your connection, then try again."
   request POST "/test/mode" {"sessions": "ok"}
   tap "list-retry"
   clock data
@@ -1311,6 +1311,22 @@ test "a config override says so in the status strip with who and when, and the c
   clock settle
   clock data
   expect tree missing "config-override-line"
+
+test "a connection that never opens says so after two attempts, offers a retry, and clears once it opens"
+  at "/repo"
+  size 1440x900
+  request POST "/test/mode" {"socket": "stall"}
+  reload
+  clock +3000
+  expect tree missing "connection-row"
+  clock +20000
+  expect text "connection" == "Can't connect. Trying again…"
+  request POST "/test/mode" {"socket": "ok"}
+  tap "connection-retry"
+  clock +10000
+  clock settle
+  clock until state live.status == "live" within 20000
+  expect tree missing "connection-row"
 
 test "the config sheet shows the week's model spend against the workspace's pool: used, left and when it resets"
   time-zone "UTC"
