@@ -1,9 +1,9 @@
+import { AppRefusal } from "./app-refusal.ts";
 import type { McpTool } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import {
   type AppAccount,
-  AppRefusal,
   Apps,
   type CustomConnector,
   type InstalledApp,
@@ -17,7 +17,6 @@ import {
 } from "./apps.ts";
 import { CATALOG, type CatalogEntry, catalogEntry } from "./catalog.ts";
 import {
-  ConnectorRefusal,
   connectorHost,
   credentialHeaderName,
   credentialPrefix,
@@ -34,7 +33,6 @@ import {
   MAX_MCP_TOOLS_PER_SERVER,
   type McpComputer,
   type McpPort,
-  McpRefusal,
   McpSignInNeeded,
   mcpUrl,
   pause,
@@ -83,7 +81,7 @@ function refuseSharedHosts(
     if (!("hosts" in signer.scope)) continue;
     const shared = signer.scope.hosts.find((host) => hosts.includes(host));
     if (shared !== undefined)
-      throw new ConnectorRefusal(
+      throw new AppRefusal(
         `${signer.title} already signs requests to ${shared}; remove it before connecting another credential for that host`,
       );
   }
@@ -122,7 +120,7 @@ function refuseSameServer(
   for (const app of existing) {
     const other = serverUrl(app, catalog);
     if (other !== undefined && signingScope(other) === scope)
-      throw new McpRefusal(
+      throw new AppRefusal(
         `${app.title} already connects to ${other}; add another account to it instead of a second connector`,
       );
   }
@@ -269,7 +267,7 @@ export async function addConnector(
   const existing = [...((await harness.snapshot(Apps, context))?.apps ?? [])];
   if (input.kind !== "http") {
     const entry = catalogEntry(catalog, input.kind);
-    if (entry?.connect.kind !== "token") throw new ConnectorRefusal(`No ${input.kind} app`);
+    if (entry?.connect.kind !== "token") throw new AppRefusal(`No ${input.kind} app`);
     const installed = existing.find((app) => app.catalog === entry.id);
     refuseSharedHosts(existing, entry.connect.hosts, catalog);
     const deps = { harness, box, catalog, context };
@@ -288,8 +286,8 @@ export async function addConnector(
   }
   const label = input.label?.trim() ?? "";
   if (label === "" || label.length > 60)
-    throw new ConnectorRefusal("Name the app in a few words, such as Linear");
-  if (input.host === undefined) throw new ConnectorRefusal("Name the host the token is for");
+    throw new AppRefusal("Name the app in a few words, such as Linear");
+  if (input.host === undefined) throw new AppRefusal("Name the host the token is for");
   const host = connectorHost(input.host);
   const header = credentialHeaderName(input.header?.trim() || "Authorization");
   const prefix = credentialPrefix(header, input.prefix);
@@ -312,9 +310,7 @@ export async function addConnector(
   await harness.commit(async (tx) => {
     const doc = await tx.doc(Apps);
     if (doc.apps.length >= MAX_APPS)
-      throw new ConnectorRefusal(
-        `This workspace already connects ${MAX_APPS} apps; remove one first`,
-      );
+      throw new AppRefusal(`This workspace already connects ${MAX_APPS} apps; remove one first`);
     refuseSharedHosts(doc.apps, [host], catalog);
     doc.apps.push(app);
   }, context);
@@ -369,31 +365,31 @@ export async function addCustomConnector(
   const catalog = catalogOf(deps);
   const title = input.name.trim();
   if (title === "" || title.length > 60)
-    throw new McpRefusal("Name the connector in a few words, such as Docs");
+    throw new AppRefusal("Name the connector in a few words, such as Docs");
   const existing = await apps(deps);
   const servers = existing.filter((app) => serverUrl(app, catalog) !== undefined).length;
   if (servers >= MAX_MCP_SERVERS)
-    throw new McpRefusal(
+    throw new AppRefusal(
       `This workspace already has ${MAX_MCP_SERVERS} MCP servers; remove one first`,
     );
   const name = shortName(title, takenNames(existing, catalog));
   if (existing.some((app) => app.title.toLowerCase() === title.toLowerCase()))
-    throw new McpRefusal(`A connector named ${title} is already added`);
+    throw new AppRefusal(`A connector named ${title} is already added`);
   const id = recordId("app");
   const now = Date.now();
   const port = deps.port;
-  if (port === undefined) throw new McpRefusal("This workspace cannot reach MCP servers");
+  if (port === undefined) throw new AppRefusal("This workspace cannot reach MCP servers");
   let custom: CustomConnector;
   const accounts: AppAccount[] = [];
   let started: number | undefined;
   if (input.type === "command") {
     const command = commandLine(input.command, input.arguments);
     if (input.command.trim() === "")
-      throw new McpRefusal("Give the command that starts the server");
-    if (/[\r\n]/u.test(command)) throw new McpRefusal("A server's command is one line");
+      throw new AppRefusal("Give the command that starts the server");
+    if (/[\r\n]/u.test(command)) throw new AppRefusal("A server's command is one line");
     const computer = deps.computer?.computer?.();
     if (computer === undefined)
-      throw new McpRefusal("This workspace has no computer to run a server's command on");
+      throw new AppRefusal("This workspace has no computer to run a server's command on");
     const taken = existing.flatMap((app) => {
       const each =
         app.custom?.type === "command" ? computerPort(new URL(app.custom.url)) : undefined;
@@ -413,18 +409,14 @@ export async function addCustomConnector(
     const local = computerPort(url) !== undefined;
     const headers = (input.headers ?? []).filter((header) => header.name.trim() !== "");
     if (local && (headers.length > 0 || (input.token ?? "").trim() !== ""))
-      throw new McpRefusal("A server on the workspace's computer takes no credentials");
-    const pairs = headers.map(({ name: header, value }) => {
-      try {
-        return [credentialHeaderName(header), credentialText(value)] as const;
-      } catch (error) {
-        throw new McpRefusal(errorText(error));
-      }
-    });
+      throw new AppRefusal("A server on the workspace's computer takes no credentials");
+    const pairs = headers.map(
+      ({ name: header, value }) => [credentialHeaderName(header), credentialText(value)] as const,
+    );
     const clientId = input.clientId?.trim() ?? "";
     const clientSecret = input.clientSecret?.trim() ?? "";
     if (clientSecret !== "" && clientId === "")
-      throw new McpRefusal("A Client Secret goes with its Client ID");
+      throw new AppRefusal("A Client Secret goes with its Client ID");
     custom = {
       type: "remote",
       url: url.href,
@@ -441,13 +433,8 @@ export async function addCustomConnector(
     };
     const token = input.token?.trim() ?? "";
     if (token !== "") {
-      try {
-        refuseSharedHosts(existing, [url.hostname], catalog);
-        accounts.push(await tokenAccount(deps.box, token, { by: input.by }));
-      } catch (error) {
-        if (error instanceof ConnectorRefusal) throw new McpRefusal(error.message);
-        throw error;
-      }
+      refuseSharedHosts(existing, [url.hostname], catalog);
+      accounts.push(await tokenAccount(deps.box, token, { by: input.by }));
     }
   }
   const stop = async () => {
@@ -471,7 +458,7 @@ export async function addCustomConnector(
     await deps.harness.commit(async (tx) => {
       const doc = await tx.doc(Apps);
       if (doc.apps.length >= MAX_APPS)
-        throw new McpRefusal(`This workspace already has ${MAX_APPS} apps; remove one first`);
+        throw new AppRefusal(`This workspace already has ${MAX_APPS} apps; remove one first`);
       refuseSameServer(doc.apps, custom.url, catalog);
       doc.apps.push(app);
     }, deps.context);
@@ -486,7 +473,7 @@ export async function addCustomConnector(
       const doc = await tx.doc(Apps);
       const stored = doc.apps.find((each) => each.id === id);
       if (stored === undefined)
-        throw new McpRefusal("The connector was removed while it was added");
+        throw new AppRefusal("The connector was removed while it was added");
       stored.tools = listed(answer.tools);
       stored.instructions = cut(answer.instructions, MAX_INSTRUCTIONS_CHARACTERS);
       stored.listedAt = Date.now();
@@ -498,7 +485,7 @@ export async function addCustomConnector(
         const doc = await tx.doc(Apps);
         const stored = doc.apps.find((each) => each.id === id);
         if (stored === undefined)
-          throw new McpRefusal("The connector was removed while it was added");
+          throw new AppRefusal("The connector was removed while it was added");
         stored.custom = { ...custom, oauth: true };
         return plain(stored) as InstalledApp;
       }, deps.context);
@@ -507,7 +494,7 @@ export async function addCustomConnector(
       doc.apps = doc.apps.filter((each) => each.id !== id);
     }, deps.context);
     await stop();
-    throw new McpRefusal(
+    throw new AppRefusal(
       `${custom.type === "command" ? custom.command : url} did not answer as an MCP server: ${errorText(error)}`,
     );
   }
@@ -531,7 +518,7 @@ export async function relistApp(
   try {
     answer = await deps.port.list(url, deps.context.abortSignal, account);
   } catch (error) {
-    throw new McpRefusal(`${app.title} did not answer: ${errorText(error)}`);
+    throw new AppRefusal(`${app.title} did not answer: ${errorText(error)}`);
   }
   return deps.harness.commit(async (tx) => {
     const doc = await tx.doc(Apps);

@@ -10,8 +10,9 @@ import {
   type TaskId,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { AppRefusal } from "./app-refusal.ts";
 import { addConnector } from "./app-actions.ts";
-import { ConnectorRefusal, connectorHost } from "./connectors.ts";
+import { connectorHost } from "./connectors.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
 
 /**
@@ -95,9 +96,6 @@ export const MAX_OPEN_FORMS = 10;
 export const FORM_WAIT_MS = 24 * 60 * 60 * 1000;
 const MAX_FIELD_CHARACTERS = 1_024;
 
-/** Why a vault change was refused, in words a person reads. */
-export class VaultRefusal extends Error {}
-
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 
@@ -109,13 +107,13 @@ export function vaultSite(input: string): string {
     try {
       host = new URL(raw).hostname;
     } catch {
-      throw new VaultRefusal(`"${input}" is not a site such as github.com`);
+      throw new AppRefusal(`"${input}" is not a site such as github.com`);
     }
   }
   try {
     return connectorHost(host.replace(/^www\./iu, ""));
   } catch (error) {
-    throw new VaultRefusal(error instanceof Error ? error.message : String(error));
+    throw new AppRefusal(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -138,9 +136,7 @@ const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 function base32(seed: string): Uint8Array {
   const clean = seed.toUpperCase().replace(/[\s=-]/gu, "");
   if (clean === "" || [...clean].some((char) => !BASE32.includes(char)))
-    throw new VaultRefusal(
-      "A one-time code seed is the base32 text a site shows beside its QR code",
-    );
+    throw new AppRefusal("A one-time code seed is the base32 text a site shows beside its QR code");
   const bytes: number[] = [];
   let buffer = 0;
   let bits = 0;
@@ -183,7 +179,7 @@ type LoginSecret = { readonly password: string; readonly totp?: string };
 
 const text = (value: string | undefined, name: string, limit = MAX_FIELD_CHARACTERS): string => {
   const trimmed = value?.trim() ?? "";
-  if (trimmed.length > limit) throw new VaultRefusal(`${name} is ${limit} characters at most`);
+  if (trimmed.length > limit) throw new AppRefusal(`${name} is ${limit} characters at most`);
   return trimmed;
 };
 
@@ -205,9 +201,9 @@ export async function saveLogin(
 ): Promise<VaultLoginSummary> {
   const site = vaultSite(input.site);
   const username = text(input.username, "A username");
-  if (input.password === "") throw new VaultRefusal("A login needs its password");
+  if (input.password === "") throw new AppRefusal("A login needs its password");
   if (input.password.length > MAX_FIELD_CHARACTERS)
-    throw new VaultRefusal(`A password is ${MAX_FIELD_CHARACTERS} characters at most`);
+    throw new AppRefusal(`A password is ${MAX_FIELD_CHARACTERS} characters at most`);
   const seed = text(input.totp, "A one-time code seed", 256);
   // A seed that cannot make a code is refused now, not at the first sign-in that needs it.
   if (seed !== "") await totpCode(seed, 0);
@@ -229,7 +225,7 @@ export async function saveLogin(
     );
     if (same !== -1) vault.logins.splice(same, 1);
     else if (vault.logins.length >= MAX_LOGINS)
-      throw new VaultRefusal(`The vault already holds ${MAX_LOGINS} logins; remove one first`);
+      throw new AppRefusal(`The vault already holds ${MAX_LOGINS} logins; remove one first`);
     vault.logins.push(login);
   }, context);
   const { secret: _sealed, ...summary } = login;
@@ -665,8 +661,7 @@ export async function answerForm(
       ).id;
     }
   } catch (error) {
-    if (error instanceof VaultRefusal || error instanceof ConnectorRefusal)
-      return { ok: false, error: error.message };
+    if (error instanceof AppRefusal) return { ok: false, error: error.message };
     throw error;
   }
   await harness.commit(async (tx) => {
