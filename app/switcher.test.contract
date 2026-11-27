@@ -433,6 +433,8 @@ test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned an
   // Each bot once: a waiting bot is not listed again under Pinned or Recent, and an idle one only in All bots.
   expect tree missing "conversation-20"
   expect state azBots.length == 30
+  // The All chip's count takes the colour of the most pressing bot it counts: here a failed one.
+  expect state moreTone == "signal.fail"
   // However long the list, the places a person goes stay in view below it, in one row on a phone.
   expect tree has "destinations"
   expect tree has "nav-activity"

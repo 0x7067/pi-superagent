@@ -48,6 +48,8 @@ members App
   derive pageBots = sortBy(bots.filter(b => pageIds.includes(b.r.id)), b => pageIds.indexOf(b.r.id))
   // All's count: the bots that wait, failed or have a new result and no chip to say so.
   derive moreCount = bots.filter(b => b.tier >= 1 and b.tier <= 3 and not pageIds.includes(b.r.id)).length
+  // The badge takes the colour of the most pressing bot it counts, as a chip's dot does: waiting, failed, else new.
+  derive moreTone = bots.filter(b => b.tier == 1 and not pageIds.includes(b.r.id)).length > 0 ? "signal.wait" : (bots.filter(b => b.tier == 2 and not pageIds.includes(b.r.id)).length > 0 ? "signal.fail" : "text.secondary")
   // One quiet line while work runs elsewhere: the first other bot's name and how many more.
   derive runOthers = sortBy(workingWork.filter(w => ownerOf(w) != live.active), w => (ownerOf(w) == mainId ? 1 : 0))
   derive runLead = match runOthers.at(0) { case some(w) => (botName(ownerOf(w), allRows) != "" ? botName(ownerOf(w), allRows) : w.title), case none => "" }
@@ -133,6 +135,7 @@ component ChipBar
     live: Live
     lost: bool
     moreCount: number
+    moreTone: string
     openAll: action
     openChip: action
     pageBots: Bot[]
@@ -156,7 +159,7 @@ component ChipBar
         button press=openAll("") appearance="none" position="relative" flex-shrink=0 height=44 min-width=44 padding="0 14px" border-radius="radius.pill" background-color="surface.chip" font-size=15 font-weight=500 color="text.primary" aria-label=(moreCount > 0 ? `All bots, ${moreCount} more need a look` : "All bots") testId="all-chip"
           text "All"
           if moreCount > 0
-            text `+${moreCount}` position="absolute" top=-5 right=-6 min-width=18 height=18 box-sizing="border-box" padding="0 5px" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color="text.secondary" color="surface.page" font-size=10 font-weight=700 line-height="14px" text-align="center" font-variant-numeric="tabular-nums" testId="all-count"
+            text `+${moreCount}` position="absolute" top=-5 right=-6 min-width=18 height=18 box-sizing="border-box" padding="0 5px" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color=moreTone color="surface.page" font-size=10 font-weight=700 line-height="14px" text-align="center" font-variant-numeric="tabular-nums" testId="all-count"
       if runLine != ""
         button press=openAll("working") appearance="none" align-self="center" display="flex" align-items="center" gap=6 min-height=44 margin="-2px 0 -4px" padding="0 10px" border-radius="radius.pill" font-size=13 color="text.secondary" animation="fadein 175ms ease both" testId="running-line"
           row width=10 height=10 flex-shrink=0 border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation="turn 900ms linear infinite" aria-hidden=true
