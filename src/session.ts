@@ -30,7 +30,7 @@ import {
   DRAFT_PRINCIPAL_HEADER,
   IDENTITY_HEADER,
 } from "./auth.ts";
-import { DEVICE_SIGNED_OUT, deviceDirectory, deviceTag } from "./devices.ts";
+import { DEVICE_SIGNED_OUT, deviceTag } from "./devices.ts";
 import { LaptopHub, type Laptops } from "./laptop/hub.ts";
 import { LAPTOP_PING, LAPTOP_PONG } from "./laptop/protocol.ts";
 import { normalizeUsername } from "./identity.ts";
@@ -38,7 +38,7 @@ import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat
 import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
 import type { SpendState } from "./model-spend.ts";
 import { type InboundEmail } from "./email.ts";
-import { type RecordedNote, type VoiceNoteResult } from "./voice.ts";
+import { type RecordedNote, type VoiceNoteResult, whisperTranscriber } from "./voice.ts";
 import {
   type ComputerAction,
   ComputerControls,
@@ -74,6 +74,7 @@ import { MadeForks } from "./fork.ts";
 import { RETIRED_TASK_KINDS, retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
 import {
   deleteTemplatesFrom,
+  deviceDirectory,
   instanceDirectory,
   sessionIndex,
   templateStore,
@@ -380,7 +381,7 @@ const conversationSummary = (
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
-export type SessionEnv = Omit<Env, "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
+type SessionEnv = Omit<Env, "CODEMODE_SANDBOX" | "BROWSER" | "AI"> & {
   readonly BROWSER: DurableObjectNamespace<BrowserComputer>;
   readonly CODEMODE_SANDBOX: DurableObjectNamespace<CodemodeSandboxDurableObject>;
   /**
@@ -508,9 +509,6 @@ export class Session extends DurableObject<SessionEnv> {
       get agent() {
         return session.#agent;
       },
-      get env() {
-        return session.env;
-      },
       get storage() {
         return session.ctx.storage;
       },
@@ -541,6 +539,7 @@ export class Session extends DurableObject<SessionEnv> {
       get pages() {
         return session.#pages;
       },
+      deleteTemplate: (code) => templateStore(this.env).delete(code),
       refuseErased: () => this.#refuseErased(),
       arm: (wake) => this.#arm(wake),
       connection: (socket) => connectionState(socket),
@@ -1124,7 +1123,7 @@ export class Session extends DurableObject<SessionEnv> {
       await this.#restoreViews();
       // A workspace being deleted is open only for its erasure to read it: nothing of its work starts again.
       if (this.#deletionBegun) return;
-      await claimEmailAddress(this.#host, harness);
+      await claimEmailAddress(this.#host, harness, this.env);
       if (gone.size > 0 && this.#connections().length > 0) await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
@@ -1551,7 +1550,11 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** A voice note a person recorded in the app (src/session/prompt.ts). */
   voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult> {
-    return voiceNote(this.#host, conversationId, note);
+    return voiceNote(this.#host, {
+      conversationId,
+      note,
+      transcribe: this.env.AI === undefined ? undefined : whisperTranscriber(this.env.AI),
+    });
   }
 
   /** A demonstration a person recorded in the workspace's browser (src/session/prompt.ts). */

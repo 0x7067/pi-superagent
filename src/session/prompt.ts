@@ -14,7 +14,7 @@ import {
   admitVoiceNote,
   type RecordedNote,
   type VoiceNoteResult,
-  whisperTranscriber,
+  type Transcriber,
 } from "../voice.ts";
 import { type CommandHandlers, refuse, type SessionHost } from "./host.ts";
 
@@ -185,9 +185,13 @@ export const promptCommands: Pick<CommandHandlers, "prompt.submit"> = {
  */
 export async function voiceNote(
   host: SessionHost,
-  conversationId: number,
-  note: RecordedNote,
+  input: {
+    readonly conversationId: number;
+    readonly note: RecordedNote;
+    readonly transcribe?: Transcriber;
+  },
 ): Promise<VoiceNoteResult> {
+  const { conversationId, note, transcribe } = input;
   host.refuseErased();
   const conversation = await host.sessionConversation(conversationId as ConversationId);
   if (conversation === undefined) return { ok: false, error: "No such conversation" };
@@ -197,7 +201,7 @@ export async function voiceNote(
       harness: host.harness,
       conversation,
       computer: host.sandboxes(computerId(host.objectId)),
-      transcribe: host.env.AI === undefined ? undefined : whisperTranscriber(host.env.AI),
+      transcribe,
     },
     note,
     BACKGROUND_CONTEXT,

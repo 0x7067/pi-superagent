@@ -1,12 +1,6 @@
 import { type Authorization, personKeyId } from "./auth.ts";
-import {
-  deviceDirectory,
-  devicePerson,
-  OLDER_DEVICES,
-  olderDevicesOf,
-  type DeviceListing,
-} from "./devices.ts";
-import { workspaceDirectory } from "./session-index.ts";
+import { devicePerson, OLDER_DEVICES, olderDevicesOf, type DeviceListing } from "./devices.ts";
+import { deviceDirectory, workspaceDirectory } from "./session-index.ts";
 import { repoSessionName, type WorkspaceOwner, workspaceSessionName } from "./workspaces.ts";
 
 /**

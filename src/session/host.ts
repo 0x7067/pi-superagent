@@ -10,7 +10,6 @@ import type { PageStore } from "../pages.ts";
 import type { ClientCommand, ServerEvent } from "../protocol.ts";
 import type { SandboxProvider } from "../sandbox/port.ts";
 import type { WorkspaceId } from "../workspaces.ts";
-import type { SessionEnv } from "../session.ts";
 
 /** What a socket carries through hibernation: who it is and, once it watches one, its conversation. */
 export type SessionConnectionState = {
@@ -33,7 +32,6 @@ export interface SessionHost {
   /** The session's Harness, open once the object's open finished. */
   readonly harness: Harness;
   readonly agent: Agent;
-  readonly env: SessionEnv;
   readonly storage: DurableObjectStorage;
   /** The workspace a person created; absent for a repository's. */
   readonly workspace: WorkspaceId | undefined;
@@ -53,6 +51,8 @@ export interface SessionHost {
   readonly laptops: LaptopHub;
   /** Published pages and results, in this object's own SQLite. */
   readonly pages: PageStore;
+  /** Removes a shared bot template when its chat is deleted. */
+  deleteTemplate(code: string): Promise<void>;
   /** Throws once the workspace was deleted: every entry point refuses. */
   refuseErased(): void;
   /** Arms the object's one alarm for a wake. */

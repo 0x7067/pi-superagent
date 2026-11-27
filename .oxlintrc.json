@@ -11,6 +11,38 @@
   ],
   "overrides": [
     {
+      "files": ["src/session/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/session.ts", "**/session.js", "**/session"],
+                "message": "Session features depend on the SessionHost contract. The Session Durable Object composes them."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["src/devices.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["./session-index", "./session-index.ts", "./session-index.js"],
+                "message": "SessionIndex hosts the device directory. Device rules and storage must be independent of the host."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**"],
       "plugins": ["vitest"],
       "rules": {
