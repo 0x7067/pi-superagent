@@ -11,6 +11,22 @@
   ],
   "overrides": [
     {
+      "files": ["src/session/**/*.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/session.ts", "**/session.js", "**/session"],
+                "message": "Session features depend on the SessionHost contract. The Session Durable Object composes them."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["**/*.test.*", "**/*.spec.*", "**/test/**", "**/tests/**", "**/__tests__/**"],
       "plugins": ["vitest"],
       "rules": {

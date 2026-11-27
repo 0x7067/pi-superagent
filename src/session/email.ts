@@ -19,8 +19,12 @@ const readableLocal = (repo: string): string =>
  * The workspace's address, kept in its own document where every bot's prompt reads it: given once by the directory,
  * and the same for good. Without `EMAIL_DOMAIN` the workspace has none, and its bots are told nothing of email.
  */
-export async function claimEmailAddress(host: SessionHost, harness: Harness): Promise<void> {
-  const domain = (host.env.EMAIL_DOMAIN ?? "").toLowerCase();
+export async function claimEmailAddress(
+  host: Pick<SessionHost, "objectName" | "repo">,
+  harness: Harness,
+  env: Pick<Env, "EMAIL_DOMAIN" | "SESSION_INDEX">,
+): Promise<void> {
+  const domain = (env.EMAIL_DOMAIN ?? "").toLowerCase();
   const name = host.objectName;
   const kept = (await harness.snapshot(WorkspaceEmail, BACKGROUND_CONTEXT))?.address;
   // Email turned off: the bots stop giving out an address that takes no mail. The directory keeps it, so turning email
@@ -34,11 +38,7 @@ export async function claimEmailAddress(host: SessionHost, harness: Harness): Pr
   }
   // Given once: an open that finds it on this domain asks the directory nothing.
   if (kept?.endsWith(`@${domain}`) === true) return;
-  const local = await sessionIndex(host.env).emailAddress(
-    name,
-    readableLocal(host.repo),
-    Date.now(),
-  );
+  const local = await sessionIndex(env).emailAddress(name, readableLocal(host.repo), Date.now());
   const address = `${local}@${domain}`;
   await harness.commit(async (tx) => {
     const stored = await tx.doc(WorkspaceEmail);

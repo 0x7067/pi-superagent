@@ -20,7 +20,6 @@ import {
 import type { ChatManageAction } from "../protocol.ts";
 import { liveDeliveries, stopDelivery } from "../schedule.ts";
 import { searchConversations } from "../search.ts";
-import { templateStore } from "../session-index.ts";
 import { stopRunningSubagents } from "../subagents.ts";
 import { CONVERSATION_PAGE_SIZE, type CommandHandlers, refuse, type SessionHost } from "./host.ts";
 
@@ -123,7 +122,7 @@ async function manageChat(
   }
   // A bot shared as a template takes the template with it, so its link stops working, as Grok Bot's deletion does.
   const shared = (await host.harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
-  if (shared !== undefined) await templateStore(host.env).delete(shared);
+  if (shared !== undefined) await host.deleteTemplate(shared);
   await (await host.harness.conversation(id, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
   for (const child of children)
     await (await host.harness.conversation(child, BACKGROUND_CONTEXT))?.abort(BACKGROUND_CONTEXT);
