@@ -1,4 +1,5 @@
 import { IDENTITY_HEADER } from "./auth.ts";
+import { boundedBytes } from "./bounded-body.ts";
 import { normalizeUsername } from "./identity.ts";
 import {
   MAX_REQUEST_ID_CHARACTERS,
@@ -39,10 +40,7 @@ export async function voiceNoteRoute(
     return reply({ ok: false, error: "requestId must be a short id without a colon" }, 400);
   const type = voiceType(request.headers.get("Content-Type"));
   if (type === undefined) return reply({ ok: false, error: VOICE_REFUSALS.type }, 415);
-  // A declared length over the bound is refused unread; one that lies is cut off at the bound as it is read.
-  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_VOICE_BYTES)
-    return reply({ ok: false, error: VOICE_REFUSALS.size }, 413);
-  const audio = await readBounded(request, MAX_VOICE_BYTES);
+  const audio = await boundedBytes(request, MAX_VOICE_BYTES);
   if (audio === undefined) return reply({ ok: false, error: VOICE_REFUSALS.size }, 413);
   const identity = request.headers.get(IDENTITY_HEADER);
   const author = normalizeUsername(url.searchParams.get("username") ?? "") || fallbackName;
@@ -55,29 +53,4 @@ export async function voiceNoteRoute(
     durationMs: Number.isFinite(durationMs) ? durationMs : -1,
   });
   return reply(result, result.ok ? 200 : 422);
-}
-
-/** The body's bytes, or `undefined` once they pass `limit`. */
-async function readBounded(request: Request, limit: number): Promise<Uint8Array | undefined> {
-  if (request.body === null) return new Uint8Array();
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return bytes;
 }

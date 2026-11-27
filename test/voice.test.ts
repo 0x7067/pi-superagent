@@ -242,6 +242,29 @@ describe("the voice note route", () => {
     ]);
   });
 
+  it("cancels an upload that crosses the limit across chunks before contacting the session", async () => {
+    const { calls, port } = session();
+    const chunks = [new Uint8Array(MAX_VOICE_BYTES), new Uint8Array([1])];
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const chunk = chunks.shift();
+        if (chunk !== undefined) controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const response = await voiceNoteRoute(
+      post(query, stream, { "Content-Type": "audio/mp4" }),
+      port,
+      "Guest",
+    );
+    expect(response.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
   it("refuses what is not a voice note before the session hears of it", async () => {
     const { calls, port } = session();
     const big = new Uint8Array(MAX_VOICE_BYTES + 1);

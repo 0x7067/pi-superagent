@@ -1,4 +1,4 @@
-import { boundedText } from "./bounded-text.ts";
+import { boundedText } from "./bounded-body.ts";
 import { MAIN_BOT_PICTURE } from "./protocol.ts";
 import type { BotTemplate } from "./templates.ts";
 
