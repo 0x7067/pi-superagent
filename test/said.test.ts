@@ -1,13 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BOT_POST_KIND, PERSON_INPUT_KIND } from "../src/protocol.ts";
-import {
-  entrySaid,
-  lastSaid,
-  lastSaidBack,
-  plainText,
-  SAID_CHARACTERS,
-  saidLine,
-} from "../src/said.ts";
+import { entrySaid, lastSaidBack, plainText, SAID_CHARACTERS, saidLine } from "../src/said.ts";
 
 // A chat's row shows "one line of the last message" (Grok Bot's roster, docs/research/grok-bot-reference.md): the
 // bot's own words, as a person reads them, never the Markdown that draws them.
@@ -25,6 +18,11 @@ const answer = (id: number, text: string, calls = false) => ({
     },
   ],
 });
+
+async function rowLine(entries: readonly Parameters<typeof entrySaid>[0][]): Promise<string> {
+  const newest = entries.toReversed();
+  return lastSaidBack(async () => newest.shift());
+}
 
 describe("the last thing a bot said, as its row reads it", () => {
   it.each([
@@ -110,9 +108,9 @@ describe("the last thing a bot said, as its row reads it", () => {
     expect(entrySaid(answer(6, "Reading first.", true))).toBe("Reading first.");
   });
 
-  it("is the newest of a transcript's, past the work and the person's words after it", () => {
+  it("is the newest of a transcript's, past the work and the person's words after it", async () => {
     expect(
-      lastSaid([
+      await rowLine([
         answer(2, "Older words."),
         answer(3, "*Newest* words."),
         answer(4, "", true),
@@ -120,7 +118,7 @@ describe("the last thing a bot said, as its row reads it", () => {
         { kind: PERSON_INPUT_KIND, data: { author: "kim", text: "Thanks", images: [] } },
       ]),
     ).toBe("Newest words.");
-    expect(lastSaid([])).toBe("");
+    expect(await rowLine([])).toBe("");
   });
 
   it("is the bot's own chat's, read from the newest entry back as the Worker pages it, past a group's turn", async () => {
@@ -146,13 +144,8 @@ describe("the last thing a bot said, as its row reads it", () => {
       legacy,
       answer(6, "Nothing to add."),
     ];
-    const back = (list: readonly (typeof entries)[number][]) => {
-      const newest = [...list].reverse();
-      return lastSaidBack(async () => newest.shift());
-    };
-    expect(await back(entries)).toBe("Morning, kim.");
-    expect(lastSaid(entries)).toBe("Morning, kim.");
+    expect(await rowLine(entries)).toBe("Morning, kim.");
     // History that begins inside a turn counts what it holds.
-    expect(await back([answer(1, "Earlier.")])).toBe("Earlier.");
+    expect(await rowLine([answer(1, "Earlier.")])).toBe("Earlier.");
   });
 });

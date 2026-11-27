@@ -2130,10 +2130,10 @@ describe("chat application", () => {
     againSocket.close(1000, "test complete");
   });
 
-  it("lists each chat with one line of the last thing its bot said, as plain text, after a restart", async () => {
+  it("lists the bot's last line and keeps an owned conversation's activity link after a restart", async () => {
     const sessionId = uniqueName("chat-said");
     // What an earlier process left: a bot that answered in Markdown and was thanked after, and Main's own answer.
-    const chat = await seedSession(
+    const { chat, child } = await seedSession(
       sessionId,
       { models: createModels(), registry: createRegistry() },
       async (harness) => {
@@ -2154,7 +2154,16 @@ describe("chat application", () => {
             kind: "pi.assistant",
             model: [fauxAssistantMessage([fauxText("## Status\n- all green")])],
           });
-          return made.id;
+          const task = await tx.createTask(Anchor, null, {
+            ...BACKGROUND,
+            conversationId: made.id,
+          });
+          const child = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
+          await tx.appendEntry(child.id, {
+            kind: "pi.assistant",
+            model: [fauxAssistantMessage([fauxText("Subagent working notes.")])],
+          });
+          return { chat: made.id, child: child.id };
         }, BACKGROUND_CONTEXT);
       },
     );
@@ -2166,7 +2175,9 @@ describe("chat application", () => {
     socket.accept();
     const snapshot = await messages.nextMatching<{
       type: string;
-      session: { conversations: { id: number; said?: string }[] };
+      session: {
+        conversations: { id: number; said?: string; owner?: { conversationId: number } }[];
+      };
     }>(({ type }) => type === "session.snapshot");
     const said = Object.fromEntries(
       snapshot.session.conversations.map(({ id, said }) => [id, said]),
@@ -2174,6 +2185,11 @@ describe("chat application", () => {
     expect(said).toEqual({
       [ROOT_CONVERSATION_ID]: "Status all green",
       [chat]: "Done. See the PR.",
+      [child]: undefined,
+    });
+    expect(snapshot.session.conversations.find(({ id }) => id === child)).toEqual({
+      id: child,
+      owner: { conversationId: chat },
     });
     socket.close(1000, "test complete");
   });

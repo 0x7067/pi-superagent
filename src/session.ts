@@ -11,13 +11,9 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
-  type EntryRecord,
-  type Page,
   type Storage,
   type EntryId,
   Harness,
-  LiveDoc,
-  type LiveState,
   type TaskGraph,
   type Tx,
   type Wake,
@@ -47,15 +43,7 @@ import {
   computerId,
 } from "./computer.ts";
 import { SandboxAssignment, Subagents } from "./subagents.ts";
-import {
-  chatName,
-  isChat,
-  PersonChat,
-  PERSON_CHAT_KIND,
-  type PersonChatValue,
-  pictureOf,
-  PrimaryBot,
-} from "./person-chat.ts";
+import { isChat, PersonChat, PrimaryBot } from "./person-chat.ts";
 import type { BotAgent } from "./templates.ts";
 import { readDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
@@ -69,7 +57,6 @@ import {
   workspaceFromSessionName,
 } from "./workspaces.ts";
 import { readSettings, settingsKeysOf } from "./settings.ts";
-import { MadeForks } from "./fork.ts";
 import { RETIRED_TASK_KINDS, retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
 import {
   deleteTemplatesFrom,
@@ -84,7 +71,6 @@ import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
-  type BotPicture,
   InvalidClientCommand,
   inSession,
   MAX_CLIENT_FRAME_CHARACTERS,
@@ -93,7 +79,6 @@ import {
   PERSON_INPUT_KIND,
   userInputText,
   type ClientCommand,
-  type ConversationSummary,
   type ScheduledRun,
   REPOSITORY_RESET_CLOSE,
   type ServerEvent,
@@ -146,8 +131,6 @@ import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
 import { selectApprovals } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
-import { entrySaid, lastSaidBack } from "./said.ts";
-import { chatFailed, FailedRows } from "./row-failure.ts";
 import {
   apiBase,
   type CommandHandlers,
@@ -157,6 +140,7 @@ import {
 } from "./session/host.ts";
 import { approvalCommands } from "./session/approvals.ts";
 import { chatCommands } from "./session/chats.ts";
+import { ConversationRows } from "./session/conversation-rows.ts";
 import { computerView, controlComputer } from "./session/computer.ts";
 import { draftCommands } from "./session/drafts.ts";
 import { claimEmailAddress, email as receiveEmail, emailSender } from "./session/email.ts";
@@ -202,12 +186,6 @@ const HEARTBEAT_MS = 60_000;
 /** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
 const waitingCards = (graph: ActivityGraph): number =>
   Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
-/**
- * How a row's last line is found: the newest entries a page at a time, and no further back than this many, since a
- * bot's words are seldom more than one turn of work behind its last entry.
- */
-const SAID_PAGE_SIZE = 20;
-const SAID_SCAN_LIMIT = 200;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
 
 /** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
@@ -226,7 +204,7 @@ async function legacyConversations(storage: Storage): Promise<ConversationId[]> 
       const markers = await storage.scanDocuments(
         {
           scope: { kind: "conversation", conversationId: record.id },
-          kind: PERSON_CHAT_KIND,
+          kind: PersonChat.definition.kind,
           at: "current",
         },
         1,
@@ -342,45 +320,6 @@ const reciprocateClose = (socket: WebSocket, code: number, reason: string): void
   }
 };
 
-type RowAttributes = {
-  readonly title?: string;
-  readonly archived?: true;
-  readonly pinnedAt?: number;
-  readonly picture?: BotPicture;
-  readonly label?: string;
-  readonly members?: readonly number[];
-};
-
-/**
- * What a chat's own document adds to its row: the name and picture it shows and the two attributes of the list. A group
- * chat shows its members where a bot shows its picture.
- */
-const chatSummary = (chat: PersonChatValue, id: ConversationId): RowAttributes => ({
-  title: chatName(chat),
-  ...(chat.members === undefined ? { picture: pictureOf(chat, id) } : { members: chat.members }),
-  ...(chat.label === undefined ? {} : { label: chat.label }),
-  ...(chat.archived === true ? { archived: true as const } : {}),
-  ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
-});
-
-/** One row of the session's list: what the record says, and what the conversation's own document adds to it. */
-const conversationSummary = (
-  conversation: ConversationRecord,
-  row: RowAttributes = {},
-): ConversationSummary => ({
-  id: conversation.id,
-  ...(conversation.parent ? { forkParent: conversation.parent.conversationId } : {}),
-  ...(conversation.owner === undefined
-    ? {}
-    : { owner: { conversationId: conversation.owner.conversationId } }),
-  ...(row.title === undefined || row.title === "" ? {} : { title: row.title }),
-  ...(row.archived === true ? { archived: true as const } : {}),
-  ...(row.pinnedAt === undefined ? {} : { pinnedAt: row.pinnedAt }),
-  ...(row.picture === undefined ? {} : { picture: row.picture }),
-  ...(row.label === undefined ? {} : { label: row.label }),
-  ...(row.members === undefined ? {} : { members: row.members }),
-});
-
 /**
  * `wrangler types` cannot see the implementations of classes exported by the separate sandbox Worker.
  */
@@ -430,7 +369,6 @@ export class Session extends DurableObject<SessionEnv> {
    * list, a deep link, a prompt — is refused until the restart that removes their rows from storage.
    */
   readonly #deleting = new Set<ConversationId>();
-  readonly #failedRows = new FailedRows();
 
   /**
    * The workspace was deleted: its erasure began, or finished before this object opened. Nothing opens, every entry
@@ -501,6 +439,11 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** What the feature modules under src/session/ need of this object. */
   readonly #host: SessionHost = this.#makeHost();
+  readonly #rows = new ConversationRows({
+    host: this.#host,
+    publish: (conversation) => this.#broadcast({ type: "conversation.created", conversation }),
+    reportError,
+  });
 
   #makeHost(): SessionHost {
     // Getters, since most of what a feature reaches is set while the object opens; they read this object's own fields.
@@ -1008,13 +951,12 @@ export class Session extends DurableObject<SessionEnv> {
           this.#countWaiting("cards", waitingCards(graph));
         });
       });
-      // Subagents are created by background tool tasks, not client commands.
-      // Notify connected clients when their conversation records are committed.
       harness.observeCommits({
         advance: (publication) => {
           let scheduledChanged = false;
           let libraryChanged = false;
           for (const change of publication.changes) {
+            this.#rows.observe(change);
             if (
               change.type === "task" &&
               change.value.kind === DeliverScheduledInstruction.definition.name
@@ -1022,7 +964,6 @@ export class Session extends DurableObject<SessionEnv> {
               scheduledChanged = this.#scheduled.track(change.value) || scheduledChanged;
               continue;
             }
-            // A person's chat that the naming task titled is a change of the list.
             if (change.type === "document") {
               // A routine's run started or ended, or a cancel retired its history with it.
               if (
@@ -1044,39 +985,6 @@ export class Session extends DurableObject<SessionEnv> {
                 scheduledChanged = this.#scheduled.pause(paused) || scheduledChanged;
                 continue;
               }
-              // A bot's newest run failed, or a later run cleared it: its row waits under Needs you, or no longer does.
-              if (
-                change.record.kind === LiveDoc.definition.kind &&
-                change.conversationId !== undefined
-              ) {
-                const id = change.conversationId;
-                const live = change.value as unknown as LiveState;
-                void this.#failedRows
-                  .note(
-                    id,
-                    () => this.#chatFailed(live),
-                    (failed) => this.#sayInRow(id, failed),
-                  )
-                  .catch((error: unknown) =>
-                    reportError("Sending a row's failed state failed", error),
-                  );
-                continue;
-              }
-              // A chat a person started, named by its first message or by the person: the row and the open heading
-              // take the name, and the row takes the attributes the person set on it.
-              if (change.record.kind === PERSON_CHAT_KIND) {
-                const chat = change.value as unknown as PersonChatValue;
-                if (change.conversationId !== undefined && chat.chat === true) {
-                  this.#broadcast({
-                    type: "conversation.created",
-                    conversation: conversationSummary(
-                      { id: change.conversationId },
-                      chatSummary(chat, change.conversationId),
-                    ),
-                  });
-                }
-                continue;
-              }
               // A bot published to the Library, or a person shared, unshared or removed an item.
               if (change.record.kind === LIBRARY_KIND) {
                 libraryChanged = true;
@@ -1089,22 +997,7 @@ export class Session extends DurableObject<SessionEnv> {
                 this.#countWaiting("forms", vault.forms.length);
                 continue;
               }
-              continue;
             }
-            // A bot said something: its row shows its last line now, on every client. A line it said in a turn for a
-            // group is the group's, so the row reads its own chat for the line.
-            if (change.type === "entry") {
-              if (entrySaid(change.value) !== undefined)
-                void this.#sayInRow(change.value.conversationId).catch((error: unknown) =>
-                  reportError("Sending a row's last line failed", error),
-                );
-              continue;
-            }
-            if (change.type !== "conversation" || change.value.owner === undefined) continue;
-            this.#broadcast({
-              type: "conversation.created",
-              conversation: conversationSummary(change.value),
-            });
           }
           if (scheduledChanged) {
             this.#broadcast({
@@ -2007,7 +1900,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #sessionSnapshotEvent(draftPrincipal?: string): Promise<ServerEvent> {
-    const conversations = await this.#sessionSnapshot();
+    const conversations = await this.#rows.snapshot();
     const primaryBot = await this.primaryBot();
     const scheduled = this.#scheduled.list();
     const spend = this.#agent.spend.usage();
@@ -2059,124 +1952,6 @@ export class Session extends DurableObject<SessionEnv> {
   /** One file of the item a share token or a grant opens (src/session/library.ts). */
   pageFile(capability: string, rest: string): ReturnType<typeof pageFile> {
     return pageFile(this.#host, capability, rest);
-  }
-
-  async #sessionSnapshot(): Promise<readonly ConversationSummary[]> {
-    const { all: records, forkTitles } = await this.#harness.commit(async (tx) => {
-      const all: ConversationRecord[] = [];
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        all.push(...page.items);
-        cursor = page.next;
-      } while (cursor !== undefined);
-      const forks = (await tx.doc(MadeForks)).forks;
-      const forkTitles = Object.fromEntries(
-        Object.entries(forks).map(([id, fork]) => [id, fork.title]),
-      );
-      return { all, forkTitles };
-    }, BACKGROUND_CONTEXT);
-    const conversations: ConversationSummary[] = [];
-    for (const record of records) {
-      // A chat a person started is the session's as well, which its record cannot say: its document does. The document
-      // is read, never drafted: a draft would write an empty one on a conversation that is no chat.
-      if (this.#deleting.has(record.id)) continue;
-      const chat = await this.#harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
-      if (!inSession(record) && chat?.chat !== true) continue;
-      const summary = conversationSummary(
-        record,
-        chat?.chat === true
-          ? chatSummary(chat, record.id)
-          : { title: forkTitles[String(record.id)] },
-      );
-      // A row shows the last thing its bot said: Main, a person's chat or group, and a fork. A subagent's has no row.
-      const shown =
-        record.id === ROOT_CONVERSATION_ID ||
-        chat?.chat === true ||
-        forkTitles[String(record.id)] !== undefined;
-      const said = shown ? await this.#lastSaid(record.id) : "";
-      const failed =
-        shown &&
-        (await this.#chatFailed(
-          await this.#harness.snapshot(LiveDoc, record.id, BACKGROUND_CONTEXT),
-        ));
-      this.#failedRows.turned(record.id, failed);
-      conversations.push({
-        ...summary,
-        ...(said === "" ? {} : { said }),
-        ...(failed ? { failed } : {}),
-      });
-    }
-    return conversations;
-  }
-
-  /** Whether a conversation's newest run failed in its own chat, not in a group's turn (src/row-failure.ts). */
-  #chatFailed(live: LiveState | undefined): Promise<boolean> {
-    return chatFailed(live, (id) => this.#harness.commit((tx) => tx.entry(id), BACKGROUND_CONTEXT));
-  }
-
-  /**
-   * Sends a row the last thing its bot said, as the row it is: every attribute it lists with, and the line. A row change
-   * is the frame every client takes (`conversation.created`), whatever version it runs. A conversation no row shows, a
-   * subagent's, sends nothing.
-   */
-  async #sayInRow(conversationId: ConversationId, failed?: boolean): Promise<void> {
-    if (this.#deleting.has(conversationId)) return;
-    const { record, forkTitle } = await this.#harness.commit(
-      async (tx) => ({
-        record: await tx.conversation(conversationId),
-        forkTitle: (await tx.doc(MadeForks)).forks[String(conversationId)]?.title,
-      }),
-      BACKGROUND_CONTEXT,
-    );
-    if (record === undefined) return;
-    const chat = await this.#harness.snapshot(PersonChat, conversationId, BACKGROUND_CONTEXT);
-    const row: RowAttributes | undefined =
-      chat?.chat === true
-        ? chatSummary(chat, conversationId)
-        : conversationId === ROOT_CONVERSATION_ID
-          ? {}
-          : forkTitle === undefined
-            ? undefined
-            : { title: forkTitle };
-    if (row === undefined) return;
-    const said = await this.#lastSaid(conversationId);
-    if (said === "" && failed === undefined) return;
-    this.#broadcast({
-      type: "conversation.created",
-      conversation: {
-        ...conversationSummary(record, row),
-        ...(said === "" ? {} : { said }),
-        ...(failed === undefined ? {} : { failed }),
-      },
-    });
-  }
-
-  /**
-   * The last thing a conversation's bot said in its own chat, as its row shows it, from the newest entries back; ""
-   * for nothing (src/said.ts).
-   */
-  async #lastSaid(conversationId: ConversationId): Promise<string> {
-    return this.#harness.commit(async (tx) => {
-      let page: Page<EntryRecord, Cursor> | undefined;
-      let index = 0;
-      let read = 0;
-      return lastSaidBack(async () => {
-        if (page === undefined || index === page.items.length) {
-          if (read >= SAID_SCAN_LIMIT || (page !== undefined && page.next === undefined))
-            return undefined;
-          page = await tx.scanEntries(
-            { conversationId, order: "descending" },
-            SAID_PAGE_SIZE,
-            page?.next,
-          );
-          index = 0;
-          read += page.items.length;
-          if (page.items.length === 0) return undefined;
-        }
-        return page.items[index++];
-      });
-    }, BACKGROUND_CONTEXT);
   }
 
   async #watchConversation(
