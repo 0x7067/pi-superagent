@@ -1301,10 +1301,15 @@ test "a config override says so in the status strip with who and when, and the c
   clock data
   type "config-input" "# limit for the launch\nmaxDailySpend: 5"
   type "config-daily-input" ""
-  expect state configDraft == ""
+  expect state configDraft == "# limit for the launch"
   tap "config-save"
   clock data
   expect text "config-saved" == "Settings cleared."
+  // Retyping a limit keeps the comments around it: emptying the field on the way leaves them in the text.
+  type "config-input" "# limit for the launch\nmaxDailySpend: 5"
+  type "config-daily-input" ""
+  type "config-daily-input" "6"
+  expect state configDraft == "# limit for the launch\nmaxDailySpend: 6"
   // Text that is not blank goes to the Worker to judge, even when it looks like a comment: saving never clears it.
   type "config-input" "maxDailySpend: 5"
   tap "config-save"

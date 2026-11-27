@@ -148,6 +148,7 @@ component App
     composing
     computerLive
     configBy
+    configClears
     configDraft
     configError
     configFileKeys

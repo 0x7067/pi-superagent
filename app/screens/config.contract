@@ -16,19 +16,26 @@ members App
   derive workspaceDeletedPending = pending(workspaceDeleted)
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
   derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
+  // Whether the controls, rather than the text, made the draft: comments they leave alone clear on save.
+  state configByControl = false
+  // Saving this draft clears the settings: it is blank, or the controls left only comments.
+  derive configClears = configBlank(configDraft) or (configByControl and configOnlyComments(configDraft))
   action editConfigDraft(v: string)
     configDraft = v
+    configByControl = false
     configNotice = ""
   // The two settings as controls, each rewriting its own line of the text the sheet saves.
   action editDailyLimit(v: string)
     configDraft = configWith(configDraft, "maxDailySpend", v.trim())
+    configByControl = true
     configNotice = ""
   action toggleDryRun
     configDraft = configWith(configDraft, "record", configLine(configDraft, "record") == "true" ? "false" : "true")
+    configByControl = true
     configNotice = ""
   // Saving nothing where settings are in force, as when the only one was cleared from its control, clears them.
   action saveConfigOverride
-    if not configBlank(configDraft)
+    if not configClears
       configError = ""
       configNotice = ""
       send configSaved = saveConfig(token, scopeId, configDraft)
@@ -105,6 +112,7 @@ component ConfigScreen
     clearConfigOverride: action
     clearSpendPool: action
     configBy: string
+    configClears: bool
     configDraft: string
     configError: string
     configFileKeys: string
@@ -134,7 +142,7 @@ component ConfigScreen
       button id="back" press=back buttonStyle="glass" aria-label="Cancel" testId="config-cancel"
         image "symbol:close"
       text "Workspace settings" font-size=17 font-weight=600 role="heading" aria-level=1
-      button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configBlank(configDraft) and configInForce == "") testId="config-save"
+      button press=saveConfigOverride buttonStyle="bordered-prominent" disabled=(configClears and configInForce == "") testId="config-save"
         text "Save"
     scroll id="config-scroll" overflow-y="scroll" flex=1 min-height=0 padding="16px 20px"
       column gap=10 box-sizing="border-box" max-width="30rem" width="100%" margin="0 auto"
@@ -228,9 +236,9 @@ fn configLine(text: string, key: string): string = match text.split("\n").filter
 // Settings text the controls can rewrite line by line: one `key: value` a line, no flow mapping or list.
 fn configPlain(text: string): bool = not text.includes("{") and not text.includes("[")
 // The settings text with a key's line replaced by `key: value`, or dropped when the value is "".
-fn configWith(text: string, key: string, value: string): string = configBare([text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith(`${key}:`)).join("\n"), value == "" ? "" : `${key}: ${value}`].filter(s => s != "").join("\n"))
-// A control that leaves only comments behind cleared the last setting: nothing is left to keep.
-fn configBare(text: string): string = text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith("#")).length == 0 ? "" : text
+fn configWith(text: string, key: string, value: string): string = [text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith(`${key}:`)).join("\n"), value == "" ? "" : `${key}: ${value}`].filter(s => s != "").join("\n")
+// Settings text of comments alone, which the controls leave when the last setting is cleared from them.
+fn configOnlyComments(text: string): bool = text.split("\n").filter(l => l.trim() != "" and not l.trim().startsWith("#")).length == 0
 // Settings text with nothing in it but plain spaces and line breaks: saving it clears the settings. Anything else, a
 // comment included, goes to the Worker, which says what is wrong with it.
 fn configBlank(text: string): bool = text.split("\n").filter(l => l.split(" ").join("") != "").length == 0
