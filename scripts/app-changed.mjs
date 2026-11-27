@@ -11,11 +11,11 @@
 //
 // The app's sources are found by following its imports from its entry points, and the scripts that build and test it
 // from theirs, so a module either starts to import is covered without a list to keep up to date. app.json maps the
-// `./shared/` prefix to src/.
+// app-relative TypeScript mounts such as shared/ to their source directories.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import { parseSync } from "vite";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { importsOf, localImportTargets } from "./source-imports.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("usage: node scripts/app-changed.mjs <base-commit>");
@@ -25,6 +25,7 @@ const ALWAYS = [
   /^app\//,
   /^scripts\/exact-[a-z]+\.mjs$/,
   /^scripts\/app-(?:changed|shot)\.mjs$/,
+  /^scripts\/source-imports\.mjs$/,
   /^sandbox\/EXACT_(?:LEGACY_)?COMMIT$/,
   /^package\.json$/,
   /^pnpm-(lock|workspace)\.yaml$/,
@@ -34,46 +35,31 @@ const ALWAYS = [
 
 const root = resolve(import.meta.dirname, "..");
 const manifest = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8"));
-const shared = join(root, "app", manifest.typescript.sources.shared);
-const appDir = join(root, "app") + sep;
 const entries = [
   "app/app.ts",
   join("app", manifest.commands.server[1]),
   "scripts/exact-build.mjs",
   "sandbox/exact-setup.mjs",
-].map((path) => join(root, path));
+];
 
+const isFile = (path) => statSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true;
 const sources = new Set();
 const pending = [...entries];
 while (pending.length > 0) {
   const file = pending.pop();
   if (sources.has(file)) continue;
+  // Keep missing inputs in the graph so a deleted imported file still triggers the app checks.
   sources.add(file);
-  const source = readFileSync(file, "utf8");
-  const { module } = parseSync(file, source, { lang: "ts" });
-  const specifiers = [
-    ...module.staticImports.map((entry) => entry.moduleRequest.value),
-    ...module.staticExports.flatMap((entry) =>
-      entry.entries.map((item) => item.moduleRequest?.value),
-    ),
-    // A dynamic import's request is an expression; a quoted string is the only one followed here.
-    ...module.dynamicImports.map((entry) =>
-      source.slice(entry.moduleRequest.start, entry.moduleRequest.end),
-    ),
-  ].map((request) => request?.replace(/^(["'`])(.*)\1$/, "$2"));
-  for (const fileName of specifiers) {
-    if (!fileName) continue;
-    const target =
-      fileName.startsWith("./shared/") && file.startsWith(appDir)
-        ? join(shared, fileName.slice("./shared/".length))
-        : fileName.startsWith(".")
-          ? resolve(dirname(file), fileName)
-          : undefined;
-    // Package imports change through pnpm-lock.yaml; generated files such as app.contract.d.ts through app/.
-    if (target && existsSync(target)) pending.push(target);
+  const local = join(root, file);
+  if (!isFile(file)) continue;
+  const source = readFileSync(local, "utf8");
+  for (const { specifier } of importsOf(file, source)) {
+    const targets = localImportTargets(file, specifier, manifest.typescript.sources);
+    const existing = targets.find(isFile);
+    // Keep the missing candidates so changes that delete the imported file also select the app.
+    pending.push(...(existing === undefined ? targets : [existing]));
   }
 }
-const appSources = new Set([...sources].map((file) => relative(root, file)));
 
 const changed = execFileSync(
   "git",
@@ -86,7 +72,7 @@ const changed = execFileSync(
   .split("\0")
   .filter(Boolean);
 const hits = changed.filter(
-  (path) => appSources.has(path) || ALWAYS.some((pattern) => pattern.test(path)),
+  (path) => sources.has(path) || ALWAYS.some((pattern) => pattern.test(path)),
 );
 for (const path of hits) console.error(`app input changed: ${path}`);
 
