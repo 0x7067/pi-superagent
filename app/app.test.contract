@@ -1137,7 +1137,7 @@ test "no repository and failed session list show clear welcome cards"
   reload
   clock settle
   clock data
-  expect text "list-error" == "The server didn't answer. Check your connection, then try again."
+  expect text "list-error" == "Your workspaces couldn't be loaded. Check your connection, then try again."
   request POST "/test/mode" {"sessions": "ok"}
   tap "list-retry"
   clock data

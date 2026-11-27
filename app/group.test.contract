@@ -194,6 +194,11 @@ test "the group sheet fits the window with thirty bots: the list scrolls and Cre
   clock settle
   expect layout "new-group-list" height <= 352
   expect layout "new-group" height <= 860
+  // Two bots picked, and Create is there to press.
+  tap "new-group-bot-1"
+  tap "new-group-bot-7"
+  expect enabled "new-group-create"
+  expect text "new-group-create" == "Create with 2 bots"
   tap "new-group-cancel"
   clock settle
   resize 844x390

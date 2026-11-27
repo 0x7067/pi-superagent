@@ -1407,7 +1407,7 @@ component App
       else if list.state == "error"
         Gate(ident="list-screen", keys=keysUp)
           text "Can't reach pi-superagent" font-size=22 font-weight=600 role="heading" aria-level=1
-          text "The server didn't answer. Check your connection, then try again." color="text.secondary" testId="list-error"
+          text "Your workspaces couldn't be loaded. Check your connection, then try again." color="text.secondary" testId="list-error"
           button press=retryList appearance="none" min-height=44 padding="0 20px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="list-retry"
             text "Try again"
       else if pending(list)
