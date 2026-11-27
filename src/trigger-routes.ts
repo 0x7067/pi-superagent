@@ -1,4 +1,4 @@
-import { boundedText } from "./bounded-text.ts";
+import { boundedText } from "./bounded-body.ts";
 import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-session.ts";
 import type { Session } from "./session.ts";
 import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
