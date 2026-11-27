@@ -574,17 +574,15 @@ export async function startSignIn(
   return { id, url: `${start.origin}${START_PATH}${id}` };
 }
 
+export type OpenSignInResult =
+  | { readonly location: string; readonly cookie: string; readonly name: string }
+  | { readonly error: string };
+
 /**
  * The start link opened in a browser: binds that browser to the sign-in with a fresh cookie, and answers where to send
  * it. Opening it again (**Reopen**) binds the browser that opened it last.
  */
-export async function openSignIn(
-  host: OAuthHost,
-  id: string,
-): Promise<
-  | { readonly location: string; readonly cookie: string; readonly name: string }
-  | { readonly error: string }
-> {
+export async function openSignIn(host: OAuthHost, id: string): Promise<OpenSignInResult> {
   const now = (host.now ?? Date.now)();
   const cookie = randomHex(32);
   const hash = await sha256(cookie);

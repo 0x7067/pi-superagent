@@ -4,7 +4,7 @@ import {
   CLIENT_DOCUMENT_PATH,
   clientDocument,
   COOKIE_PREFIX,
-  type openSignIn,
+  type OpenSignInResult,
   selectorOf,
   SIGN_IN_MS,
 } from "./oauth.ts";
@@ -27,7 +27,7 @@ export const oauthRoute = /^\/api\/hooks\/oauth\/(client\.json|callback|start\/(
 
 /** What the routes reach of a workspace's Session. */
 export type OAuthSession = {
-  oauthStart(id: string): ReturnType<typeof openSignIn>;
+  oauthStart(id: string): Promise<OpenSignInResult>;
   oauthCallback(callback: Callback): Promise<CallbackOutcome>;
 };
 

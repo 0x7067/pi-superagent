@@ -126,7 +126,7 @@ import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
 import { migrateApps, readApps, serversOf } from "./apps.ts";
 import { extensionToolsOf, liveBotExtensions, workerLoaderRunner } from "./extensions.ts";
 import { CATALOG } from "./catalog.ts";
-import { type Callback, type CallbackOutcome, openSignIn } from "./oauth.ts";
+import { type Callback, type CallbackOutcome, openSignIn, type OpenSignInResult } from "./oauth.ts";
 import { restoreComputer } from "./computer-restore.ts";
 import { formSummary, type SecureForm, Vault, VAULT_KIND } from "./vault.ts";
 import {
@@ -1459,7 +1459,7 @@ export class Session extends DurableObject<SessionEnv> {
    * A sign-in's start link opened in a browser (`/api/hooks/oauth/start/<id>`): the provider's page to send it to, and
    * the cookie that binds that browser to the sign-in.
    */
-  async oauthStart(id: string): ReturnType<typeof openSignIn> {
+  async oauthStart(id: string): Promise<OpenSignInResult> {
     this.#refuseErased();
     return openSignIn(oauthHostOf(this.#apps()), id);
   }
