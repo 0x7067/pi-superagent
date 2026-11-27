@@ -7,7 +7,12 @@ import type { Agent } from "../chat.ts";
 import type { ComputerControls } from "../computer.ts";
 import type { LaptopHub } from "../laptop/hub.ts";
 import type { PageStore } from "../pages.ts";
-import type { ClientCommand, ServerEvent } from "../protocol.ts";
+import type {
+  ClientCommand,
+  PlainResultCommandType,
+  ResultCommand,
+  ServerEvent,
+} from "../protocol.ts";
 import type { SandboxProvider } from "../sandbox/port.ts";
 import type { WorkspaceId } from "../workspaces.ts";
 import type { SessionEnv } from "../session.ts";
@@ -92,15 +97,8 @@ export type CommandHandler<K extends ClientCommand["type"]> = (
 /** A handler for every client command, so a command the protocol adds and nothing handles does not compile. */
 export type CommandHandlers = { readonly [K in ClientCommand["type"]]: CommandHandler<K> };
 
-type ResultCommand = Extract<ClientCommand, { readonly requestId: string }>;
-
-/** A command whose success answers nothing more than that it succeeded. */
-type PlainResultCommand = {
-  readonly type: Exclude<
-    ResultCommand["type"],
-    "conversation.entries" | "session.search" | "approval.rules" | "library.grant"
-  >;
-  readonly requestId: string;
+type PlainResultCommand = Pick<ResultCommand, "requestId"> & {
+  readonly type: PlainResultCommandType;
 };
 
 /** The command's plain success. */

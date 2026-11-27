@@ -1033,7 +1033,9 @@ export type ClientCommand =
       readonly change?: ApprovalRulesChange;
       readonly confirmed?: true;
     };
-export type ClientCommandType = Exclude<ClientCommand["type"], "presence.typing" | "client.report">;
+/** Commands with a request id receive a result. Notifications have no receipt. */
+export type ResultCommand = Extract<ClientCommand, { readonly requestId: string }>;
+type ResultCommandType = ResultCommand["type"];
 
 type EntriesPage = { readonly items: readonly EntryRecord[]; readonly next?: Cursor };
 type CommandReceipt = {
@@ -1044,31 +1046,18 @@ type CommandReceipt = {
   readonly submissionId?: number;
 };
 
+type ResultReaders = typeof resultReaders;
+type RegisteredResultType = keyof ResultReaders;
+export type PlainResultCommandType = {
+  [Command in RegisteredResultType]: ResultReaders[Command] extends null ? Command : never;
+}[RegisteredResultType];
+
 export type CommandResult =
-  | (CommandReceipt &
-      (
-        | { readonly command: "conversation.entries"; readonly page: EntriesPage }
-        | {
-            readonly command: "session.search";
-            readonly matches: readonly SearchMatch[];
-            readonly truncated?: boolean;
-          }
-        | { readonly command: "approval.rules"; readonly rules: ApprovalRulesSummary }
-        | {
-            readonly command: "library.grant";
-            /** The page's path on the public pages route, good for a few hours. */
-            readonly grant: string;
-          }
-        | {
-            readonly command: Exclude<
-              ClientCommandType,
-              "conversation.entries" | "session.search" | "approval.rules" | "library.grant"
-            >;
-          }
-      ))
+  | (CommandReceipt & { readonly command: PlainResultCommandType })
+  | ReturnType<NonNullable<ResultReaders[RegisteredResultType]>>
   | {
       readonly type: "command.result";
-      readonly command: ClientCommandType;
+      readonly command: ResultCommandType;
       readonly requestId: string;
       readonly ok: false;
       readonly error: {
@@ -1328,33 +1317,6 @@ const optionalCommandId = (value: unknown, name: string): number | undefined => 
     throw new InvalidClientCommand(`${name} must be a non-negative integer`);
   }
   return value;
-};
-
-const commandTypes = new Set<ClientCommandType>([
-  "conversation.open",
-  "conversation.create",
-  "conversation.manage",
-  "conversation.entries",
-  "prompt.submit",
-  "fork.submit",
-  "session.search",
-  "schedule.cancel",
-  "schedule.pause",
-  "schedule.resume",
-  "schedule.test",
-  "library.manage",
-  "library.grant",
-  "draft.save",
-  "draft.clear",
-  "approval.decide",
-  "approval.rules",
-]);
-
-const requireCommandType = (value: unknown): ClientCommandType => {
-  if (typeof value !== "string" || !commandTypes.has(value as ClientCommandType)) {
-    throw new Error("Command result command is invalid");
-  }
-  return value as ClientCommandType;
 };
 
 const requireError = (value: unknown): { readonly code: string; readonly message: string } => {
@@ -2152,7 +2114,7 @@ const isRulesSummary = (value: unknown): value is ApprovalRulesSummary =>
       ),
   );
 
-const isSearchMatches = (value: unknown): value is SearchMatch[] =>
+const isSearchMatches = (value: unknown): value is readonly SearchMatch[] =>
   Array.isArray(value) &&
   value.every(
     (match) =>
@@ -2165,7 +2127,69 @@ const isSearchMatches = (value: unknown): value is SearchMatch[] =>
       typeof match.at === "number",
   );
 
-/** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
+/** Each receipt gets a success payload reader or a plain acknowledgement. */
+const resultReaders = {
+  "conversation.open": null,
+  "conversation.create": null,
+  "conversation.manage": null,
+  "conversation.entries": (receipt, value) => {
+    if (
+      !isRecord(value.page) ||
+      !Array.isArray(value.page.items) ||
+      !value.page.items.every(isRecord) ||
+      (value.page.next !== undefined && !isRecord(value.page.next))
+    ) {
+      throw new Error("Entries page is invalid");
+    }
+    // Entry records and cursors belong to pi-durable; validate their envelope here.
+    return {
+      ...receipt,
+      command: "conversation.entries",
+      page: value.page as unknown as EntriesPage,
+    };
+  },
+  "prompt.submit": null,
+  "fork.submit": null,
+  "session.search": (receipt, value) => {
+    if (!isSearchMatches(value.matches)) throw new Error("Search matches are invalid");
+    return {
+      ...receipt,
+      command: "session.search",
+      matches: value.matches,
+      ...(value.truncated === true ? { truncated: true } : {}),
+    };
+  },
+  "schedule.cancel": null,
+  "schedule.pause": null,
+  "schedule.resume": null,
+  "schedule.test": null,
+  "library.manage": null,
+  "library.grant": (receipt, value) => {
+    if (typeof value.grant !== "string") throw new Error("Page grant is invalid");
+    return { ...receipt, command: "library.grant", grant: value.grant };
+  },
+  "draft.save": null,
+  "draft.clear": null,
+  "approval.decide": null,
+  "approval.rules": (receipt, value) => {
+    if (!isRulesSummary(value.rules)) throw new Error("Approval rules are invalid");
+    return { ...receipt, command: "approval.rules", rules: value.rules };
+  },
+} satisfies {
+  [Command in ResultCommandType]:
+    | ((
+        receipt: CommandReceipt,
+        value: Record<string, unknown>,
+      ) => CommandReceipt & { readonly command: Command })
+    | null;
+};
+
+const isResultCommandType = (value: unknown): value is RegisteredResultType =>
+  typeof value === "string" && Object.hasOwn(resultReaders, value);
+
+const isPlainResult = (command: RegisteredResultType): command is PlainResultCommandType =>
+  resultReaders[command] === null;
+
 /** The config override a snapshot states, or `undefined` when it states none. */
 function parseConfigOverride(
   value: unknown,
@@ -2211,6 +2235,7 @@ const parseDraft = (value: unknown): Draft => {
   };
 };
 
+/** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
 export function parseServerEventEnvelope(message: string): ServerEvent {
   const value: unknown = JSON.parse(message);
   if (!isRecord(value) || typeof value.type !== "string") {
@@ -2300,7 +2325,8 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
     }
     case "command.result": {
       const requestId = requireRequestId(value.requestId);
-      const command = requireCommandType(value.command);
+      const { command } = value;
+      if (!isResultCommandType(command)) throw new Error("Command result command is invalid");
       if (value.ok === true) {
         const conversationId = optionalId(value.conversationId, "conversationId");
         const submissionId = optionalId(value.submissionId, "submissionId");
@@ -2311,36 +2337,9 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(conversationId === undefined ? {} : { conversationId }),
           ...(submissionId === undefined ? {} : { submissionId }),
         };
-        if (command === "conversation.entries") {
-          if (
-            !isRecord(value.page) ||
-            !Array.isArray(value.page.items) ||
-            !value.page.items.every(isRecord) ||
-            (value.page.next !== undefined && !isRecord(value.page.next))
-          ) {
-            throw new Error("Entries page is invalid");
-          }
-          // Entry records and cursors belong to pi-durable; only validate their envelope here.
-          return { ...receipt, command, page: value.page as unknown as EntriesPage };
-        }
-        if (command === "session.search") {
-          if (!isSearchMatches(value.matches)) throw new Error("Search matches are invalid");
-          return {
-            ...receipt,
-            command,
-            matches: value.matches,
-            ...(value.truncated === true ? { truncated: true } : {}),
-          };
-        }
-        if (command === "approval.rules") {
-          if (!isRulesSummary(value.rules)) throw new Error("Approval rules are invalid");
-          return { ...receipt, command, rules: value.rules };
-        }
-        if (command === "library.grant") {
-          if (typeof value.grant !== "string") throw new Error("Page grant is invalid");
-          return { ...receipt, command, grant: value.grant };
-        }
-        return { ...receipt, command };
+        return isPlainResult(command)
+          ? { ...receipt, command }
+          : resultReaders[command](receipt, value);
       }
       if (value.ok === false) {
         return {

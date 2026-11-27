@@ -988,6 +988,25 @@ describe("session state", () => {
     ).toThrow("Command result command is invalid");
   });
 
+  it.each(["presence.typing", "client.report", "constructor", "__proto__"])(
+    "refuses a receipt for %s",
+    (command) => {
+      expect(() =>
+        event({ type: "command.result", command, requestId: "receipt-1", ok: true }),
+      ).toThrow("Command result command is invalid");
+    },
+  );
+
+  it.each([
+    ["approval.rules", "Approval rules are invalid"],
+    ["library.grant", "Page grant is invalid"],
+  ])("requires a payload on success for %s", (command, error) => {
+    const receipt = { type: "command.result", command, requestId: "receipt-1" };
+    expect(() => event({ ...receipt, ok: true })).toThrow(error);
+    const refusal = { ...receipt, ok: false, error: { code: "refused", message: "No access" } };
+    expect(event(refusal)).toEqual(refusal);
+  });
+
   it("tracks typing presence per conversation", () => {
     let state = sessionReducer(initialSessionState, {
       type: "event",
