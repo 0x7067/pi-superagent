@@ -18,6 +18,11 @@ import { DEVICE_SIGNED_OUT } from "./protocol.ts";
 
 export { DEVICE_SIGNED_OUT };
 
+/** The deployment's one device directory, addressed by callers on the Worker and in Node. */
+export const deviceDirectory = <Stub>(env: {
+  readonly SESSION_INDEX: { getByName(name: string): Stub };
+}): Stub => env.SESSION_INDEX.getByName("device-directory");
+
 /** The id of the one entry that stands for every token issued before tokens carried an id. */
 export const OLDER_DEVICES = "older";
 

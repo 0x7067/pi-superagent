@@ -645,10 +645,6 @@ export const workspaceDirectory = (
   env: Pick<Env, "SESSION_INDEX">,
 ): DurableObjectStub<SessionIndex> => env.SESSION_INDEX.getByName("workspace-directory");
 
-/** The deployment's one device directory. */
-export const deviceDirectory = (env: Pick<Env, "SESSION_INDEX">): DurableObjectStub<SessionIndex> =>
-  env.SESSION_INDEX.getByName("device-directory");
-
 /** The one index of this deployment. */
 export const sessionIndex = (env: Pick<Env, "SESSION_INDEX">): DurableObjectStub<SessionIndex> =>
   env.SESSION_INDEX.getByName("index");
