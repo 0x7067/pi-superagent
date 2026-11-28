@@ -1,3 +1,5 @@
+import { personEmail } from "./identity.ts";
+
 /**
  * A workspace is a `Session` Durable Object (ADR 0001): it holds a person's bots, their conversations, routines,
  * memory and one computer. Its Durable Object name says which kind it is, and a name is never migrated:
@@ -64,7 +66,7 @@ export function workspaceOwner(authorization: {
   readonly via: string;
   readonly email?: string;
 }): WorkspaceOwner {
-  const email = authorization.email?.trim().toLowerCase() ?? "";
+  const email = personEmail(authorization.email ?? "");
   return (email === "" ? `${authorization.via}:` : email) as WorkspaceOwner;
 }
 

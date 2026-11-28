@@ -1,6 +1,6 @@
 import { noStoreJson as reply } from "./http-response.ts";
 import { type Authorization, withVerifiedIdentity } from "./auth.ts";
-import { normalizeUsername } from "./identity.ts";
+import { usernameFromEmail } from "./identity.ts";
 import { workspaceDirectory } from "./session-index.ts";
 import { workspaceSessionRoute } from "./workspace-session-routes.ts";
 import { BROWSER_PATH } from "./browser.ts";
@@ -149,7 +149,7 @@ export async function workspaceApi(
     return reply(result, result.ok ? 200 : 400);
   }
   if (operation === "identity" && request.method === "GET") {
-    const username = normalizeUsername(authorization.email?.split("@")[0] ?? "");
+    const username = usernameFromEmail(authorization.email);
     return username === ""
       ? reply({ error: "No signed-in identity" }, 404)
       : reply({ username }, 200);

@@ -3,7 +3,7 @@ import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
 import { instanceDirectory, sessionIndex, templateStore } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
-import { normalizeUsername } from "./identity.ts";
+import { usernameFromEmail } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";
 import { hookRoute, slackCall, slackHookRoute, triggerCall } from "./trigger-routes.ts";
 import { PAGE_ROUTE } from "./page-paths.ts";
@@ -158,7 +158,7 @@ export default {
       if (request.method !== "GET") {
         return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
       }
-      const username = normalizeUsername(authorization.email?.split("@")[0] ?? "");
+      const username = usernameFromEmail(authorization.email);
       if (username === "") return json({ error: "No signed-in identity" }, 404);
       return json({ username }, 200);
     }

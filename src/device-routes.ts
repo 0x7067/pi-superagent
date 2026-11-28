@@ -1,12 +1,7 @@
 import { noStoreJson as reply } from "./http-response.ts";
+import { personEmail } from "./identity.ts";
 import { type Authorization, personKeyId } from "./auth.ts";
-import {
-  deviceDirectory,
-  devicePerson,
-  OLDER_DEVICES,
-  olderDevicesOf,
-  type DeviceListing,
-} from "./devices.ts";
+import { deviceDirectory, OLDER_DEVICES, olderDevicesOf, type DeviceListing } from "./devices.ts";
 import { workspaceDirectory } from "./session-index.ts";
 import { repoSessionName, type WorkspaceOwner, workspaceSessionName } from "./workspaces.ts";
 
@@ -66,9 +61,8 @@ export async function devicesApi(
   const named = url.searchParams.get("person");
   if (!admin && named !== null)
     return reply({ error: "Only the admin token names another person" }, 403);
-  const signedIn =
-    authorization.email === undefined ? undefined : devicePerson(authorization.email);
-  const person = admin ? (named === null ? undefined : devicePerson(named)) : signedIn;
+  const signedIn = authorization.email === undefined ? undefined : personEmail(authorization.email);
+  const person = admin ? (named === null ? undefined : personEmail(named)) : signedIn;
   if (!admin && person === undefined)
     return reply({ error: "Only a signed-in person has devices" }, 403);
   // The device that asks: its token's id, or the older devices for a token issued before ids, which revoking them

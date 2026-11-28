@@ -4,7 +4,7 @@ import type { Authorization } from "./auth.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import { computerAction, computerRoute } from "./computer-route.ts";
 import { configRoute } from "./config-route.ts";
-import { normalizeUsername } from "./identity.ts";
+import { usernameFromEmail } from "./identity.ts";
 import { grantRedirect } from "./pages.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { spendRoute } from "./spend-route.ts";
@@ -80,7 +80,7 @@ export async function workspaceSessionRoute(
 
   const name = repository ? repoSessionName(scope.repository) : workspaceSessionName(scope.id);
   const session = env.SESSIONS.getByName(name);
-  const username = normalizeUsername(authorization.email?.split("@")[0] ?? "");
+  const username = usernameFromEmail(authorization.email);
   const by = username || "the admin token";
   switch (route.kind) {
     case "config":
