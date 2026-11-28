@@ -23,6 +23,7 @@ import { SEND_EMAIL_TOOL_NAME, WorkspaceEmail } from "../src/email.ts";
 import { BotMemory, SharedMemory } from "../src/memory.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { secretBox } from "../src/secrets.ts";
+import { refreshStoredAgents } from "../src/session/agent-configuration.ts";
 import {
   readSlackEnvelope,
   receiveSlackEvent,
@@ -540,6 +541,31 @@ describe("a bot in Slack", () => {
     await drain(world.harness);
     // The connector's token went to chat.postMessage alone: the model's call to reactions.add reached no host.
     expect(world.posted.map(({ url }) => url)).toEqual(["https://slack.com/api/chat.postMessage"]);
+    await world.harness.close(context);
+  });
+
+  it("restores the configured tools and ordered extensions of a saved Slack thread", async () => {
+    const world = await openWorkspace();
+    const event = "EvRefresh42";
+    expect(
+      await world.receive(await signed(mention(event, "1800000201.000600", "a saved thread"))),
+    ).toMatchObject({ kind: "accepted" });
+    await drain(world.harness);
+    const id = await conversationOf(world.harness, event);
+    const saved = await world.harness.snapshot(AgentDoc, id, context);
+    const extensions = saved?.extensions;
+    if (!Array.isArray(extensions)) throw new Error("The thread has no configured extensions");
+
+    await world.harness.commit(async (tx) => {
+      const state = await tx.doc(AgentDoc, id);
+      state.tools = [...SLACK_THREAD_TOOLS, "retired_tool"];
+      state.extensions = [...extensions, "retired_extension"];
+    }, context);
+    await refreshStoredAgents(world.harness, world.agent, []);
+
+    const restored = await world.harness.snapshot(AgentDoc, id, context);
+    expect(restored?.tools).toEqual(SLACK_THREAD_TOOLS);
+    expect(restored?.extensions).toEqual(extensions);
     await world.harness.close(context);
   });
 

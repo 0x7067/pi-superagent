@@ -56,6 +56,7 @@ import { BotMemory, SharedMemory } from "../src/memory.ts";
 import { defaultBotPicture, PERSON_INPUT_KIND } from "../src/protocol.ts";
 import { PromptIdentitiesDoc } from "../src/prompt-identity.ts";
 import { parkedApprovals } from "../src/approvals.ts";
+import { forkFromApp } from "../src/fork.ts";
 
 type ProtocolMessage = {
   readonly type?: string;
@@ -1813,7 +1814,48 @@ describe("chat application", () => {
     expect(changed?.tools).not.toContain("bash");
   });
 
-  it("moves other conversations on another provider to the worker model when the session opens", async () => {
+  it("keeps the model inherited by a person's fork when the session opens", async () => {
+    const sessionId = uniqueName("fork-model-reopen");
+    const model = { provider: "faux", modelId: "faux-1" };
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("Before the fork")]),
+      fauxAssistantMessage([fauxText("After the fork")]),
+    ]);
+    models.setProvider(faux.provider);
+    const options = { ...createChatHarnessOptions(), models };
+    const id = await seedSession(sessionId, options, async (harness) => {
+      const root = await openRoot(harness, { model, tools: [] });
+      const input = await root.submit(
+        { type: "input", content: "Start the original conversation." },
+        BACKGROUND_CONTEXT,
+      );
+      const settled = await input.wait(BACKGROUND_CONTEXT);
+      if (settled.type !== "input" || settled.entry === undefined)
+        throw new Error("No input entry to fork");
+      const fork = await forkFromApp(
+        harness,
+        {
+          conversationId: root.id,
+          entryId: settled.entry,
+          direction: "Continue the fork.",
+          by: "Alice",
+        },
+        BACKGROUND_CONTEXT,
+      );
+      expect(
+        (await harness.snapshot(AgentDoc, fork.conversationId, BACKGROUND_CONTEXT))?.model,
+      ).toEqual(model);
+      return fork.conversationId;
+    });
+    const reopened = await seedSession(sessionId, options, (harness) =>
+      harness.snapshot(AgentDoc, id, BACKGROUND_CONTEXT),
+    );
+    expect(reopened?.model).toEqual(model);
+  });
+
+  it("moves saved workers on another provider to the worker model when the session opens", async () => {
     const sessionId = uniqueName("provider-change");
     const options = createChatHarnessOptions();
     const workerModel = modelRef(env.WORKER_MODEL);

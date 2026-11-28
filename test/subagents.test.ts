@@ -24,6 +24,7 @@ import {
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
+import { refreshStoredAgents } from "../src/session/agent-configuration.ts";
 import { PROGRESS_THROTTLE_MS, Subagents } from "../src/subagents.ts";
 import { crashable, endsTask } from "./crash.ts";
 import { ActivityTagger, harnessActivityReader } from "../src/activity.ts";
@@ -388,10 +389,7 @@ describe("background subagents", () => {
         });
         try {
           for (let pass = 0; pass < 2; pass++) {
-            await upgraded.harness.commit(
-              (tx) => upgraded.agent.upgradeIdleWorker(tx, workerId),
-              context,
-            );
+            await refreshStoredAgents(upgraded.harness, upgraded.agent, []);
             expect(await toolNames(upgraded.harness)).toEqual(["codemode", "report_to_parent"]);
           }
         } finally {

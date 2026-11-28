@@ -12,6 +12,7 @@ import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/openc
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
+  AgentDoc,
   type AgentState,
   configure,
   createRegistry,
@@ -26,7 +27,13 @@ import {
   type ConversationId,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals, OUTWARD } from "./approvals.ts";
+import {
+  answersBackgroundTurn,
+  ASK_TOOL_NAME,
+  createApprovals,
+  OUTWARD,
+  selectApprovals,
+} from "./approvals.ts";
 import { createWorkflows } from "./workflows.ts";
 import {
   type BotExtensionsRegistry,
@@ -67,7 +74,7 @@ import { outputCapHooks } from "./output-cap.ts";
 import { modelRef } from "./model-ref.ts";
 import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
-import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
+import { createWorkerCoding } from "./coding.ts";
 import { assignComputer, type ComputerUse, computerExtension, computerId } from "./computer.ts";
 import type { Laptops } from "./laptop/hub.ts";
 import { createLaptopExtension } from "./laptop/tools.ts";
@@ -219,24 +226,23 @@ export type AgentConfig = {
   readonly extensionRunner?: ExtensionRunner;
 };
 
+export type StoredAgentRole =
+  | { readonly kind: "main" | "slack" | "worker" | "fork" }
+  | {
+      readonly kind: "template";
+      readonly template: BotAgent;
+      readonly extensionTools: readonly string[];
+    };
+
 export type Agent = {
   readonly options: HarnessOptions;
-  /** The model a new main conversation of this session gets. */
-  readonly mainModel: ModelRef;
-  /** The model of this session's subagents. */
-  readonly workerModel: ModelRef;
   /**
    * Names of the tools the main conversation and every chat a person starts get: the main agent's, with the
    * workspace's computer where there is one.
    */
   readonly mainTools: readonly string[];
-  /** The main agent's extensions by name: a stored conversation missing one is configured again when the session opens. */
-  readonly mainExtensions: readonly string[];
-  /** The thinking level a new main conversation of this session gets. */
-  readonly mainThinking: string;
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
   readonly supervisor: SupervisorExtension;
-  readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
   /** The session's model spend: the one check every model call passes, and what it stops. */
   readonly spend: SpendWatch;
   /** Gives the main conversation the agent this session's new conversations start with. */
@@ -248,13 +254,8 @@ export type Agent = {
   configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
   /** Gives a bot the agent its template names (src/templates.ts), on the workspace's computer as every bot is. */
   configureBot(tx: Tx, conversationId: ConversationId, agent: BotAgent): Promise<void>;
-  /**
-   * Whether a bot's stored agent is the one its template names, with `extensionTools`, the tools its approved
-   * extensions give it: the session configures it again when it is not.
-   */
-  runsBotAgent(stored: AgentState, agent: BotAgent, extensionTools?: readonly string[]): boolean;
-  /** Names of the tools a Slack thread's conversation gets. */
-  readonly slackThreadTools: readonly string[];
+  /** Upgrades a saved conversation's configuration for its role before any work resumes. */
+  refreshStoredAgent(tx: Tx, conversationId: ConversationId, role: StoredAgentRole): Promise<void>;
   /** Names the session after its first request, once. */
   readonly sessionTitles: SessionTitles;
   /** Names a chat a person started after its first message, once. */
@@ -777,13 +778,67 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const slackTools = [replyTool, nothingToReportTool, fetchUrlTool].filter((tool) =>
     SLACK_THREAD_TOOLS.includes(tool.name),
   );
+  const slackExtensions = [chatExtension, slack, approvals.extension];
   const configureSlackThread = async (tx: Tx, id: ConversationId): Promise<void> => {
     await configure(tx, id, {
       model: defaultAgent.model,
       thinkingLevel: defaultAgent.thinkingLevel,
-      extensions: [chatExtension, slack, approvals.extension],
+      extensions: slackExtensions,
       tools: slackTools,
     });
+  };
+  // With the laptop tools, so a conversation stored before them gains them when the session next starts.
+  const mainTools = [...mainAgent.tools, ...laptop.tools].map((tool) => tool.name);
+  const mainExtensionNames = mainAgent.extensions.map((extension) => extension.name);
+  const slackToolNames = slackTools.map((tool) => tool.name);
+  const slackExtensionNames = slackExtensions.map((extension) => extension.name);
+  const covers = (
+    saved: AgentState["tools"] | AgentState["extensions"],
+    required: readonly string[],
+  ) => Array.isArray(saved) && required.every((name) => saved.includes(name));
+  const refreshStoredAgent: Agent["refreshStoredAgent"] = async (tx, id, role) => {
+    if (role.kind === "worker" || role.kind === "fork") {
+      await coding.upgradeIdle(tx, id);
+      // Older workers and forks pass the gate from their next call.
+      await selectApprovals(tx, id);
+      // A fork keeps the model copied from its parent when it was made.
+      if (role.kind === "fork") return;
+      const { model } = await tx.doc(AgentDoc, id);
+      if (model !== undefined && model.provider !== workerModel.provider)
+        await configure(tx, id, { model: workerModel });
+      return;
+    }
+    const stored = await tx.doc(AgentDoc, id);
+    if (role.kind === "template") {
+      if (!runsBotAgent(stored, role.template, role.extensionTools))
+        await configureBot(tx, id, role.template);
+      return;
+    }
+    const sameModel =
+      stored.model?.provider === defaultAgent.model.provider &&
+      stored.model.modelId === defaultAgent.model.modelId;
+    if (role.kind === "slack") {
+      const { tools, extensions } = stored;
+      const sameTools =
+        Array.isArray(tools) &&
+        tools.length === slackToolNames.length &&
+        covers(tools, slackToolNames);
+      const sameExtensions =
+        Array.isArray(extensions) &&
+        extensions.length === slackExtensionNames.length &&
+        slackExtensionNames.every((name, index) => extensions[index] === name);
+      if (!sameModel || !sameTools || !sameExtensions) await configureSlackThread(tx, id);
+      return;
+    }
+    const sameThinkingLevel =
+      id !== ROOT_CONVERSATION_ID || stored.thinkingLevel === defaultAgent.thinkingLevel;
+    if (
+      !sameModel ||
+      !sameThinkingLevel ||
+      !covers(stored.tools, mainTools) ||
+      !covers(stored.extensions, mainExtensionNames)
+    )
+      await configureMain(tx, id);
   };
 
   const options: HarnessOptions = {
@@ -818,19 +873,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     supervisor,
     sessionTitles,
     personChats,
-    mainModel: defaultAgent.model,
-    workerModel,
-    // With the laptop tools, so a conversation stored before them gains them when the session next starts.
-    mainTools: [...mainAgent.tools, ...laptop.tools].map((tool) => tool.name),
-    mainExtensions: mainAgent.extensions.map((extension) => extension.name),
-    mainThinking: defaultAgent.thinkingLevel,
-    upgradeIdleWorker: coding.upgradeIdle,
+    mainTools,
     spend,
     configureMain,
     configureSlackThread,
     configureBot,
-    runsBotAgent,
-    slackThreadTools: slackTools.map((tool) => tool.name),
+    refreshStoredAgent,
     mcp,
     botExtensions,
     mcpPort,
