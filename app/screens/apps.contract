@@ -2,6 +2,32 @@ use SheetHeader, AppTile, Icon, Spin from "./parts.contract"
 use AppItem, Apps, Installed, Live, Mono, Plugin, appStatusWord, routeView, scopePath from "./shapes.contract"
 
 members App
+  // Connect apps (docs/adr/0002-connectors.md): the apps the workspace added, the catalog, what a person searches for,
+  // and whether Featured shows all.
+  state appsError = ""
+  state appsReady = true
+  state appsInstalled: Installed[] = []
+  state appsCatalog: Plugin[] = []
+  state appsLogins: AppItem[] = []
+  state pluginQuery = ""
+  state requestedPlugin = ""
+  state requestedPluginScope = ""
+  // A sign-in in the browser: its page (Reopen), the app it is for, and what that app looked like when it started, so
+  // the sheet knows when it finished.
+  state signInUrl = ""
+  state signInApp = ""
+  state signInBaseline = ""
+  // An app's page: a token a person pastes, and the label of another account they are adding.
+  state appTokenDraft = ""
+  state accountLabel = ""
+  state addingAccount = false
+  // The Slack section of the apps sheet: what the Worker says of it, the signing secret a person is typing, and whether
+  // the events URL was just copied.
+  state appsSlackUrl = ""
+  state appsSlackConfigured = false
+  state appsSlackReplies = false
+  state appsSlackBot = ""
+  state appsSlackBots: AppItem[] = []
   state pluginsAll = false
   // Add a custom connector: Grok Bot's fields.
   state customOpen = false
@@ -21,20 +47,70 @@ members App
   state addExtra = ""
   state slackSecretDraft = ""
   state slackUrlCopied = false
+  mutation appsRead as shape Apps then afterAppsRead
+  derive appsReadPending = pending(appsRead)
   mutation appsChanged as shape Apps then afterAppsChange
   derive appsChangedPending = pending(appsChanged)
   mutation customAdded as shape Apps then afterCustomAdded
   derive customAddedPending = pending(customAdded)
+  derive appsSheetOpen = routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault"
+  derive staleApps = match appsRead { case some(r) => r.scope != scopeId, case none => false }
   derive pluginId = match stackEntries.filter(e => routeView(e.name) == "connector").at(-1) { case some(e) => e.params.app, case none => "" }
   derive pluginPage = appsInstalled.filter(a => a.id == pluginId)
   derive pluginIsSlack = pluginPage.filter(a => a.catalog == "slack").length > 0
   derive pluginTerm = pluginQuery.trim().toLowerCase()
   derive pluginsShown = appsCatalog.filter(p => requestedPlugin != "" and requestedPluginScope == scopeId ? p.id == requestedPlugin : pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
   derive signInTitle = match appsInstalled.filter(a => a.id == signInApp).at(0) { case some(a) => a.title, case none => "" }
+  // Connect apps and Vault read the workspace's apps whenever they open, from the menu or a reload of their address;
+  // while a sign-in runs in the browser, every 3 s, so the app shows Connected without a reload. A sign-in left open
+  // stops being watched after its 10 minutes.
+  task appsOpening when appsSheetOpen key=`apps-${scopeId}-${top(nav).id}`
+    after(1, loadApps)
+  task appsReloadScope when appsSheetOpen and staleApps and not pending(appsRead) key=scopeId
+    after(1, loadApps)
+  task signingIn when signInApp != "" key=`sign-in-${signInApp}-${signInBaseline}`
+    every(3000, loadApps)
   task unslackCopying when slackUrlCopied key="slack-url-copy"
     after(2000, clearSlackUrlCopied)
   task signInExpiry when signInApp != "" key=`sign-in-end-${signInApp}-${signInBaseline}`
     after(600000, endSignIn)
+  action openApps
+    requestedPlugin = ""
+    requestedPluginScope = ""
+    appsError = ""
+    if routeView(top(nav).name) != "apps"
+      nav = push(nav, scopePath(scopeId, "/apps"))
+    loadApps()
+  action showRequestedPlugin(installed: Installed[])
+    if requestedPlugin != "" and requestedPluginScope == scopeId and routeView(top(nav).name) == "apps"
+      let target = match installed.filter(a => a.catalog == requestedPlugin).at(0) { case some(a) => a.id, case none => "" }
+      if target != ""
+        requestedPlugin = ""
+        requestedPluginScope = ""
+        openPlugin(target)
+  action loadApps
+    if not pending(appsRead)
+      send appsRead = readApps(token, scopeId)
+  action openPlugin(id: string)
+    appsError = ""
+    appTokenDraft = ""
+    accountLabel = ""
+    addingAccount = false
+    nav = push(nav, scopePath(scopeId, `/apps/${id}`))
+  action afterAppsRead
+    match appsRead
+      case some(r)
+        if r.scope == scopeId
+          appsError = r.ok ? "" : r.error
+          if r.ok
+            setAppsSnapshot(r)
+            showRequestedPlugin(r.installed)
+            // A sign-in finished once its app changed: signed in, or another account added.
+            if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
+              endSignIn()
+              haptic("success")
+      case none
+        appsError = ""
   action editPluginQuery(v: string)
     requestedPlugin = ""
     requestedPluginScope = ""
@@ -133,8 +209,7 @@ members App
   action removeApp(what: string, id: string)
     appsError = ""
     send appsChanged = changeApps(token, scopeId, what, id, "", "", "")
-  // What the Worker answered after a change: the whole view again, and the sign-in it started, if any.
-  action applyApps(r: Apps)
+  action setAppsSnapshot(r: Apps)
     appsReady = r.ready
     appsInstalled = r.installed
     appsCatalog = r.catalog
@@ -144,6 +219,9 @@ members App
     appsSlackReplies = r.slackReplies
     appsSlackBot = r.slackBot
     appsSlackBots = r.slackBots
+  // What the Worker answered after a change: the whole view again, and the sign-in it started, if any.
+  action applyApps(r: Apps)
+    setAppsSnapshot(r)
     appTokenDraft = ""
     addingAccount = false
     accountLabel = ""

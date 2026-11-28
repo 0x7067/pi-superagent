@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, AppItem, Apps, BatchPrepared, ChatMade, ComposerDraft, Identity, Installed, Live, Name, Page, Plugin, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, BatchPrepared, ChatMade, ComposerDraft, Identity, Live, Name, Page, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -609,32 +609,6 @@ component App
   state importDraft = ""
   state searchDraft = ""
   state tokenCopied = false
-  // Connect apps (docs/adr/0002-connectors.md): the apps the workspace added, the catalog, what a person searches for,
-  // and whether Featured shows all.
-  state appsError = ""
-  state appsReady = true
-  state appsInstalled: Installed[] = []
-  state appsCatalog: Plugin[] = []
-  state appsLogins: AppItem[] = []
-  state pluginQuery = ""
-  state requestedPlugin = ""
-  state requestedPluginScope = ""
-  // A sign-in in the browser: its page (Reopen), the app it is for, and what that app looked like when it started, so
-  // the sheet knows when it finished.
-  state signInUrl = ""
-  state signInApp = ""
-  state signInBaseline = ""
-  // An app's page: a token a person pastes, and the label of another account they are adding.
-  state appTokenDraft = ""
-  state accountLabel = ""
-  state addingAccount = false
-  // The Slack section of the apps sheet: what the Worker says of it, the signing secret a person is typing, and whether
-  // the events URL was just copied.
-  state appsSlackUrl = ""
-  state appsSlackConfigured = false
-  state appsSlackReplies = false
-  state appsSlackBot = ""
-  state appsSlackBots: AppItem[] = []
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""
@@ -708,8 +682,6 @@ component App
   mutation opened as shape Ack then afterOpened
   mutation made as shape ChatMade then afterMade
   derive madePending = pending(made)
-  mutation appsRead as shape Apps then afterAppsRead
-  derive appsReadPending = pending(appsRead)
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
   mutation checked as shape Watch then afterChecked
@@ -747,9 +719,6 @@ component App
   derive spaceRepo = spaces.repository
   derive missingWorkspace = scopeId != "" and noRepo and spaces.state == "ok" and not spaceList.map(w => w.id).includes(scopeId.slice(3))
   derive who = username != "" ? username : identity.name
-  // Connect apps: the app whose page is open, the catalog rows the search or Featured shows, and the connected count.
-  derive appsSheetOpen = routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault"
-  derive staleApps = match appsRead { case some(r) => r.scope != scopeId, case none => false }
   derive askName = username == "" and not blocked and not noRepo and not pending(list) and not pending(identity) and identity.name == ""
   resource time = exactTime() as shape Time
   resource page = exactPage() as shape Page
@@ -868,17 +837,6 @@ component App
     after(1, openRouted)
   task aliasing when oldLink key=`${top(nav).id}`
     after(1, alias)
-  // Settings → Computer reads the computer whenever it opens, and every 5 s while a recovery or reset runs, so the sheet
-  // shows it done without being opened again.
-  // Connect apps and Vault read the workspace's apps whenever they open, from the menu or a reload of their address;
-  // while a sign-in runs in the browser, every 3 s, so the app shows Connected without a reload. A sign-in left open
-  // stops being watched after its 10 minutes.
-  task appsOpening when appsSheetOpen key=`apps-${scopeId}-${top(nav).id}`
-    after(1, loadApps)
-  task appsReloadScope when appsSheetOpen and staleApps and not pending(appsRead) key=scopeId
-    after(1, loadApps)
-  task signingIn when signInApp != "" key=`sign-in-${signInApp}-${signInBaseline}`
-    every(3000, loadApps)
   // Clear minted one-time device token when the device sheet closes.
   task leavingDevice when shownToken != "" and routeView(top(nav).name) != "device" key=`${top(nav).id}`
     after(1, clearToken)
@@ -1009,52 +967,6 @@ component App
       haptic("success")
   action clearLibraryCopied
     libraryCopied = ""
-  action openApps
-    requestedPlugin = ""
-    requestedPluginScope = ""
-    appsError = ""
-    if routeView(top(nav).name) != "apps"
-      nav = push(nav, scopePath(scopeId, "/apps"))
-    loadApps()
-  action showRequestedPlugin(installed: Installed[])
-    if requestedPlugin != "" and requestedPluginScope == scopeId and routeView(top(nav).name) == "apps"
-      let target = match installed.filter(a => a.catalog == requestedPlugin).at(0) { case some(a) => a.id, case none => "" }
-      if target != ""
-        requestedPlugin = ""
-        requestedPluginScope = ""
-        openPlugin(target)
-  action loadApps
-    if not pending(appsRead)
-      send appsRead = readApps(token, scopeId)
-  action openPlugin(id: string)
-    appsError = ""
-    appTokenDraft = ""
-    accountLabel = ""
-    addingAccount = false
-    nav = push(nav, scopePath(scopeId, `/apps/${id}`))
-  action afterAppsRead
-    match appsRead
-      case some(r)
-        if r.scope == scopeId
-          appsError = r.ok ? "" : r.error
-          if r.ok
-            appsReady = r.ready
-            appsInstalled = r.installed
-            appsCatalog = r.catalog
-            appsLogins = r.logins
-            appsSlackUrl = r.slackUrl
-            appsSlackConfigured = r.slackConfigured
-            appsSlackReplies = r.slackReplies
-            appsSlackBot = r.slackBot
-            appsSlackBots = r.slackBots
-            showRequestedPlugin(r.installed)
-            // A sign-in finished once its app changed: signed in, or another account added.
-            if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
-              signInUrl = ""
-              signInApp = ""
-              haptic("success")
-      case none
-        appsError = ""
   action follow(url: string)
     nearEnd = true
     targetEntry = 0
