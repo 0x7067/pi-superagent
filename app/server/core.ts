@@ -127,10 +127,22 @@ export const sessionOf = (socket: Socket): unknown =>
     ...features.map((feature) => feature.snapshot?.(socket) ?? {}),
   );
 
-/** A bot said something: every socket of the scenario is sent the bot's row with the line, as the Worker sends it. */
-export const sayInRow = (socket: Socket, conversationId: number, said: string): void => {
+/** The other connections the fixture's workspace can send changes to, including the sender. */
+export function* workspaceSockets(socket: Socket) {
   for (const each of sockets) {
-    if (each.data.id !== socket.data.id) continue;
+    if (each.data.workspace === socket.data.workspace && each.data.id === socket.data.id)
+      yield each;
+  }
+}
+
+export function sendWorkspaceSnapshot(socket: Socket): void {
+  for (const peer of workspaceSockets(socket))
+    send(peer, { type: "session.snapshot", session: sessionOf(peer) });
+}
+
+/** A bot said something: send its row with the line to the workspace's connections. */
+export const sayInRow = (socket: Socket, conversationId: number, said: string): void => {
+  for (const each of workspaceSockets(socket)) {
     const { conversations } = sessionOf(each) as { conversations: { id: number }[] };
     const row = conversations.find(({ id }) => id === conversationId);
     if (row !== undefined)

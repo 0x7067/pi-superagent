@@ -1,20 +1,15 @@
 // Forks: a message forked into a conversation of its own, named by the direction that opened it.
-import { json, send, type Feature } from "../core.ts";
+import { conversationState } from "../conversation-state.ts";
+import { json, send, workspaceSockets, type Feature } from "../core.ts";
 import { user } from "../entries.ts";
-import { forkedViews, view } from "./transcripts.ts";
+import { view } from "./transcripts.ts";
 
 /** The last fork the app asked for, as `/test/forked/<conversation>/<entry>/<direction>` reads it. */
 let lastFork: { conversationId: number; entryId: number; direction: string } | undefined;
-/** The conversations a fork made, with the name their first request gave them and the chat they were forked from. */
-export const forkedConversations = new Map<number, { title: string; parent: number }>();
-let forkSeq = 0;
 
 export const fork: Feature = {
   select() {
     lastFork = undefined;
-    forkedViews.clear();
-    forkedConversations.clear();
-    forkSeq = 0;
   },
   commands: {
     "fork.submit"(socket, command, result) {
@@ -32,28 +27,28 @@ export const fork: Feature = {
         entryId: command.entryId,
         direction: command.direction,
       };
-      forkSeq += 1;
-      const forkedId = 900 + forkSeq;
+      const { forks } = conversationState(socket.data.workspace, socket.data.id);
+      const forkedId = 901 + forks.size;
       const parent = view(socket, command.conversationId) as { entries?: { id: number }[] };
       const history = (parent.entries ?? []).filter((entry) => entry.id <= command.entryId);
       const nextEntry = Math.max(command.entryId, ...history.map((entry) => entry.id)) + 1;
       // The fork carries the history up to the message, then the person's direction as their message there.
-      forkedViews.set(forkedId, [
-        ...history,
-        user(nextEntry, forkedId, `[kim]\n${command.direction}`),
-      ]);
-      // A message forks into a conversation of its own, named by the direction that opened it. The chat it was forked from keeps it: the fork reads that chat's history, so the chat cannot go.
       const title = command.direction.split("\n")[0]!.trim() || "Forked conversation";
-      forkedConversations.set(forkedId, { title, parent: command.conversationId });
-      send(socket, {
-        type: "conversation.created",
-        conversation: {
-          id: forkedId,
-          forkParent: command.conversationId,
-          owner: { conversationId: 1 },
-          title,
-        },
+      forks.set(forkedId, {
+        title,
+        parent: command.conversationId,
+        entries: [...history, user(nextEntry, forkedId, `[kim]\n${command.direction}`)],
       });
+      for (const peer of workspaceSockets(socket))
+        send(peer, {
+          type: "conversation.created",
+          conversation: {
+            id: forkedId,
+            forkParent: command.conversationId,
+            owner: { conversationId: 1 },
+            title,
+          },
+        });
       send(socket, { ...result, ok: true, conversationId: forkedId });
     },
   },

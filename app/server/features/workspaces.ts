@@ -1,6 +1,6 @@
 // The person's workspaces, which serve no repository: listed, made, deleted, and each one's Main.
 import { json, mode, send, sessionOf, sockets, type Feature, type Socket } from "../core.ts";
-import { deletedChats, personChats } from "./chats.ts";
+import { clearConversationState, conversationState } from "../conversation-state.ts";
 import { workspaceReply } from "../workspace-replies.ts";
 
 /** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
@@ -18,6 +18,7 @@ function deleteWorkspace(scope: string): Response {
     return json({ error: "The workspace could not be deleted right now." }, 500);
   workspaces.splice(at, 1);
   workspacePrimaryBots.delete(scope);
+  clearConversationState(scope);
   return json({ deleted: true });
 }
 
@@ -92,6 +93,7 @@ export const workspacesFeature: Feature = {
         }
         if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
         return request.json().then(({ conversationId }) => {
+          const { personChats, deletedChats } = conversationState(scope);
           const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
           if (
             conversationId !== 1 &&

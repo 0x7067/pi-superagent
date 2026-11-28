@@ -1,10 +1,10 @@
 // The session's conversations: the rows a scenario lists, what a conversation holds when it is opened or paged, and
 // search across them.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
+import { conversationState } from "../conversation-state.ts";
 import { json, send, type FixtureReceipt, type Feature, type Socket } from "../core.ts";
 import { append, assistant, range, stamp, user } from "../entries.ts";
-import { defaultBotPicture, deletedChats } from "./chats.ts";
-import { forkedConversations } from "./fork.ts";
+import { defaultBotPicture } from "./chats.ts";
 import { view } from "./transcripts.ts";
 
 let lastOpened: number | undefined;
@@ -40,7 +40,9 @@ const botsOf = (id: string): Readonly<Record<number, string>> =>
             ? { 2: "Deploy" }
             : {};
 
-export const conversationsOf = (id: string): ConversationRow[] => {
+const conversationsOf = (socket: Socket): ConversationRow[] => {
+  const { id, workspace } = socket.data;
+  const { forks } = conversationState(workspace, id);
   // A busy session's six pieces of work: four bots' conversations, a subagent's, and the one a second subagent takes
   // at the last step.
   const ids =
@@ -70,7 +72,7 @@ export const conversationsOf = (id: string): ConversationRow[] => {
         ? row
         : { id: row.id, title: bots[row.id], picture: defaultBotPicture(row.id) },
     ),
-    ...[...forkedConversations].map(([forked, fork]) => ({
+    ...[...forks].map(([forked, fork]) => ({
       id: forked,
       forkParent: fork.parent,
       owner: { conversationId: 1 },
@@ -90,7 +92,7 @@ const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
 
 export const conversations: Feature = {
   rows: (socket: Socket) =>
-    conversationsOf(socket.data.id).map((row) => {
+    conversationsOf(socket).map((row) => {
       const said = SAID[socket.data.id]?.[row.id];
       // A failed run lists its bot's row as failed, as the Worker lists it (src/row-failure.ts).
       // A bot the person hid from lists whose run failed: it keeps the failure to All bots.
@@ -209,6 +211,7 @@ export const conversations: Feature = {
       });
     },
     "conversation.open"(socket, command, result) {
+      const { deletedChats } = conversationState(socket.data.workspace, socket.data.id);
       if (deletedChats.has(command.conversationId)) {
         // A chat a person removed is gone: its transcript is unreachable, as the Worker's own removal leaves it.
         send(socket, {
