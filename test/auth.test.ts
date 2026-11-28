@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { authorize, issuePersonToken, PERSON_TOKEN_TTL_SECONDS } from "../src/auth.ts";
 import { accessIssuer, encode } from "./access.ts";
+import { uniqueName } from "./names.ts";
 
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-tag";
@@ -458,7 +459,7 @@ describe("a signed-in person's way in", () => {
   it("hosts a person's workspaces when it serves no repository", async () => {
     const { sign, certs } = await accessIssuer();
     vi.stubGlobal("fetch", certs);
-    const alice = await member(sign, "alice-workspace");
+    const alice = await member(sign, uniqueName("alice-workspace"));
     const staging = { ...shared, GITHUB_REPO: "" };
     const call = (route: string, init?: RequestInit) =>
       worker.fetch(new Request(origin + route, init), staging);
