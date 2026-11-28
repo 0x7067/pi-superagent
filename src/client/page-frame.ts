@@ -1,4 +1,4 @@
-import { GRANT_TTL_MS } from "../protocol.ts";
+import { type ClientCommand, GRANT_TTL_MS, type LibraryItemSummary } from "../protocol.ts";
 
 /**
  * The expiry, in epoch milliseconds, of a page grant path such as `/api/p/<workspace>/<item>.<expiry>.<signature>/`
@@ -16,7 +16,7 @@ export const grantExpiry = (grant: string): number | undefined => {
  * `expires`, which a frame drawn from `grant` keeps (0 when unreadable), and `renews`, the expiry at or before which a
  * frame's kept grant is replaced by `grant` (-1 when `grant` is unreadable, so nothing is). Each frame compares the grant
  * it was drawn from, not the first one the app was given, since a frame drawn later took a later grant (EmbedFrame in
- * app/app.contract).
+ * app/screens/chat.contract).
  */
 export const frameGrant = (
   grant: string,
@@ -60,3 +60,85 @@ export const frameSource = (grants: readonly string[], drawn: string): string =>
   }
   return current;
 };
+
+type Page = Pick<LibraryItemSummary, "id" | "kind" | "embed" | "version">;
+type GrantRequest = Extract<ClientCommand, { readonly type: "library.grant" }>;
+type FramePresentation = {
+  readonly frame: string;
+  readonly frameSteps: { readonly drawn: string; readonly src: string }[];
+};
+type Revision = {
+  request: { readonly pending: string } | "settled" | undefined;
+  grants: readonly string[];
+  presentation: FramePresentation;
+};
+
+const frameKey = (item: Page): string | undefined =>
+  item.kind === "page" && item.embed === true ? `${item.id}@${item.version}` : undefined;
+
+const emptyFrame = (): FramePresentation => ({ frame: "", frameSteps: [] });
+
+/** Holds each published revision's grants and remembers what the current socket has asked for. */
+export class PageFrames {
+  readonly #origin: string;
+  readonly #revisions = new Map<string, Revision>();
+  readonly #pending = new Map<string, Revision>();
+
+  constructor(origin: string) {
+    this.#origin = origin;
+  }
+
+  resetConnection(): void {
+    this.#pending.clear();
+    for (const revision of this.#revisions.values()) revision.request = undefined;
+  }
+
+  /** Requests one fresh grant per embedded revision on each connection. Retired revisions forget their grants. */
+  requests(library: readonly Page[]): readonly GrantRequest[] {
+    const wanted = new Set<string>();
+    const commands: GrantRequest[] = [];
+    for (const item of library) {
+      const key = frameKey(item);
+      if (key === undefined) continue;
+      wanted.add(key);
+      let revision = this.#revisions.get(key);
+      if (revision === undefined) {
+        revision = { request: undefined, grants: [], presentation: emptyFrame() };
+        this.#revisions.set(key, revision);
+      }
+      if (revision.request !== undefined) continue;
+      const requestId = crypto.randomUUID();
+      revision.request = { pending: requestId };
+      this.#pending.set(requestId, revision);
+      commands.push({ type: "library.grant", requestId, itemId: item.id });
+    }
+    for (const [key, revision] of this.#revisions) {
+      if (wanted.has(key)) continue;
+      if (typeof revision.request === "object") this.#pending.delete(revision.request.pending);
+      this.#revisions.delete(key);
+    }
+    return commands;
+  }
+
+  accept(requestId: string, grant: string | undefined): void {
+    const revision = this.#pending.get(requestId);
+    if (revision === undefined) return;
+    this.#pending.delete(requestId);
+    revision.request = "settled";
+    if (grant === undefined || revision.grants.includes(grant)) return;
+    const grants = [...revision.grants, grant];
+    revision.grants = grants;
+    revision.presentation = {
+      frame: `${this.#origin}${grant}`,
+      frameSteps: grants.map((drawn) => ({
+        drawn: `${this.#origin}${drawn}`,
+        src: `${this.#origin}${frameSource(grants, drawn)}`,
+      })),
+    };
+  }
+
+  presentation(item: Page): FramePresentation {
+    const key = frameKey(item);
+    return (key === undefined ? undefined : this.#revisions.get(key)?.presentation) ?? emptyFrame();
+  }
+}

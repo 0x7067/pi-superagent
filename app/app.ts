@@ -12,7 +12,7 @@ import {
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
-import { frameSource } from "./shared/client/page-frame.ts";
+import { PageFrames } from "./shared/client/page-frame.ts";
 import { parseQuotedReply, quotedReply, type QuotedMessage } from "./shared/client/quote.ts";
 import {
   initialSessionState,
@@ -124,19 +124,7 @@ type Runtime = {
   /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
   rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
-  /**
-   * The grants embedded pages are framed from, by `<item>@<version>`, oldest first, as the session answered
-   * `library.grant` on its socket. A frame draws only from one of these, never from `/api/pages/<id>`: a native app has
-   * no Access cookie for that path, and a frame carries no device token. The last one is what a frame drawn now takes. A
-   * frame already open keeps its own grant until that one runs low, then steps to the grant minted at the first
-   * reconnect after that, so each frame renews on its own grant's clock and later reconnects leave it loaded (EmbedFrame
-   * in app.contract, `frameSource` in src/client/page-frame.ts).
-   */
-  frames: Map<string, FrameGrants>;
-  /** The `library.grant` requests the open socket has not answered, by request id: the frame each one is for. */
-  framing: Map<string, string>;
-  /** The frames whose grant the open socket was asked for: each connection asks once more, so a grant stays fresh. */
-  framed: Set<string>;
+  readonly pageFrames: PageFrames;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
   probes: Set<string>;
@@ -189,9 +177,7 @@ const newRuntime = (conversation: number, username: string, scope: string): Runt
     acknowledgements: new CommandAcknowledgements((command) => sendFrame(runtime, command)),
     rules: new Map(),
     forks: new Map(),
-    frames: new Map(),
-    framing: new Map(),
-    framed: new Set(),
+    pageFrames: new PageFrames(origin),
     outbox: new CommandOutbox(),
     probes: new Set(),
     connection: { kind: "connecting" },
@@ -342,63 +328,6 @@ const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptR
   return sent;
 };
 
-/** A revision's grants, oldest first, and where a frame drawn from each draws from now, worked out as each one comes. */
-type FrameGrants = {
-  readonly grants: readonly string[];
-  readonly steps: { readonly drawn: string; readonly src: string }[];
-};
-
-const frameGrants = (grants: readonly string[]): FrameGrants => ({
-  grants,
-  steps: grants.map((drawn) => ({
-    drawn: `${origin}${drawn}`,
-    src: `${origin}${frameSource(grants, drawn)}`,
-  })),
-});
-
-const frameKey = (item: { readonly id: string; readonly version: number }): string =>
-  `${item.id}@${item.version}`;
-
-/**
- * Where a frame of an embedded page draws from: a frame drawn now from its revision's newest grant on the backend, or ""
- * until the session answers; an open frame drawn from an earlier grant from the `src` of its step (src/client/page-frame.ts).
- */
-const frameOf = (
-  runtime: Runtime,
-  item: SessionState["library"][number],
-): {
-  readonly frame: string;
-  readonly frameSteps: { readonly drawn: string; readonly src: string }[];
-} => {
-  const held =
-    item.kind === "page" && item.embed === true ? runtime.frames.get(frameKey(item)) : undefined;
-  const newest = held?.grants.at(-1);
-  if (held === undefined || newest === undefined) return { frame: "", frameSteps: [] };
-  return { frame: `${origin}${newest}`, frameSteps: held.steps };
-};
-
-/**
- * Asks the session, on its socket, for the grant of each embedded page's revision this connection has not asked for. A
- * republished page is a new revision, so its frames draw the new snapshot; a revision the Library no longer lists is
- * forgotten. A grant opens its page for 12 hours (src/pages.ts, `GRANT_TTL_MS`), so each connection asks again, and a
- * frame drawn after a reconnect opens.
- */
-const askFrames = (runtime: Runtime, socket: StreamSocket): void => {
-  const wanted = new Set<string>();
-  for (const item of runtime.state.library) {
-    if (item.kind !== "page" || item.embed !== true) continue;
-    const key = frameKey(item);
-    wanted.add(key);
-    if (runtime.framed.has(key)) continue;
-    const requestId = crypto.randomUUID();
-    const command: ClientCommand = { type: "library.grant", requestId, itemId: item.id };
-    runtime.framing.set(requestId, key);
-    runtime.framed.add(key);
-    socket.send(JSON.stringify(command));
-  }
-  for (const key of runtime.frames.keys()) if (!wanted.has(key)) runtime.frames.delete(key);
-};
-
 const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void => {
   if (typeof data !== "string") {
     endFor(runtime, "Server sent a binary protocol frame.");
@@ -463,14 +392,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "library.grant") {
-    const key = runtime.framing.get(parsed.requestId);
-    runtime.framing.delete(parsed.requestId);
-    // A page the Library no longer holds has no grant, and its frame is not drawn.
-    if (key !== undefined && parsed.ok) {
-      const grants = runtime.frames.get(key)?.grants ?? [];
-      if (!grants.includes(parsed.grant))
-        runtime.frames.set(key, frameGrants([...grants, parsed.grant]));
-    }
+    runtime.pageFrames.accept(parsed.requestId, parsed.ok ? parsed.grant : undefined);
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "fork.submit") {
@@ -528,7 +450,8 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
   }
   dispatch(runtime, { type: "event", event: parsed });
   if (parsed.type === "session.snapshot" || parsed.type === "session.library")
-    askFrames(runtime, socket);
+    for (const command of runtime.pageFrames.requests(runtime.state.library))
+      socket.send(JSON.stringify(command));
   if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
     runtime.conversationOpened = true;
     const desired = runtime.selectedConversation;
@@ -1625,7 +1548,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
       embed: item.embed === true,
       version: item.version,
-      ...frameOf(runtime, item),
+      ...runtime.pageFrames.presentation(item),
     })),
     forms: state.forms.map((form) => ({
       id: form.id,
@@ -1800,8 +1723,7 @@ const follow = (
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
         current.pages.clear();
-        current.framing.clear();
-        current.framed.clear();
+        current.pageFrames.resetConnection();
         current.generation = attempt;
         current.heard = false;
         current.connection = { kind: "open", socket };
@@ -1821,8 +1743,7 @@ const follow = (
       if (event.type === "close" || event.type === "error") {
         const was = current.connection;
         current.pages.clear();
-        current.framing.clear();
-        current.framed.clear();
+        current.pageFrames.resetConnection();
         current.probes.clear();
         failSearches(current);
         failChats(current);
