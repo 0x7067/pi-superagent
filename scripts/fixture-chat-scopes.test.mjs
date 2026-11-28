@@ -4,9 +4,9 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 
-async function connect(t, port, workspace) {
+async function connect(t, port, workspace, username = "kim") {
   const socket = new WebSocket(
-    `ws://127.0.0.1:${port}/api/workspaces/${workspace}/sessions/repo?username=kim`,
+    `ws://127.0.0.1:${port}/api/workspaces/${workspace}/sessions/repo?username=${username}`,
   );
   t.after(() => socket.close());
   const frames = [];
@@ -36,33 +36,40 @@ async function connect(t, port, workspace) {
   };
 }
 
+async function startFixture(t, scenario) {
+  const fixture = spawn("bun", ["app/server/fixture.ts"], {
+    cwd: resolve(import.meta.dirname, ".."),
+    env: { ...process.env, PORT: "0", SUPERAGENT_FIXTURE_SCENARIO: scenario },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => fixture.kill());
+  const lines = createInterface({ input: fixture.stdout });
+  t.after(() => lines.close());
+  const { value: line } = await lines[Symbol.asyncIterator]().next();
+  const ready = /^fixture backend on (\d+)$/u.exec(line ?? "");
+  assert.ok(ready, `Fixture did not report its listening port: ${line}`);
+  const port = Number(ready[1]);
+  return port;
+}
+
+async function createWorkspace(t, port, id) {
+  // oxlint-disable-next-line eslint/no-restricted-globals -- Exercise only the fixture child process on loopback.
+  const response = await fetch(`http://127.0.0.1:${port}/api/workspaces`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id }),
+    signal: t.signal,
+  });
+  assert.equal(response.status, 200);
+}
+
 test(
   "fixture bots, forks and broadcasts stay in their workspace",
   { timeout: 10_000 },
   async (t) => {
-    const fixture = spawn("bun", ["app/server/fixture.ts"], {
-      cwd: resolve(import.meta.dirname, ".."),
-      env: { ...process.env, PORT: "0", SUPERAGENT_FIXTURE_SCENARIO: "s-new" },
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    t.after(() => fixture.kill());
-    const lines = createInterface({ input: fixture.stdout });
-    t.after(() => lines.close());
-    const { value: line } = await lines[Symbol.asyncIterator]().next();
-    const ready = /^fixture backend on (\d+)$/u.exec(line ?? "");
-    assert.ok(ready, `Fixture did not report its listening port: ${line}`);
-    const port = Number(ready[1]);
-    const origin = `http://127.0.0.1:${port}`;
-    for (const id of ["ws-first", "ws-other"]) {
-      // oxlint-disable-next-line eslint/no-restricted-globals -- Exercise only the fixture child process on loopback.
-      const response = await fetch(origin + "/api/workspaces", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id }),
-        signal: t.signal,
-      });
-      assert.equal(response.status, 200);
-    }
+    const port = await startFixture(t, "s-new");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
     const first = await connect(t, port, "ws-first");
     const peer = await connect(t, port, "ws-first");
     const other = await connect(t, port, "ws-other");
@@ -119,5 +126,45 @@ test(
     const refused = await first.command(remove);
     assert.equal(refused.ok, false);
     assert.match(refused.error.message, /forked from this chat/);
+  },
+);
+
+test(
+  "fixture drafts follow the signed-in person within one workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const draft = {
+      text: "Finish the deployment notes",
+      quoteAuthor: "Main",
+      quoteText: "What is left?",
+      conversationId: 1,
+      images: [],
+    };
+    const first = await connect(t, port, "ws-first");
+    const restoredDraft = async (workspace, username) =>
+      (await connect(t, port, workspace, username)).frames.find(
+        ({ type }) => type === "session.snapshot",
+      )?.session.draft;
+
+    assert.equal((await first.command({ type: "draft.save", draft })).ok, true);
+    assert.deepEqual(await restoredDraft("ws-first"), draft);
+    assert.equal(await restoredDraft("ws-first", "lee"), undefined);
+    assert.equal(await restoredDraft("ws-other"), undefined);
+
+    const other = await connect(t, port, "ws-other");
+    const otherDraft = { ...draft, text: "Plan the trip" };
+    assert.equal((await other.command({ type: "draft.save", draft: otherDraft })).ok, true);
+    assert.equal((await first.command({ type: "draft.clear", conversationId: 2 })).ok, true);
+    assert.deepEqual(await restoredDraft("ws-first"), draft);
+    assert.equal((await first.command({ type: "draft.clear", conversationId: 1 })).ok, true);
+    assert.equal(await restoredDraft("ws-first"), undefined);
+    assert.deepEqual(await restoredDraft("ws-other"), otherDraft);
+
+    const empty = { ...otherDraft, text: "", quoteAuthor: "", quoteText: "" };
+    assert.equal((await other.command({ type: "draft.save", draft: empty })).ok, true);
+    assert.equal(await restoredDraft("ws-other"), undefined);
   },
 );

@@ -88,7 +88,7 @@ import { computer } from "./features/computer.ts";
 import { config } from "./features/config.ts";
 import { conversations } from "./features/conversations.ts";
 import { devicesFeature, phoneRevoked } from "./features/devices.ts";
-import { drafts, draftsFeature } from "./features/drafts.ts";
+import { clearDrafts, draftsFeature } from "./features/drafts.ts";
 import { fork } from "./features/fork.ts";
 import { pages } from "./features/library.ts";
 import { many } from "./features/many.ts";
@@ -270,7 +270,7 @@ const server = Bun.serve<Data>({
               machine.running = body.machine;
             if (body.resetId !== undefined) {
               mode.resetId = body.resetId;
-              drafts.clear();
+              clearDrafts();
             }
             // The provider's page answers the sign-in it holds.
             if (body.signIn === "finish" || body.signIn === "refuse")

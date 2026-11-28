@@ -2,6 +2,7 @@
 import { json, mode, send, sessionOf, sockets, type Feature, type Socket } from "../core.ts";
 import { clearConversationState, conversationState } from "../conversation-state.ts";
 import { workspaceReply } from "../workspace-replies.ts";
+import { clearDrafts } from "./drafts.ts";
 
 /** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
 export let primaryHeld: (() => void)[] = [];
@@ -19,6 +20,7 @@ function deleteWorkspace(scope: string): Response {
   workspaces.splice(at, 1);
   workspacePrimaryBots.delete(scope);
   clearConversationState(scope);
+  clearDrafts(scope);
   return json({ deleted: true });
 }
 
