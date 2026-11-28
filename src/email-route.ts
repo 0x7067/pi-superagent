@@ -1,6 +1,7 @@
 import PostalMime from "postal-mime";
 import { type InboundEmail, MAX_EMAIL_BYTES, splitAddress } from "./email.ts";
 import { sessionIndex } from "./session-index.ts";
+import { logEvent } from "./worker-log.ts";
 
 /**
  * Whether the sender's domain passed DMARC, by Cloudflare's own verdict: Cloudflare prepends an
@@ -117,5 +118,5 @@ export async function routeEmail(message: ForwardableEmailMessage, env: Env): Pr
     raw: await new Response(message.raw).arrayBuffer(),
   });
   const result = await env.SESSIONS.getByName(workspace).email(email);
-  console.log(JSON.stringify({ message: "Email routed", workspace, ...result }));
+  logEvent("Email routed", { workspace, ...result });
 }

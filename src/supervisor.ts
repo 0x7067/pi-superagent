@@ -34,6 +34,7 @@ import {
   stopDelivery,
 } from "./schedule.ts";
 import { type SubagentRecord, Subagents } from "./subagents.ts";
+import { logEvent, reportError } from "./worker-log.ts";
 
 /**
  * How often the supervisor looks. It is the session's own, a default rather than a setting, and it runs whether or not
@@ -411,12 +412,7 @@ export async function superviseSession(
     try {
       if ((await deps.computer.used()) || pending) disk = await diskUsage(deps.computer.port());
     } catch (error) {
-      console.log(
-        JSON.stringify({
-          message: "Reading the computer's disk failed",
-          error: error instanceof Error ? error.message : String(error),
-        }),
-      );
+      reportError("Reading the computer's disk failed", error, {}, "log");
     }
     if (disk === undefined) {
       if (held !== undefined) notes.keep(DISK_CONDITION);
@@ -503,13 +499,7 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
         const outcome = await superviseSession(deps, harness, now, context);
         // One quiet machine line when it acted, and nothing at all when nothing was wrong.
         if (outcome.acted.length + outcome.woke.length > 0) {
-          console.log(
-            JSON.stringify({
-              message: "Session supervisor acted",
-              acted: outcome.acted,
-              woke: outcome.woke,
-            }),
-          );
+          logEvent("Session supervisor acted", { acted: outcome.acted, woke: outcome.woke });
         }
         // The next look is always armed, whether or not anything is watched: a heartbeat that stops when the work
         // does is a session that stops watching without saying so. A look with nothing to watch costs no model turn

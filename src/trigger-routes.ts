@@ -3,6 +3,7 @@ import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-sessi
 import type { Session } from "./session.ts";
 import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
 import { SLACK_EVENTS_HOOK, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
+import { reportError } from "./worker-log.ts";
 
 /**
  * The HTTP side of event triggers: the public route a sender calls, and the signed-in route a person manages a
@@ -122,12 +123,7 @@ export async function triggerCall(
       );
     return reply({ result: outcome.duplicate ? "duplicate" : "accepted" }, 200);
   } catch (error) {
-    console.error(
-      JSON.stringify({
-        message: "Trigger call failed",
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
+    reportError("Trigger call failed", error);
     return reply({ error: "event not taken" }, 500);
   }
 }
@@ -177,12 +173,7 @@ export async function slackCall(
         return reply({ result: outcome.duplicate ? "duplicate" : "accepted" }, 200);
     }
   } catch (error) {
-    console.error(
-      JSON.stringify({
-        message: "Slack event failed",
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
+    reportError("Slack event failed", error);
     return reply({ error: "event not taken" }, 500);
   }
 }
