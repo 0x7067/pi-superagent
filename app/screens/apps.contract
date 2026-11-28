@@ -1,7 +1,34 @@
 use SheetHeader, AppTile, Icon, Spin from "./parts.contract"
 use AppItem, Apps, Installed, Live, Mono, Plugin, appStatusWord, routeView, scopePath from "./shapes.contract"
 
+shape AppsSignIn
+  scope: string
+  app: string
+  title: string
+  baseline: string
+  url: string
+
+fn emptyAppsSignIn(): AppsSignIn = AppsSignIn(scope="", app="", title="", baseline="", url="")
+
+shape AppsIssue
+  scope: string
+  message: string
+
 members App
+  // Connect apps (docs/adr/0002-connectors.md): the apps the workspace added, the catalog, what a person searches for,
+  // and whether Featured shows all.
+  state appsSnapshot: option<Apps> = none
+  state appsIssue: option<AppsIssue> = none
+  state pluginQuery = ""
+  state requestedPlugin = ""
+  state requestedPluginScope = ""
+  // A sign-in in the browser: its page (Reopen), the app it is for, and what that app looked like when it started, so
+  // the sheet knows when it finished.
+  state pendingSignIn: AppsSignIn = emptyAppsSignIn()
+  // An app's page: a token a person pastes, and the label of another account they are adding.
+  state appTokenDraft = ""
+  state accountLabel = ""
+  state addingAccount = false
   state pluginsAll = false
   // Add a custom connector: Grok Bot's fields.
   state customOpen = false
@@ -21,20 +48,94 @@ members App
   state addExtra = ""
   state slackSecretDraft = ""
   state slackUrlCopied = false
+  mutation appsRead as shape Apps then afterAppsRead
+  derive appsReadPending = pending(appsRead)
   mutation appsChanged as shape Apps then afterAppsChange
   derive appsChangedPending = pending(appsChanged)
   mutation customAdded as shape Apps then afterCustomAdded
   derive customAddedPending = pending(customAdded)
+  derive scopedApps = match appsSnapshot { case some(r) => r.scope == scopeId ? some(r) : none, case none => none }
+  derive appsReady = match scopedApps { case some(r) => r.ready, case none => true }
+  derive appsInstalled = match scopedApps { case some(r) => r.installed, case none => [] }
+  derive appsCatalog = match scopedApps { case some(r) => r.catalog, case none => [] }
+  derive appsLogins = match scopedApps { case some(r) => r.logins, case none => [] }
+  derive appsSlackUrl = match scopedApps { case some(r) => r.slackUrl, case none => "" }
+  derive appsSlackConfigured = match scopedApps { case some(r) => r.slackConfigured, case none => false }
+  derive appsSlackReplies = match scopedApps { case some(r) => r.slackReplies, case none => false }
+  derive appsSlackBot = match scopedApps { case some(r) => r.slackBot, case none => "" }
+  derive appsSlackBots = match scopedApps { case some(r) => r.slackBots, case none => [] }
+  derive appsError = match appsIssue { case some(issue) => issue.scope == scopeId ? issue.message : "", case none => "" }
+  derive appsSheetOpen = routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault"
+  derive staleApps = match appsRead { case some(r) => r.scope != scopeId, case none => false }
   derive pluginId = match stackEntries.filter(e => routeView(e.name) == "connector").at(-1) { case some(e) => e.params.app, case none => "" }
   derive pluginPage = appsInstalled.filter(a => a.id == pluginId)
   derive pluginIsSlack = pluginPage.filter(a => a.catalog == "slack").length > 0
   derive pluginTerm = pluginQuery.trim().toLowerCase()
   derive pluginsShown = appsCatalog.filter(p => requestedPlugin != "" and requestedPluginScope == scopeId ? p.id == requestedPlugin : pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
-  derive signInTitle = match appsInstalled.filter(a => a.id == signInApp).at(0) { case some(a) => a.title, case none => "" }
+  derive signInApp = pendingSignIn.scope == scopeId ? pendingSignIn.app : ""
+  derive signInUrl = pendingSignIn.scope == scopeId ? pendingSignIn.url : ""
+  derive signInTitle = pendingSignIn.scope == scopeId ? pendingSignIn.title : ""
+  // Connect apps and Vault read the workspace's apps whenever they open, from the menu or a reload of their address;
+  // while a sign-in runs in the browser, every 3 s, so the app shows Connected without a reload. A sign-in left open
+  // stops being watched after its 10 minutes.
+  task appsOpening when appsSheetOpen key=`apps-${scopeId}-${top(nav).id}`
+    after(1, loadApps)
+  task appsReloadScope when appsSheetOpen and staleApps and not pending(appsRead) key=scopeId
+    after(1, loadApps)
+  task signingIn when signInApp != "" key=`sign-in-${scopeId}-${signInApp}-${pendingSignIn.baseline}`
+    every(3000, loadApps)
   task unslackCopying when slackUrlCopied key="slack-url-copy"
     after(2000, clearSlackUrlCopied)
-  task signInExpiry when signInApp != "" key=`sign-in-end-${signInApp}-${signInBaseline}`
+  task signInExpiry when pendingSignIn.app != "" or pendingSignIn.url != "" key=`sign-in-end-${pendingSignIn.scope}-${pendingSignIn.app}-${pendingSignIn.baseline}`
     after(600000, endSignIn)
+  action setAppsError(message: string)
+    appsIssue = message == "" ? none : some(AppsIssue(scope=scopeId, message=message))
+  action openApps
+    requestedPlugin = ""
+    requestedPluginScope = ""
+    setAppsError("")
+    if routeView(top(nav).name) != "apps"
+      nav = push(nav, scopePath(scopeId, "/apps"))
+    loadApps()
+  action openVault
+    setAppsError("")
+    nav = push(nav, scopePath(scopeId, "/vault"))
+    loadApps()
+  action openRequestedPlugin(app: string, title: string)
+    openApps()
+    pluginQuery = title
+    requestedPlugin = app
+    requestedPluginScope = scopeId
+  action showRequestedPlugin(installed: Installed[])
+    if requestedPlugin != "" and requestedPluginScope == scopeId and routeView(top(nav).name) == "apps"
+      let target = match installed.filter(a => a.catalog == requestedPlugin).at(0) { case some(a) => a.id, case none => "" }
+      if target != ""
+        requestedPlugin = ""
+        requestedPluginScope = ""
+        openPlugin(target)
+  action loadApps
+    if not pending(appsRead)
+      send appsRead = readApps(token, scopeId)
+  action openPlugin(id: string)
+    setAppsError("")
+    appTokenDraft = ""
+    accountLabel = ""
+    addingAccount = false
+    nav = push(nav, scopePath(scopeId, `/apps/${id}`))
+  action afterAppsRead
+    match appsRead
+      case some(r)
+        if r.scope == scopeId
+          setAppsError(r.ok ? "" : r.error)
+          if r.ok
+            appsSnapshot = some(r)
+            showRequestedPlugin(r.installed)
+            // A sign-in finished once its app changed: signed in, or another account added.
+            if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != pendingSignIn.baseline, case none => true }
+              endSignIn()
+              haptic("success")
+      case none
+        setAppsError("")
   action editPluginQuery(v: string)
     requestedPlugin = ""
     requestedPluginScope = ""
@@ -42,22 +143,20 @@ members App
   action toggleAllPlugins
     pluginsAll = not pluginsAll
   action installPlugin(id: string)
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "install", id, "", "", "")
   // Authenticate, Reconnect and Add Another Account: a sign-in in the browser for the app, the account it names, or a
   // new one with the label typed.
   action authenticate(a: Installed, account: string, label: string)
-    appsError = ""
-    signInApp = a.id
-    signInBaseline = `${a.status}:${a.accounts.length}`
+    setAppsError("")
+    pendingSignIn = AppsSignIn(scope=scopeId, app=a.id, title=a.title, baseline=`${a.status}:${a.accounts.length}`, url="")
     send appsChanged = changeApps(token, scopeId, "sign-in", a.id, account, "", label)
   action endSignIn
-    signInUrl = ""
-    signInApp = ""
+    pendingSignIn = emptyAppsSignIn()
   action editAppToken(v: string)
     appTokenDraft = v
   action saveAppToken(id: string, account: string)
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "save-token", id, account, appTokenDraft, "")
   action askAccount
     addingAccount = true
@@ -65,24 +164,24 @@ members App
   action editAccountLabel(v: string)
     accountLabel = v
   action removeAccount(id: string, account: string)
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "remove-account", id, account, "", "")
   action removePlugin(id: string)
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "remove-app", id, "", "", "")
     if routeView(top(nav).name) == "connector"
       nav = replace(nav, scopePath(scopeId, "/apps"))
   action refreshPlugin(id: string)
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "refresh-app", id, "", "", "")
   // A tool turned off on an app's page: every name that stays off goes to the Worker, one per line.
   action toggleTool(a: Installed, name: string)
-    appsError = ""
+    setAppsError("")
     let off = a.tools.filter(t => t.name == name ? t.on : not t.on).map(t => t.name).join("\n")
     send appsChanged = changeApps(token, scopeId, "set-tools", a.id, "", "", off)
   action toggleCustom
     customOpen = not customOpen
-    appsError = ""
+    setAppsError("")
   action chooseCustomType(v: string)
     customType = v
   action editCustomName(v: string)
@@ -102,7 +201,7 @@ members App
   action editCustomArgs(v: string)
     customArgs = v
   action submitCustom
-    appsError = ""
+    setAppsError("")
     send customAdded = addCustom(token, scopeId, customName, customType, customUrl, customHeaderName, customHeaderValue, customClientId, customClientSecret, customCommand, customArgs)
   action editAddName(v: string)
     addName = v
@@ -113,15 +212,15 @@ members App
   action editAddExtra(v: string)
     addExtra = v
   action saveLogin
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "login", addName, addHost, addSecret, addExtra)
   action editSlackSecret(v: string)
     slackSecretDraft = v
   action saveSlackSecret
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "slack-secret", "", "", slackSecretDraft, "")
   action chooseSlackBot(id: string)
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, "slack-bot", id, "", "", "")
   action copySlackUrl
     if appsSlackUrl != ""
@@ -131,29 +230,30 @@ members App
   action clearSlackUrlCopied
     slackUrlCopied = false
   action removeApp(what: string, id: string)
-    appsError = ""
+    setAppsError("")
     send appsChanged = changeApps(token, scopeId, what, id, "", "", "")
   // What the Worker answered after a change: the whole view again, and the sign-in it started, if any.
   action applyApps(r: Apps)
-    appsReady = r.ready
-    appsInstalled = r.installed
-    appsCatalog = r.catalog
-    appsLogins = r.logins
-    appsSlackUrl = r.slackUrl
-    appsSlackConfigured = r.slackConfigured
-    appsSlackReplies = r.slackReplies
-    appsSlackBot = r.slackBot
-    appsSlackBots = r.slackBots
+    appsSnapshot = some(r)
     appTokenDraft = ""
     addingAccount = false
     accountLabel = ""
-    if r.signInUrl != ""
-      signInUrl = r.signInUrl
+  action acceptSignInLink(r: Apps)
+    if r.ok and r.signInUrl != ""
+      if pendingSignIn.scope == r.scope
+        pendingSignIn = AppsSignIn(scope=r.scope, app=pendingSignIn.app, title=pendingSignIn.title, baseline=pendingSignIn.baseline, url=r.signInUrl)
+      else
+        pendingSignIn = AppsSignIn(scope=r.scope, app="", title="", baseline="", url=r.signInUrl)
   action afterAppsChange
     match appsChanged
       case some(r)
+        if pendingSignIn.scope == r.scope
+          if r.ok
+            acceptSignInLink(r)
+          else
+            endSignIn()
         if r.scope == scopeId
-          appsError = r.ok ? "" : r.error
+          setAppsError(r.ok ? "" : r.error)
           if r.ok
             applyApps(r)
             showRequestedPlugin(r.installed)
@@ -162,18 +262,17 @@ members App
             addHost = ""
             addSecret = ""
             addExtra = ""
-          else
-            signInApp = ""
       case none
-        appsError = ""
+        setAppsError("")
   // A custom connector added: the form closes, and an OAuth server's sign-in opens as Authenticate's would.
   action afterCustomAdded
     match customAdded
       case some(r)
         if r.scope == scopeId
-          appsError = r.ok ? "" : r.error
+          setAppsError(r.ok ? "" : r.error)
           if r.ok
             applyApps(r)
+            acceptSignInLink(r)
             customOpen = false
             customName = ""
             customUrl = ""
@@ -184,7 +283,7 @@ members App
             customCommand = ""
             customArgs = ""
       case none
-        appsError = ""
+        setAppsError("")
 
 // Connect apps: the repository the workspace works on, the apps every bot of it can use, and custom connectors.
 component AppsScreen

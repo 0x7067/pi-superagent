@@ -9,12 +9,18 @@ const heldReplies = new Map<
   }
 >();
 
+const resources = ["apps", "config", "spend", "workspace"] as const;
+const replyControl = new RegExp(
+  `^/test/workspace-reply/(hold|wait|release)/([^/]+)/(${resources.join("|")})/(GET|PUT|DELETE)$`,
+  "u",
+);
+
 const replyKey = (scope: string, resource: string, method: string): string =>
   `${scope}/${resource}/${method}`;
 
 export async function workspaceReply(
   scope: string,
-  resource: "config" | "spend" | "workspace",
+  resource: (typeof resources)[number],
   method: string,
   answer: Response | Promise<Response>,
 ): Promise<Response> {
@@ -34,10 +40,7 @@ export const workspaceReplies: Feature = {
   },
   open: [
     (request, { path }) => {
-      const control =
-        /^\/test\/workspace-reply\/(hold|wait|release)\/([^/]+)\/(config|spend|workspace)\/(GET|PUT|DELETE)$/u.exec(
-          path,
-        );
+      const control = replyControl.exec(path);
       if (request.method !== "POST" || control === null) return undefined;
       const [, action, scope, resource, method] = control;
       const key = replyKey(scope, resource, method);

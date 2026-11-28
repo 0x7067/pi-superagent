@@ -245,6 +245,7 @@ const server = Bun.serve<Data>({
             machine?: string;
             computer?: string;
             signIn?: string;
+            signInWorkspace?: string;
             workspaceDelete?: string;
             devices?: string;
             frameAncestors?: string;
@@ -272,7 +273,8 @@ const server = Bun.serve<Data>({
               drafts.clear();
             }
             // The provider's page answers the sign-in it holds.
-            if (body.signIn === "finish" || body.signIn === "refuse") endSignIn(body.signIn);
+            if (body.signIn === "finish" || body.signIn === "refuse")
+              endSignIn(body.signIn, body.signInWorkspace);
             if (body.served !== undefined) mode.served = body.served;
             if (body.frameAncestors !== undefined) mode.frameAncestors = body.frameAncestors;
             if (body.auth !== undefined) mode.auth = body.auth;
