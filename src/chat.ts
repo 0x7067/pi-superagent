@@ -779,11 +779,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const slackTools = [replyTool, nothingToReportTool, fetchUrlTool].filter((tool) =>
     SLACK_THREAD_TOOLS.includes(tool.name),
   );
+  const slackExtensions = [chatExtension, slack, approvals.extension];
   const configureSlackThread = async (tx: Tx, id: ConversationId): Promise<void> => {
     await configure(tx, id, {
       model: defaultAgent.model,
       thinkingLevel: defaultAgent.thinkingLevel,
-      extensions: [chatExtension, slack, approvals.extension],
+      extensions: slackExtensions,
       tools: slackTools,
     });
   };
@@ -791,6 +792,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const mainTools = [...mainAgent.tools, ...laptop.tools].map((tool) => tool.name);
   const mainExtensionNames = mainAgent.extensions.map((extension) => extension.name);
   const slackToolNames = slackTools.map((tool) => tool.name);
+  const slackExtensionNames = slackExtensions.map((extension) => extension.name);
   const covers = (
     saved: AgentState["tools"] | AgentState["extensions"],
     required: readonly string[],
@@ -815,7 +817,16 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       stored.model?.provider === defaultAgent.model.provider &&
       stored.model.modelId === defaultAgent.model.modelId;
     if (role.kind === "slack") {
-      if (!sameModel || !covers(stored.tools, slackToolNames)) await configureSlackThread(tx, id);
+      const { tools, extensions } = stored;
+      const sameTools =
+        Array.isArray(tools) &&
+        tools.length === slackToolNames.length &&
+        covers(tools, slackToolNames);
+      const sameExtensions =
+        Array.isArray(extensions) &&
+        extensions.length === slackExtensionNames.length &&
+        slackExtensionNames.every((name, index) => extensions[index] === name);
+      if (!sameModel || !sameTools || !sameExtensions) await configureSlackThread(tx, id);
       return;
     }
     const sameThinkingLevel =
