@@ -1,5 +1,3 @@
-import { TemporaryTransportError } from "../sandbox/transport-failure.ts";
-
 /**
  * The GitHub connector's one read: a GET of GitHub's API as the bot account, which the `gh` tool's read-only command
  * path goes through (src/github/gh.ts). Everything a bot writes to a repository it writes from the computer.
@@ -54,8 +52,8 @@ export function githubClient(options: {
       } catch (error) {
         // No response arrived: the read can be asked again, and the caller says so rather than reading it as empty.
         if (error instanceof TypeError)
-          throw new TemporaryTransportError({
-            message: "The GitHub connection failed before a response arrived",
+          throw new Error("The GitHub connection failed before a response arrived", {
+            cause: error,
           });
         throw error;
       }
