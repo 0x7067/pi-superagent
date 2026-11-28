@@ -1317,8 +1317,8 @@ test "a config override says so in the status strip with who and when, and the c
   type "config-input" " # maxDailySpend: 10"
   tap "config-save"
   clock data
-  // (The fixture keeps any text; the Worker refuses this one. What matters here: it was sent, not cleared.)
-  expect text "config-saved" == "Settings saved."
+  expect text "config-error" == "settings: ` # maxDailySpend` is not a setting; the settings are maxDailySpend, record"
+  expect text "config-in-force-text" == "maxDailySpend: 5"
   // A flow mapping is left to the text.
   type "config-input" "{record: true}"
   expect tree missing "config-dry-run"
@@ -1475,7 +1475,7 @@ test "a settings sheet lists the settings and refuses a document it cannot parse
   type "config-input" "record: ["
   tap "config-save"
   clock data
-  expect text "config-error" == "settings: Flow sequence in block collection must be inside brackets"
+  expect text "config-error" == "settings: Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 10:\n\nrecord: [\n         ^\n"
   expect tree missing "config-in-force"
 
 test "the All sheet carries New bot and the settings in its header, above the search field and Needs you"

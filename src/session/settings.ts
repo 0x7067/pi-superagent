@@ -8,6 +8,7 @@ import {
   SETTINGS_KEYS,
   type SettingsDocument,
   settingsKeysOf,
+  weeklyPoolProblem,
 } from "../settings.ts";
 import type { SessionHost } from "./host.ts";
 
@@ -21,9 +22,6 @@ const SPEND_POOL = "spend-pool";
 
 /** The weekly pool a person set, kept in the workspace rather than in a repository. */
 type SpendPool = { readonly usd: number; readonly by: string; readonly at: number };
-
-/** The most a weekly pool may be, so a typo of a few digits is refused rather than lifting every limit. */
-const MAX_WEEKLY_POOL_USD = 100_000;
 
 /** The one line a person's change of a workspace's settings writes. */
 const settingsSetLine = (by: string, keys: readonly string[]): string =>
@@ -62,17 +60,10 @@ export async function setSpendPool(
   input: { readonly usd: number | undefined; readonly by: string },
 ): Promise<{ ok: true; spend: SpendUsage } | { ok: false; error: string }> {
   host.refuseErased();
-  if (
-    input.usd !== undefined &&
-    (!Number.isFinite(input.usd) || input.usd < 0 || input.usd > MAX_WEEKLY_POOL_USD)
-  ) {
-    return {
-      ok: false,
-      error: `the weekly pool must be a number of US dollars from 0 to ${MAX_WEEKLY_POOL_USD}`,
-    };
-  }
   if (input.usd === undefined) await host.storage.delete(SPEND_POOL);
   else {
+    const error = weeklyPoolProblem(input.usd);
+    if (error !== undefined) return { ok: false, error };
     const pool: SpendPool = { usd: input.usd, by: input.by, at: Date.now() };
     await host.storage.put(SPEND_POOL, pool);
   }

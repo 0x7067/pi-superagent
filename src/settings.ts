@@ -103,3 +103,11 @@ export function settingsKeysOf(text: string): readonly string[] {
     return [];
   }
 }
+
+/** A workspace's weekly spend pool is a finite number of US dollars from 0 to 100,000. */
+export function weeklyPoolProblem(usd: number): string | undefined {
+  const max = 100_000;
+  return Number.isFinite(usd) && usd >= 0 && usd <= max
+    ? undefined
+    : `the weekly pool must be a number of US dollars from 0 to ${max}`;
+}
