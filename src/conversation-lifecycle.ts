@@ -21,28 +21,18 @@ export type ConversationLifecycle = {
   closed?(id: ConversationId): Promise<void>;
 };
 
-/** A conversation the main chat may close or delete: the session's, including a chat a person started. */
-async function conversationTarget(tx: Tx, id: number, chat: boolean) {
-  let cursor: Cursor | undefined;
-  do {
-    const page = await tx.scanConversations({}, 100, cursor);
-    for (const record of page.items)
-      if (record.id === id && (isRootOrTaskOwned(record) || chat)) return record;
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return undefined;
-}
-
 async function dependency(
   tx: Tx,
   id: ConversationId,
   deleting: boolean,
 ): Promise<number | undefined> {
+  if (!deleting) return (await tx.scanConversations({ ownerConversationId: id }, 1)).items[0]?.id;
+
   let cursor: Cursor | undefined;
   do {
     const page = await tx.scanConversations({}, 100, cursor);
     for (const record of page.items) {
-      if (record.owner?.conversationId === id || (deleting && record.parent?.conversationId === id))
+      if (record.owner?.conversationId === id || record.parent?.conversationId === id)
         return record.id;
     }
     cursor = page.next;
@@ -90,14 +80,15 @@ export function conversationLifecycle(lifecycle: ConversationLifecycle) {
         action: "close" | "delete";
       };
       // Read, never drafted: a chat a person started is the session's too, and the main chat may close or delete it.
-      const chat = await isChat(api, conversationId as ConversationId, context);
+      const target = conversationId as ConversationId;
+      const chat = await isChat(api, target, context);
       const checked = await api.commit(async (tx) => {
         if ((await personOfTurn(tx, ROOT_CONVERSATION_ID)) === undefined)
           return { error: "A verified person must ask in the main chat." };
         if (conversationId === ROOT_CONVERSATION_ID)
           return { error: "The main chat cannot be closed or deleted." };
-        const record = await conversationTarget(tx, conversationId, chat);
-        if (record === undefined)
+        const record = await tx.conversation(target);
+        if (record === undefined || (!isRootOrTaskOwned(record) && !chat))
           return { error: `Conversation ${conversationId} does not exist.` };
         const words = await requestWords(tx);
         if (action === "delete" && !confirmsDeletion(words, conversationId))
