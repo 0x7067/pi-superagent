@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { githubClient } from "../src/github/client.ts";
-import { temporaryFailure } from "../src/sandbox/transport-failure.ts";
 
 describe("one read of the API root, which is what the gh path reads through", () => {
   /** A client whose fetch answers from a script and records every URL it was asked for. */
@@ -80,15 +79,19 @@ describe("one read of the API root, which is what the gh path reads through", ()
   });
 
   it("names a connection that failed before any answer as a failure to ask again, not an empty result", async () => {
+    const cause = new TypeError("network connection lost");
     const client = githubClient({
       token: "token",
       fetch: async () => {
-        throw new TypeError("network connection lost");
+        throw cause;
       },
     });
     const failure: unknown = await client
       .api("/repos/acme/widgets")
       .catch((error: unknown) => error);
-    expect(temporaryFailure(failure)).toBeDefined();
+    expect(failure).toMatchObject({
+      message: "The GitHub connection failed before a response arrived",
+      cause,
+    });
   });
 });

@@ -608,6 +608,34 @@ describe("a bot in Slack", () => {
     await world.harness.close(context);
   });
 
+  it.each([
+    { header: "0x7", wait: 1_000 },
+    { header: "1.5", wait: 1_500 },
+  ])("uses a $wait ms wait when Slack sends Retry-After $header", async ({ header, wait }) => {
+    const world = await openWorkspace();
+    try {
+      world.slackAnswers.push(
+        Response.json(
+          { ok: false, error: "ratelimited" },
+          { status: 429, headers: { "Retry-After": header } },
+        ),
+      );
+      await world.receive(await signed(mention("Ev55Delay", "1800000250.000651", "busy channel")));
+      const reply = await sleepingReply(world.harness);
+      expect(world.posted).toHaveLength(1);
+      const state = await world.harness.commit(
+        async (tx) => (await tx.task(reply))?.state,
+        context,
+      );
+      expect(state).toMatchObject({ status: "sleeping", until: NOW * 1000 + wait });
+      world.advance(wait);
+      await world.harness.waitForTask(reply, context);
+      expect(world.posted).toHaveLength(2);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
   it("posts each reply on its own, in order, and resumes at the one Slack rate-limited", async () => {
     const world = await openWorkspace();
     world.slackAnswers.push(

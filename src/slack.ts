@@ -593,9 +593,13 @@ export async function postSlackReply(
   const body: unknown = await response.json().catch(() => undefined);
   if (response.ok && field(body, "ok") === true) return { ok: true };
   // Slack's rate limit (429, with Retry-After in seconds) and its own failures (5xx) pass: the post is tried again.
+  const retryAfter = response.headers.get("Retry-After") ?? "";
+  const delay = /^\d+(?:\.\d+)?$/u.test(retryAfter) ? Number(retryAfter) * 1_000 : NaN;
   const retryAfterMs =
     response.status === 429
-      ? Math.max(1, Number(response.headers.get("retry-after")) || 1) * 1000
+      ? Number.isFinite(delay)
+        ? Math.max(1_000, delay)
+        : 1_000
       : response.status >= 500
         ? 5_000
         : undefined;
