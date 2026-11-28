@@ -1,9 +1,8 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
-import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
+import { installedRuntimeCatalog } from "./scripts/nimbus-runtime-catalog.mjs";
 
 /** Nimbus's runtimes and tools, served under /_assets. */
 const NIMBUS_ASSETS = resolve("node_modules/@nimbus-sh/worker/public/_assets");
@@ -14,33 +13,7 @@ const PUBLIC = resolve(".wrangler/sandboxes-public");
 
 /** Stage the pinned Python package without storing its binaries in Git. */
 function stagePythonFallback() {
-  const require = createRequire(import.meta.url);
-  const manifestPath = require.resolve("@nimbus-sh/runtime-cpython/manifest.json");
-  const manifestBytes = readFileSync(manifestPath);
-  const { name, version, license, files } = JSON.parse(manifestBytes.toString("utf8")) as {
-    name: string;
-    version: string;
-    license: string;
-    files: { content: string; size: number }[];
-  };
-  const manifest = "manifests/" + name + "-" + version + ".json";
-  const catalog = JSON.stringify({
-    version: 1,
-    runtimes: {
-      [name]: {
-        default: version,
-        versions: {
-          [version]: {
-            manifest,
-            manifest_sha256: sha256(manifestBytes),
-            size_bytes: files.reduce((total, file) => total + file.size, 0),
-            license,
-          },
-        },
-      },
-    },
-  });
-  const pin = sha256(catalog);
+  const { assets, bytes, key, pin } = installedRuntimeCatalog("python-fallback");
   const config = readFileSync("wrangler.sandboxes.jsonc", "utf8");
   const pins = [...config.matchAll(/"NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256": "([a-f0-9]{64})"/gu)];
   if (pins.length !== 2 || pins.some(([, value]) => value !== pin)) {
@@ -52,15 +25,8 @@ function stagePythonFallback() {
     mkdirSync(dirname(path), { recursive: true });
     return path;
   };
-  writeFileSync(destination("catalog/sha256/" + pin + ".json"), catalog);
-  writeFileSync(destination(manifest), manifestBytes);
-  for (const { content } of files) {
-    cpSync(join(dirname(manifestPath), content), destination(content));
-  }
-}
-
-function sha256(data: string | Uint8Array): string {
-  return createHash("sha256").update(data).digest("hex");
+  writeFileSync(destination(key), bytes);
+  for (const asset of assets) cpSync(asset.path, destination(asset.key));
 }
 
 /**
