@@ -33,6 +33,7 @@
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
 //   POST /test/stage {"n": n}               s-send's sent message moves to stage n (see `view`), on every socket.
 //   POST /test/finish                       the streamed answer of session s-stream is committed.
+import { conversationState } from "../conversation-state.ts";
 import { PORT, json, send, sockets, type Feature, type Socket } from "../core.ts";
 import {
   append,
@@ -57,10 +58,6 @@ const EMPTY_ANSWER_NUDGE =
 const TRIGGER_KEY = "pst_7f3a9c2e5b1d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d1f3a5c7e9b0d2f4a";
 /** The email alias s-trigger's create_trigger made: mail to the workspace's address with it as the `+tag` fires it. */
 const TRIGGER_EMAIL_ALIAS = "1-6e2d9a4c8b1f3e5a7c9d0b2f4a6c8e1d";
-// The conversations forked from a message in this run: what every socket of a scenario sees, as the session's real
-// store would.
-export const forkedViews = new Map<number, unknown[]>();
-
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
 let sendStage = 0;
 /** s-send's stage, which a prompt.submit there and POST /test/stage move on. */
@@ -81,7 +78,8 @@ export const view = (socket: Socket, conversationId: number): unknown => {
             assistant(3, 1, "Yes, it merged this morning in #212."),
           ];
   // A conversation a fork made: the history up to its message, then the direction that opened it.
-  const forked = forkedViews.get(conversationId);
+  const { forks } = conversationState(socket.data.workspace, socket.data.id);
+  const forked = forks.get(conversationId)?.entries;
   if (forked !== undefined) entries = forked;
   // A workspace just made: its Main has said nothing yet, and nobody has asked it anything.
   if (socket.data.id === "s-new" && conversationId === 1) entries = [];

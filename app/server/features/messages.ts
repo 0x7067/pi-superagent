@@ -1,9 +1,10 @@
 // A person's message: prompt.submit, as the Worker takes one into a conversation, a group or a page's bot.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
-import { json, send, sayInRow, sessionOf, sockets, type Feature } from "../core.ts";
+import { conversationState } from "../conversation-state.ts";
+import { json, send, sayInRow, sendWorkspaceSnapshot, type Feature } from "../core.ts";
 import { append, assistant, image, stamp, user } from "../entries.ts";
-import { defaultBotPicture, deletedChats, personChats } from "./chats.ts";
+import { defaultBotPicture } from "./chats.ts";
 import { library } from "./library.ts";
 import { setSendStage, view } from "./transcripts.ts";
 
@@ -21,6 +22,10 @@ export const messages: Feature = {
         });
         return;
       }
+      const { personChats, deletedChats } = conversationState(
+        socket.data.workspace,
+        socket.data.id,
+      );
       if (deletedChats.has(command.conversationId)) {
         // A chat a person removed takes no message: the session no longer holds it.
         send(socket, {
@@ -139,9 +144,7 @@ export const messages: Feature = {
       if (chat !== undefined && chat.title === "" && chat.rename === undefined) {
         // The first words of the message, as the Worker's naming task answers with a handful of them.
         chat.title = command.content.trim().split(/\s+/).slice(0, 3).join(" ");
-        for (const each of sockets)
-          if (each.data.id === socket.data.id)
-            send(each, { type: "session.snapshot", session: sessionOf(each) });
+        sendWorkspaceSnapshot(socket);
         append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
         sayInRow(socket, command.conversationId, "On it.");
       }
