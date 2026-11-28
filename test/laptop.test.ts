@@ -11,7 +11,8 @@ import {
 import { AgentDoc, type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { env as bindings, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApprovalRules, type ApprovalRule, parkedApprovals } from "../src/approvals.ts";
+import type { ApprovalRule } from "../src/approval-rules.ts";
+import { ApprovalRules, parkedApprovals } from "../src/approvals.ts";
 import { createAgent } from "../src/chat.ts";
 import { enableTools } from "../src/mcp.ts";
 import worker from "../src/index.ts";

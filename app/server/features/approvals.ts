@@ -14,7 +14,14 @@
 // Extensions: s-extension holds two `load_extension` calls of the main conversation's bot parked on the person's
 // approval (docs/adr/0003-extensions-and-laptops.md): a new extension, its code whole (task 37), and a changed one, its
 // change since the person last approved it (task 38). approval.decide drops the call it answers, as in s-approvals.
-import type { ApprovalRuleSummary } from "../../../src/protocol.ts";
+import {
+  APPROVAL_RULE_CONFIRMATION,
+  approvalRuleConfirmation,
+  type ApprovalRulesState,
+  changeRules,
+  emptyApprovalRules,
+  rulesSummary,
+} from "../../../src/approval-rules.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
 import { task } from "./activity.ts";
 import { manyActivity } from "./many.ts";
@@ -24,9 +31,7 @@ import { MANY_SCENARIO } from "./many-bots.ts";
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
 type Approvals = {
   decided: Set<number>;
-  autoReview: boolean;
-  next: number;
-  rules: ApprovalRuleSummary[];
+  rules: ApprovalRulesState;
 };
 
 const byWorkspace = new Map<string, Approvals>();
@@ -34,7 +39,7 @@ const byWorkspace = new Map<string, Approvals>();
 function approvalsIn(workspace: string): Approvals {
   let state = byWorkspace.get(workspace);
   if (state === undefined) {
-    state = { decided: new Set(), autoReview: true, next: 0, rules: [] };
+    state = { decided: new Set(), rules: emptyApprovalRules() };
     byWorkspace.set(workspace, state);
   }
   return state;
@@ -287,45 +292,24 @@ export const approvals: Feature = {
           send(peer, { type: "session.activity", activity });
     },
     "approval.rules"(socket, command, result) {
-      // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
-      // held until the person confirms it, and every answer carries the rules after it.
       const { change } = command;
-      const loosens =
-        change !== undefined &&
-        ((change.action === "add" && change.effect === "allow") ||
-          change.action === "remove" ||
-          (change.action === "auto_review" && !change.on));
-      if (loosens && command.confirmed !== true) {
+      if (approvalRuleConfirmation(change) !== undefined && command.confirmed !== true) {
         send(socket, {
           ...result,
           ok: false,
-          error: {
-            code: "confirm",
-            message: "This lets more run without asking: confirm it first.",
-          },
+          error: { code: "confirm", message: APPROVAL_RULE_CONFIRMATION },
         });
         return;
       }
-      const approvalRules = approvalsIn(socket.data.workspace);
-      if (change?.action === "add") {
-        approvalRules.next += 1;
-        approvalRules.rules.push({
-          id: String(approvalRules.next),
-          effect: change.effect,
-          when: change.when,
-          tool: change.tool,
-          ...(change.operation === undefined ? {} : { operation: change.operation }),
-        });
-      } else if (change?.action === "remove") {
-        approvalRules.rules = approvalRules.rules.filter(({ id }) => id !== change.id);
-      } else if (change?.action === "auto_review") {
-        approvalRules.autoReview = change.on;
+      const { workspace, username } = socket.data;
+      const { rules } = approvalsIn(workspace);
+      const refused =
+        change === undefined ? undefined : changeRules(rules, change, Date.now(), username);
+      if (refused !== undefined) {
+        send(socket, { ...result, ok: false, error: { code: "refused", message: refused } });
+        return;
       }
-      send(socket, {
-        ...result,
-        ok: true,
-        rules: { autoReview: approvalRules.autoReview, rules: approvalRules.rules },
-      });
+      send(socket, { ...result, ok: true, rules: rulesSummary(rules) });
     },
   },
   open: [

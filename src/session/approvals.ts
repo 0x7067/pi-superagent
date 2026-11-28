@@ -3,12 +3,12 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { TaskId } from "@earendil-works/pi-durable";
 import {
-  ApprovalRules,
+  APPROVAL_RULE_CONFIRMATION,
+  approvalRuleConfirmation,
   changeRules,
-  decideApproval,
-  loosensRules,
   rulesSummary,
-} from "../approvals.ts";
+} from "../approval-rules.ts";
+import { ApprovalRules, decideApproval } from "../approvals.ts";
 import { answer, type CommandHandlers, refuse } from "./host.ts";
 
 export const approvalCommands: Pick<CommandHandlers, "approval.decide" | "approval.rules"> = {
@@ -56,14 +56,8 @@ export const approvalCommands: Pick<CommandHandlers, "approval.decide" | "approv
     if (connection?.draftPrincipal === undefined || connection.identity === undefined)
       throw new Error("Sign in as a person to read or change the approval rules");
     const { change } = command;
-    if (change !== undefined && loosensRules(change) && command.confirmed !== true) {
-      refuse(
-        host,
-        socket,
-        command,
-        "confirm",
-        "This lets more run without asking: confirm it first.",
-      );
+    if (approvalRuleConfirmation(change) !== undefined && command.confirmed !== true) {
+      refuse(host, socket, command, "confirm", APPROVAL_RULE_CONFIRMATION);
       return;
     }
     const by = connection.username || connection.identity;
