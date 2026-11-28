@@ -5,7 +5,7 @@
     "app/app.test.contract": 1825,
     "app/app.ts": 2451,
     "src/protocol.ts": 2611,
-    "src/session.ts": 2178,
+    "src/session.ts": 1767,
     "src/triggers.ts": 1542
   },
   "regions": {
