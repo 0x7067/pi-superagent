@@ -3,12 +3,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
 import type { CodemodeSandboxDurableObject } from "@earendil-works/pi-codemode/cloudflare";
 import {
-  AgentDoc,
-  configure,
   ROOT_CONVERSATION_ID,
   type Conversation,
   type ConversationId,
-  type ConversationRecord,
   type ConversationView,
   type Cursor,
   type EntryId,
@@ -43,7 +40,6 @@ import {
   computerId,
 } from "./computer.ts";
 import {
-  type BotAgent,
   isChat,
   isRootOrTaskOwned,
   listConfiguredChatIds,
@@ -108,7 +104,6 @@ import {
 } from "./schedule.ts";
 import { type EventOutcome, type TriggerEvent } from "./triggers.ts";
 import {
-  isSlackThread,
   receiveSlackEvent,
   SLACK_EVENTS_HOOK,
   type SlackEventOutcome,
@@ -119,7 +114,7 @@ import { secretBox } from "./secrets.ts";
 import { type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
 import { egressAnswer, type EgressAnswer, readSigners } from "./connectors.ts";
 import { migrateApps, readApps, serversOf } from "./apps.ts";
-import { extensionToolsOf, liveBotExtensions, workerLoaderRunner } from "./extensions.ts";
+import { liveBotExtensions, workerLoaderRunner } from "./extensions.ts";
 import { CATALOG } from "./catalog.ts";
 import { type Callback, type CallbackOutcome, openSignIn, type OpenSignInResult } from "./oauth.ts";
 import { restoreComputer } from "./computer-restore.ts";
@@ -135,7 +130,6 @@ import {
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
-import { selectApprovals } from "./approvals.ts";
 import { KeyedSerialQueue } from "./serial.ts";
 import {
   apiBase,
@@ -145,6 +139,7 @@ import {
   type SessionHost,
 } from "./session/host.ts";
 import { approvalCommands } from "./session/approvals.ts";
+import { refreshStoredAgents } from "./session/agent-configuration.ts";
 import { chatCommands } from "./session/chats.ts";
 import { ConversationRows } from "./session/conversation-rows.ts";
 import { computerView, controlComputer } from "./session/computer.ts";
@@ -717,101 +712,7 @@ export class Session extends DurableObject<SessionEnv> {
     const approvedExtensions = await harness.commit(liveBotExtensions, BACKGROUND_CONTEXT);
     agent.botExtensions.refresh(approvedExtensions);
 
-    // Read committed chat markers outside the upgrade transaction. A snapshot takes the same session lane.
-    const conversations = await harness.commit(async (tx) => {
-      const records: ConversationRecord[] = [];
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        records.push(...page.items);
-        cursor = page.next;
-      } while (cursor !== undefined);
-      return records;
-    }, BACKGROUND_CONTEXT);
-    // Each chat a person keeps, with the agent its template gave it, if any.
-    const personChats = new Map<ConversationId, BotAgent | undefined>();
-    const slackThreads = new Set<ConversationId>();
-    for (const record of conversations) {
-      // A Slack thread's conversation is owned by its bot and runs the main agent, as a Slack thread runs it.
-      if (
-        record.owner !== undefined &&
-        (await isSlackThread(harness, record.id, BACKGROUND_CONTEXT))
-      ) {
-        slackThreads.add(record.id);
-        continue;
-      }
-      if (
-        record.id === ROOT_CONVERSATION_ID ||
-        record.owner !== undefined ||
-        record.parent !== undefined
-      )
-        continue;
-      const chat = await readPersonChat(harness, record.id, BACKGROUND_CONTEXT);
-      if (chat !== undefined) personChats.set(record.id, chat.agent);
-    }
-
-    // Update configuration before resume can run any work with the old model.
-    await harness.commit(async (tx) => {
-      for (const { id } of conversations) {
-        if (id === ROOT_CONVERSATION_ID) continue;
-        if (slackThreads.has(id)) {
-          const { model, tools } = await tx.doc(AgentDoc, id);
-          if (
-            model?.provider !== agent.mainModel.provider ||
-            model?.modelId !== agent.mainModel.modelId ||
-            !Array.isArray(tools) ||
-            !agent.slackThreadTools.every((name) => tools.includes(name))
-          ) {
-            await agent.configureSlackThread(tx, id);
-          }
-          continue;
-        }
-        if (personChats.has(id)) {
-          const stored = await tx.doc(AgentDoc, id);
-          // A bot made from a template with an agent runs that agent: it is compared with it, not with the main agent.
-          const template = personChats.get(id);
-          if (template !== undefined) {
-            if (!agent.runsBotAgent(stored, template, extensionToolsOf(approvedExtensions, id)))
-              await agent.configureBot(tx, id, template);
-            continue;
-          }
-          const { model, tools, extensions } = stored;
-          // A chat runs the main agent: a new model, or a tool the main agent gained (its computer's, say), reaches it
-          // here, as it reaches the main conversation below.
-          if (
-            model?.provider !== agent.mainModel.provider ||
-            model?.modelId !== agent.mainModel.modelId ||
-            !Array.isArray(tools) ||
-            !agent.mainTools.every((name) => tools.includes(name)) ||
-            !Array.isArray(extensions) ||
-            !agent.mainExtensions.every((name) => extensions.includes(name))
-          ) {
-            await agent.configureMain(tx, id);
-          }
-          continue;
-        }
-        await agent.upgradeIdleWorker(tx, id);
-        // A worker or a subagent stored before approvals existed passes the gate from its next call.
-        await selectApprovals(tx, id);
-        const { model } = await tx.doc(AgentDoc, id);
-        if (model !== undefined && model.provider !== agent.workerModel.provider) {
-          await configure(tx, id, { model: agent.workerModel });
-        }
-      }
-      if ((await tx.conversation(ROOT_CONVERSATION_ID)) === undefined) return;
-      const stored = await tx.doc(AgentDoc, ROOT_CONVERSATION_ID);
-      const tools = stored.tools;
-      const extensions = stored.extensions;
-      const current =
-        stored.model?.provider === agent.mainModel.provider &&
-        stored.model.modelId === agent.mainModel.modelId &&
-        stored.thinkingLevel === agent.mainThinking &&
-        Array.isArray(tools) &&
-        agent.mainTools.every((name) => tools.includes(name)) &&
-        Array.isArray(extensions) &&
-        agent.mainExtensions.every((name) => extensions.includes(name));
-      if (!current) await agent.configureMain(tx);
-    }, BACKGROUND_CONTEXT);
+    await refreshStoredAgents(harness, agent, approvedExtensions);
 
     // A storage error closes the harness. Reset the object so the next event reopens it.
     void harness.closed.then((end) => {

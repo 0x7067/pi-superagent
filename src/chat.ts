@@ -12,6 +12,7 @@ import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/openc
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
+  AgentDoc,
   type AgentState,
   configure,
   createRegistry,
@@ -26,7 +27,13 @@ import {
   type ConversationId,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { answersBackgroundTurn, ASK_TOOL_NAME, createApprovals, OUTWARD } from "./approvals.ts";
+import {
+  answersBackgroundTurn,
+  ASK_TOOL_NAME,
+  createApprovals,
+  OUTWARD,
+  selectApprovals,
+} from "./approvals.ts";
 import { createWorkflows } from "./workflows.ts";
 import {
   type BotExtensionsRegistry,
@@ -219,21 +226,21 @@ export type AgentConfig = {
   readonly extensionRunner?: ExtensionRunner;
 };
 
+export type StoredAgentRole =
+  | { readonly kind: "main" | "slack" | "worker" }
+  | {
+      readonly kind: "template";
+      readonly template: BotAgent;
+      readonly extensionTools: readonly string[];
+    };
+
 export type Agent = {
   readonly options: HarnessOptions;
-  /** The model a new main conversation of this session gets. */
-  readonly mainModel: ModelRef;
-  /** The model of this session's subagents. */
-  readonly workerModel: ModelRef;
   /**
    * Names of the tools the main conversation and every chat a person starts get: the main agent's, with the
    * workspace's computer where there is one.
    */
   readonly mainTools: readonly string[];
-  /** The main agent's extensions by name: a stored conversation missing one is configured again when the session opens. */
-  readonly mainExtensions: readonly string[];
-  /** The thinking level a new main conversation of this session gets. */
-  readonly mainThinking: string;
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
   readonly supervisor: SupervisorExtension;
   readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
@@ -248,13 +255,8 @@ export type Agent = {
   configureSlackThread(tx: Tx, conversationId: ConversationId): Promise<void>;
   /** Gives a bot the agent its template names (src/templates.ts), on the workspace's computer as every bot is. */
   configureBot(tx: Tx, conversationId: ConversationId, agent: BotAgent): Promise<void>;
-  /**
-   * Whether a bot's stored agent is the one its template names, with `extensionTools`, the tools its approved
-   * extensions give it: the session configures it again when it is not.
-   */
-  runsBotAgent(stored: AgentState, agent: BotAgent, extensionTools?: readonly string[]): boolean;
-  /** Names of the tools a Slack thread's conversation gets. */
-  readonly slackThreadTools: readonly string[];
+  /** Upgrades a saved conversation's configuration for its role before any work resumes. */
+  refreshStoredAgent(tx: Tx, conversationId: ConversationId, role: StoredAgentRole): Promise<void>;
   /** Names the session after its first request, once. */
   readonly sessionTitles: SessionTitles;
   /** Names a chat a person started after its first message, once. */
@@ -785,6 +787,47 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       tools: slackTools,
     });
   };
+  // With the laptop tools, so a conversation stored before them gains them when the session next starts.
+  const mainTools = [...mainAgent.tools, ...laptop.tools].map((tool) => tool.name);
+  const mainExtensionNames = mainAgent.extensions.map((extension) => extension.name);
+  const slackToolNames = slackTools.map((tool) => tool.name);
+  const covers = (
+    saved: AgentState["tools"] | AgentState["extensions"],
+    required: readonly string[],
+  ) => Array.isArray(saved) && required.every((name) => saved.includes(name));
+  const refreshStoredAgent: Agent["refreshStoredAgent"] = async (tx, id, role) => {
+    if (role.kind === "worker") {
+      await coding.upgradeIdle(tx, id);
+      // Workers stored before approvals existed pass the gate from their next call.
+      await selectApprovals(tx, id);
+      const { model } = await tx.doc(AgentDoc, id);
+      if (model !== undefined && model.provider !== workerModel.provider)
+        await configure(tx, id, { model: workerModel });
+      return;
+    }
+    const stored = await tx.doc(AgentDoc, id);
+    if (role.kind === "template") {
+      if (!runsBotAgent(stored, role.template, role.extensionTools))
+        await configureBot(tx, id, role.template);
+      return;
+    }
+    const sameModel =
+      stored.model?.provider === defaultAgent.model.provider &&
+      stored.model.modelId === defaultAgent.model.modelId;
+    if (role.kind === "slack") {
+      if (!sameModel || !covers(stored.tools, slackToolNames)) await configureSlackThread(tx, id);
+      return;
+    }
+    const sameThinkingLevel =
+      id !== ROOT_CONVERSATION_ID || stored.thinkingLevel === defaultAgent.thinkingLevel;
+    if (
+      !sameModel ||
+      !sameThinkingLevel ||
+      !covers(stored.tools, mainTools) ||
+      !covers(stored.extensions, mainExtensionNames)
+    )
+      await configureMain(tx, id);
+  };
 
   const options: HarnessOptions = {
     // Every model call of every conversation passes the watch, which is the one place a provider's refusal and the
@@ -818,19 +861,13 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     supervisor,
     sessionTitles,
     personChats,
-    mainModel: defaultAgent.model,
-    workerModel,
-    // With the laptop tools, so a conversation stored before them gains them when the session next starts.
-    mainTools: [...mainAgent.tools, ...laptop.tools].map((tool) => tool.name),
-    mainExtensions: mainAgent.extensions.map((extension) => extension.name),
-    mainThinking: defaultAgent.thinkingLevel,
+    mainTools,
     upgradeIdleWorker: coding.upgradeIdle,
     spend,
     configureMain,
     configureSlackThread,
     configureBot,
-    runsBotAgent,
-    slackThreadTools: slackTools.map((tool) => tool.name),
+    refreshStoredAgent,
     mcp,
     botExtensions,
     mcpPort,
