@@ -363,3 +363,41 @@ test(
     assert.equal((await hooks("ws-other"))[0].id, hook.id);
   },
 );
+
+test(
+  "fixture approval rules and decisions stay in their workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-approvals");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const first = await connect(t, port, "ws-first");
+    const peer = await connect(t, port, "ws-first");
+    const other = await connect(t, port, "ws-other");
+    const rules = { type: "approval.rules" };
+    const changed = await first.command({
+      ...rules,
+      change: { action: "add", effect: "ask", when: "Before posting", tool: "github" },
+    });
+    assert.equal(changed.ok, true);
+    assert.equal((await peer.command(rules)).rules.rules.length, 1);
+    assert.deepEqual((await other.command(rules)).rules.rules, []);
+    const declined = await first.command({ type: "approval.decide", taskId: 31, decision: "deny" });
+    assert.equal(declined.ok, true);
+    await Promise.all([peer.command(rules), other.command(rules)]);
+    const lastActivity = (client) =>
+      client.frames
+        .flatMap(({ type, activity, session }) =>
+          type === "session.activity" ? [activity] : session?.activity ? [session.activity] : [],
+        )
+        .at(-1);
+    assert.equal(lastActivity(peer).tasks["31"], undefined);
+    assert.ok(lastActivity(other).tasks["31"]);
+    assert.equal(
+      other.frames.some(({ type }) => type === "session.activity"),
+      false,
+    );
+    const reconnected = await connect(t, port, "ws-other");
+    assert.ok(lastActivity(reconnected).tasks["31"]);
+  },
+);

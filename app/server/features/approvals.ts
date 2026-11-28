@@ -1,6 +1,6 @@
 // What waits for a person's answer: calls parked at the approvals gate, a bot's question, extensions to load, and the
 // workspace's approval rules.
-// Approval rules: approval.rules reads and changes the workspace's Auto Review and its rules, kept here per scenario;
+// Approval rules: approval.rules reads and changes the workspace's Auto Review and its rules, kept here per workspace;
 // a change that loosens them answers code "confirm" until it is sent confirmed, as the Worker does.
 // Approvals: s-approvals holds two calls parked at the approvals gate in the main conversation, as the Worker's activity
 // graph carries them: a worker's GitHub comment a person asked for (no deadline, Always allow offered), and a message
@@ -14,24 +14,29 @@
 // Extensions: s-extension holds two `load_extension` calls of the main conversation's bot parked on the person's
 // approval (docs/adr/0003-extensions-and-laptops.md): a new extension, its code whole (task 37), and a changed one, its
 // change since the person last approved it (task 38). approval.decide drops the call it answers, as in s-approvals.
-import { json, send, sockets, type Feature, type Socket } from "../core.ts";
+import type { ApprovalRuleSummary } from "../../../src/protocol.ts";
+import { json, send, workspaceSockets, type Feature } from "../core.ts";
 import { task } from "./activity.ts";
 
 /** The last approval.decide a client sent, and the calls answered in this test. */
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
-const decidedTasks = new Set<number>();
-/** The workspace's Auto Review and its rules, as the Worker keeps them; every scenario starts with it on and none. */
-const approvalRules = {
-  autoReview: true,
-  next: 0,
-  rules: [] as {
-    id: string;
-    effect: "ask" | "allow";
-    when: string;
-    tool: string;
-    operation?: string;
-  }[],
+type Approvals = {
+  decided: Set<number>;
+  autoReview: boolean;
+  next: number;
+  rules: ApprovalRuleSummary[];
 };
+
+const byWorkspace = new Map<string, Approvals>();
+
+function approvalsIn(workspace: string): Approvals {
+  let state = byWorkspace.get(workspace);
+  if (state === undefined) {
+    state = { decided: new Set(), autoReview: true, next: 0, rules: [] };
+    byWorkspace.set(workspace, state);
+  }
+  return state;
+}
 
 const GATE = {
   status: "sleeping",
@@ -43,7 +48,10 @@ const GATE = {
  * s-approvals' two parked calls, without the ones a person answered; s-chats and s-long-repo hold only the first, so
  * Needs you holds one card.
  */
-const approvalGraph = (calls: readonly number[] = [31, 32]): unknown => ({
+const approvalGraph = (
+  decidedTasks: ReadonlySet<number>,
+  calls: readonly number[] = [31, 32],
+): unknown => ({
   tasks: Object.fromEntries(
     [
       task(30, "pi.generation", 1, {
@@ -100,7 +108,7 @@ const approvalGraph = (calls: readonly number[] = [31, 32]): unknown => ({
 });
 
 /** s-question's question, which the bot of the main conversation asked with `ask`, until the person answers it. */
-const questionGraph = (): unknown => ({
+const questionGraph = (decidedTasks: ReadonlySet<number>): unknown => ({
   tasks: Object.fromEntries(
     decidedTasks.has(35)
       ? []
@@ -136,7 +144,7 @@ const questionGraph = (): unknown => ({
 });
 
 /** s-extension's two extensions waiting for the person's approval, without the ones they answered. */
-const extensionGraph = (): unknown => {
+const extensionGraph = (decidedTasks: ReadonlySet<number>): unknown => {
   const waiting = [37, 38].filter((id) => !decidedTasks.has(id));
   return {
     tasks: Object.fromEntries([
@@ -232,22 +240,27 @@ const extensionGraph = (): unknown => {
   };
 };
 
+function activityOf(scenario: string, decided: ReadonlySet<number>): unknown {
+  if (scenario === "s-approvals") return approvalGraph(decided);
+  if (scenario === "s-question") return questionGraph(decided);
+  if (scenario === "s-extension") return extensionGraph(decided);
+  if (scenario === "s-chats" || scenario === "s-long-repo") return approvalGraph(decided, [31]);
+  return undefined;
+}
+
 export const approvals: Feature = {
   select() {
-    decidedTasks.clear();
+    byWorkspace.clear();
     lastDecided = undefined;
-    approvalRules.autoReview = true;
-    approvalRules.next = 0;
-    approvalRules.rules = [];
   },
-  snapshot: (socket: Socket) => ({
-    ...(socket.data.id === "s-approvals" ? { activity: approvalGraph() } : {}),
-    ...(socket.data.id === "s-question" ? { activity: questionGraph() } : {}),
-    ...(socket.data.id === "s-extension" ? { activity: extensionGraph() } : {}),
-    ...(socket.data.id === "s-chats" || socket.data.id === "s-long-repo"
-      ? { activity: approvalGraph([31]) }
-      : {}),
-  }),
+  workspaceDeleted(workspace) {
+    byWorkspace.delete(workspace);
+  },
+  snapshot(socket) {
+    const { id, workspace } = socket.data;
+    const activity = activityOf(id, approvalsIn(workspace).decided);
+    return activity === undefined ? {} : { activity };
+  },
   commands: {
     "approval.decide"(socket, command, result) {
       // As the Worker does: the answer is the parked call's signal, and the call leaves the graph as it runs or ends.
@@ -256,15 +269,14 @@ export const approvals: Feature = {
         decision: command.decision,
         ...(command.body === undefined ? {} : { body: command.body }),
       };
-      decidedTasks.add(command.taskId);
+      const { id, workspace } = socket.data;
+      const { decided } = approvalsIn(workspace);
+      decided.add(command.taskId);
       send(socket, { ...result, ok: true });
-      for (const each of sockets)
-        if (each.data.id === "s-approvals")
-          send(each, { type: "session.activity", activity: approvalGraph() });
-        else if (each.data.id === "s-question")
-          send(each, { type: "session.activity", activity: questionGraph() });
-        else if (each.data.id === "s-extension")
-          send(each, { type: "session.activity", activity: extensionGraph() });
+      const activity = activityOf(id, decided);
+      if (activity !== undefined)
+        for (const peer of workspaceSockets(workspace, id))
+          send(peer, { type: "session.activity", activity });
     },
     "approval.rules"(socket, command, result) {
       // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
@@ -286,6 +298,7 @@ export const approvals: Feature = {
         });
         return;
       }
+      const approvalRules = approvalsIn(socket.data.workspace);
       if (change?.action === "add") {
         approvalRules.next += 1;
         approvalRules.rules.push({
