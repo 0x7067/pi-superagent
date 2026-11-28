@@ -46,8 +46,10 @@ import { SandboxAssignment, Subagents } from "./subagents.ts";
 import {
   type BotAgent,
   isChat,
+  isRootOrTaskOwned,
   listConfiguredChatIds,
   PersonChat,
+  readPersonChat,
   PrimaryBot,
 } from "./person-chat.ts";
 import { readDraft } from "./drafts.ts";
@@ -80,7 +82,6 @@ import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
   InvalidClientCommand,
-  inSession,
   MAX_CLIENT_FRAME_CHARACTERS,
   type ActivityGraph,
   parseClientCommand,
@@ -813,8 +814,8 @@ export class Session extends DurableObject<SessionEnv> {
         record.parent !== undefined
       )
         continue;
-      const chat = await harness.snapshot(PersonChat, record.id, BACKGROUND_CONTEXT);
-      if (chat?.chat === true) personChats.set(record.id, chat.agent);
+      const chat = await readPersonChat(harness, record.id, BACKGROUND_CONTEXT);
+      if (chat !== undefined) personChats.set(record.id, chat.agent);
     }
 
     // Update configuration before resume can run any work with the old model.
@@ -1137,8 +1138,8 @@ export class Session extends DurableObject<SessionEnv> {
     if (this.#workspace === undefined) return ROOT_CONVERSATION_ID;
     const choice = (await this.#harness.snapshot(PrimaryBot, BACKGROUND_CONTEXT))?.conversationId;
     if (choice === undefined || this.#deleting.has(choice)) return ROOT_CONVERSATION_ID;
-    const chat = await this.#harness.snapshot(PersonChat, choice, BACKGROUND_CONTEXT);
-    return chat?.chat === true && chat.members === undefined && chat.archived !== true
+    const chat = await readPersonChat(this.#harness, choice, BACKGROUND_CONTEXT);
+    return chat !== undefined && chat.members === undefined && chat.archived !== true
       ? choice
       : ROOT_CONVERSATION_ID;
   }
@@ -1761,7 +1762,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /**
-   * One of the session's conversations (see `inSession` and `isChat`), or undefined for any other id: the main one, a
+   * One of the session's conversations, or undefined for any other id: the main one, a
    * chat a person started, or one a task owns.
    */
   async #sessionConversation(id: ConversationId): Promise<Conversation | undefined> {
@@ -1769,7 +1770,7 @@ export class Session extends DurableObject<SessionEnv> {
     if (this.#deleting.has(id)) return undefined;
     const record = await this.#harness.commit((tx) => tx.conversation(id), BACKGROUND_CONTEXT);
     if (record === undefined) return undefined;
-    return inSession(record) || (await isChat(this.#harness, id, BACKGROUND_CONTEXT))
+    return isRootOrTaskOwned(record) || (await isChat(this.#harness, id, BACKGROUND_CONTEXT))
       ? await this.#harness.conversation(id, BACKGROUND_CONTEXT)
       : undefined;
   }

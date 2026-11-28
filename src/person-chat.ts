@@ -225,16 +225,28 @@ export function applyChatChange(chat: PersonChatValue, change: ChatChange, now: 
   }
 }
 
-/**
- * Whether a conversation is a chat a person started in this session. It reads the document without touching it: a
- * `tx.doc` read would create an empty document on a conversation that is not a chat, and the sweep that removes the
- * chats an older version left relies on the document's presence alone.
- */
+/** The main chat and task-owned conversations belong to the workspace by their records. */
+export const isRootOrTaskOwned = ({
+  id,
+  owner,
+}: Pick<ConversationRecord, "id" | "owner">): boolean =>
+  id === ROOT_CONVERSATION_ID || owner !== undefined;
+
+/** Read the metadata of a chat a person started without creating a marker on any other conversation. */
+export async function readPersonChat(
+  harness: Pick<Harness, "snapshot">,
+  id: ConversationId,
+  context: Context,
+): Promise<PersonChatValue | undefined> {
+  const chat = await harness.snapshot(PersonChat, id, context);
+  return chat?.chat === true ? chat : undefined;
+}
+
 export const isChat = async (
   harness: Pick<Harness, "snapshot">,
   id: ConversationId,
   context: Context,
-): Promise<boolean> => (await harness.snapshot(PersonChat, id, context))?.chat === true;
+): Promise<boolean> => (await readPersonChat(harness, id, context)) !== undefined;
 
 export type Bot = {
   readonly id: ConversationId;
@@ -249,15 +261,15 @@ async function* workspaceChats(harness: Harness, context: Context) {
     do {
       const page = await tx.scanConversations({}, 200, cursor);
       for (const record of page.items) {
-        if (record.id !== ROOT_CONVERSATION_ID && record.owner === undefined) chats.push(record);
+        if (!isRootOrTaskOwned(record)) chats.push(record);
       }
       cursor = page.next;
     } while (cursor !== undefined);
     return chats;
   }, context);
   for (const record of records) {
-    const chat = await harness.snapshot(PersonChat, record.id, context);
-    if (chat?.chat === true) yield { record, chat };
+    const chat = await readPersonChat(harness, record.id, context);
+    if (chat !== undefined) yield { record, chat };
   }
 }
 
@@ -394,8 +406,8 @@ export function createPersonChatTitles(repo?: string): PersonChatTitles {
   return {
     extension: defineExtension({ name: "person-chat-titles", tasks: [NameChat] }),
     name: async (harness, conversationId, request, context) => {
-      const chat = await harness.snapshot(PersonChat, conversationId, context);
-      if (chat?.chat !== true || chatName(chat) !== "") return;
+      const chat = await readPersonChat(harness, conversationId, context);
+      if (chat === undefined || chatName(chat) !== "") return;
       await harness.commit(async (tx) => {
         // A naming task that has not finished names this chat. One that finished without leaving a name does not stop a
         // later message from naming it, which is what a person's own cleared name asks for.

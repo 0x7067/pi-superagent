@@ -1,8 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, Storage } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
-import { PersonChat } from "../person-chat.ts";
-import { inSession } from "../protocol.ts";
+import { isRootOrTaskOwned, PersonChat } from "../person-chat.ts";
 import { CONVERSATION_PAGE_SIZE } from "./host.ts";
 
 /** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
@@ -19,7 +18,7 @@ async function unmarkedConversations(
       BACKGROUND_CONTEXT,
     );
     for (const record of page.items) {
-      if (inSession(record)) continue;
+      if (isRootOrTaskOwned(record)) continue;
       const markers = await storage.scanDocuments(
         {
           scope: { kind: "conversation", conversationId: record.id },

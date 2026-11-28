@@ -9,8 +9,8 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf } from "@earendil-works/pi-schema";
-import { isChat } from "./person-chat.ts";
-import { inSession, userInputText } from "./protocol.ts";
+import { isChat, isRootOrTaskOwned } from "./person-chat.ts";
+import { userInputText } from "./protocol.ts";
 import { SandboxAssignment, Subagents } from "./subagents.ts";
 import { personOfTurn } from "./prompt-identity.ts";
 
@@ -27,7 +27,7 @@ async function conversationTarget(tx: Tx, id: number, chat: boolean) {
   do {
     const page = await tx.scanConversations({}, 100, cursor);
     for (const record of page.items)
-      if (record.id === id && (inSession(record) || chat)) return record;
+      if (record.id === id && (isRootOrTaskOwned(record) || chat)) return record;
     cursor = page.next;
   } while (cursor !== undefined);
   return undefined;
