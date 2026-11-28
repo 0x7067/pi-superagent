@@ -1,0 +1,41 @@
+// covers: config workspaces
+
+test "a delayed settings reply cannot replace the open workspace's settings"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  request POST "/api/workspaces" {"id": "ws-b"}
+  request PUT "/api/workspaces/ws-a/config" {"text": "maxDailySpend: 10"}
+  request PUT "/api/workspaces/ws-b/config" {"text": "record: true"}
+  request POST "/test/config-read/hold/ws-b"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-b"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
+  clock settle
+  request POST "/test/config-read/wait/ws-b"
+  back
+  clock settle
+  back
+  clock settle
+  tap "header-title"
+  tap "menu-workspace-ws-a"
+  clock settle
+  clock until state scopeId == "ws:ws-a" within 15000
+  clock until state live.status == "live" within 15000
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
+  clock settle
+  request POST "/test/config-read/release/ws-b"
+  clock data
+  expect text "config-in-force-text" == "maxDailySpend: 10"
+  expect text "config-dry-run-state" == "Off: bots act"

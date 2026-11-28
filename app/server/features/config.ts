@@ -85,8 +85,19 @@ function settingsOf(scope: string) {
   return settings;
 }
 
+// The tests can hold a settings read while the app opens a different workspace.
+const heldReads = new Map<
+  string,
+  {
+    readonly arrived: PromiseWithResolvers<void>;
+    readonly resume: PromiseWithResolvers<void>;
+  }
+>();
+
 export const config: Feature = {
   select(scenario) {
+    for (const read of heldReads.values()) read.resume.resolve();
+    heldReads.clear();
     byWorkspace.clear();
     if (scenario === "s-config")
       byWorkspace.set(
@@ -95,11 +106,33 @@ export const config: Feature = {
       );
   },
   snapshot: (socket) => settingsOf(socket.data.workspace).snapshot(),
+  open: [
+    (request, { path }) => {
+      const control = /^\/test\/config-read\/(hold|wait|release)\/([^/]+)$/u.exec(path);
+      if (request.method !== "POST" || control === null) return undefined;
+      const [, action, scope] = control;
+      if (action === "hold") {
+        heldReads.set(scope, { arrived: Promise.withResolvers(), resume: Promise.withResolvers() });
+        return json({ ok: true });
+      }
+      const held = heldReads.get(scope);
+      if (held === undefined) return json({ ok: false }, 404);
+      if (action === "wait") return held.arrived.promise.then(() => json({ ok: true }));
+      heldReads.delete(scope);
+      held.resume.resolve();
+      return json({ ok: true });
+    },
+  ],
   api: [
-    (request, { path, workspace }) =>
-      path === "/api/config"
-        ? configRoute(request, settingsOf(workspace ?? ""), "kim", workspace === undefined, json)
-        : undefined,
+    (request, { path, workspace }) => {
+      if (path !== "/api/config") return undefined;
+      const answer = () =>
+        configRoute(request, settingsOf(workspace ?? ""), "kim", workspace === undefined, json);
+      const held = request.method === "GET" ? heldReads.get(workspace ?? "") : undefined;
+      if (held === undefined) return answer();
+      held.arrived.resolve();
+      return held.resume.promise.then(answer);
+    },
     (request, { path, workspace }) =>
       path === "/api/spend"
         ? spendRoute(request.method, () => request.text(), settingsOf(workspace ?? ""), "kim", json)
