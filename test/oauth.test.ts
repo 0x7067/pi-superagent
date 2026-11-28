@@ -67,6 +67,8 @@ type ProviderOptions = {
   readonly expiresIn?: number;
   /** The person refuses at the provider's page. */
   readonly deny?: boolean;
+  /** An ID token with a display name and no email claim. */
+  readonly accountName?: string;
   /** Require an additional grant on the tool call and return the credential only as a structured key. */
   readonly stepUp?: boolean;
 };
@@ -111,13 +113,17 @@ function provider(options: ProviderOptions = {}, now: () => number) {
       scope,
     });
     refresh.set(renewal, { client, scope });
+    const claims =
+      options.accountName === undefined
+        ? { email: "ana@example.com" }
+        : { name: options.accountName };
     return Response.json({
       access_token: token,
       token_type: "Bearer",
       expires_in: options.expiresIn ?? 3600,
       ...(options.noRefresh === true ? {} : { refresh_token: renewal }),
       ...(options.stepUp ? {} : { scope }),
-      id_token: `e30.${base64url(new TextEncoder().encode(JSON.stringify({ email: "ana@example.com" })))}.sig`,
+      id_token: `e30.${base64url(new TextEncoder().encode(JSON.stringify(claims)))}.sig`,
     });
   };
   const oauthError = (error: string, status = 400) => Response.json({ error }, { status });
@@ -569,6 +575,20 @@ describe("signing in to an app's MCP server", () => {
       text: "searched as [credential]",
       isError: false,
     });
+  });
+
+  it("keeps the provider's Unicode display name in the sign-in and the saved account", async () => {
+    const name = "Márcia 佐藤";
+    const world = await workspace({ accountName: name });
+    const { signIn } = await startDocs(world);
+    const { page, text } = await world.browse(signIn.url);
+    expect(page.status).toBe(200);
+    expect(text).toContain(`Connected to Docs as ${name};`);
+    const after = await appsOperation(world.host, { op: "view" });
+    if (!after.ok) throw new Error(after.error);
+    expect(after.view.apps[0]?.accounts).toEqual([
+      expect.objectContaining({ who: name, status: "connected" }),
+    ]);
   });
 
   it("finds the authorization server through the metadata URL the server's challenge names", async () => {

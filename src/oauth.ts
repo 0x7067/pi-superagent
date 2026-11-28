@@ -1,3 +1,4 @@
+import { decodeBase64Url } from "./base64url.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-durable";
@@ -645,7 +646,9 @@ export function whoSignedIn(tokens: Record<string, unknown>): string {
   if (typeof idToken === "string") {
     try {
       const payload = idToken.split(".")[1] ?? "";
-      const json = atob(payload.replaceAll("-", "+").replaceAll("_", "/"));
+      const json = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        decodeBase64Url(payload),
+      );
       const claims = pick(JSON.parse(json));
       if (claims !== undefined) return claims;
     } catch {

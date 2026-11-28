@@ -1,3 +1,5 @@
+import { decodeBase64Url, encodeBase64Url } from "./base64url.ts";
+
 /**
  * The workspace's secrets at rest: a connector's token, a vault login's password, a TOTP seed. Each is sealed with
  * AES-256-GCM under a key the Worker derives from its `SECRETS_KEY` secret, so what the session's storage holds is
@@ -30,17 +32,6 @@ export interface SecretBox {
 const VERSION = "v1";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-const base64url = (bytes: Uint8Array): string => {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
-};
-
-const fromBase64url = (text: string): Uint8Array => {
-  const binary = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-};
 
 /**
  * The box of a workspace: `secret` is the Worker's `SECRETS_KEY`, and `workspace` names the session, so the same
@@ -78,7 +69,7 @@ export function secretBox(secret: string | undefined, workspace: string): Secret
         await derive(),
         encoder.encode(plaintext),
       );
-      return `${VERSION}.${base64url(iv)}.${base64url(new Uint8Array(sealed))}`;
+      return `${VERSION}.${encodeBase64Url(iv)}.${encodeBase64Url(new Uint8Array(sealed))}`;
     },
     async open(aad, sealed) {
       const [version, iv, body] = sealed.split(".");
@@ -86,9 +77,9 @@ export function secretBox(secret: string | undefined, workspace: string): Secret
         throw new SecretUnreadable("The stored secret is in a form this Worker cannot read");
       try {
         const plain = await crypto.subtle.decrypt(
-          { name: "AES-GCM", iv: fromBase64url(iv), additionalData: encoder.encode(aad) },
+          { name: "AES-GCM", iv: decodeBase64Url(iv), additionalData: encoder.encode(aad) },
           await derive(),
-          fromBase64url(body),
+          decodeBase64Url(body),
         );
         return decoder.decode(plain);
       } catch (error) {

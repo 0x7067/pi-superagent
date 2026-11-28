@@ -5,6 +5,18 @@ import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 
+test("the device token minter can load authentication in Node", () => {
+  const imported = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", 'await import("./src/auth.ts")'],
+    {
+      cwd: resolve(import.meta.dirname, ".."),
+      encoding: "utf8",
+    },
+  );
+  assert.equal(imported.status, 0, imported.stderr);
+});
+
 test("lint keeps shared app runtimes separate from the Worker", (t) => {
   const root = mkdtempSync(resolve(tmpdir(), "source-boundaries-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
