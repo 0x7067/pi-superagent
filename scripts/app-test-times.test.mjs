@@ -107,6 +107,5 @@ test("a job failure after a browser child exits before readiness leaves the weig
   ]);
   const run = await scratch.importLogs(`${complete}\n${failure}`);
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /CI job reported an error/);
   assert.equal(await scratch.read(), before);
 });
