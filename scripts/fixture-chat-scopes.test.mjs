@@ -244,7 +244,7 @@ test(
 );
 
 test(
-  "deleting a fixture workspace clears its settings and closes its connections",
+  "deleting a fixture workspace clears its settings and apps and closes its connections",
   { timeout: 10_000 },
   async (t) => {
     const port = await startFixture(t, "s-new");
@@ -269,6 +269,21 @@ test(
     assert.equal((await settings("ws-deleted", "config", { text })).status, 200);
     assert.equal((await settings("ws-deleted", "spend", { usd: 50 })).status, 200);
     assert.equal((await settings("ws-kept", "spend", { usd: 80 })).status, 200);
+    const enableSlack = (workspace) =>
+      request(t, port, `/api/workspaces/${workspace}/apps/slack`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ signingSecret: "fixture-signing-secret" }),
+      });
+    const slackIsConfigured = async (workspace) => {
+      const response = await request(t, port, `/api/workspaces/${workspace}/apps`);
+      assert.equal(response.status, 200);
+      return (await response.json()).slack.configured;
+    };
+    for (const workspace of ["ws-deleted", "ws-kept"]) {
+      assert.equal((await enableSlack(workspace)).status, 200);
+      assert.equal(await slackIsConfigured(workspace), true);
+    }
     const deletion = await request(t, port, "/api/workspaces/ws-deleted", { method: "DELETE" });
     assert.equal(deletion.status, 200);
     assert.equal((await settings("ws-deleted", "config")).status, 404);
@@ -276,6 +291,8 @@ test(
     assert.equal((await (await settings("ws-deleted", "config")).json()).override, undefined);
     assert.equal((await (await settings("ws-deleted", "spend")).json()).poolUsd, undefined);
     assert.equal((await (await settings("ws-kept", "spend")).json()).poolUsd, 80);
+    assert.equal(await slackIsConfigured("ws-deleted"), false);
+    assert.equal(await slackIsConfigured("ws-kept"), true);
     const closed = await deleted.closed;
     assert.equal(closed.code, 1000);
     assert.equal(closed.reason, "This workspace was deleted");

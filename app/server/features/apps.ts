@@ -6,7 +6,7 @@
 //                                    A sign-in answers a provider's page and waits until /test/mode {"signIn": "finish"}
 //                                    connects it (as ana@example.com), or {"signIn": "refuse"} drops it. For a
 //                                    personal workspace, the mode also names its id in signInWorkspace.
-import { json, mode, send, sockets, type Feature } from "../core.ts";
+import { json, mode, send, workspaceSockets, type Feature } from "../core.ts";
 import { workspaceReply } from "../workspace-replies.ts";
 
 /** The workspace's apps as the Worker answers /api/apps, and the Secure Forms waiting; `s-form` opens with one. */
@@ -343,10 +343,8 @@ async function appsAnswer(request: Request, path: string, workspace: string): Pr
         });
     }
     apps.forms = apps.forms.filter((each) => each.id !== id);
-    for (const socket of sockets) {
-      if (socket.data.workspace === workspace)
-        send(socket, { type: "session.forms", forms: apps.forms });
-    }
+    for (const socket of workspaceSockets(workspace, mode.scenario))
+      send(socket, { type: "session.forms", forms: apps.forms });
     return json(appsView(apps));
   }
   return json({ error: "Not found" }, 404);
@@ -426,6 +424,9 @@ function workspaceApps(workspace: string): FixtureApps {
 export const appsFeature: Feature = {
   select() {
     appsByWorkspace.clear();
+  },
+  workspaceDeleted(workspace) {
+    appsByWorkspace.delete(workspace);
   },
   snapshot: (socket) => {
     const { forms } = workspaceApps(socket.data.workspace);
