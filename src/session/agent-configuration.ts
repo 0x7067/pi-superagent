@@ -36,10 +36,12 @@ export async function refreshStoredAgents(
       roles.set(id, { kind: "slack" });
       continue;
     }
+    if (parent !== undefined) {
+      roles.set(id, { kind: "fork" });
+      continue;
+    }
     const chat =
-      owner === undefined && parent === undefined
-        ? await readPersonChat(harness, id, BACKGROUND_CONTEXT)
-        : undefined;
+      owner === undefined ? await readPersonChat(harness, id, BACKGROUND_CONTEXT) : undefined;
     if (chat === undefined) roles.set(id, { kind: "worker" });
     else if (chat.agent === undefined) roles.set(id, { kind: "main" });
     else
@@ -49,10 +51,10 @@ export async function refreshStoredAgents(
         extensionTools: extensionToolsOf(approvedExtensions, id),
       });
   }
+  if (records.some(({ id }) => id === ROOT_CONVERSATION_ID))
+    roles.set(ROOT_CONVERSATION_ID, { kind: "main" });
 
   await harness.commit(async (tx) => {
     for (const [id, role] of roles) await agent.refreshStoredAgent(tx, id, role);
-    if ((await tx.conversation(ROOT_CONVERSATION_ID)) !== undefined)
-      await agent.refreshStoredAgent(tx, ROOT_CONVERSATION_ID, { kind: "main" });
   }, BACKGROUND_CONTEXT);
 }

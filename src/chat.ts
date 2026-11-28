@@ -227,7 +227,7 @@ export type AgentConfig = {
 };
 
 export type StoredAgentRole =
-  | { readonly kind: "main" | "slack" | "worker" }
+  | { readonly kind: "main" | "slack" | "worker" | "fork" }
   | {
       readonly kind: "template";
       readonly template: BotAgent;
@@ -798,10 +798,12 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     required: readonly string[],
   ) => Array.isArray(saved) && required.every((name) => saved.includes(name));
   const refreshStoredAgent: Agent["refreshStoredAgent"] = async (tx, id, role) => {
-    if (role.kind === "worker") {
+    if (role.kind === "worker" || role.kind === "fork") {
       await coding.upgradeIdle(tx, id);
-      // Workers stored before approvals existed pass the gate from their next call.
+      // Older workers and forks pass the gate from their next call.
       await selectApprovals(tx, id);
+      // A fork keeps the model copied from its parent when it was made.
+      if (role.kind === "fork") return;
       const { model } = await tx.doc(AgentDoc, id);
       if (model !== undefined && model.provider !== workerModel.provider)
         await configure(tx, id, { model: workerModel });
