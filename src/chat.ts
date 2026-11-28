@@ -21,6 +21,7 @@ import {
   ROOT_CONVERSATION_ID,
   section,
   type HarnessOptions,
+  type ModelRef,
   type Tx,
   type ConversationId,
   type ToolRegistration,
@@ -63,6 +64,7 @@ import { createGhTool, createGhRunner } from "./github/gh.ts";
 import { imageGuardHooks } from "./image-guard.ts";
 import { emptyAnswerHooks } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
+import { modelRef } from "./model-ref.ts";
 import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
 import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
@@ -79,12 +81,7 @@ import { DeliverScheduledInstruction } from "./schedule.ts";
 import { createTriggerExtension, SendTriggerBatch, triggerPath } from "./triggers.ts";
 import { createSupervisorExtension, type SupervisorExtension } from "./supervisor.ts";
 import { conversationSearchExtension, searchHistoryTool } from "./search.ts";
-import {
-  createSubagentExtensions,
-  type ModelRef,
-  SandboxAssignment,
-  THINKING_LEVEL,
-} from "./subagents.ts";
+import { createSubagentExtensions, SandboxAssignment, THINKING_LEVEL } from "./subagents.ts";
 import {
   createSessionTitleExtension,
   type SessionTitles,
@@ -143,21 +140,7 @@ models.setProvider(openrouterProvider());
 models.setProvider(opencodeGoProvider());
 models.setProvider(opendesignOnOpencodeGo());
 
-export const DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash";
 export const DEFAULT_MAX_SUBAGENTS = 3;
-
-/**
- * A model named `<provider>/<model id>`, such as `openrouter/deepseek/deepseek-v4.1-flash` or
- * `openrouter/z-ai/glm-5.3-flash`; empty or absent names the default.
- */
-export function modelRef(name: string | undefined): ModelRef {
-  const spec = name === undefined || name === "" ? DEFAULT_MODEL : name;
-  const slash = spec.indexOf("/");
-  if (slash <= 0 || slash === spec.length - 1) {
-    throw new Error(`Model "${spec}" must be <provider>/<model id>`);
-  }
-  return { provider: spec.slice(0, slash), modelId: spec.slice(slash + 1) };
-}
 
 export type AgentConfig = {
   readonly conversations?: ConversationLifecycle;
@@ -295,7 +278,7 @@ export function createChatHarnessOptions(config: Partial<AgentConfig> = {}): Har
 /** Application-owned, platform-independent agent composition. */
 export function createAgent(config: Partial<AgentConfig> = {}): Agent {
   const sandboxes = config.sandboxes;
-  const workerModel = config.workerModel ?? modelRef(undefined);
+  const workerModel = config.workerModel ?? modelRef();
   const sessionKey = config.sessionKey ?? "session";
   // What the code that starts a model turn reads, and what the one config read of every decision feeds.
   const spend = createSpendWatch(config.spend, config.spendClock);
@@ -621,7 +604,7 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
       ? { extensions: [], tools: [] }
       : { extensions: [browser.extension], tools: browser.tools };
   const defaultAgent = {
-    model: config.mainModel ?? modelRef(undefined),
+    model: config.mainModel ?? modelRef(),
     thinkingLevel: THINKING_LEVEL,
     extensions: [...mainExtensions, approvals.extension],
     tools: [

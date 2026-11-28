@@ -1,6 +1,6 @@
 // The Library: what the bots published and saved, as the app lists it, shares it and opens it (src/pages.ts).
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { listBots } from "../handoff.ts";
+import { listContactableBots } from "../person-chat.ts";
 import {
   Library,
   type LibraryItem,
@@ -24,7 +24,10 @@ export async function librarySummaries(host: SessionHost): Promise<LibraryItemSu
   const items = (await host.harness.snapshot(Library, BACKGROUND_CONTEXT))?.items ?? [];
   if (items.length === 0) return [];
   const bots = new Map(
-    (await listBots(host.harness, BACKGROUND_CONTEXT)).map((bot) => [bot.id as number, bot.name]),
+    (await listContactableBots(host.harness, BACKGROUND_CONTEXT)).map((bot) => [
+      bot.id as number,
+      bot.name,
+    ]),
   );
   const open = `${apiBase(host.workspace)}pages`;
   return items

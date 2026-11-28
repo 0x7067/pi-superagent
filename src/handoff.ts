@@ -12,12 +12,11 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { runHop } from "./group.ts";
-import { chatName, createChat, PersonChat, pictureOf } from "./person-chat.ts";
+import { chatName, createChat, listContactableBots, PersonChat } from "./person-chat.ts";
 import {
   BOT_PICTURES,
   type BotPicture,
   MAIN_BOT_NAME,
-  MAIN_BOT_PICTURE,
   MAX_BOT_NAME_CHARACTERS,
 } from "./protocol.ts";
 
@@ -46,44 +45,6 @@ export const MAX_MESSAGES_PER_RUN = 3;
 /** `handoff:<hop>:<sending conversation>:<sending call's task>`: the hop travels with the message it counts. */
 const requestIdOf = (hop: number, from: ConversationId, taskId: number): string =>
   `handoff:${hop}:${from}:${taskId}`;
-
-/** The workspace's bots: the main conversation, and every chat a person started and did not archive. */
-export type Bot = {
-  readonly id: ConversationId;
-  readonly name: string;
-  readonly picture: BotPicture;
-};
-
-export { MAIN_BOT_NAME };
-
-export async function listBots(harness: Harness, context: Context): Promise<Bot[]> {
-  const bots: Bot[] = [
-    { id: ROOT_CONVERSATION_ID, name: MAIN_BOT_NAME, picture: MAIN_BOT_PICTURE },
-  ];
-  const records = await harness.commit(async (tx) => {
-    const all = [];
-    let next: Awaited<ReturnType<typeof tx.scanConversations>>["next"];
-    do {
-      const page = await tx.scanConversations({}, 200, next);
-      all.push(...page.items);
-      next = page.next;
-    } while (next !== undefined);
-    return all;
-  }, context);
-  for (const record of records) {
-    if (record.id === ROOT_CONVERSATION_ID || record.owner !== undefined) continue;
-    // A snapshot reads without creating: a conversation that is not a chat must not gain a chat's document.
-    const chat = await harness.snapshot(PersonChat, record.id, context);
-    // A group chat is where bots talk together, not a bot to hand work to.
-    if (chat?.chat !== true || chat.archived === true || chat.members !== undefined) continue;
-    bots.push({
-      id: record.id,
-      name: chatName(chat) || `Chat ${record.id}`,
-      picture: pictureOf(chat, record.id),
-    });
-  }
-  return bots;
-}
 
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
@@ -151,7 +112,7 @@ export function createHandoffTools(harness: HarnessAccess): ToolRegistration[] {
     execute: async (_args: Record<string, never>, api, context) => {
       const session = harness();
       if (session === undefined) return text("This session has no other bots.");
-      const bots = await listBots(session, context);
+      const bots = await listContactableBots(session, context);
       return {
         ...text(
           bots
@@ -189,7 +150,7 @@ export function createHandoffTools(harness: HarnessAccess): ToolRegistration[] {
       if (session === undefined) return text("This session has no other bots.");
       const to = args.to as ConversationId;
       if (to === api.conversationId) return text("Not sent: that is you.");
-      const bots = await listBots(session, context);
+      const bots = await listContactableBots(session, context);
       const target = bots.find((bot) => bot.id === to);
       if (target === undefined) {
         return text(`Not sent: no bot has id ${to}. ${BOTS_TOOL_NAME} lists the ones there are.`);
@@ -259,7 +220,9 @@ export function createHandoffTools(harness: HarnessAccess): ToolRegistration[] {
       }, context);
       const conversation = await api.conversation(id, context);
       if (conversation === undefined) return text("Not created: the new bot is gone.");
-      const self = (await listBots(session, context)).find((bot) => bot.id === api.conversationId);
+      const self = (await listContactableBots(session, context)).find(
+        (bot) => bot.id === api.conversationId,
+      );
       await conversation.submit(
         handoffInput(
           self?.name ?? `Chat ${api.conversationId}`,

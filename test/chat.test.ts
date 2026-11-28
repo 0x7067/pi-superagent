@@ -27,7 +27,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
-import { createAgent, createChatHarnessOptions, modelRef } from "../src/chat.ts";
+import { createAgent, createChatHarnessOptions } from "../src/chat.ts";
+import { modelRef } from "../src/model-ref.ts";
 import { alarmAheadOnce } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/workspaces.ts";
@@ -1887,6 +1888,9 @@ describe("chat application", () => {
       modelId: "deepseek/deepseek-v4.1-flash",
     });
     expect(() => modelRef("deepseek-v4.1-flash")).toThrow("must be <provider>/<model id>");
+    expect(() => modelRef("openrouter/deepseek\n/deepseek-v4.1-flash")).toThrow(
+      "must be <provider>/<model id>",
+    );
   });
 
   it("restores participant and conversation state after Durable Object eviction", async () => {

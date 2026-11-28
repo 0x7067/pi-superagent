@@ -9,6 +9,7 @@ import {
   defineExtension,
   defineTask,
   type Extension,
+  type ModelRef,
   section,
   type SettledSubmissionRecord,
   type TaskId,
@@ -31,8 +32,6 @@ export const RESULT_MAX_CHARS = 2000;
 const REPORT_MAX_CHARS = 500;
 const LOG_DEFAULT_CHARS = 4000;
 const LOG_MAX_CHARS = 20_000;
-
-export type ModelRef = { readonly provider: string; readonly modelId: string };
 
 export type ReportStatus = "progress" | "blocked" | "ready" | "failed" | "dropped";
 export type SubagentState = "queued" | "running" | "done" | "failed" | "stopped";

@@ -18,8 +18,13 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { HANDOFF_PREFIX, listBots, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
-import { createChat, PersonChat } from "../src/person-chat.ts";
+import { HANDOFF_PREFIX, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
+import {
+  createChat,
+  listConfiguredChatIds,
+  listContactableBots,
+  PersonChat,
+} from "../src/person-chat.ts";
 import { BOT_PICTURES } from "../src/protocol.ts";
 import { crashable } from "./crash.ts";
 import { drain } from "./drain.ts";
@@ -93,10 +98,35 @@ const create = (name: string, job: string, picture?: string) =>
 
 /** The bots a person keeps besides Main, by name. */
 async function botsNamed(harness: Harness, name: string) {
-  return (await listBots(harness, context)).filter((bot) => bot.name === name);
+  return (await listContactableBots(harness, context)).filter((bot) => bot.name === name);
 }
 
 describe("a handoff between bots", () => {
+  it("keeps archived chats and groups configured while offering only active individual recipients", async () => {
+    const { harness, root, chat } = await openWorkspace(() => answer("Ready."));
+    try {
+      const [archived, group] = await harness.commit(async (tx) => {
+        const archived = await createChat(tx, { name: "Archived bot" });
+        (await tx.doc(PersonChat, archived.id)).archived = true;
+        const group = await createChat(tx, { name: "Group", members: [root.id, chat!.id] });
+        await tx.createConversation({ ownership: { kind: "ownerless" } });
+        return [archived.id, group.id];
+      }, context);
+      expect((await listContactableBots(harness, context)).map(({ id }) => id)).toEqual([
+        root.id,
+        chat!.id,
+      ]);
+      expect(await listConfiguredChatIds(harness, context)).toEqual([
+        root.id,
+        chat!.id,
+        archived,
+        group,
+      ]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("wakes the other bot with the request, says who sent it, and lets it answer back", async () => {
     let chatId = 0;
     const world = await openWorkspace(({ role, text }) => {

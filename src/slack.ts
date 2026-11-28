@@ -17,7 +17,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { type FetchLike, openSigner, readSigners, signerFor } from "./connectors.ts";
-import { listBots } from "./handoff.ts";
+import { listContactableBots } from "./person-chat.ts";
 import { BotMemory } from "./memory.ts";
 import { repliesSince } from "./reply.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -325,7 +325,7 @@ export type ThreadConfigure = (tx: Tx, conversationId: ConversationId) => Promis
 async function answeringBot(harness: Harness, context: Context): Promise<ConversationId> {
   const chosen = (await harness.snapshot(SlackSetup, context))?.bot;
   if (chosen === undefined) return ROOT_CONVERSATION_ID;
-  const bots = await listBots(harness, context);
+  const bots = await listContactableBots(harness, context);
   return bots.some((bot) => bot.id === chosen) ? (chosen as ConversationId) : ROOT_CONVERSATION_ID;
 }
 
@@ -477,7 +477,7 @@ export async function slackView(
     configured: setup.signingSecret !== undefined,
     replies: signerFor(signers, new URL(CHAT_POST_MESSAGE)) !== undefined,
     bot: await answeringBot(harness, context),
-    bots: (await listBots(harness, context)).map(({ id, name }) => ({ id, name })),
+    bots: (await listContactableBots(harness, context)).map(({ id, name }) => ({ id, name })),
     ...(setup.by === undefined ? {} : { by: setup.by }),
   };
 }
@@ -505,7 +505,7 @@ export async function setSlack(
       );
   }
   if (input.bot !== undefined) {
-    const bots = await listBots(harness, context);
+    const bots = await listContactableBots(harness, context);
     if (!bots.some((bot) => bot.id === input.bot))
       throw new SlackRefusal(`No bot of this workspace has id ${input.bot}`);
   }

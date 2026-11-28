@@ -11,7 +11,8 @@ import {
 } from "@earendil-works/pi-durable";
 import type { Outward } from "./outward.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
-import { type Bot, listBots, MESSAGE_BOT_TOOL_NAME } from "./handoff.ts";
+import { MESSAGE_BOT_TOOL_NAME } from "./handoff.ts";
+import { type Bot, listContactableBots } from "./person-chat.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { SandboxAssignment } from "./subagents.ts";
 import {
@@ -297,7 +298,7 @@ export async function deliverEmail(
           ? "its trigger has expired"
           : "its sender misses its trigger's match",
     };
-  const bots = await listBots(harness, context);
+  const bots = await listContactableBots(harness, context);
   const addressed = trigger === undefined ? botForTag(bots, tag) : {};
   const botId =
     trigger?.conversationId ?? addressed.bot?.id ?? (ROOT_CONVERSATION_ID as ConversationId);
@@ -503,7 +504,7 @@ export function createSendEmailTool(port: EmailPort): ToolRegistration {
           "Not sent: this workspace cannot send email yet. Give the person the draft to send themselves.",
         );
       }
-      const bots = await listBots(harness, context);
+      const bots = await listContactableBots(harness, context);
       const self = bots.find((bot) => bot.id === api.conversationId);
       // From the bot's own `+tag`, so an answer comes back to the bot that wrote.
       const { local, domain } = splitAddress(address);
