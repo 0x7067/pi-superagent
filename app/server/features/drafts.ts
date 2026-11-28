@@ -1,3 +1,4 @@
+import type { Draft } from "../../../src/protocol.ts";
 // Drafts: what each person was writing, kept under their name as the Worker keeps it.
 // Drafts: s-draft starts with a stored draft for the person who connects (words, a quote and an image reference), and
 // every session keeps drafts per person, as the Worker does. POST /test/draft clears them; GET /test/draft reads the
@@ -5,9 +6,9 @@
 import { json, send, type Feature, type Socket } from "../core.ts";
 
 /** Each person's draft, as the Worker keeps it under the person's name: what they were writing, not the session's. */
-export const drafts = new Map<string, unknown>();
+export const drafts = new Map<string, Draft>();
 /** The last draft a client saved, and whose it was, as `/test/draft` reads it back. */
-let lastDraft: unknown = null;
+let lastDraft: Draft | null = null;
 let lastDraftOf = "";
 
 export const draftsFeature: Feature = {

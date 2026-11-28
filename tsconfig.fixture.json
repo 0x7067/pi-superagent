@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.client.json",
+  "compilerOptions": {
+    "types": ["bun"]
+  },
+  "include": ["app/server/**/*.ts"]
+}

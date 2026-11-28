@@ -11,7 +11,7 @@
 import { json, send, sockets, type Command, type Feature, type Socket } from "../core.ts";
 
 /** Two scheduled instructions: one that recurs and one that happens once. */
-const scheduledTwo = (): unknown[] => [
+const scheduledTwo = () => [
   {
     id: "sch1",
     title: "Dependency check",
@@ -48,10 +48,8 @@ const scheduledPaused = new Set<string>();
 const testedRoutines = new Set<string>();
 const scheduledLeft = (): unknown[] =>
   scheduledTwo()
-    .filter((each) => !scheduledCancelled.has((each as { id: string }).id))
-    .map((each) =>
-      scheduledPaused.has((each as { id: string }).id) ? { ...each, paused: true } : each,
-    );
+    .filter((each) => !scheduledCancelled.has(each.id))
+    .map((each) => (scheduledPaused.has(each.id) ? { ...each, paused: true } : each));
 let lastCancelled = "";
 
 /** The last runs of s-activity's routine, newest first: one that succeeded and one that failed, saying why. */
@@ -174,7 +172,7 @@ const busyGraph = (step: number): unknown => {
 };
 
 /** schedule.pause and schedule.resume. */
-const pauseOrResume: Command = (socket, command, result) => {
+const pauseOrResume: Command<"schedule.pause" | "schedule.resume"> = (socket, command, result) => {
   // As the Worker does: the paused document changes, and the session sends its list with the row marked or not.
   const id = String(command.scheduleId);
   if (command.type === "schedule.pause") scheduledPaused.add(id);

@@ -1,6 +1,8 @@
 // What every part of the fixture backend shares (fixture.ts says what the backend is): the mode the tests steer, the open
 // sockets and one frame out, and the shape of a feature (features/*.ts), which brings its routes, its commands, its part
 // of a scenario and its part of the session's snapshot.
+import type { CommandResult, ResultCommand } from "../../src/protocol.ts";
+
 export const PORT = Number(process.env.PORT ?? 4801);
 export const TOKEN = "pst_fixture";
 
@@ -31,10 +33,10 @@ export const cors = {
   "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
 };
 
-export const json = (body: unknown, status = 200): Response =>
+export const json = (body: unknown, status = 200, headers?: Record<string, string>): Response =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { ...cors, "content-type": "application/json" },
+    headers: { ...cors, "content-type": "application/json", ...headers },
   });
 
 export type Data = {
@@ -76,10 +78,18 @@ export type Route = (
   request: Request,
   context: RouteContext,
 ) => Response | Promise<Response> | undefined;
-/** The answer a command's handler fills in: `{ ...result, ok: true }`. */
-export type CommandResult = { type: "command.result"; command: string; requestId: unknown };
-// A command is the JSON a client sent, read as it came.
-export type Command = (socket: Socket, command: any, result: CommandResult) => void;
+type CommandType = ResultCommand["type"];
+
+export type FixtureCommand<K extends CommandType> = ResultCommand & { readonly type: K };
+export type FixtureReceipt<K extends CommandType> = Pick<CommandResult, "type" | "requestId"> & {
+  readonly command: K;
+};
+export type Command<K extends CommandType> = (
+  socket: Socket,
+  command: FixtureCommand<K>,
+  result: FixtureReceipt<K>,
+) => void;
+export type CommandHandlers = { readonly [K in CommandType]?: Command<K> };
 
 /**
  * What a feature brings. The router asks each feature's routes in turn, in the Worker's order: `open` before any
@@ -92,7 +102,7 @@ export type Feature = {
   readonly account?: readonly Route[];
   readonly api?: readonly Route[];
   /** The handlers of the session commands it answers, by command type. */
-  readonly commands?: Readonly<Record<string, Command>>;
+  readonly commands?: CommandHandlers;
   /** A scenario was chosen (at start and by POST /test/mode {"scenario"}): the feature starts it afresh. */
   readonly select?: (scenario: string) => void;
   /** The rows it adds to the session's conversations, in the order the features are listed. */

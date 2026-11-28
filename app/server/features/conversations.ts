@@ -1,14 +1,14 @@
 // The session's conversations: the rows a scenario lists, what a conversation holds when it is opened or paged, and
 // search across them.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
-import { json, send, type CommandResult, type Feature, type Socket } from "../core.ts";
+import { json, send, type FixtureReceipt, type Feature, type Socket } from "../core.ts";
 import { append, assistant, range, stamp, user } from "../entries.ts";
 import { defaultBotPicture, deletedChats } from "./chats.ts";
 import { forkedConversations } from "./fork.ts";
 import { view } from "./transcripts.ts";
 
 let lastOpened: number | undefined;
-let lostPage: CommandResult | undefined;
+let lostPage: FixtureReceipt<"conversation.entries"> | undefined;
 
 const owned = (ids: number[]): { id: number; owner?: { conversationId: number } }[] =>
   ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
@@ -21,6 +21,7 @@ const owned = (ids: number[]): { id: number; owner?: { conversationId: number } 
 type ConversationRow = {
   id: number;
   owner?: { conversationId: number };
+  forkParent?: number;
   title?: string;
   picture?: string;
 };

@@ -23,6 +23,8 @@ import {
   sessionOf,
   sockets,
   type Feature,
+  type FixtureCommand,
+  type FixtureReceipt,
   type Socket,
 } from "../core.ts";
 import { task } from "./activity.ts";
@@ -253,8 +255,8 @@ const decide = approvals.commands?.["approval.decide"];
 const chatsManage = chats.commands?.["conversation.manage"];
 const manage = (
   socket: Socket,
-  command: { conversationId: number; action: Record<string, unknown> },
-  result: object,
+  command: FixtureCommand<"conversation.manage">,
+  result: FixtureReceipt<"conversation.manage">,
 ): boolean => {
   const bot = bots.find(({ id }) => id === command.conversationId);
   if (bot === undefined || deleted.has(bot.id)) return false;

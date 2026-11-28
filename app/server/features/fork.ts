@@ -30,7 +30,6 @@ export const fork: Feature = {
       lastFork = {
         conversationId: command.conversationId,
         entryId: command.entryId,
-        kind: command.kind,
         direction: command.direction,
       };
       forkSeq += 1;
