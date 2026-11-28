@@ -9,7 +9,7 @@ test "a delayed settings reply cannot replace the open workspace's settings"
   request POST "/api/workspaces" {"id": "ws-b"}
   request PUT "/api/workspaces/ws-a/config" {"text": "maxDailySpend: 10"}
   request PUT "/api/workspaces/ws-b/config" {"text": "record: true"}
-  request POST "/test/config-read/hold/ws-b"
+  request POST "/test/settings-reply/hold/ws-b/config/GET"
   reload
   clock settle
   clock until state live.status == "live" within 15000
@@ -20,7 +20,7 @@ test "a delayed settings reply cannot replace the open workspace's settings"
   clock settle
   tap "settings-config"
   clock +1
-  request POST "/test/config-read/wait/ws-b"
+  request POST "/test/settings-reply/wait/ws-b/config/GET"
   back
   back
   tap "header-title"
@@ -31,7 +31,53 @@ test "a delayed settings reply cannot replace the open workspace's settings"
   tap "settings-button"
   tap "settings-config"
   clock +1
-  request POST "/test/config-read/release/ws-b"
+  request POST "/test/settings-reply/release/ws-b/config/GET"
   clock data
   expect text "config-in-force-text" == "maxDailySpend: 10"
   expect text "config-dry-run-state" == "Off: bots act"
+
+test "a delayed pool save leaves the open workspace's unsaved pool in place"
+  at "/"
+  size 390x844
+  prefer prefers-reduced-motion reduce
+  time-zone "UTC"
+  locale "en-US"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  request POST "/api/workspaces" {"id": "ws-b"}
+  request POST "/test/settings-reply/hold/ws-b/spend/PUT"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-b"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
+  clock settle
+  type "spend-input" "40"
+  tap "spend-save"
+  request POST "/test/settings-reply/wait/ws-b/spend/PUT"
+  expect disabled "spend-save"
+  back
+  back
+  tap "header-title"
+  tap "menu-workspace-ws-a"
+  clock until state scopeId == "ws:ws-a" within 15000
+  clock until state live.status == "live" within 15000
+  tap "all-chip"
+  tap "settings-button"
+  tap "settings-config"
+  clock +1
+  type "spend-input" "75"
+  expect enabled "spend-save"
+  request POST "/test/settings-reply/release/ws-b/spend/PUT"
+  clock data
+  expect state spendDraft == "75"
+  expect tree missing "spend-notice"
+  expect tree has "spend-none"
+  tap "spend-save"
+  clock data
+  clock until state live.spendPool == "$75.00" within 15000
+  expect text "spend-notice" == "Pool saved."
