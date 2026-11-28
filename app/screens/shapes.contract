@@ -621,6 +621,7 @@ shape Work
   parent: number
 
 shape Config
+  scope: string
   ok: bool
   error: string
   fileKeys: string
@@ -632,6 +633,7 @@ shape Config
 
 // What a write of the weekly pool answered: refused, with why, or taken.
 shape SpendWrite
+  scope: string
   ok: bool
   error: string
 

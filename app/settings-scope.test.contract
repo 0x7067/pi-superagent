@@ -18,23 +18,24 @@ test "a delayed settings reply cannot replace the open workspace's settings"
   tap "settings-button"
   clock settle
   tap "settings-config"
-  clock settle
+  clock +500 real
   request POST "/test/config-read/wait/ws-b"
   back
-  clock settle
+  clock +500 real
   back
-  clock settle
+  clock +500 real
   tap "header-title"
+  clock +500 real
   tap "menu-workspace-ws-a"
-  clock settle
+  clock +500 real
   clock until state scopeId == "ws:ws-a" within 15000
   clock until state live.status == "live" within 15000
   tap "all-chip"
-  clock settle
+  clock +500 real
   tap "settings-button"
-  clock settle
+  clock +500 real
   tap "settings-config"
-  clock settle
+  clock +500 real
   request POST "/test/config-read/release/ws-b"
   clock data
   expect text "config-in-force-text" == "maxDailySpend: 10"

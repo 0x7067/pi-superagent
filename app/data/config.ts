@@ -4,6 +4,7 @@ import { authorized, listOf, origin, scopeApi, textOf } from "./http.ts";
 
 /** The config override as the API states it, and as the config sheet shows it. */
 type ConfigView = {
+  scope: string;
   ok: boolean;
   error: string;
   fileKeys: string;
@@ -14,7 +15,8 @@ type ConfigView = {
   at: number;
 };
 
-const emptyConfig = (error = ""): ConfigView => ({
+const emptyConfig = (scope: string, error: string): ConfigView => ({
+  scope,
   ok: false,
   error,
   fileKeys: "",
@@ -25,7 +27,7 @@ const emptyConfig = (error = ""): ConfigView => ({
   at: 0,
 });
 
-const configOf = (body: unknown): ConfigView => {
+const configOf = (scope: string, body: unknown): ConfigView => {
   const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
   const file =
     typeof record.file === "object" && record.file !== null
@@ -36,6 +38,7 @@ const configOf = (body: unknown): ConfigView => {
       ? (record.override as Record<string, unknown>)
       : {};
   return {
+    scope,
     ok: record.ok !== false && record.error === undefined,
     error: textOf(record.error),
     fileKeys: listOf(file.keys),
@@ -54,10 +57,10 @@ const readConfig = async (token: string, scope: string): Promise<ConfigView> => 
       headers: authorized(token),
       redirect: "error",
     });
-    if (!response.ok) return emptyConfig("Could not read the session's config.");
-    return configOf(await response.json());
+    if (!response.ok) return emptyConfig(scope, "Could not read the session's config.");
+    return configOf(scope, await response.json());
   } catch {
-    return emptyConfig("Could not read the session's config.");
+    return emptyConfig(scope, "Could not read the session's config.");
   }
 };
 
@@ -80,18 +83,18 @@ const writeConfig = async (
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
-      const stated = configOf(body);
-      return { ...emptyConfig(stated.error || "The override was refused."), ...stated, ok: false };
+      const stated = configOf(scope, body);
+      return { ...stated, ok: false, error: stated.error || "The override was refused." };
     }
     // The answer states what is in force; the file's keys come with the next read.
-    return { ...emptyConfig(), ...configOf(body), ok: true };
+    return { ...configOf(scope, body), ok: true };
   } catch {
-    return emptyConfig("Could not reach the session.");
+    return emptyConfig(scope, "Could not reach the session.");
   }
 };
 
 /** What a write of the weekly pool answered, as the config sheet shows it. */
-type SpendWrite = { ok: boolean; error: string };
+type SpendWrite = { scope: string; ok: boolean; error: string };
 
 /** Sets the workspace's weekly pool, or clears it with `undefined`: the Worker refuses one out of its range. */
 const writeSpend = async (
@@ -110,15 +113,16 @@ const writeSpend = async (
       redirect: "error",
     });
     const body: unknown = await response.json().catch(() => undefined);
-    if (response.ok) return { ok: true, error: "" };
+    if (response.ok) return { scope, ok: true, error: "" };
     const stated =
       typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
     return {
+      scope,
       ok: false,
       error: typeof stated === "string" && stated !== "" ? stated : "The pool was refused.",
     };
   } catch {
-    return { ok: false, error: "Could not reach the session." };
+    return { scope, ok: false, error: "Could not reach the session." };
   }
 };
 
@@ -139,7 +143,7 @@ export const configSources = {
   saveSpend: ([token, scope, text]) => {
     const usd = dollarsOf(text);
     return usd === undefined
-      ? { ok: false, error: "Enter the pool in US dollars, such as 50." }
+      ? { scope, ok: false, error: "Enter the pool in US dollars, such as 50." }
       : writeSpend(token, scope, usd);
   },
   clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),
