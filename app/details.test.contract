@@ -490,3 +490,34 @@ test "a recording that reaches ten minutes while another chat is open goes to th
   clock settle
   request GET "/test/computer/record-stop-40?description=Export%20the%20invoices"
   clock until state teachAt == 0 within 15000
+
+test "webhook routines are cleared while another workspace's list is loading"
+  at "/ws/ws-hooks/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-other"}
+  request POST "/api/workspaces" {"id": "ws-hooks"}
+  request PUT "/api/workspaces/ws-other/primary-bot" {"conversationId": 40}
+  request DELETE "/api/workspaces/ws-other/triggers/40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-hooks" within 15000
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  clock data
+  expect tree has "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  request POST "/test/workspace-reply/hold/ws-other/triggers/GET"
+  tap "header-title"
+  tap "menu-workspace-ws-other"
+  clock until state scopeId == "ws:ws-other" within 15000
+  clock until state live.status == "live" within 15000
+  clock +1
+  request POST "/test/workspace-reply/wait/ws-other/triggers/GET"
+  clock until state live.active == 40 within 15000
+  expect tree missing "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  expect state hooks.length == 0
+  request POST "/test/workspace-reply/release/ws-other/triggers/GET"
+  clock data
+  expect state hooks.length == 0

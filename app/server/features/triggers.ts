@@ -2,6 +2,7 @@
 //   GET  /api/triggers, DELETE /api/triggers/<id>   the workspace's webhook routines (src/trigger-routes.ts).
 import { triggerPath } from "../../../src/trigger-path.ts";
 import { json, mode, type Feature } from "../core.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 const detailsHookId = "40-0a1b2c3d4e5f60718293a4b5c6d7e8f9";
 
@@ -37,7 +38,7 @@ export const triggers: Feature = {
   api: [
     (request, { path: apiPath, workspace = "" }) => {
       if (apiPath === "/api/triggers" && request.method === "GET")
-        return json({ triggers: hooksIn(workspace) });
+        return workspaceReply(workspace, "triggers", "GET", json({ triggers: hooksIn(workspace) }));
       const hookPath = /^\/api\/triggers\/([^/]+)$/u.exec(apiPath);
       if (hookPath === null || request.method !== "DELETE") return undefined;
       const hooks = hooksIn(workspace);
