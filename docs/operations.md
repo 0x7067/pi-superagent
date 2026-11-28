@@ -376,7 +376,8 @@ up Exact when `sandbox/EXACT_COMMIT` names a different version. To try a Dockerf
 
 For pull requests that add or modify TypeScript source or test files, CI uses Vitest's import graph to select tests.
 An empty selection, an unavailable base, deletions, renames and changes outside those inputs run the full suite.
-Changes to repository documentation alone skip Vitest. Main always runs the full suite. The web app's tests run only when
+Changes confined to documentation and browser shard weights skip Vitest on a pull request. Those files also leave
+related Worker test selection in place when TypeScript changes with them. Main always runs the full suite. The web app's tests run only when
 `scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
 balance the recorded case times in `app/test-times.json`. The longest tests go first, each to the emptiest shard.
 A new test counts as the average until `node scripts/app-test-times.mjs --missing` records its time. The recorder
