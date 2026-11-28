@@ -92,7 +92,7 @@ import { clearDrafts, draftsFeature } from "./features/drafts.ts";
 import { fork } from "./features/fork.ts";
 import { pages } from "./features/library.ts";
 import { many } from "./features/many.ts";
-import { machine, machineFeature } from "./features/machine.ts";
+import { machineFeature, setMachineRunning } from "./features/machine.ts";
 import { messages } from "./features/messages.ts";
 import { transcripts, view } from "./features/transcripts.ts";
 import { triggers } from "./features/triggers.ts";
@@ -264,7 +264,7 @@ const server = Bun.serve<Data>({
             if (body.computer === "ok" || body.computer === "asleep") mode.computer = body.computer;
             // The computer's action under way ends, or starts, as another person's would.
             if (body.machine === "" || body.machine === "recover" || body.machine === "reset")
-              machine.running = body.machine;
+              setMachineRunning(body.machine);
             if (body.resetId !== undefined) {
               mode.resetId = body.resetId;
               clearDrafts();

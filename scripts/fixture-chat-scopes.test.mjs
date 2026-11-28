@@ -401,3 +401,87 @@ test(
     assert.ok(lastActivity(reconnected).tasks["31"]);
   },
 );
+
+test("a fixture computer reset belongs to its workspace", { timeout: 10_000 }, async (t) => {
+  const port = await startFixture(t, "s-machine-full");
+  await createWorkspace(t, port, "ws-first");
+  await createWorkspace(t, port, "ws-other");
+  const diskUsed = async (workspace) => {
+    const response = await request(t, port, `/api/workspaces/${workspace}/machine`);
+    assert.equal(response.status, 200);
+    return (await response.json()).disk.used;
+  };
+  const original = await diskUsed("ws-first");
+  assert.equal(await diskUsed("ws-other"), original);
+  const reset = await request(t, port, "/api/workspaces/ws-first/machine/reset", {
+    method: "POST",
+  });
+  assert.equal(reset.status, 200);
+  assert.ok((await diskUsed("ws-first")) < original);
+  assert.equal(await diskUsed("ws-other"), original);
+});
+
+test("a fixture browser recording belongs to its workspace", { timeout: 10_000 }, async (t) => {
+  const port = await startFixture(t, "s-details");
+  await createWorkspace(t, port, "ws-first");
+  await createWorkspace(t, port, "ws-other");
+  const computer = (workspace, path, body) =>
+    request(
+      t,
+      port,
+      `/api/workspaces/${workspace}/computer/${path}`,
+      body === undefined
+        ? undefined
+        : {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(body),
+          },
+    );
+  const record = await computer("ws-first", "record", { chat: 40 });
+  assert.equal(record.status, 200);
+  const { startedAt } = await record.json();
+  const recording = async (workspace) =>
+    (await (await computer(workspace, "status")).json()).recording;
+  assert.equal((await recording("ws-first")).bot, 40);
+  assert.equal(await recording("ws-other"), undefined);
+  const stop = { chat: 40, startedAt, description: "Record the test flow" };
+  assert.equal((await computer("ws-other", "record/stop", stop)).status, 404);
+  assert.equal((await computer("ws-first", "record/stop", stop)).status, 200);
+  assert.equal(await recording("ws-first"), undefined);
+});
+
+test(
+  "fixture voice notes reach only connections in their workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const first = await connect(t, port, "ws-first");
+    const peer = await connect(t, port, "ws-first");
+    const other = await connect(t, port, "ws-other");
+    const submitted = await request(
+      t,
+      port,
+      "/api/workspaces/ws-first/voice-notes?conversationId=1&requestId=fixture-note",
+      { method: "POST", headers: { "content-type": "audio/wav" }, body: new Uint8Array([1, 2, 3]) },
+    );
+    assert.equal(submitted.status, 200);
+    const barrier = {
+      type: "conversation.entries",
+      conversationId: 1,
+      order: "ascending",
+      limit: 1,
+    };
+    await Promise.all([first.command(barrier), peer.command(barrier), other.command(barrier)]);
+    const heardNote = (client) =>
+      client.frames.some(
+        ({ type, ops }) =>
+          type === "conversation.ops" && ops.some((op) => op[4]?.some(({ data }) => data.voice)),
+      );
+    assert.equal(heardNote(first), true);
+    assert.equal(heardNote(peer), true);
+    assert.equal(heardNote(other), false);
+  },
+);
