@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { test } from "node:test";
+
+test("screen dependencies are checked by their resolved path", (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "size-guard-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const write = (name, contents) => {
+    const file = resolve(root, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, contents);
+  };
+  write(".gitignore", "/node_modules\n");
+  write("app/app.json", JSON.stringify({ typescript: { sources: {} } }));
+  write("app/screens/shapes.contract", "");
+  write("app/screens/parts.contract", "");
+  write("app/screens/chat.contract", 'use Composer from "./composer.contract"\n');
+  write("app/screens/composer.contract", 'use Icon from "./parts.contract"\n');
+  write("app/screens/routines.contract", 'use Shapes from "../screens/shapes.contract"\n');
+  write("app/app.contract", 'use Chat from "./screens/chat.contract"\n');
+
+  mkdirSync(resolve(root, "scripts"));
+  for (const file of ["size-guard.mjs", "size-limits.json", "source-imports.mjs"])
+    copyFileSync(resolve(import.meta.dirname, file), resolve(root, "scripts", file));
+  write(
+    "scripts/size-limits.json",
+    JSON.stringify({
+      default: 1500,
+      files: {},
+      regions: { "app/screens/chat.contract": ["composer.contract"] },
+    }),
+  );
+  symlinkSync(
+    resolve(import.meta.dirname, "../node_modules"),
+    resolve(root, "node_modules"),
+    "dir",
+  );
+  assert.equal(spawnSync("git", ["init", "--quiet"], { cwd: root }).status, 0);
+  const check = () =>
+    spawnSync(process.execPath, ["scripts/size-guard.mjs"], { cwd: root, encoding: "utf8" });
+  const valid = check();
+  assert.equal(valid.status, 0, valid.stderr);
+
+  write("app/screens/nested/shapes.contract", "");
+  write(
+    "app/screens/routines.contract",
+    'use Chat from "../screens/chat.contract"\nuse Shapes from "./nested/shapes.contract"\n',
+  );
+  const invalid = check();
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.match(invalid.stderr, /routines\.contract.*app\/screens\/chat\.contract/);
+  assert.match(invalid.stderr, /routines\.contract.*app\/screens\/nested\/shapes\.contract/);
+});

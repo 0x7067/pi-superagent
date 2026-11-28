@@ -34,8 +34,11 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("src/image.ts", 'import type { View } from "./worker.ts"; export const image = 1;');
   write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
 
+  write("src/type-a.ts", 'import type { B } from "./type-b.ts"; export type A = { b: B };');
+  write("src/type-b.ts", 'import type { A } from "./type-a.ts"; export type B = { a: A };');
+
   mkdirSync(resolve(root, "scripts"));
-  for (const file of ["source-boundaries.mjs", "source-imports.mjs"])
+  for (const file of ["source-boundaries.mjs", "source-imports.mjs", "source-cycles.mjs"])
     copyFileSync(resolve(import.meta.dirname, file), resolve(root, "scripts", file));
   symlinkSync(
     resolve(import.meta.dirname, "../node_modules"),
@@ -48,6 +51,14 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
     spawnSync(process.execPath, ["scripts/source-boundaries.mjs"], { cwd: root, encoding: "utf8" });
   const valid = check();
   assert.equal(valid.status, 0, valid.stderr);
+
+  write("src/runtime-a.ts", 'export * from "./runtime-b.ts";');
+  write("src/runtime-b.ts", 'export const later = () => import("./runtime-a.ts");');
+  const cyclic = check();
+  assert.equal(cyclic.status, 1, cyclic.stderr);
+  assert.match(cyclic.stderr, /runtime dependency cycle.*src\/runtime-a\.ts.*src\/runtime-b\.ts/);
+  rmSync(resolve(root, "src/runtime-a.ts"));
+  rmSync(resolve(root, "src/runtime-b.ts"));
 
   write("app/helper.ts", 'import "./server/fixture.ts";');
   write("app/data/settings.ts", 'import "../shared/worker";');
