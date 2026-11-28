@@ -43,10 +43,8 @@ export default defineConfig({
           GITHUB_REPO: "",
           ACCESS_TEAM_DOMAIN: "",
           ACCESS_AUD: "",
-          // wrangler.jsonc names the live deployment's models, on OpenRouter. A Session configures its conversations
-          // with these as it opens, so with the live ones every prompt a test sends would ask the real OpenRouter. No
-          // provider serves `offline`: a turn ends at once without an answer, and a test that wants one installs a faux
-          // provider of its own.
+          // The application default uses OpenRouter. No provider serves `offline`: a turn ends at once without an
+          // answer, and a test that wants one installs a faux provider of its own.
           MAIN_MODEL: "offline/offline",
           WORKER_MODEL: "offline/offline",
         },

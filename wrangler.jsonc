@@ -47,9 +47,9 @@
   // network, no secrets, only the bot's own tools through the Session. A binding, not a Durable Object migration.
   "worker_loaders": [{ "binding": "LOADER" }],
   "vars": {
-    // <provider>/<model id>; DeepSeek V4.1 Flash runs through OpenRouter.
-    "MAIN_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
-    "WORKER_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
+    // Optional <provider>/<model id> overrides. An empty value takes the default from src/model-ref.ts.
+    "MAIN_MODEL": "",
+    "WORKER_MODEL": "",
     // Cloudflare Access in front of the chat: the team domain (name.cloudflareaccess.com) and the application's
     // audience tag. Empty leaves only the admin token as the way in.
     "ACCESS_TEAM_DOMAIN": "pedroguimaraes.cloudflareaccess.com",
@@ -142,8 +142,8 @@
       "ai": { "binding": "AI" },
       "worker_loaders": [{ "binding": "LOADER" }],
       "vars": {
-        "MAIN_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
-        "WORKER_MODEL": "openrouter/deepseek/deepseek-v4.1-flash",
+        "MAIN_MODEL": "",
+        "WORKER_MODEL": "",
         "ACCESS_TEAM_DOMAIN": "",
         "ACCESS_AUD": "",
         "GITHUB_REPO": "0x7067/pi-superagent-local",

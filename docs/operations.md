@@ -303,7 +303,7 @@ events. A webhook of the repository can still start a bot's work through an [eve
 | `SECRETS_KEY`                      | secret | Seals the workspace's connected apps, MCP tokens and vault logins at rest. Without it none can be kept.         |
 | `GITHUB_TOKEN`                     | secret | Classic token of the dedicated bot account, `repo` scope: the `gh` path, and git transport the session signs.   |
 | `GITHUB_REPO`                      | var    | The repository this deployment serves (`owner/name`); empty, it serves none.                                    |
-| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` of the main agent and of subagents; both think at `high`.                               |
+| `MAIN_MODEL`, `WORKER_MODEL`       | var    | `<provider>/<model id>` overrides. Both think at `high`. Empty uses the [default](../src/model-ref.ts).         |
 | `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` | var    | Cloudflare Access application in front of the chat.                                                             |
 | `NIMBUS_RUNTIME_CATALOG_SHA256`    | var    | Sandbox Worker: pins the Python, Ruby and clang runtimes Nimbus installs from the shared R2 cache (see Deploy). |
 
