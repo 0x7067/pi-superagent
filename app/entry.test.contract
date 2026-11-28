@@ -1,4 +1,4 @@
-// covers: workspaces
+// covers: workspaces config
 // `/` puts a person's own bots first, as Grok Bot does (https://docs.x.ai/grok-bot/get-started#3-meet-your-first-bot):
 // it opens the workspace they had open last, else their newest, else makes their first one and opens its Main, which
 // greets them. The repository's workspace is one more in their list, under `/repo`.
@@ -96,6 +96,30 @@ test "the root opens the newest workspace, remembers the one a person opens, and
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-b"
+
+test "one workspace's settings and weekly pool stay out of another workspace"
+  at "/"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  request POST "/api/workspaces" {"id": "ws-b"}
+  request PUT "/api/workspaces/ws-a/config" {"text": "record: true"}
+  request PUT "/api/workspaces/ws-a/spend" {"usd": 50}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-b"
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-config"
+  clock settle
+  clock data
+  expect tree has "config-screen"
+  expect tree has "spend-none"
+  expect tree missing "config-in-force"
+  expect text "config-dry-run-state" == "Off: bots act"
 
 test "the root shows that it is opening the workspace until it lands there, not the list of workspaces"
   at "/"
