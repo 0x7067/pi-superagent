@@ -1,3 +1,4 @@
+import { triggerPath } from "../trigger-path.ts";
 // The workspace's event triggers as a person lists, makes and deletes them in the app, and the calls that fire them
 // (src/triggers.ts, src/trigger-routes.ts).
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -16,7 +17,6 @@ import {
   type TriggerSummary,
   triggerConversation,
   triggerExpired,
-  triggerPath,
 } from "../triggers.ts";
 import type { SessionHost } from "./host.ts";
 

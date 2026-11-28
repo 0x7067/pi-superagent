@@ -195,6 +195,10 @@ test(
       assert.match(await response.text(), /Launch checklist/);
     }
 
+    const firstGrantInOtherWorkspace = firstGrant.grant.replace("/w-ws-first/", "/w-ws-other/");
+    assert.notEqual(firstGrantInOtherWorkspace, firstGrant.grant);
+    assert.equal((await request(t, port, firstGrantInOtherWorkspace)).status, 404);
+
     assert.equal(
       (await first.command({ type: "library.manage", itemId, action: "remove" })).ok,
       true,
@@ -346,7 +350,11 @@ test(
     };
     const [hook] = await hooks("ws-first");
     assert.ok(hook);
-    assert.equal((await hooks("ws-other"))[0].id, hook.id);
+    const [otherHook] = await hooks("ws-other");
+    assert.equal(otherHook.id, hook.id);
+    assert.equal(new URL(hook.url).pathname, `/api/hooks/${hook.id}`);
+    assert.equal(new URL(hook.url).searchParams.get("workspace"), "ws-first");
+    assert.equal(new URL(otherHook.url).searchParams.get("workspace"), "ws-other");
     const deleted = await request(t, port, `/api/workspaces/ws-first/triggers/${hook.id}`, {
       method: "DELETE",
     });

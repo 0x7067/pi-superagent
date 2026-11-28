@@ -1100,14 +1100,6 @@ export async function deliverWebhook(
   return submitTo(harness, trigger, call.event, gate, context);
 }
 
-/**
- * Where a trigger's calls go: the path every workspace serves, with the selector of a workspace a person created; the
- * repository's workspace needs none.
- */
-export function triggerPath(id: string, scope?: { readonly workspace: string }): string {
-  return `/api/hooks/${id}${scope === undefined ? "" : `?workspace=${scope.workspace}`}`;
-}
-
 export const CREATE_TRIGGER_TOOL_NAME = "create_trigger";
 export const LIST_TRIGGERS_TOOL_NAME = "list_triggers";
 export const CHANGE_TRIGGER_TOOL_NAME = "change_trigger";

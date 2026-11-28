@@ -1,3 +1,4 @@
+import { triggerPath } from "../src/trigger-path.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Api, Context as ModelContext, Model, StreamOptions } from "@earendil-works/pi-ai";
 import { stream as anthropicStream } from "@earendil-works/pi-ai/api/anthropic-messages";
@@ -37,7 +38,6 @@ import {
   TriggerBatches,
   Triggers,
   TriggerRefusal,
-  triggerPath,
 } from "../src/triggers.ts";
 import { TASK_KIND } from "../src/protocol.ts";
 import { searchConversations } from "../src/search.ts";

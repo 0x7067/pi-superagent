@@ -1,16 +1,19 @@
 // The workspace's webhook routines.
 //   GET  /api/triggers, DELETE /api/triggers/<id>   the workspace's webhook routines (src/trigger-routes.ts).
+import { triggerPath } from "../../../src/trigger-path.ts";
 import { json, mode, type Feature } from "../core.ts";
 
+const detailsHookId = "40-0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+
 /** The webhook routines of s-details, as the Worker lists them; a DELETE takes one away for the rest of the test. */
-const hooksDetails = () => [
+const hooksDetails = (workspace: string) => [
   {
-    id: "40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    id: detailsHookId,
     conversationId: 40,
     instruction: "Triage the new Sentry issue",
     createdAt: 1_700_000_000_000,
     by: "kim",
-    url: "https://agent.example/api/hooks/40-0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    url: `https://agent.example${triggerPath(detailsHookId, workspace === "" ? undefined : { workspace })}`,
   },
 ];
 const triggersByWorkspace = new Map<string, ReturnType<typeof hooksDetails>>();
@@ -18,7 +21,7 @@ const triggersByWorkspace = new Map<string, ReturnType<typeof hooksDetails>>();
 function hooksIn(workspace: string): ReturnType<typeof hooksDetails> {
   let hooks = triggersByWorkspace.get(workspace);
   if (hooks === undefined) {
-    hooks = mode.scenario === "s-details" ? hooksDetails() : [];
+    hooks = mode.scenario === "s-details" ? hooksDetails(workspace) : [];
     triggersByWorkspace.set(workspace, hooks);
   }
   return hooks;
