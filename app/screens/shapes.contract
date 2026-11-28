@@ -38,8 +38,9 @@ shape WorkspaceOpened
   id: string
   conversationId: number
 
-// What deleting a workspace answered: `ok` once it is gone from every route, a deletion already done included.
-shape WorkspaceDeleted
+// The outcome of a write, with the workspace that issued it.
+shape WorkspaceReply
+  scope: string
   ok: bool
   error: string
 
@@ -621,19 +622,13 @@ shape Work
   parent: number
 
 shape Config
+  scope: string
   ok: bool
   error: string
   fileKeys: string
   fileProblem: string
   override: string
-  keys: string
   by: string
-  at: number
-
-// What a write of the weekly pool answered: refused, with why, or taken.
-shape SpendWrite
-  ok: bool
-  error: string
 
 shape Live
   // The workspace's live browser screen, where a person takes over; "" until the session is known.

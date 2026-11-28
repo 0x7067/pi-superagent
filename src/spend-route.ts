@@ -7,7 +7,7 @@ type SpendSession = {
   }): Promise<{ readonly ok: boolean }>;
 };
 
-type Reply = (body: unknown, status: number, headers?: HeadersInit) => Response;
+type Reply = (body: unknown, status: number, headers?: Record<string, string>) => Response;
 
 /**
  * `GET`, `PUT {"usd": <dollars>}` and `DELETE` on a workspace's weekly pool of model spend: one handler for the

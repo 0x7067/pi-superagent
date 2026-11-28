@@ -98,6 +98,7 @@ import { transcripts, view } from "./features/transcripts.ts";
 import { triggers } from "./features/triggers.ts";
 import { voice } from "./features/voice.ts";
 import { primaryHeld, workspaces, workspacesFeature } from "./features/workspaces.ts";
+import { workspaceReplies } from "./workspace-replies.ts";
 
 import {
   InvalidClientCommand,
@@ -125,6 +126,7 @@ features.push(
   config,
   devicesFeature,
   workspacesFeature,
+  workspaceReplies,
   // Last: s-many's chats and calls are answered here, in front of chats.ts and approvals.ts, which answer the rest.
   many,
 );

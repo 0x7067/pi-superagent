@@ -1,31 +1,21 @@
 // Settings → Configuration: the workspace's config override and its weekly spend pool.
-import type { Sources } from "../app.contract.d.ts";
-import { authorized, listOf, origin, scopeApi, textOf } from "./http.ts";
+import type { Result, Sources } from "../app.contract.d.ts";
+import { authorized, listOf, origin, recordOf, scopeApi, textOf } from "./http.ts";
 
-/** The config override as the API states it, and as the config sheet shows it. */
-type ConfigView = {
-  ok: boolean;
-  error: string;
-  fileKeys: string;
-  fileProblem: string;
-  override: string;
-  keys: string;
-  by: string;
-  at: number;
-};
+type ConfigView = Result<"readConfig">;
+type WorkspaceReply = Result<"saveConfig">;
 
-const emptyConfig = (error = ""): ConfigView => ({
+const emptyConfig = (scope: string, error: string): ConfigView => ({
+  scope,
   ok: false,
   error,
   fileKeys: "",
   fileProblem: "",
   override: "",
-  keys: "",
   by: "",
-  at: 0,
 });
 
-const configOf = (body: unknown): ConfigView => {
+const configOf = (scope: string, body: unknown): ConfigView => {
   const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
   const file =
     typeof record.file === "object" && record.file !== null
@@ -36,14 +26,13 @@ const configOf = (body: unknown): ConfigView => {
       ? (record.override as Record<string, unknown>)
       : {};
   return {
+    scope,
     ok: record.ok !== false && record.error === undefined,
     error: textOf(record.error),
     fileKeys: listOf(file.keys),
     fileProblem: textOf(file.problem),
     override: textOf(override.text),
-    keys: listOf(override.keys),
     by: textOf(override.by),
-    at: typeof override.at === "number" ? override.at : 0,
   };
 };
 
@@ -54,10 +43,10 @@ const readConfig = async (token: string, scope: string): Promise<ConfigView> => 
       headers: authorized(token),
       redirect: "error",
     });
-    if (!response.ok) return emptyConfig("Could not read the session's config.");
-    return configOf(await response.json());
+    if (!response.ok) return emptyConfig(scope, "Could not read the session's config.");
+    return configOf(scope, await response.json());
   } catch {
-    return emptyConfig("Could not read the session's config.");
+    return emptyConfig(scope, "Could not read the session's config.");
   }
 };
 
@@ -67,7 +56,7 @@ const writeConfig = async (
   scope: string,
   method: "PUT" | "DELETE",
   text: string,
-): Promise<ConfigView> => {
+): Promise<WorkspaceReply> => {
   try {
     const response = await fetch(`${origin}${scopeApi(scope)}/config`, {
       method,
@@ -78,27 +67,20 @@ const writeConfig = async (
       ...(method === "PUT" ? { body: JSON.stringify({ text }) } : {}),
       redirect: "error",
     });
-    const body: unknown = await response.json().catch(() => undefined);
-    if (!response.ok) {
-      const stated = configOf(body);
-      return { ...emptyConfig(stated.error || "The override was refused."), ...stated, ok: false };
-    }
-    // The answer states what is in force; the file's keys come with the next read.
-    return { ...emptyConfig(), ...configOf(body), ok: true };
+    if (response.ok) return { scope, ok: true, error: "" };
+    const stated = recordOf(await response.text().catch(() => "")).error;
+    return { scope, ok: false, error: textOf(stated) || "The override was refused." };
   } catch {
-    return emptyConfig("Could not reach the session.");
+    return { scope, ok: false, error: "Could not reach the session." };
   }
 };
-
-/** What a write of the weekly pool answered, as the config sheet shows it. */
-type SpendWrite = { ok: boolean; error: string };
 
 /** Sets the workspace's weekly pool, or clears it with `undefined`: the Worker refuses one out of its range. */
 const writeSpend = async (
   token: string,
   scope: string,
   usd: number | undefined,
-): Promise<SpendWrite> => {
+): Promise<WorkspaceReply> => {
   try {
     const response = await fetch(`${origin}${scopeApi(scope)}/spend`, {
       method: usd === undefined ? "DELETE" : "PUT",
@@ -110,15 +92,16 @@ const writeSpend = async (
       redirect: "error",
     });
     const body: unknown = await response.json().catch(() => undefined);
-    if (response.ok) return { ok: true, error: "" };
+    if (response.ok) return { scope, ok: true, error: "" };
     const stated =
       typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
     return {
+      scope,
       ok: false,
       error: typeof stated === "string" && stated !== "" ? stated : "The pool was refused.",
     };
   } catch {
-    return { ok: false, error: "Could not reach the session." };
+    return { scope, ok: false, error: "Could not reach the session." };
   }
 };
 
@@ -139,7 +122,7 @@ export const configSources = {
   saveSpend: ([token, scope, text]) => {
     const usd = dollarsOf(text);
     return usd === undefined
-      ? { ok: false, error: "Enter the pool in US dollars, such as 50." }
+      ? { scope, ok: false, error: "Enter the pool in US dollars, such as 50." }
       : writeSpend(token, scope, usd);
   },
   clearSpend: ([token, scope]) => writeSpend(token, scope, undefined),

@@ -1,6 +1,7 @@
 // The person's workspaces, which serve no repository: listed, made, deleted, and each one's Main.
 import { json, mode, send, sessionOf, sockets, type Feature, type Socket } from "../core.ts";
 import { deletedChats, personChats } from "./chats.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 /** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
 export let primaryHeld: (() => void)[] = [];
@@ -9,6 +10,16 @@ export const workspaces: Array<{ id: string; title: string; pending?: number }> 
 /** How many workspaces the person has made in this run, for an unnamed one's placeholder name, as the Worker numbers it. */
 let made = 0;
 const workspacePrimaryBots = new Map<string, number>();
+
+function deleteWorkspace(scope: string): Response {
+  const at = workspaces.findIndex((each) => each.id === scope);
+  if (at === -1) return json({ error: "Not found" }, 404);
+  if (mode.workspaceDelete === "refused")
+    return json({ error: "The workspace could not be deleted right now." }, 500);
+  workspaces.splice(at, 1);
+  workspacePrimaryBots.delete(scope);
+  return json({ deleted: true });
+}
 
 export const workspacesFeature: Feature = {
   select(scenario) {
@@ -63,13 +74,8 @@ export const workspacesFeature: Feature = {
       // Deleting one: it leaves the list, and none of its routes answers; one already gone is not found.
       const deleting = /^\/api\/workspaces\/([^/]+)\/?$/u.exec(url.pathname);
       if (deleting !== null && request.method === "DELETE") {
-        const at = workspaces.findIndex((each) => each.id === deleting[1]);
-        if (at === -1) return json({ error: "Not found" }, 404);
-        if (mode.workspaceDelete === "refused")
-          return json({ error: "The workspace could not be deleted right now." }, 500);
-        workspaces.splice(at, 1);
-        workspacePrimaryBots.delete(deleting[1]!);
-        return json({ deleted: true });
+        const scope = deleting[1]!;
+        return workspaceReply(scope, "workspace", request.method, deleteWorkspace(scope));
       }
       return undefined;
     },

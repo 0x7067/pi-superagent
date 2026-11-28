@@ -1,5 +1,5 @@
 use Stamp from "./parts.contract"
-use Config, Live, Mono, SpendWrite, Time, WorkspaceDeleted from "./shapes.contract"
+use Config, Live, Mono, Time, WorkspaceReply, routeView, scopePath from "./shapes.contract"
 
 members App
   // The name a person types to confirm deleting the workspace, and why the last deletion was refused.
@@ -7,12 +7,26 @@ members App
   state workspaceDeleteError = ""
   // The weekly pool a person is typing in the config sheet, in US dollars, and what its last write answered.
   state spendDraft = ""
-  mutation configSaved as shape Config then afterConfigSave
-  mutation spendSet as shape SpendWrite then afterSpendSet
-  derive spendSetPending = pending(spendSet)
-  mutation spendCleared as shape SpendWrite then afterSpendClear
-  derive spendClearedPending = pending(spendCleared)
-  mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
+  state settingsScope = ""
+  state configDraft = ""
+  state configFileKeys = ""
+  state configFileProblem = ""
+  state configInForce = ""
+  state configBy = ""
+  state configError = ""
+  state configNotice = ""
+  state spendError = ""
+  state spendNotice = ""
+  mutation configRead as shape Config then afterConfigRead
+  mutation configCleared as shape WorkspaceReply then afterConfigClear
+  mutation configSaved as shape WorkspaceReply then afterConfigSave
+  mutation spendSet as shape WorkspaceReply then afterSpendSet
+  state spendSetScope = ""
+  derive spendSetPending = spendSetScope == scopeId and pending(spendSet)
+  mutation spendCleared as shape WorkspaceReply then afterSpendClear
+  state spendClearedScope = ""
+  derive spendClearedPending = spendClearedScope == scopeId and pending(spendCleared)
+  mutation workspaceDeleted as shape WorkspaceReply then afterWorkspaceDelete
   derive workspaceDeletedPending = pending(workspaceDeleted)
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
   derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }
@@ -20,6 +34,55 @@ members App
   state configByControl = false
   // Saving this draft clears the settings: it is blank, or the controls left only comments.
   derive configClears = configBlank(configDraft) or (configByControl and configOnlyComments(configDraft))
+  task configOpening when routeView(top(nav).name) == "config" and not blocked key=`config-${token}-${top(nav).id}-${scopeId}`
+    after(1, loadConfig)
+  action openConfig
+    nav = push(nav, scopePath(scopeId, "/config"))
+  action loadConfig
+    if settingsScope != scopeId
+      settingsScope = scopeId
+      configDraft = ""
+      configFileKeys = ""
+      configFileProblem = ""
+      configInForce = ""
+      configBy = ""
+      configByControl = false
+      spendDraft = ""
+      workspaceDeleteError = ""
+    configError = ""
+    configNotice = ""
+    spendError = ""
+    spendNotice = ""
+    send configRead = readConfig(token, scopeId)
+  action afterConfigRead
+    match configRead
+      case some(r)
+        if r.scope == scopeId
+          configFileKeys = r.fileKeys
+          configFileProblem = r.fileProblem
+          configInForce = r.override
+          configBy = r.by
+          configDraft = r.override
+          configError = r.ok ? "" : r.error
+      case none
+        configError = ""
+  action clearConfigOverride
+    configError = ""
+    configNotice = ""
+    send configCleared = clearConfig(token, scopeId)
+  action afterConfigClear
+    match configCleared
+      case some(r)
+        if r.scope == scopeId
+          configError = r.ok ? "" : r.error
+          configNotice = r.ok ? "Settings cleared." : ""
+          if r.ok
+            configInForce = ""
+            configBy = ""
+            configDraft = ""
+            send configRead = readConfig(token, scopeId)
+      case none
+        configError = ""
   action editConfigDraft(v: string)
     configDraft = v
     configByControl = false
@@ -46,10 +109,11 @@ members App
   action afterConfigSave
     match configSaved
       case some(r)
-        configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Settings saved." : ""
-        if r.ok
-          send configRead = readConfig(token, scopeId)
+        if r.scope == scopeId
+          configError = r.ok ? "" : r.error
+          configNotice = r.ok ? "Settings saved." : ""
+          if r.ok
+            send configRead = readConfig(token, scopeId)
       case none
         configError = ""
   // The weekly pool is the workspace's: a person sets, changes or clears it here, and the line above follows the
@@ -61,25 +125,29 @@ members App
     if spendDraft.trim() != ""
       spendError = ""
       spendNotice = ""
+      spendSetScope = scopeId
       send spendSet = saveSpend(token, scopeId, spendDraft)
   action afterSpendSet
     match spendSet
       case some(r)
-        spendError = r.ok ? "" : r.error
-        spendNotice = r.ok ? "Pool saved." : ""
-        if r.ok
-          spendDraft = ""
+        if r.scope == scopeId
+          spendError = r.ok ? "" : r.error
+          spendNotice = r.ok ? "Pool saved." : ""
+          if r.ok
+            spendDraft = ""
       case none
         spendError = ""
   action clearSpendPool
     spendError = ""
     spendNotice = ""
+    spendClearedScope = scopeId
     send spendCleared = clearSpend(token, scopeId)
   action afterSpendClear
     match spendCleared
       case some(r)
-        spendError = r.ok ? "" : r.error
-        spendNotice = r.ok ? "Pool cleared." : ""
+        if r.scope == scopeId
+          spendError = r.ok ? "" : r.error
+          spendNotice = r.ok ? "Pool cleared." : ""
       case none
         spendError = ""
   // Deleting the workspace a person created (https://docs.x.ai/grok-bot/bots#delete-a-bot): the platform's own
@@ -97,9 +165,11 @@ members App
   action afterWorkspaceDelete
     match workspaceDeleted
       case some(r)
-        workspaceDeleteError = r.ok ? "" : r.error
+        if r.scope == scopeId
+          workspaceDeleteError = r.ok ? "" : r.error
+          if r.ok
+            follow("/")
         if r.ok
-          follow("/")
           send spacesAgain = retryList()
       case none
         workspaceDeleteError = ""

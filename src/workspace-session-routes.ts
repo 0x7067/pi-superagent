@@ -1,6 +1,7 @@
 import type { Authorization } from "./auth.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import { computerAction, computerRoute } from "./computer-route.ts";
+import { configRoute } from "./config-route.ts";
 import { normalizeUsername } from "./identity.ts";
 import { grantRedirect } from "./pages.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
@@ -82,34 +83,8 @@ export async function workspaceSessionRoute(
   const username = normalizeUsername(authorization.email?.split("@")[0] ?? "");
   const by = username || "the admin token";
   switch (route.kind) {
-    case "config": {
-      if (method === "GET") return reply(await session.configView(), 200);
-      if (method === "DELETE") return reply(await session.clearConfigOverride(by), 200);
-      if (method !== "PUT")
-        return reply({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
-      let input: unknown;
-      try {
-        input = await request.json();
-      } catch {
-        if (repository) return reply({ error: "invalid JSON" }, 400);
-      }
-      if (
-        typeof input !== "object" ||
-        input === null ||
-        !("text" in input) ||
-        typeof input.text !== "string"
-      )
-        return reply(
-          {
-            error: repository
-              ? "the override needs a text document"
-              : "the settings need a text document",
-          },
-          400,
-        );
-      const result = await session.setConfigOverride({ text: input.text, by });
-      return reply(result, result.ok ? 200 : 400);
-    }
+    case "config":
+      return configRoute(request, session, by, repository, reply);
     case "triggers":
       return triggerApi(request, session, by, route.id);
     case "spend":
