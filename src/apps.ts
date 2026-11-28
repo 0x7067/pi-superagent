@@ -194,9 +194,6 @@ export const Apps = defineDoc<{ apps: InstalledApp[] }>({
 export const MAX_APPS = 50;
 export const MAX_ACCOUNTS_PER_APP = 10;
 
-/** Why an app change was refused, in words a person or the model reads. */
-export class AppRefusal extends Error {}
-
 export type AppStatus = "connected" | "needs-auth" | "disconnected";
 
 /** How an app signs in: an OAuth sign-in, a pasted token, or nothing at all. */

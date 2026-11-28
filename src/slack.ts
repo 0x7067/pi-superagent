@@ -1,3 +1,4 @@
+import { AppRefusal } from "./app-refusal.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -121,9 +122,6 @@ const SlackThreadIndex = defineDocFamily<{ conversationId?: ConversationId }, nu
   initial: () => ({}),
   checkpointWhen: () => false,
 });
-
-/** Why a Slack setting was refused, in words a person reads. */
-export class SlackRefusal extends Error {}
 
 const encoder = new TextEncoder();
 
@@ -499,16 +497,16 @@ export async function setSlack(
 ): Promise<void> {
   const secret = input.signingSecret?.trim();
   if (secret !== undefined) {
-    if (secret === "") throw new SlackRefusal("Paste the Slack app's signing secret");
+    if (secret === "") throw new AppRefusal("Paste the Slack app's signing secret");
     if (secret.length > MAX_SIGNING_SECRET_CHARACTERS || /\s/u.test(secret))
-      throw new SlackRefusal(
+      throw new AppRefusal(
         "That is not a signing secret: copy it from your Slack app's Basic Information page",
       );
   }
   if (input.bot !== undefined) {
     const bots = await listContactableBots(harness, context);
     if (!bots.some((bot) => bot.id === input.bot))
-      throw new SlackRefusal(`No bot of this workspace has id ${input.bot}`);
+      throw new AppRefusal(`No bot of this workspace has id ${input.bot}`);
   }
   const sealed = secret === undefined ? undefined : await box.seal(SIGNING_SECRET_AAD, secret);
   await harness.commit(async (tx) => {

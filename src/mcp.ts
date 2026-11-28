@@ -11,6 +11,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { AppRefusal } from "./app-refusal.ts";
 import { connectorHost, type FetchLike, scrubbedDeep } from "./connectors.ts";
 import type { McpServer, McpTool } from "./apps.ts";
 import type { Outward } from "./outward.ts";
@@ -50,9 +51,6 @@ const MAX_TOOL_NAME_CHARACTERS = 64;
 export const SERVER_NAME = /^[a-z][a-z0-9-]{0,19}$/u;
 
 export const MCP_EXTENSION_NAME = "mcp";
-
-/** Why a server could not be added, in words a person reads. */
-export class McpRefusal extends Error {}
 
 /**
  * The server asked for a sign-in: it answered 401, or 403 with `insufficient_scope` (the MCP authorization spec's
@@ -502,7 +500,7 @@ export function computerMcpFetch(
     if (port === undefined) return fetch(request);
     const servers = computer();
     if (servers === undefined)
-      throw new McpRefusal("This workspace has no computer for a server on localhost");
+      throw new AppRefusal("This workspace has no computer for a server on localhost");
     return servers.fetch(port, request);
   };
 }
@@ -516,19 +514,19 @@ export function mcpUrl(input: string): URL {
   try {
     url = new URL(input.trim());
   } catch {
-    throw new McpRefusal(`"${input}" is not a full https:// URL of an MCP server`);
+    throw new AppRefusal(`"${input}" is not a full https:// URL of an MCP server`);
   }
   if (url.username !== "" || url.password !== "")
-    throw new McpRefusal("An MCP server's URL carries no password");
+    throw new AppRefusal("An MCP server's URL carries no password");
   if (computerPort(url) !== undefined) return url;
   if (url.protocol !== "https:")
-    throw new McpRefusal(
+    throw new AppRefusal(
       "An MCP server is added by its https:// URL, or by http://localhost:<port>/… when it runs on the workspace's computer",
     );
   try {
     connectorHost(url.hostname);
   } catch (error) {
-    throw new McpRefusal(error instanceof Error ? error.message : String(error));
+    throw new AppRefusal(error instanceof Error ? error.message : String(error));
   }
   return url;
 }
@@ -555,17 +553,17 @@ export async function startCommandServer(
 ): Promise<URL> {
   const servers = computer.servers;
   if (servers === undefined)
-    throw new McpRefusal("This workspace's computer cannot run a server for a command");
+    throw new AppRefusal("This workspace's computer cannot run a server for a command");
   const busy = new Set([...(await servers.listening()), ...taken]);
   let port = FIRST_BRIDGE_PORT;
   while (busy.has(port)) port++;
   if (port > LAST_BRIDGE_PORT)
-    throw new McpRefusal("Every port for command servers is taken; remove one first");
+    throw new AppRefusal("Every port for command servers is taken; remove one first");
   await launchBridge(computer, servers, name, port, command);
   for (let waited = 0; !(await servers.listening()).includes(port); waited += 500) {
     if (waited >= BRIDGE_START_MS) {
       await servers.stop(port);
-      throw new McpRefusal(`The command did not start a server on the computer: ${command}`);
+      throw new AppRefusal(`The command did not start a server on the computer: ${command}`);
     }
     await wait(500);
   }

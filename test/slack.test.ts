@@ -31,7 +31,6 @@ import {
   setSlack,
   SLACK_PREFIX,
   SLACK_THREAD_TOOLS,
-  SlackRefusal,
   SlackThread,
   slackView,
   verifySlackSignature,
@@ -531,7 +530,7 @@ describe("a bot in Slack", () => {
     // A bot that is not one of the workspace's is refused.
     await expect(
       setSlack(world.harness, world.box, { bot: 999, by: "kim" }, context),
-    ).rejects.toBeInstanceOf(SlackRefusal);
+    ).rejects.toThrow("No bot of this workspace has id 999");
     await world.harness.close(context);
   });
 

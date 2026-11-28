@@ -16,7 +16,6 @@ import {
 } from "./app-actions.ts";
 import {
   type AppAccount,
-  AppRefusal,
   type AppStatus,
   appStatus,
   type InstalledApp,
@@ -27,26 +26,20 @@ import {
   signInOf,
   signersOf,
 } from "./apps.ts";
+import { AppRefusal } from "./app-refusal.ts";
 import { CATALOG, type CatalogEntry, catalogEntry, listedEntries } from "./catalog.ts";
-import { ConnectorRefusal, type FetchLike } from "./connectors.ts";
-import {
-  enableTools,
-  type McpComputer,
-  McpRefusal,
-  type McpPort,
-  type McpRegistry,
-} from "./mcp.ts";
+import type { FetchLike } from "./connectors.ts";
+import { enableTools, type McpComputer, type McpPort, type McpRegistry } from "./mcp.ts";
 import {
   type Callback,
   type CallbackOutcome,
   finishSignIn,
   type OAuthHost,
-  SignInRefusal,
   startSignIn,
 } from "./oauth.ts";
 import type { WorkspaceSelector } from "./workspaces.ts";
 import { type SecretBox, SecretsUnavailable, SecretUnreadable } from "./secrets.ts";
-import { removeSlack, setSlack, SlackRefusal, type SlackView, slackView } from "./slack.ts";
+import { removeSlack, setSlack, type SlackView, slackView } from "./slack.ts";
 import {
   answerForm,
   formSummary,
@@ -56,7 +49,6 @@ import {
   type SecureForm,
   vaultView,
   type VaultLoginSummary,
-  VaultRefusal,
 } from "./vault.ts";
 
 /**
@@ -433,15 +425,7 @@ export async function completeSignIn(
 }
 
 const refused = (error: unknown): AppsAnswer | undefined => {
-  if (
-    error instanceof ConnectorRefusal ||
-    error instanceof McpRefusal ||
-    error instanceof AppRefusal ||
-    error instanceof SignInRefusal ||
-    error instanceof VaultRefusal ||
-    error instanceof SlackRefusal ||
-    error instanceof SecretUnreadable
-  )
+  if (error instanceof AppRefusal || error instanceof SecretUnreadable)
     return { ok: false, status: 400, error: error.message };
   if (error instanceof SecretsUnavailable) return { ok: false, status: 503, error: error.message };
   return undefined;

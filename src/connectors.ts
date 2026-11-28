@@ -8,6 +8,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { extractWWWAuthenticateParams } from "@modelcontextprotocol/client";
+import { AppRefusal } from "./app-refusal.ts";
 import type { Outward } from "./outward.ts";
 import { Apps, appStatus, type InstalledApp, type Signer, serverUrl, signersOf } from "./apps.ts";
 import { CATALOG, type CatalogEntry, catalogEntry, listedEntries } from "./catalog.ts";
@@ -25,9 +26,6 @@ import type { SecretBox } from "./secrets.ts";
  * on Cursor's connector backend, and the Bot invokes tools without receiving them",
  * https://docs.x.ai/grok-bot/computer-and-apps#connect-an-app).
  */
-
-/** Why a connector could not be added, in words a person or the model reads. */
-export class ConnectorRefusal extends Error {}
 
 /** The longest credential a pasted token keeps: a token or a key, not a document. */
 export const MAX_CREDENTIAL_CHARACTERS = 4_096;
@@ -55,7 +53,7 @@ const RESERVED_HEADERS = new Set([
 export function connectorHost(input: string): string {
   const host = input.trim().toLowerCase().replace(/\.$/u, "");
   if (!HOST.test(host) || isLocalHost(host))
-    throw new ConnectorRefusal(
+    throw new AppRefusal(
       `"${input}" is not a public host name such as api.example.com: name the host alone, with no https:// or path`,
     );
   return host;
@@ -65,18 +63,17 @@ export function connectorHost(input: string): string {
 export function credentialHeaderName(input: string): string {
   const header = input.trim();
   if (!HEADER.test(header) || RESERVED_HEADERS.has(header.toLowerCase()))
-    throw new ConnectorRefusal(`"${input}" is not a header a credential can go in`);
+    throw new AppRefusal(`"${input}" is not a header a credential can go in`);
   return header;
 }
 
 /** A pasted token or key, trimmed, or the reason it is not one. */
 export function credentialText(input: string): string {
   const credential = input.trim();
-  if (credential === "") throw new ConnectorRefusal("A connector needs its token or key");
+  if (credential === "") throw new AppRefusal("A connector needs its token or key");
   if (credential.length > MAX_CREDENTIAL_CHARACTERS)
-    throw new ConnectorRefusal(`A token is ${MAX_CREDENTIAL_CHARACTERS} characters at most`);
-  if (/[\r\n]/u.test(credential))
-    throw new ConnectorRefusal("A token is one line: it goes in a header");
+    throw new AppRefusal(`A token is ${MAX_CREDENTIAL_CHARACTERS} characters at most`);
+  if (/[\r\n]/u.test(credential)) throw new AppRefusal("A token is one line: it goes in a header");
   return credential;
 }
 
@@ -84,7 +81,7 @@ export function credentialText(input: string): string {
 export function credentialPrefix(header: string, input: string | undefined): string {
   const prefix = input ?? (header.toLowerCase() === "authorization" ? "Bearer " : "");
   if (prefix.length > 40 || /[\r\n]/u.test(prefix))
-    throw new ConnectorRefusal("The prefix is a short word such as Bearer");
+    throw new AppRefusal("The prefix is a short word such as Bearer");
   return prefix;
 }
 
@@ -758,7 +755,7 @@ function requestAppTool(catalog: readonly CatalogEntry[]): ToolRegistration {
     execute: async ({ app }: { app: string }, api, context) => {
       const entry = catalogEntry(listed, app.trim().toLowerCase());
       if (entry === undefined)
-        throw new ConnectorRefusal(
+        throw new AppRefusal(
           "Choose a listed app ID: " + (listed.map(({ id }) => id).join(", ") || "none"),
         );
       const apps = await readAppsSection(api, context);

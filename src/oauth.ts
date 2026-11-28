@@ -1,3 +1,4 @@
+import { AppRefusal } from "./app-refusal.ts";
 import { decodeBase64Url } from "./base64url.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
@@ -187,9 +188,6 @@ export type TokenSet = {
   };
 };
 
-/** Why a sign-in could not start or finish, in words a person reads. */
-export class SignInRefusal extends Error {}
-
 const encoder = new TextEncoder();
 
 export async function sha256(text: string): Promise<string> {
@@ -376,7 +374,7 @@ class SignInProvider implements OAuthClientProvider {
     // spec's security considerations), rather than sent a challenge it may ignore.
     const methods = state.authorizationServerMetadata?.code_challenge_methods_supported;
     if (methods === undefined || !methods.includes("S256"))
-      throw new SignInRefusal(
+      throw new AppRefusal(
         "The app's sign-in server does not say it supports PKCE (S256), which a sign-in here requires",
       );
     this.staged.discovery = state;
@@ -466,23 +464,23 @@ export async function startSignIn(
   const app = ((await host.harness.snapshot(Apps, host.context))?.apps ?? []).find(
     (each) => each.id === start.app,
   );
-  if (app === undefined) throw new SignInRefusal("No such app");
+  if (app === undefined) throw new AppRefusal("No such app");
   const url = serverUrl(app, host.catalog);
   if (url === undefined || signInOf(app, host.catalog) !== "oauth")
-    throw new SignInRefusal(`${app.title} does not sign in with its provider`);
+    throw new AppRefusal(`${app.title} does not sign in with its provider`);
   const previous = app.accounts.find((each) => each.id === start.account);
   if (start.account !== undefined && previous === undefined)
-    throw new SignInRefusal("No such account");
+    throw new AppRefusal("No such account");
   const label = (start.label ?? "").trim();
-  if (label.length > 40) throw new SignInRefusal("A label is a word or two, such as work");
+  if (label.length > 40) throw new AppRefusal("A label is a word or two, such as work");
   // A bot picks an account by its label, so two accounts of one app never share one.
   if (
     label !== "" &&
     app.accounts.some((each) => each.label === label && each.id !== start.account)
   )
-    throw new SignInRefusal(`${app.title} already has an account labelled ${label}`);
+    throw new AppRefusal(`${app.title} already has an account labelled ${label}`);
   if (start.account === undefined && app.accounts.length >= MAX_ACCOUNTS_PER_APP)
-    throw new SignInRefusal(`${app.title} already has ${MAX_ACCOUNTS_PER_APP} accounts`);
+    throw new AppRefusal(`${app.title} already has ${MAX_ACCOUNTS_PER_APP} accounts`);
   const redirectUri = `${start.origin}${CALLBACK_PATH}`;
   const state = `${selectorTag(start.selector)}.${randomHex(32)}`;
   const own = await customClient(host, app);
@@ -513,8 +511,8 @@ export async function startSignIn(
       ...(scope === undefined ? {} : { scope }),
     });
   } catch (error) {
-    if (error instanceof SignInRefusal) throw error;
-    throw new SignInRefusal(`${app.title}'s sign-in could not start: ${words(error)}`);
+    if (error instanceof AppRefusal) throw error;
+    throw new AppRefusal(`${app.title}'s sign-in could not start: ${words(error)}`);
   }
   const { authorizeUrl, verifier, discovery, client } = provider.staged;
   if (
@@ -523,7 +521,7 @@ export async function startSignIn(
     verifier === undefined ||
     discovery === undefined
   )
-    throw new SignInRefusal(`${app.title}'s sign-in server did not ask for a sign-in`);
+    throw new AppRefusal(`${app.title}'s sign-in server did not ask for a sign-in`);
   const id = `${selectorTag(start.selector)}.${randomHex(16)}`;
   const chosen = own ?? client?.info;
   const requestedScope = authorizeUrl.searchParams.get("scope");
@@ -563,7 +561,7 @@ export async function startSignIn(
     const doc = await tx.doc(SignIns);
     doc.signIns = doc.signIns.filter((each) => each.expiresAt > now);
     if (doc.signIns.length >= MAX_OPEN_SIGN_INS)
-      throw new SignInRefusal(`${MAX_OPEN_SIGN_INS} sign-ins already wait; finish one first`);
+      throw new AppRefusal(`${MAX_OPEN_SIGN_INS} sign-ins already wait; finish one first`);
     doc.signIns.push(record);
     if (sealedClient !== undefined) {
       const clients = await tx.doc(OAuthClients);
