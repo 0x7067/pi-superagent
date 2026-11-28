@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -121,10 +130,13 @@ test(
       const [data] = await reply;
       assert.equal(JSON.parse(data.toString()).id, 1);
 
+      const update = join(cwd, ".worker.js.update");
       await writeFile(
-        join(cwd, "worker.js"),
+        update,
         'export class AddedExport {}\nexport default { fetch: () => new Response("after") };\n',
       );
+      // Publish one complete edit to the watcher. An in-place write can trigger multiple restarts.
+      await rename(update, join(cwd, "worker.js"));
       await until(
         () => log.includes("Worker exports have changed.") && log.includes("server restarted."),
         "Vite did not restart with the debugger attached",
