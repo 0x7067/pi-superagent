@@ -735,18 +735,6 @@ export type ChatManageAction =
   | { readonly kind: "pin"; readonly pinned: boolean }
   | { readonly kind: "delete" };
 
-/**
- * Whether a conversation belongs to the session by its record alone: the main one, or one a task owns. A chat a
- * person started is the session's too, which its record cannot say; see `chat` in src/person-chat.ts.
- */
-export const inSession = ({
-  id,
-  owner,
-}: {
-  readonly id: number;
-  readonly owner?: unknown;
-}): boolean => id === ROOT_CONVERSATION_ID || owner !== undefined;
-
 /** An instruction the session will deliver to itself later: one a person may want to see or cancel. */
 export interface ScheduledSummary {
   /** The schedule's id, as the `schedule` tool reports it. */

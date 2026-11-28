@@ -11,8 +11,15 @@ import {
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { MadeForks } from "../fork.ts";
-import { chatName, PersonChat, type PersonChatValue, pictureOf } from "../person-chat.ts";
-import { type ConversationSummary, inSession } from "../protocol.ts";
+import {
+  chatName,
+  isRootOrTaskOwned,
+  PersonChat,
+  type PersonChatValue,
+  pictureOf,
+  readPersonChat,
+} from "../person-chat.ts";
+import type { ConversationSummary } from "../protocol.ts";
 import { chatFailed, FailedRows } from "../row-failure.ts";
 import { entrySaid, lastSaidBack } from "../said.ts";
 import { CONVERSATION_PAGE_SIZE, type SessionHost } from "./host.ts";
@@ -97,8 +104,8 @@ export class ConversationRows {
     const conversations: ConversationSummary[] = [];
     for (const record of records) {
       if (deleting(record.id)) continue;
-      const chat = await this.#personChat(record.id);
-      if (!inSession(record) && chat === undefined) continue;
+      const chat = await readPersonChat(harness, record.id, BACKGROUND_CONTEXT);
+      if (!isRootOrTaskOwned(record) && chat === undefined) continue;
       const forkTitle = forkTitles[String(record.id)];
       // Task-owned conversations still carry the links Activity needs. Only visible rows get a line and failed state.
       const shown = hasRow(record.id, chat, forkTitle);
@@ -154,17 +161,12 @@ export class ConversationRows {
       BACKGROUND_CONTEXT,
     );
     if (record === undefined) return;
-    const chat = await this.#personChat(id);
+    const chat = await readPersonChat(host.harness, id, BACKGROUND_CONTEXT);
     if (!hasRow(id, chat, forkTitle)) return;
     const said = await this.#lastSaid(id);
     // An explicit false clears a previously failed row. An absent status leaves the client’s status alone.
     if (said === "" && failed === undefined) return;
     publish(summary({ record, chat, forkTitle, said, failed }));
-  }
-
-  async #personChat(id: ConversationId): Promise<PersonChatValue | undefined> {
-    const chat = await this.#options.host.harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT);
-    return chat?.chat === true ? chat : undefined;
   }
 
   #chatFailed(live: LiveState | undefined): Promise<boolean> {
