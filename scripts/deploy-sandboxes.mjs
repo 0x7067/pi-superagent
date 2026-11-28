@@ -56,6 +56,7 @@ const inputs = workingTree([
     .map((name) => `src/sandbox/${name}`),
   "wrangler.sandboxes.jsonc",
   "vite.sandboxes.config.ts",
+  "scripts/nimbus-runtime-catalog.mjs",
   "pnpm-lock.yaml",
   "browser",
 ]);

@@ -23,7 +23,7 @@
 // `.dev.vars.example`, EMAIL_DOMAIN (the domain whose mail reaches the workspaces), and any var (GITHUB_REPO,
 // MAIN_MODEL, ...), which overrides this script's defaults below.
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   cpSync,
   existsSync,
@@ -36,22 +36,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createRequire } from "node:module";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseEnv } from "node:util";
+import { installedRuntimeCatalog } from "./nimbus-runtime-catalog.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const AGENT_CONFIG = join(root, "dist/pi_superagent/wrangler.json");
 const SANDBOXES_CONFIG = join(root, "dist-sandboxes/pi_superagent_sandboxes/wrangler.json");
 const AI_CONFIG = join(root, "selfhost/ai.jsonc");
 const wrangler = join(root, "node_modules/.bin/wrangler");
-// The computer's runtimes beyond those Nimbus bundles (Node, npm and Bun): production's bucket holds the same ones.
-const RUNTIMES = [
-  "@nimbus-sh/runtime-cpython",
-  "@nimbus-sh/runtime-clang",
-  "@nimbus-sh/runtime-ruby",
-];
 const RUNTIME_BUCKET = "nimbus-runtime-cache-public";
 // Dex's client for oauth2-proxy (selfhost/compose.yml): the audience of the ID tokens the agent accepts.
 const CLIENT_ID = "pi-superagent";
@@ -136,8 +130,6 @@ function build() {
   run("pnpm", ["exec", "vite", "build"]);
 }
 
-const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-
 /**
  * Puts the runtimes' files, their manifests and a catalog naming them into the local runtime bucket, as
  * `pnpm nimbus:runtimes` does for production's, and answers the catalog's pin. The catalog is built
@@ -145,47 +137,24 @@ const sha256 = (data) => createHash("sha256").update(data).digest("hex");
  * a new catalog beside the old.
  */
 function seed(state) {
-  const require = createRequire(join(root, "package.json"));
-  const runtimes = {};
-  const uploads = [];
-  for (const pkg of RUNTIMES) {
-    const manifestPath = require.resolve(`${pkg}/manifest.json`);
-    const bytes = readFileSync(manifestPath);
-    const { name, version, license, files } = JSON.parse(bytes.toString("utf8"));
-    const manifest = `manifests/${name}-${version}.json`;
-    for (const { content } of files) uploads.push([content, join(dirname(manifestPath), content)]);
-    uploads.push([manifest, manifestPath, "application/json"]);
-    runtimes[name] = {
-      default: version,
-      versions: {
-        [version]: {
-          manifest,
-          manifest_sha256: sha256(bytes),
-          license,
-          size_bytes: files.reduce((total, file) => total + file.size, 0),
-        },
-      },
-    };
-  }
-  const catalog = JSON.stringify({ version: 1, runtimes });
-  const pin = sha256(catalog);
+  const { assets, bytes, key, pin } = installedRuntimeCatalog("selfhost");
   const own = join(state, "selfhost");
   const seeded = join(own, `runtimes-${pin}`);
   if (existsSync(seeded)) return pin;
-  say(`seeding the computer's runtimes (${RUNTIMES.join(", ")})`);
+  say("seeding the computer's runtimes");
   mkdirSync(own, { recursive: true });
   const catalogFile = join(own, "catalog.json");
-  writeFileSync(catalogFile, catalog);
+  writeFileSync(catalogFile, bytes);
   // The catalog goes last: a seed cut short leaves no catalog naming files that are not there.
-  uploads.push([`catalog/sha256/${pin}.json`, catalogFile, "application/json"]);
-  for (const [key, file, type] of uploads)
+  const catalogAsset = { key, path: catalogFile, type: "application/json" };
+  for (const { key, path, type } of [...assets, catalogAsset])
     run(wrangler, [
       "r2",
       "object",
       "put",
       `${RUNTIME_BUCKET}/${key}`,
       "--file",
-      file,
+      path,
       "--local",
       "--persist-to",
       state,
