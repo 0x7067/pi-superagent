@@ -24,6 +24,7 @@ import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import type { SecretBox } from "./secrets.ts";
 import { Anchor, BACKGROUND, textOf } from "./subagents.ts";
 import type { EventGate } from "./triggers.ts";
+import { reportError } from "./worker-log.ts";
 
 /**
  * Slack: a person mentions a bot in a channel or a thread, or sends it a direct message, and the bot answers in the
@@ -696,13 +697,9 @@ export function createSlackExtension(config: SlackRepliesConfig) {
           }
           // A post Slack refused, or one that ran out of tries, is logged and the next reply still goes.
           if (!posted.ok)
-            console.error(
-              JSON.stringify({
-                message: "Posting a Slack reply failed",
-                conversationId: runtime.conversationId,
-                error: posted.error,
-              }),
-            );
+            reportError("Posting a Slack reply failed", posted.error, {
+              conversationId: runtime.conversationId,
+            });
           if (sent + 1 < answers.length) {
             await runtime.commit(
               () => ({ status: "running", checkpoint: { phase: "post", sent: sent + 1 } }),

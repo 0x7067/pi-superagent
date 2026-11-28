@@ -3,6 +3,7 @@ import type { ConversationId, Cursor, Storage } from "@earendil-works/pi-durable
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { isRootOrTaskOwned, PersonChat } from "../person-chat.ts";
 import { CONVERSATION_PAGE_SIZE } from "./host.ts";
+import { logEvent } from "../worker-log.ts";
 
 /** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
 async function unmarkedConversations(
@@ -48,8 +49,6 @@ export async function removeLegacyConversationsBeforeOpen(
     "owned-tree",
   );
   if (removed.deleted.length > 0 || removed.kept.length > 0) {
-    console.log(
-      JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
-    );
+    logEvent("Removed conversations the session does not hold", removed);
   }
 }

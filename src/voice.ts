@@ -10,6 +10,7 @@ import {
 } from "./protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { admitPrompt } from "./prompt-identity.ts";
+import { reportError } from "./worker-log.ts";
 
 /**
  * Workers AI's Whisper large-v3-turbo, the current Whisper model of its speech-to-text list
@@ -128,12 +129,7 @@ export async function admitVoiceNote(
   try {
     heard = await deps.transcribe(note.audio, note.type);
   } catch (error) {
-    console.error(
-      JSON.stringify({
-        message: "Transcribing a voice note failed",
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
+    reportError("Transcribing a voice note failed", error);
     return { ok: false, error: VOICE_REFUSALS.failed };
   }
   const seconds = heard.seconds ?? note.durationMs / 1000;

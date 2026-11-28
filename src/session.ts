@@ -161,6 +161,7 @@ import {
   storedSpendPool,
 } from "./session/settings.ts";
 import { createTrigger, deleteTrigger, hook, triggers, triggerUrl } from "./session/triggers.ts";
+import { logEvent, reportError } from "./worker-log.ts";
 
 const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
   Response.json(body, { status, headers });
@@ -169,20 +170,6 @@ const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
 const deviceIssuedAt = (request: Request): number | undefined => {
   const value = Number(request.headers.get(DEVICE_ISSUED_HEADER) ?? "");
   return request.headers.has(DEVICE_ISSUED_HEADER) && Number.isFinite(value) ? value : undefined;
-};
-
-const reportError = (
-  message: string,
-  error: unknown,
-  details: Readonly<Record<string, unknown>> = {},
-): void => {
-  console.error(
-    JSON.stringify({
-      message,
-      ...details,
-      error: error instanceof Error ? error.message : String(error),
-    }),
-  );
 };
 
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
@@ -471,16 +458,17 @@ export class Session extends DurableObject<SessionEnv> {
   readonly #commands: CommandHandlers = {
     "client.report": async (_host, socket, command) => {
       // The record of a failure the Worker cannot see: it goes to the log, with who was there.
-      console.error(
-        JSON.stringify({
-          message: "Client reported a failure",
+      logEvent(
+        "Client reported a failure",
+        {
           kind: command.kind,
           report: command.message,
           detail: command.detail,
           build: command.build,
           route: command.route,
           username: connectionState(socket)?.username ?? "",
-        }),
+        },
+        "error",
       );
     },
     "presence.typing": async (_host, socket, command) => {
@@ -761,8 +749,7 @@ export class Session extends DurableObject<SessionEnv> {
     // Today's connectors and MCP servers become the workspace's apps once (docs/adr/0002-connectors.md), before
     // anything signs a request or lists a tool.
     const migrated = await migrateApps(harness, BACKGROUND_CONTEXT);
-    if (migrated > 0)
-      console.log(JSON.stringify({ message: "Moved connectors into apps", migrated }));
+    if (migrated > 0) logEvent("Moved connectors into apps", { migrated });
     // The apps' MCP tools are in the registry before any bot is configured or runs, built from the lists the
     // servers answered when they were added: no server is asked at a start.
     agent.mcp.refresh(serversOf(await readApps(harness, BACKGROUND_CONTEXT), CATALOG));

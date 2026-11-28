@@ -16,6 +16,7 @@ import {
   type WorkspaceSummary,
   workspaceSessionName,
 } from "./workspaces.ts";
+import { logEvent, reportError } from "./worker-log.ts";
 
 /** One session as the landing page lists it. */
 export type SessionListing = {
@@ -308,13 +309,9 @@ export class SessionIndex extends DurableObject<Env> {
       try {
         await this.env.SESSIONS.getByName(workspaceSessionName(id)).eraseWorkspace();
       } catch (error) {
-        console.error(
-          JSON.stringify({
-            message: "Erasing a deleted workspace failed; the directory tries again",
-            workspace: id,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        reportError("Erasing a deleted workspace failed; the directory tries again", error, {
+          workspace: id,
+        });
         return false;
       }
       this.ctx.storage.transactionSync(() => {
@@ -394,20 +391,14 @@ export class SessionIndex extends DurableObject<Env> {
           if (this.#holds("instance_repositories"))
             this.ctx.storage.sql.exec("DELETE FROM instance_repositories WHERE id = ?", id);
           this.ctx.storage.sql.exec("DELETE FROM instances WHERE id = ?", id);
-          console.log(
-            JSON.stringify({ message: "Erased a retired shared instance", instance: id }),
-          );
+          logEvent("Erased a retired shared instance", { instance: id });
         }
         await this.ctx.storage.delete(key);
       } catch (error) {
         done = false;
-        console.error(
-          JSON.stringify({
-            message: "Erasing a retired shared instance failed; the directory tries again",
-            instance: id,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        reportError("Erasing a retired shared instance failed; the directory tries again", error, {
+          instance: id,
+        });
       }
     }
     return done;

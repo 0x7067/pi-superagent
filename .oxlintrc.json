@@ -11,6 +11,24 @@
   ],
   "overrides": [
     {
+      "files": ["src/**/*.ts"],
+      "excludeFiles": ["src/client/**", "src/sandbox/**", "src/worker-log.ts"],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "globals": [
+              {
+                "name": "console",
+                "message": "Write structured Worker events with logEvent or reportError from worker-log."
+              }
+            ],
+            "checkGlobalObject": true
+          }
+        ]
+      }
+    },
+    {
       "files": ["src/session/**/*.ts"],
       "rules": {
         "no-restricted-imports": [
