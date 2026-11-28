@@ -8,10 +8,18 @@
 // s-busy holds six pieces of work live at once, for a sheet watched while the session updates: POST /test/activity
 // {"tasks": "busy", "step": n} sends step n of busyGraph (2 changes only what no row shows, 3 what one row says, 4
 // puts a working row to sleep, 5 starts a second background subagent).
-import { json, send, sockets, type Command, type Feature, type Socket } from "../core.ts";
+import {
+  json,
+  send,
+  sockets,
+  workspaceSockets,
+  type Command,
+  type Feature,
+  type Socket,
+} from "../core.ts";
 
 /** Two scheduled instructions: one that recurs and one that happens once. */
-const scheduledTwo = () => [
+const scheduledTwo = (state: ScheduleState) => [
   {
     id: "sch1",
     title: "Dependency check",
@@ -24,7 +32,7 @@ const scheduledTwo = () => [
     timezone: "Portugal",
     // Its third occurrence: the routine keeps the first one's id, and its last two runs under it.
     routine: "sch-1",
-    runs: testedRoutines.has("sch-1")
+    runs: state.tested.has("sch-1")
       ? [{ id: "sch-test", outcome: "succeeded", at: 1_700_050_000_000 }, ...routineRuns()]
       : routineRuns(),
     // Research's routine, in its whole words.
@@ -41,16 +49,34 @@ const scheduledTwo = () => [
   },
 ];
 
-/** The instructions a person cancelled in this test, as the Worker would drop them from the list. */
-const scheduledCancelled = new Set<string>();
-/** The instructions a person paused in this test, as the Worker marks them in the list. */
-const scheduledPaused = new Set<string>();
-const testedRoutines = new Set<string>();
-const scheduledLeft = (): unknown[] =>
-  scheduledTwo()
-    .filter((each) => !scheduledCancelled.has(each.id))
-    .map((each) => (scheduledPaused.has(each.id) ? { ...each, paused: true } : each));
+type ScheduleState = {
+  cancelled: Set<string>;
+  paused: Set<string>;
+  tested: Set<string>;
+};
+
+const schedules = new Map<string, ScheduleState>();
 let lastCancelled = "";
+
+function schedulesIn(workspace: string): ScheduleState {
+  let state = schedules.get(workspace);
+  if (state === undefined) {
+    state = { cancelled: new Set(), paused: new Set(), tested: new Set() };
+    schedules.set(workspace, state);
+  }
+  return state;
+}
+
+const scheduledLeft = (state: ScheduleState): unknown[] =>
+  scheduledTwo(state)
+    .filter((each) => !state.cancelled.has(each.id))
+    .map((each) => (state.paused.has(each.id) ? { ...each, paused: true } : each));
+
+function publishSchedules(socket: Socket, state: ScheduleState): void {
+  const scheduled = scheduledLeft(state);
+  for (const peer of workspaceSockets(socket.data.workspace, socket.data.id))
+    send(peer, { type: "session.scheduled", scheduled });
+}
 
 /** The last runs of s-activity's routine, newest first: one that succeeded and one that failed, saying why. */
 const routineRuns = (): unknown[] => [
@@ -173,45 +199,43 @@ const busyGraph = (step: number): unknown => {
 
 /** schedule.pause and schedule.resume. */
 const pauseOrResume: Command<"schedule.pause" | "schedule.resume"> = (socket, command, result) => {
-  // As the Worker does: the paused document changes, and the session sends its list with the row marked or not.
-  const id = String(command.scheduleId);
-  if (command.type === "schedule.pause") scheduledPaused.add(id);
-  else scheduledPaused.delete(id);
+  const state = schedulesIn(socket.data.workspace);
+  if (command.type === "schedule.pause") state.paused.add(command.scheduleId);
+  else state.paused.delete(command.scheduleId);
   send(socket, { ...result, ok: true });
-  for (const each of sockets) send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+  publishSchedules(socket, state);
 };
 
 export const activity: Feature = {
   select() {
-    scheduledCancelled.clear();
-    scheduledPaused.clear();
-    testedRoutines.clear();
+    schedules.clear();
     lastCancelled = "";
   },
-  snapshot: (socket: Socket) => ({
-    ...(socket.data.id === "s-shot"
-      ? { activity: activityGraph(), scheduled: scheduledLeft() }
-      : {}),
-    ...(socket.data.id === "s-activity"
-      ? { activity: activityGraph(), scheduled: scheduledLeft() }
-      : {}),
-    ...(socket.data.id === "s-busy" ? { activity: busyGraph(1), scheduled: scheduledTwo() } : {}),
-    ...(socket.data.id === "s-details" ? { scheduled: scheduledLeft() } : {}),
-  }),
+  workspaceDeleted(workspace) {
+    schedules.delete(workspace);
+  },
+  snapshot(socket) {
+    const { id, workspace } = socket.data;
+    if (id === "s-shot" || id === "s-activity")
+      return { activity: activityGraph(), scheduled: scheduledLeft(schedulesIn(workspace)) };
+    if (id === "s-busy")
+      return { activity: busyGraph(1), scheduled: scheduledTwo(schedulesIn(workspace)) };
+    if (id === "s-details") return { scheduled: scheduledLeft(schedulesIn(workspace)) };
+    return {};
+  },
   commands: {
     "schedule.test"(socket, command, result) {
-      testedRoutines.add(String(command.scheduleId));
+      const state = schedulesIn(socket.data.workspace);
+      state.tested.add(command.scheduleId);
       send(socket, { ...result, ok: true });
-      for (const each of sockets)
-        send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+      publishSchedules(socket, state);
     },
     "schedule.cancel"(socket, command, result) {
-      // As the Worker does: the instruction's delivery ends, and the session sends its list without it.
-      lastCancelled = String(command.scheduleId);
-      scheduledCancelled.add(lastCancelled);
+      const state = schedulesIn(socket.data.workspace);
+      lastCancelled = command.scheduleId;
+      state.cancelled.add(lastCancelled);
       send(socket, { ...result, ok: true });
-      for (const each of sockets)
-        send(each, { type: "session.scheduled", scheduled: scheduledLeft() });
+      publishSchedules(socket, state);
     },
     "schedule.pause": pauseOrResume,
     "schedule.resume": pauseOrResume,
@@ -235,8 +259,11 @@ export const activity: Feature = {
     (request, { url }) => {
       if (url.pathname === "/test/scheduled" && request.method === "POST") {
         return request.json().then((body: { scheduled: "none" | "two" }) => {
-          const scheduled = body.scheduled === "none" ? [] : scheduledLeft();
-          for (const socket of sockets) send(socket, { type: "session.scheduled", scheduled });
+          for (const socket of sockets) {
+            const scheduled =
+              body.scheduled === "none" ? [] : scheduledLeft(schedulesIn(socket.data.workspace));
+            send(socket, { type: "session.scheduled", scheduled });
+          }
           return json({ ok: true });
         });
       }

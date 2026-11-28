@@ -292,3 +292,49 @@ test(
     );
   },
 );
+
+test(
+  "fixture schedule and webhook changes stay in their workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-details");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const first = await connect(t, port, "ws-first");
+    const peer = await connect(t, port, "ws-first");
+    const other = await connect(t, port, "ws-other");
+    const barrier = {
+      type: "conversation.entries",
+      conversationId: 1,
+      order: "ascending",
+      limit: 1,
+    };
+    const pause = await first.command({ type: "schedule.pause", scheduleId: "sch1" });
+    assert.equal(pause.ok, true);
+    await Promise.all([peer.command(barrier), other.command(barrier)]);
+    const sawPause = (client) =>
+      client.frames.some(({ type, scheduled, session }) =>
+        (type === "session.scheduled" ? scheduled : session?.scheduled)?.some(
+          ({ id, paused }) => id === "sch1" && paused,
+        ),
+      );
+    assert.equal(sawPause(peer), true);
+    assert.equal(sawPause(other), false, "another workspace received the schedule change");
+    assert.equal(sawPause(await connect(t, port, "ws-other")), false);
+
+    const hooks = async (workspace) => {
+      const response = await request(t, port, `/api/workspaces/${workspace}/triggers`);
+      assert.equal(response.status, 200);
+      return (await response.json()).triggers;
+    };
+    const [hook] = await hooks("ws-first");
+    assert.ok(hook);
+    assert.equal((await hooks("ws-other"))[0].id, hook.id);
+    const deleted = await request(t, port, `/api/workspaces/ws-first/triggers/${hook.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(await hooks("ws-first"), []);
+    assert.equal((await hooks("ws-other"))[0].id, hook.id);
+  },
+);
