@@ -40,6 +40,7 @@ shape WorkspaceOpened
 
 // What deleting a workspace answered: `ok` once it is gone from every route, a deletion already done included.
 shape WorkspaceDeleted
+  scope: string
   ok: bool
   error: string
 

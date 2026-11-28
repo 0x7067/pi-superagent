@@ -142,20 +142,24 @@ const deleteWorkspace = async (
   scope: string,
 ): Promise<Result<"deleteWorkspace">> => {
   const generic = "Could not delete this workspace.";
-  if (!scope.startsWith(WORKSPACE_SCOPE)) return { ok: false, error: generic };
+  if (!scope.startsWith(WORKSPACE_SCOPE)) return { scope, ok: false, error: generic };
   try {
     const response = await fetch(`${origin}${scopeApi(scope)}`, {
       method: "DELETE",
       headers: authorized(token),
       redirect: "error",
     });
-    if (response.ok || response.status === 404) return { ok: true, error: "" };
+    if (response.ok || response.status === 404) return { scope, ok: true, error: "" };
     const body: unknown = await response.json().catch(() => undefined);
     const message =
       typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
-    return { ok: false, error: typeof message === "string" && message !== "" ? message : generic };
+    return {
+      scope,
+      ok: false,
+      error: typeof message === "string" && message !== "" ? message : generic,
+    };
   } catch {
-    return { ok: false, error: generic };
+    return { scope, ok: false, error: generic };
   }
 };
 

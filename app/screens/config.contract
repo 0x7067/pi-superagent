@@ -48,6 +48,7 @@ members App
       configBy = ""
       configByControl = false
       spendDraft = ""
+      workspaceDeleteError = ""
     configError = ""
     configNotice = ""
     spendError = ""
@@ -164,9 +165,11 @@ members App
   action afterWorkspaceDelete
     match workspaceDeleted
       case some(r)
-        workspaceDeleteError = r.ok ? "" : r.error
+        if r.scope == scopeId
+          workspaceDeleteError = r.ok ? "" : r.error
+          if r.ok
+            follow("/")
         if r.ok
-          follow("/")
           send spacesAgain = retryList()
       case none
         workspaceDeleteError = ""
