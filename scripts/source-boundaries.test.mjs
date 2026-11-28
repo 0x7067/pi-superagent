@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { test } from "node:test";
+
+test("lint keeps shared app runtimes separate from the Worker", (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "source-boundaries-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const write = (name, contents) => {
+    const file = resolve(root, name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, contents);
+  };
+  write(".gitignore", "/node_modules\n");
+  write("app/app.json", JSON.stringify({ typescript: { sources: { shared: "../src" } } }));
+  write("app/app.ts", 'import "./shared/client/view";');
+  write("app/server/fixture.ts", 'import "../shared/worker.ts";');
+  write("src/client/view.ts", 'export { image } from "../protocol.ts";');
+  write("src/protocol.ts", 'export { image } from "./image.ts";');
+  write("src/image.ts", 'import type { View } from "./worker.ts"; export const image = 1;');
+  write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
+
+  mkdirSync(resolve(root, "scripts"));
+  for (const file of ["source-boundaries.mjs", "source-imports.mjs"])
+    copyFileSync(resolve(import.meta.dirname, file), resolve(root, "scripts", file));
+  symlinkSync(
+    resolve(import.meta.dirname, "../node_modules"),
+    resolve(root, "node_modules"),
+    "dir",
+  );
+
+  assert.equal(spawnSync("git", ["init", "--quiet"], { cwd: root }).status, 0);
+  const check = () =>
+    spawnSync(process.execPath, ["scripts/source-boundaries.mjs"], { cwd: root, encoding: "utf8" });
+  const valid = check();
+  assert.equal(valid.status, 0, valid.stderr);
+
+  write("app/helper.ts", 'import "./server/fixture.ts";');
+  write("app/data/settings.ts", 'import "../shared/worker";');
+  write("src/client/view.ts", 'export const view = () => import("../worker.ts");');
+  write("src/protocol.ts", 'export * from "./client/view.ts";');
+  write(
+    "src/image.ts",
+    'import "cloudflare:workers"; import "fs"; import "node:path"; import "@earendil-works/pi-durable/storage/sqlite/cloudflare";',
+  );
+  const invalid = check();
+  assert.equal(invalid.status, 1, invalid.stderr);
+  assert.match(invalid.stderr, /app\/helper\.ts.*app\/server\/fixture\.ts/);
+  assert.match(invalid.stderr, /app\/data\/settings\.ts.*src\/worker\.ts/);
+  assert.match(invalid.stderr, /src\/client\/view\.ts.*src\/worker\.ts/);
+  assert.match(invalid.stderr, /src\/protocol\.ts.*src\/client\/view\.ts/);
+  assert.match(invalid.stderr, /src\/image\.ts.*cloudflare:workers/);
+  assert.match(invalid.stderr, /src\/image\.ts.*"fs"/);
+  assert.match(invalid.stderr, /src\/image\.ts.*node:path/);
+  assert.match(invalid.stderr, /src\/image\.ts.*pi-durable\/storage\/sqlite\/cloudflare/);
+});

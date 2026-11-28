@@ -1,0 +1,48 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
+import { join, resolve } from "node:path";
+import { importsOf, localImportTargets } from "./source-imports.mjs";
+
+const root = resolve(import.meta.dirname, "..");
+const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
+const shared = new Set(["src/identity.ts", "src/image.ts", "src/protocol.ts", "src/said.ts"]);
+const isClient = (file) => file.startsWith("src/client/");
+const isAppSource = (file) =>
+  file.startsWith("app/") && !file.startsWith("app/server/") && file !== "app/exact.mjs";
+const isHostModule = (specifier) =>
+  isBuiltin(specifier) ||
+  /^(?:node|cloudflare|bun):/u.test(specifier) ||
+  /^@earendil-works\/[^/]+(?:\/[^/]+)*\/(?:cloudflare|node)(?:\/|$)/u.test(specifier);
+const files = new Set(
+  execFileSync(
+    "git",
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "src", "app"],
+    { cwd: root, encoding: "utf8" },
+  )
+    .split("\0")
+    .filter((file) => /\.[cm]?[jt]s$/u.test(file) && existsSync(join(root, file))),
+);
+
+for (const file of files) {
+  const app = isAppSource(file);
+  if (!app && !isClient(file) && !shared.has(file)) continue;
+
+  const source = readFileSync(join(root, file), "utf8");
+  for (const { specifier, kind } of importsOf(file, source)) {
+    if (kind === "type") continue;
+    const targets = localImportTargets(file, specifier, mounts);
+    const target = targets.find((path) => files.has(path)) ?? targets[0];
+    if (target === undefined) {
+      if (!isHostModule(specifier)) continue;
+      console.error(`source boundary: ${file} imports host module ${JSON.stringify(specifier)}.`);
+    } else {
+      if (app && isAppSource(target)) continue;
+      if (shared.has(target) || (!shared.has(file) && isClient(target))) continue;
+      console.error(
+        `source boundary: ${file} imports ${target}. Use the shared protocol or pass data into the app instead.`,
+      );
+    }
+    process.exitCode = 1;
+  }
+}
