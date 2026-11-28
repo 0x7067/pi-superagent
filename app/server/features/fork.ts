@@ -39,7 +39,7 @@ export const fork: Feature = {
         parent: command.conversationId,
         entries: [...history, user(nextEntry, forkedId, `[kim]\n${command.direction}`)],
       });
-      for (const peer of workspaceSockets(socket))
+      for (const peer of workspaceSockets(socket.data.workspace, socket.data.id))
         send(peer, {
           type: "conversation.created",
           conversation: {

@@ -52,13 +52,16 @@ async function startFixture(t, scenario) {
   return port;
 }
 
-async function createWorkspace(t, port, id) {
+function request(t, port, path, options) {
   // oxlint-disable-next-line eslint/no-restricted-globals -- Exercise only the fixture child process on loopback.
-  const response = await fetch(`http://127.0.0.1:${port}/api/workspaces`, {
+  return fetch(`http://127.0.0.1:${port}${path}`, { ...options, signal: t.signal });
+}
+
+async function createWorkspace(t, port, id) {
+  const response = await request(t, port, "/api/workspaces", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ id }),
-    signal: t.signal,
   });
   assert.equal(response.status, 200);
 }
@@ -166,5 +169,50 @@ test(
     const empty = { ...otherDraft, text: "", quoteAuthor: "", quoteText: "" };
     assert.equal((await other.command({ type: "draft.save", draft: empty })).ok, true);
     assert.equal(await restoredDraft("ws-other"), undefined);
+  },
+);
+
+test(
+  "fixture libraries and their page grants stay in their workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-embed");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const first = await connect(t, port, "ws-first");
+    const peer = await connect(t, port, "ws-first");
+    const other = await connect(t, port, "ws-other");
+    const itemId = "p50";
+    const grant = () => ({ type: "library.grant", itemId });
+    const firstGrant = await first.command(grant());
+    const otherGrant = await other.command(grant());
+    assert.equal(firstGrant.ok, true);
+    assert.equal(otherGrant.ok, true);
+    for (const path of [firstGrant.grant, otherGrant.grant]) {
+      const response = await request(t, port, path);
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /Launch checklist/);
+    }
+
+    assert.equal(
+      (await first.command({ type: "library.manage", itemId, action: "remove" })).ok,
+      true,
+    );
+    assert.equal((await peer.command(grant())).ok, false);
+    assert.equal((await other.command(grant())).ok, true, "another workspace lost its page");
+    assert.equal(
+      peer.frames.some(({ type }) => type === "session.library"),
+      true,
+    );
+    assert.equal(
+      other.frames.some(({ type }) => type === "session.library"),
+      false,
+    );
+    assert.equal((await request(t, port, firstGrant.grant)).status, 404);
+    assert.equal((await request(t, port, otherGrant.grant)).status, 200);
+    assert.equal(
+      (await request(t, port, "/api/workspaces/ws-other/pages/p50", { redirect: "manual" })).status,
+      303,
+    );
   },
 );

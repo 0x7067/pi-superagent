@@ -39,6 +39,7 @@ export const draftsFeature: Feature = {
   select() {
     clearDrafts();
   },
+  workspaceDeleted: clearDrafts,
   connecting(socket) {
     if (socket.data.id !== "s-draft") return;
     // The draft survived a reload, but its image file is missing.

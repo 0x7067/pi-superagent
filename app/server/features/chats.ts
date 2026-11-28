@@ -20,6 +20,7 @@ export const chats: Feature = {
   select() {
     clearConversationState();
   },
+  workspaceDeleted: clearConversationState,
   // A chat the person removed for good is gone; the rest carry the name they show and the attributes of their row.
   rows: (socket) => {
     const { personChats, deletedChats } = conversationState(socket.data.workspace, socket.data.id);
