@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the pi-superagent CI image for %i from origin/main
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/pi-superagent-ci
+# Select the script and the Docker context from the same commit without updating the checkout.
+ExecStart=/bin/sh -c 'test -n "$$DOCKER_HOST" && git fetch --quiet origin main && commit=$$(git rev-parse "origin/main^{commit}") && script=$$(git show "$$commit:ci/runner/build.sh") && exec /bin/bash -c "$$script" ci/runner/build.sh "$$commit"'
+Nice=10
+IOSchedulingClass=idle
