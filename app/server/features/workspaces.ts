@@ -1,11 +1,12 @@
 // The person's workspaces, which serve no repository: listed, made, deleted, and each one's Main.
+import { WORKSPACE_DELETED_CLOSE } from "../../../src/protocol.ts";
 import {
   features,
   json,
   mode,
   send,
   sessionOf,
-  sockets,
+  workspaceSockets,
   type Feature,
   type Socket,
 } from "../core.ts";
@@ -13,12 +14,30 @@ import { conversationState } from "../conversation-state.ts";
 import { workspaceReply } from "../workspace-replies.ts";
 
 /** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
-export let primaryHeld: (() => void)[] = [];
+const primaryHeld: (() => void)[] = [];
+
+export function setPrimaryMode(primary: string): void {
+  mode.primary = primary;
+  if (primary === "ok") for (const release of primaryHeld.splice(0)) release();
+}
 /** The workspaces the person made in this run, newest first, with what waits for them in each. */
-export const workspaces: Array<{ id: string; title: string; pending?: number }> = [];
+const workspaces: Array<{ id: string; title: string; pending?: number }> = [];
 /** How many workspaces the person has made in this run, for an unnamed one's placeholder name, as the Worker numbers it. */
 let made = 0;
+let allocated = 0;
 const workspacePrimaryBots = new Map<string, number>();
+
+export function hasWorkspace(id: string): boolean {
+  return workspaces.some((workspace) => workspace.id === id);
+}
+
+function allocateWorkspace(): string {
+  let id: string;
+  do {
+    id = `ws-${++allocated}`;
+  } while (hasWorkspace(id));
+  return id;
+}
 
 function deleteWorkspace(scope: string): Response {
   const at = workspaces.findIndex((each) => each.id === scope);
@@ -27,6 +46,7 @@ function deleteWorkspace(scope: string): Response {
     return json({ error: "The workspace could not be deleted right now." }, 500);
   workspaces.splice(at, 1);
   workspacePrimaryBots.delete(scope);
+  for (const socket of workspaceSockets(scope)) socket.close(1000, WORKSPACE_DELETED_CLOSE);
   for (const feature of features) feature.workspaceDeleted?.(scope);
   return json({ deleted: true });
 }
@@ -43,7 +63,7 @@ export const workspacesFeature: Feature = {
       );
     // s-entry-held: one workspace, which a slow Worker has not opened yet (its Main is not known), for the picture of `/`
     // while it opens; scripts/app-shot.mjs waits for a live chat, so it is taken with `exact-build.mjs shot` directly.
-    mode.primary = scenario === "s-entry-held" ? "hold" : "ok";
+    setPrimaryMode(scenario === "s-entry-held" ? "hold" : "ok");
     if (scenario === "s-entry-held")
       workspaces.splice(0, workspaces.length, { id: "ws-a", title: "My workspace" });
   },
@@ -60,8 +80,8 @@ export const workspacesFeature: Feature = {
             .json()
             .catch(() => ({}))
             .then((body: { id?: unknown }) => {
-              const id = typeof body.id === "string" ? body.id : `ws-${workspaces.length + 1}`;
-              if (!workspaces.some((each) => each.id === id)) {
+              const id = typeof body.id === "string" ? body.id : allocateWorkspace();
+              if (!hasWorkspace(id)) {
                 made = workspaces.length === 0 ? 1 : made + 1;
                 workspaces.unshift({
                   id,
@@ -111,9 +131,8 @@ export const workspacesFeature: Feature = {
             return json({ ok: false, error: "Choose an active bot from this workspace." }, 400);
           if (conversationId === 1) workspacePrimaryBots.delete(scope);
           else workspacePrimaryBots.set(scope, conversationId);
-          for (const socket of sockets)
-            if (socket.data.workspace === scope)
-              send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+          for (const socket of workspaceSockets(scope, mode.scenario))
+            send(socket, { type: "session.snapshot", session: sessionOf(socket) });
           return json({ ok: true, conversationId });
         });
       }

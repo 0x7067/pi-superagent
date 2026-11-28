@@ -87,6 +87,7 @@ import {
   type ClientCommand,
   type ScheduledRun,
   REPOSITORY_RESET_CLOSE,
+  WORKSPACE_DELETED_CLOSE,
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
@@ -143,7 +144,7 @@ import { chatCommands } from "./session/chats.ts";
 import { ConversationRows } from "./session/conversation-rows.ts";
 import { computerView, controlComputer } from "./session/computer.ts";
 import { draftCommands } from "./session/drafts.ts";
-import { ERASED, finishErasure, readErasure, recordErasure } from "./session/erasure.ts";
+import { finishErasure, readErasure, recordErasure } from "./session/erasure.ts";
 import { claimEmailAddress, email as receiveEmail, emailSender } from "./session/email.ts";
 import { libraryCommands, librarySummaries, pageFile, pageGrant } from "./session/library.ts";
 import { demonstrated, promptCommands, voiceNote } from "./session/prompt.ts";
@@ -1265,7 +1266,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** Every entry point of a deleted workspace refuses: nothing it is asked reads or writes anything again. */
   #refuseErased(): void {
-    if (this.#erased || this.#deletionBegun) throw new Error(ERASED);
+    if (this.#erased || this.#deletionBegun) throw new Error(WORKSPACE_DELETED_CLOSE);
   }
 
   /**
@@ -1358,7 +1359,7 @@ export class Session extends DurableObject<SessionEnv> {
     for (const socket of this.ctx.getWebSockets()) {
       try {
         // Older web clients discard their retry queue on a terminal protocol close.
-        if (resetId === undefined) socket.close(1000, ERASED);
+        if (resetId === undefined) socket.close(1000, WORKSPACE_DELETED_CLOSE);
         else socket.close(1002, REPOSITORY_RESET_CLOSE);
       } catch {
         // A socket that closed on its own needs nothing.
@@ -1402,7 +1403,7 @@ export class Session extends DurableObject<SessionEnv> {
 
   override async webSocketMessage(socket: WebSocket, message: WSMessage): Promise<void> {
     if (this.#erased || this.#deletionBegun) {
-      socket.close(1000, ERASED);
+      socket.close(1000, WORKSPACE_DELETED_CLOSE);
       return;
     }
     if (this.#laptops.owns(socket)) {

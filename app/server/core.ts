@@ -129,9 +129,10 @@ export const sessionOf = (socket: Socket): unknown =>
   );
 
 /** The other connections the fixture's workspace can send changes to, including the sender. */
-export function* workspaceSockets(workspace: string, scenario: string) {
+export function* workspaceSockets(workspace: string, scenario?: string) {
   for (const each of sockets) {
-    if (each.data.workspace === workspace && each.data.id === scenario) yield each;
+    if (each.data.workspace === workspace && (scenario === undefined || each.data.id === scenario))
+      yield each;
   }
 }
 

@@ -97,7 +97,7 @@ import { messages } from "./features/messages.ts";
 import { transcripts, view } from "./features/transcripts.ts";
 import { triggers } from "./features/triggers.ts";
 import { voice } from "./features/voice.ts";
-import { primaryHeld, workspaces, workspacesFeature } from "./features/workspaces.ts";
+import { hasWorkspace, setPrimaryMode, workspacesFeature } from "./features/workspaces.ts";
 import { workspaceReplies } from "./workspace-replies.ts";
 
 import {
@@ -251,10 +251,7 @@ const server = Bun.serve<Data>({
             frameAncestors?: string;
             primary?: string;
           }) => {
-            if (body.primary !== undefined) {
-              mode.primary = body.primary;
-              if (mode.primary === "ok") for (const release of primaryHeld.splice(0)) release();
-            }
+            if (body.primary !== undefined) setPrimaryMode(body.primary);
             if (body.devices !== undefined) mode.devices = body.devices;
             if (body.voice !== undefined) mode.voice = body.voice;
             if (body.workspaceDelete !== undefined) mode.workspaceDelete = body.workspaceDelete;
@@ -341,8 +338,7 @@ const server = Bun.serve<Data>({
     });
     if (account !== undefined) return account;
     const space = /^\/api\/workspaces\/([^/]+)(\/.*)$/u.exec(url.pathname);
-    if (space !== null && !workspaces.some((each) => each.id === space[1]))
-      return json({ error: "Not found" }, 404);
+    if (space !== null && !hasWorkspace(space[1]!)) return json({ error: "Not found" }, 404);
     const apiPath = space === null ? url.pathname : "/api" + space[2];
     const api = routed("api", request, { url, path: apiPath, workspace: space?.[1], bearer });
     if (api !== undefined) return api;

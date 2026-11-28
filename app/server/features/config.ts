@@ -8,7 +8,7 @@ import {
   weeklyPoolProblem,
 } from "../../../src/settings.ts";
 import { spendRoute } from "../../../src/spend-route.ts";
-import { json, send, sessionOf, sockets, type Feature } from "../core.ts";
+import { json, mode, send, sessionOf, workspaceSockets, type Feature } from "../core.ts";
 import { workspaceReply } from "../workspace-replies.ts";
 
 const configSummary = (stored: SettingsDocument) => ({
@@ -25,9 +25,8 @@ function workspaceSettings(scope: string, configOverride?: SettingsDocument, spe
   });
 
   function publishConfig(): void {
-    for (const socket of sockets)
-      if (socket.data.workspace === scope)
-        send(socket, { type: "session.snapshot", session: sessionOf(socket) });
+    for (const socket of workspaceSockets(scope, mode.scenario))
+      send(socket, { type: "session.snapshot", session: sessionOf(socket) });
   }
 
   return {
@@ -69,8 +68,8 @@ function workspaceSettings(scope: string, configOverride?: SettingsDocument, spe
       }
       spendPool = usd;
       const spend = spendUsage();
-      for (const socket of sockets)
-        if (socket.data.workspace === scope) send(socket, { type: "session.spend", spend });
+      for (const socket of workspaceSockets(scope, mode.scenario))
+        send(socket, { type: "session.spend", spend });
       return { ok: true, spend };
     },
   };
@@ -94,6 +93,9 @@ export const config: Feature = {
         "",
         workspaceSettings("", { text: "record: true", by: "kim", at: 1_700_000_000_000 }, 50),
       );
+  },
+  workspaceDeleted(workspace) {
+    byWorkspace.delete(workspace);
   },
   snapshot: (socket) => settingsOf(socket.data.workspace).snapshot(),
   api: [

@@ -24,6 +24,7 @@ async function connect(t, port, workspace, username = "kim") {
   await first.promise;
   return {
     frames,
+    closed: new Promise((resolve) => socket.addEventListener("close", resolve, { once: true })),
     async command(fields) {
       const requestId = crypto.randomUUID();
       const reply = Promise.withResolvers();
@@ -213,6 +214,81 @@ test(
     assert.equal(
       (await request(t, port, "/api/workspaces/ws-other/pages/p50", { redirect: "manual" })).status,
       303,
+    );
+  },
+);
+
+test(
+  "creating a workspace after deletion always opens a fresh workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    const create = async () => {
+      const response = await request(t, port, "/api/workspaces", { method: "POST" });
+      assert.equal(response.status, 200);
+      return (await response.json()).workspace.id;
+    };
+    const first = await create();
+    const middle = await create();
+    const newest = await create();
+    const removed = await request(t, port, `/api/workspaces/${middle}`, { method: "DELETE" });
+    assert.equal(removed.status, 200);
+    const next = await create();
+    assert.ok(![first, middle, newest].includes(next), "new workspace reused an earlier address");
+    const listed = await request(t, port, "/api/workspaces");
+    assert.deepEqual(
+      (await listed.json()).workspaces.map(({ id }) => id),
+      [next, newest, first],
+    );
+  },
+);
+
+test(
+  "deleting a fixture workspace clears its settings and closes its connections",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    await createWorkspace(t, port, "ws-deleted");
+    await createWorkspace(t, port, "ws-kept");
+    const deleted = await connect(t, port, "ws-deleted");
+    const kept = await connect(t, port, "ws-kept");
+    const settings = (workspace, resource, body) =>
+      request(
+        t,
+        port,
+        `/api/workspaces/${workspace}/${resource}`,
+        body === undefined
+          ? undefined
+          : {
+              method: "PUT",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            },
+      );
+    const text = "record: true";
+    assert.equal((await settings("ws-deleted", "config", { text })).status, 200);
+    assert.equal((await settings("ws-deleted", "spend", { usd: 50 })).status, 200);
+    assert.equal((await settings("ws-kept", "spend", { usd: 80 })).status, 200);
+    const deletion = await request(t, port, "/api/workspaces/ws-deleted", { method: "DELETE" });
+    assert.equal(deletion.status, 200);
+    assert.equal((await settings("ws-deleted", "config")).status, 404);
+    await createWorkspace(t, port, "ws-deleted");
+    assert.equal((await (await settings("ws-deleted", "config")).json()).override, undefined);
+    assert.equal((await (await settings("ws-deleted", "spend")).json()).poolUsd, undefined);
+    assert.equal((await (await settings("ws-kept", "spend")).json()).poolUsd, 80);
+    const closed = await deleted.closed;
+    assert.equal(closed.code, 1000);
+    assert.equal(closed.reason, "This workspace was deleted");
+    assert.equal(
+      (
+        await kept.command({
+          type: "conversation.entries",
+          conversationId: 1,
+          order: "ascending",
+          limit: 1,
+        })
+      ).ok,
+      true,
     );
   },
 );

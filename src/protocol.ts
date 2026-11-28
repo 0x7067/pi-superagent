@@ -24,6 +24,7 @@ export const ROOT_CONVERSATION_ID = 1;
  * forgets that token and asks for another rather than reconnecting with it.
  */
 export const DEVICE_SIGNED_OUT = "This device was signed out";
+export const WORKSPACE_DELETED_CLOSE = "This workspace was deleted";
 export const REPOSITORY_RESET_CLOSE = "The repository workspace was reset. Reload to continue.";
 
 /**
