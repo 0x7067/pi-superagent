@@ -1,5 +1,5 @@
 use Stamp from "./parts.contract"
-use Config, Live, Mono, SpendWrite, Time, WorkspaceDeleted, routeView, scopePath from "./shapes.contract"
+use Config, Live, Mono, Time, WorkspaceReply, routeView, scopePath from "./shapes.contract"
 
 members App
   // The name a person types to confirm deleting the workspace, and why the last deletion was refused.
@@ -18,15 +18,15 @@ members App
   state spendError = ""
   state spendNotice = ""
   mutation configRead as shape Config then afterConfigRead
-  mutation configCleared as shape Config then afterConfigClear
-  mutation configSaved as shape Config then afterConfigSave
-  mutation spendSet as shape SpendWrite then afterSpendSet
+  mutation configCleared as shape WorkspaceReply then afterConfigClear
+  mutation configSaved as shape WorkspaceReply then afterConfigSave
+  mutation spendSet as shape WorkspaceReply then afterSpendSet
   state spendSetScope = ""
   derive spendSetPending = spendSetScope == scopeId and pending(spendSet)
-  mutation spendCleared as shape SpendWrite then afterSpendClear
+  mutation spendCleared as shape WorkspaceReply then afterSpendClear
   state spendClearedScope = ""
   derive spendClearedPending = spendClearedScope == scopeId and pending(spendCleared)
-  mutation workspaceDeleted as shape WorkspaceDeleted then afterWorkspaceDelete
+  mutation workspaceDeleted as shape WorkspaceReply then afterWorkspaceDelete
   derive workspaceDeletedPending = pending(workspaceDeleted)
   // The name of the workspace a person created that is open: what its deletion is confirmed with.
   derive spaceName = match spaceList.filter(w => `ws:${w.id}` == scopeId).at(0) { case some(w) => w.title, case none => "" }

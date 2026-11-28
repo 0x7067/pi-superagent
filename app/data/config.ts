@@ -1,19 +1,9 @@
 // Settings → Configuration: the workspace's config override and its weekly spend pool.
-import type { Sources } from "../app.contract.d.ts";
-import { authorized, listOf, origin, scopeApi, textOf } from "./http.ts";
+import type { Result, Sources } from "../app.contract.d.ts";
+import { authorized, listOf, origin, recordOf, scopeApi, textOf } from "./http.ts";
 
-/** The config override as the API states it, and as the config sheet shows it. */
-type ConfigView = {
-  scope: string;
-  ok: boolean;
-  error: string;
-  fileKeys: string;
-  fileProblem: string;
-  override: string;
-  keys: string;
-  by: string;
-  at: number;
-};
+type ConfigView = Result<"readConfig">;
+type WorkspaceReply = Result<"saveConfig">;
 
 const emptyConfig = (scope: string, error: string): ConfigView => ({
   scope,
@@ -22,9 +12,7 @@ const emptyConfig = (scope: string, error: string): ConfigView => ({
   fileKeys: "",
   fileProblem: "",
   override: "",
-  keys: "",
   by: "",
-  at: 0,
 });
 
 const configOf = (scope: string, body: unknown): ConfigView => {
@@ -44,9 +32,7 @@ const configOf = (scope: string, body: unknown): ConfigView => {
     fileKeys: listOf(file.keys),
     fileProblem: textOf(file.problem),
     override: textOf(override.text),
-    keys: listOf(override.keys),
     by: textOf(override.by),
-    at: typeof override.at === "number" ? override.at : 0,
   };
 };
 
@@ -70,7 +56,7 @@ const writeConfig = async (
   scope: string,
   method: "PUT" | "DELETE",
   text: string,
-): Promise<ConfigView> => {
+): Promise<WorkspaceReply> => {
   try {
     const response = await fetch(`${origin}${scopeApi(scope)}/config`, {
       method,
@@ -81,27 +67,20 @@ const writeConfig = async (
       ...(method === "PUT" ? { body: JSON.stringify({ text }) } : {}),
       redirect: "error",
     });
-    const body: unknown = await response.json().catch(() => undefined);
-    if (!response.ok) {
-      const stated = configOf(scope, body);
-      return { ...stated, ok: false, error: stated.error || "The override was refused." };
-    }
-    // The answer states what is in force; the file's keys come with the next read.
-    return { ...configOf(scope, body), ok: true };
+    if (response.ok) return { scope, ok: true, error: "" };
+    const stated = recordOf(await response.text().catch(() => "")).error;
+    return { scope, ok: false, error: textOf(stated) || "The override was refused." };
   } catch {
-    return emptyConfig(scope, "Could not reach the session.");
+    return { scope, ok: false, error: "Could not reach the session." };
   }
 };
-
-/** What a write of the weekly pool answered, as the config sheet shows it. */
-type SpendWrite = { scope: string; ok: boolean; error: string };
 
 /** Sets the workspace's weekly pool, or clears it with `undefined`: the Worker refuses one out of its range. */
 const writeSpend = async (
   token: string,
   scope: string,
   usd: number | undefined,
-): Promise<SpendWrite> => {
+): Promise<WorkspaceReply> => {
   try {
     const response = await fetch(`${origin}${scopeApi(scope)}/spend`, {
       method: usd === undefined ? "DELETE" : "PUT",
