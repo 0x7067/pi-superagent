@@ -78,10 +78,7 @@ import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
-  InvalidClientCommand,
-  MAX_CLIENT_FRAME_CHARACTERS,
   type ActivityGraph,
-  parseClientCommand,
   PERSON_INPUT_KIND,
   userInputText,
   type ClientCommand,
@@ -91,6 +88,7 @@ import {
   type ServerEvent,
   TASK_KIND,
 } from "./protocol.ts";
+import { decodeClientFrame } from "./client-frame.ts";
 import { Library, LIBRARY_KIND, type PageStore } from "./pages.ts";
 import { sqlitePageStore } from "./pages-store.ts";
 import {
@@ -1418,37 +1416,13 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #processMessage(socket: WebSocket, message: WSMessage): Promise<void> {
-    if (typeof message !== "string") {
-      this.#send(socket, {
-        type: "error",
-        error: { code: "invalid_message", message: "Binary messages are not supported" },
-      });
-      socket.close(1002, "Binary protocol frame");
+    const frame = decodeClientFrame(message);
+    if ("event" in frame) {
+      this.#send(socket, frame.event);
+      socket.close(frame.close.code, frame.close.reason);
       return;
     }
-
-    if (message.length > MAX_CLIENT_FRAME_CHARACTERS) {
-      this.#send(socket, {
-        type: "error",
-        error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
-      });
-      socket.close(1009, "Command frame too large");
-      return;
-    }
-
-    let command: ClientCommand;
-    try {
-      command = parseClientCommand(message);
-    } catch (error) {
-      if (!(error instanceof InvalidClientCommand)) throw error;
-      this.#send(socket, {
-        type: "error",
-        error: { code: "invalid_command", message: error.message },
-      });
-      socket.close(1002, "Invalid command frame");
-      return;
-    }
-
+    const { command } = frame;
     try {
       await this.#handleCommand(socket, command);
     } catch (error) {

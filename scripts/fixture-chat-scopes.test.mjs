@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { MAX_CLIENT_FRAME_CHARACTERS } from "../src/protocol.ts";
 
 async function connect(t, port, workspace, username = "kim") {
   const socket = new WebSocket(
@@ -29,6 +30,9 @@ async function connect(t, port, workspace, username = "kim") {
     },
     send(fields) {
       socket.send(JSON.stringify(fields));
+    },
+    sendRaw(frame) {
+      socket.send(frame);
     },
     closed: new Promise((resolve) => socket.addEventListener("close", resolve, { once: true })),
     async command(fields) {
@@ -712,3 +716,51 @@ test("deleted fixture group members stop answering messages", { timeout: 10_000 
   assert.equal((await first.command(prompt)).ok, true);
   assert.deepEqual(replies(first), [11]);
 });
+
+test(
+  "the browser fixture sends the Worker refusal and close for invalid client frames",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    await createWorkspace(t, port, "ws-frames");
+    const cases = [
+      {
+        raw: new TextEncoder().encode("{"),
+        error: "invalid_message",
+        message: "Binary messages are not supported",
+        code: 1002,
+        reason: "Binary protocol frame",
+      },
+      {
+        raw: "x".repeat(MAX_CLIENT_FRAME_CHARACTERS + 1),
+        error: "frame_too_large",
+        message: "Command frame exceeds the size limit",
+        code: 1009,
+        reason: "Command frame too large",
+      },
+      {
+        raw: "{",
+        error: "invalid_command",
+        message: "Message must contain valid JSON",
+        code: 1002,
+        reason: "Invalid command frame",
+      },
+    ];
+    for (const { raw, error, message, code, reason } of cases) {
+      await t.test(error, async (t) => {
+        const client = await connect(t, port, "ws-frames");
+        client.sendRaw(raw);
+        const closed = await client.closed;
+        assert.deepEqual(
+          client.frames.find((frame) => frame.type === "error"),
+          {
+            type: "error",
+            error: { code: error, message },
+          },
+        );
+        assert.equal(closed.code, code);
+        assert.equal(closed.reason, reason);
+      });
+    }
+  },
+);
