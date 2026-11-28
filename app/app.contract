@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, AppItem, Apps, BatchPrepared, ChatMade, ComposerDraft, Config, Identity, Installed, Live, Name, Page, Plugin, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, AppItem, Apps, BatchPrepared, ChatMade, ComposerDraft, Identity, Installed, Live, Name, Page, Plugin, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -609,15 +609,6 @@ component App
   state importDraft = ""
   state searchDraft = ""
   state tokenCopied = false
-  state configDraft = ""
-  state configFileKeys = ""
-  state configFileProblem = ""
-  state configInForce = ""
-  state configBy = ""
-  state configError = ""
-  state configNotice = ""
-  state spendError = ""
-  state spendNotice = ""
   // Connect apps (docs/adr/0002-connectors.md): the apps the workspace added, the catalog, what a person searches for,
   // and whether Featured shows all.
   state appsError = ""
@@ -717,8 +708,6 @@ component App
   mutation opened as shape Ack then afterOpened
   mutation made as shape ChatMade then afterMade
   derive madePending = pending(made)
-  mutation configRead as shape Config then afterConfigRead
-  mutation configCleared as shape Config then afterConfigClear
   mutation appsRead as shape Apps then afterAppsRead
   derive appsReadPending = pending(appsRead)
   mutation confirmed as shape Ack
@@ -1020,25 +1009,6 @@ component App
       haptic("success")
   action clearLibraryCopied
     libraryCopied = ""
-  action openConfig
-    configError = ""
-    configNotice = ""
-    spendError = ""
-    spendNotice = ""
-    nav = push(nav, scopePath(scopeId, "/config"))
-    if not pending(configRead)
-      send configRead = readConfig(token, scopeId)
-  action afterConfigRead
-    match configRead
-      case some(r)
-        configFileKeys = r.fileKeys
-        configFileProblem = r.fileProblem
-        configInForce = r.override
-        configBy = r.by
-        configDraft = r.override
-        configError = r.ok ? "" : r.error
-      case none
-        configError = ""
   action openApps
     requestedPlugin = ""
     requestedPluginScope = ""
@@ -1085,22 +1055,6 @@ component App
               haptic("success")
       case none
         appsError = ""
-  action clearConfigOverride
-    configError = ""
-    configNotice = ""
-    send configCleared = clearConfig(token, scopeId)
-  action afterConfigClear
-    match configCleared
-      case some(r)
-        configError = r.ok ? "" : r.error
-        configNotice = r.ok ? "Settings cleared." : ""
-        if r.ok
-          configInForce = ""
-          configBy = ""
-          configDraft = ""
-          send configRead = readConfig(token, scopeId)
-      case none
-        configError = ""
   action follow(url: string)
     nearEnd = true
     targetEntry = 0

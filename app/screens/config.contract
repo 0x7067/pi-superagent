@@ -1,5 +1,5 @@
 use Stamp from "./parts.contract"
-use Config, Live, Mono, SpendWrite, Time, WorkspaceDeleted from "./shapes.contract"
+use Config, Live, Mono, SpendWrite, Time, WorkspaceDeleted, scopePath from "./shapes.contract"
 
 members App
   // The name a person types to confirm deleting the workspace, and why the last deletion was refused.
@@ -7,6 +7,17 @@ members App
   state workspaceDeleteError = ""
   // The weekly pool a person is typing in the config sheet, in US dollars, and what its last write answered.
   state spendDraft = ""
+  state configDraft = ""
+  state configFileKeys = ""
+  state configFileProblem = ""
+  state configInForce = ""
+  state configBy = ""
+  state configError = ""
+  state configNotice = ""
+  state spendError = ""
+  state spendNotice = ""
+  mutation configRead as shape Config then afterConfigRead
+  mutation configCleared as shape Config then afterConfigClear
   mutation configSaved as shape Config then afterConfigSave
   mutation spendSet as shape SpendWrite then afterSpendSet
   derive spendSetPending = pending(spendSet)
@@ -20,6 +31,41 @@ members App
   state configByControl = false
   // Saving this draft clears the settings: it is blank, or the controls left only comments.
   derive configClears = configBlank(configDraft) or (configByControl and configOnlyComments(configDraft))
+  action openConfig
+    configError = ""
+    configNotice = ""
+    spendError = ""
+    spendNotice = ""
+    nav = push(nav, scopePath(scopeId, "/config"))
+    if not pending(configRead)
+      send configRead = readConfig(token, scopeId)
+  action afterConfigRead
+    match configRead
+      case some(r)
+        configFileKeys = r.fileKeys
+        configFileProblem = r.fileProblem
+        configInForce = r.override
+        configBy = r.by
+        configDraft = r.override
+        configError = r.ok ? "" : r.error
+      case none
+        configError = ""
+  action clearConfigOverride
+    configError = ""
+    configNotice = ""
+    send configCleared = clearConfig(token, scopeId)
+  action afterConfigClear
+    match configCleared
+      case some(r)
+        configError = r.ok ? "" : r.error
+        configNotice = r.ok ? "Settings cleared." : ""
+        if r.ok
+          configInForce = ""
+          configBy = ""
+          configDraft = ""
+          send configRead = readConfig(token, scopeId)
+      case none
+        configError = ""
   action editConfigDraft(v: string)
     configDraft = v
     configByControl = false
