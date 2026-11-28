@@ -74,7 +74,7 @@ import { outputCapHooks } from "./output-cap.ts";
 import { modelRef } from "./model-ref.ts";
 import { createSpendWatch, type SpendPort, type SpendWatch } from "./model-spend.ts";
 import { conversationLifecycle, type ConversationLifecycle } from "./conversation-lifecycle.ts";
-import { createWorkerCoding, type WorkerCoding } from "./coding.ts";
+import { createWorkerCoding } from "./coding.ts";
 import { assignComputer, type ComputerUse, computerExtension, computerId } from "./computer.ts";
 import type { Laptops } from "./laptop/hub.ts";
 import { createLaptopExtension } from "./laptop/tools.ts";
@@ -243,7 +243,6 @@ export type Agent = {
   readonly mainTools: readonly string[];
   /** The session's supervisor: one durable task that looks at the work in code, and the session starts it. */
   readonly supervisor: SupervisorExtension;
-  readonly upgradeIdleWorker: WorkerCoding["upgradeIdle"];
   /** The session's model spend: the one check every model call passes, and what it stops. */
   readonly spend: SpendWatch;
   /** Gives the main conversation the agent this session's new conversations start with. */
@@ -875,7 +874,6 @@ export function createAgent(config: Partial<AgentConfig> = {}): Agent {
     sessionTitles,
     personChats,
     mainTools,
-    upgradeIdleWorker: coding.upgradeIdle,
     spend,
     configureMain,
     configureSlackThread,

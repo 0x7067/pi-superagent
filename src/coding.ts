@@ -136,5 +136,3 @@ export function createWorkerCoding(sandbox?: CodemodeSandboxBase, approvals?: Ex
     },
   };
 }
-
-export type WorkerCoding = ReturnType<typeof createWorkerCoding>;
