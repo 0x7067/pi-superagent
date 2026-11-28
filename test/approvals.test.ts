@@ -1,3 +1,4 @@
+import type { McpServer } from "../src/apps.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -43,7 +44,7 @@ import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudfl
 import { createAgent } from "../src/chat.ts";
 import { CODING_DIRECT_EXTENSION } from "../src/coding.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
-import { type McpPort, type McpServer, mcpToolName } from "../src/mcp.ts";
+import { type McpPort, mcpToolName } from "../src/mcp.ts";
 import { crashable, runningPhase } from "./crash.ts";
 import { drain } from "./drain.ts";
 

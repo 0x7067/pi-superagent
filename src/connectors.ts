@@ -8,8 +8,8 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { extractWWWAuthenticateParams } from "@modelcontextprotocol/client";
-import type { Outward } from "./approvals.ts";
-import { Apps, appStatus, type InstalledApp, serverUrl, signersOf } from "./apps.ts";
+import type { Outward } from "./outward.ts";
+import { Apps, appStatus, type InstalledApp, type Signer, serverUrl, signersOf } from "./apps.ts";
 import { CATALOG, type CatalogEntry, catalogEntry, listedEntries } from "./catalog.ts";
 import { isLocalHost, MAX_FETCH_BYTES } from "./fetch.ts";
 import type { SecretBox } from "./secrets.ts";
@@ -25,37 +25,6 @@ import type { SecretBox } from "./secrets.ts";
  * on Cursor's connector backend, and the Bot invokes tools without receiving them",
  * https://docs.x.ai/grok-bot/computer-and-apps#connect-an-app).
  */
-
-/** Where a signer's credential goes: the hosts it names exactly, or the URLs under one prefix. */
-export type SignerScope = { readonly hosts: readonly string[] } | { readonly prefix: string };
-
-/** One credential of the workspace, as it signs requests. Host code only: never returned to a model. */
-export type Signer = {
-  /** The app it belongs to. */
-  readonly app: string;
-  /** The account it is; absent for a custom connector's HTTP headers. */
-  readonly account?: string;
-  /** The app's name, as a person and a bot read it. */
-  readonly title: string;
-  /** The catalog entry of its app, or undefined for a custom connector. */
-  readonly catalog: string | undefined;
-  readonly scope: SignerScope;
-  readonly sign:
-    | {
-        readonly kind: "token";
-        readonly header: string;
-        readonly prefix: string;
-        readonly secret: string;
-        readonly aad: string;
-      }
-    | {
-        readonly kind: "oauth";
-        readonly secret: string;
-        readonly aad: string;
-        readonly expiresAt?: number;
-      }
-    | { readonly kind: "headers"; readonly secret: string; readonly aad: string };
-};
 
 /** Why a connector could not be added, in words a person or the model reads. */
 export class ConnectorRefusal extends Error {}
@@ -123,7 +92,7 @@ export function credentialPrefix(header: string, input: string | undefined): str
  * How specific `scope` is for `url`, or undefined when it does not contain it: a prefix beats a host, and a longer
  * prefix a shorter one. Host-wide credentials sign only HTTPS on the default port.
  */
-function specificity(scope: SignerScope, url: URL): number | undefined {
+function specificity(scope: Signer["scope"], url: URL): number | undefined {
   if (url.protocol !== "https:") return undefined;
   if ("hosts" in scope)
     return url.port === "" && scope.hosts.includes(url.hostname.toLowerCase()) ? 1 : undefined;

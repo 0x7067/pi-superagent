@@ -1,3 +1,4 @@
+import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
@@ -15,7 +16,7 @@ import {
   section,
   type Tx,
 } from "@earendil-works/pi-durable";
-import { type FetchLike, openSigner, readSigners, type Signer, signerFor } from "./connectors.ts";
+import { type FetchLike, openSigner, readSigners, signerFor } from "./connectors.ts";
 import { listBots } from "./handoff.ts";
 import { BotMemory } from "./memory.ts";
 import { repliesSince } from "./reply.ts";

@@ -1,3 +1,4 @@
+import type { McpTool } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import {
@@ -35,7 +36,6 @@ import {
   type McpPort,
   McpRefusal,
   McpSignInNeeded,
-  type McpTool,
   mcpUrl,
   pause,
   startCommandServer,

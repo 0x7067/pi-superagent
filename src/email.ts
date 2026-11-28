@@ -9,7 +9,7 @@ import {
   section,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import type { Outward } from "./approvals.ts";
+import type { Outward } from "./outward.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { type Bot, listBots, MESSAGE_BOT_TOOL_NAME } from "./handoff.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";

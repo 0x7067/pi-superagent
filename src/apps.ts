@@ -1,8 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, type Harness } from "@earendil-works/pi-durable";
+import { defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-durable";
 import { type CatalogEntry, catalogEntry } from "./catalog.ts";
-import type { Signer } from "./connectors.ts";
-import type { McpServer, McpTool } from "./mcp.ts";
 
 /**
  * The workspace's apps (docs/adr/0002-connectors.md): an app is a catalog entry or a custom connector, and an account
@@ -16,6 +14,84 @@ import type { McpServer, McpTool } from "./mcp.ts";
  * connector's headers for `app:<id>:headers` and its OAuth client secret for `app:<id>:client`. An account migrated
  * from a connector keeps its record's id and its ciphertext, sealed for `connector:<id>`, until it is next written.
  */
+
+/** Where a signer's credential goes: the hosts it names exactly, or the URLs under one prefix. */
+type SignerScope = { readonly hosts: readonly string[] } | { readonly prefix: string };
+
+/** One credential of the workspace, as it signs requests. Host code only: never returned to a model. */
+export type Signer = {
+  /** The app it belongs to. */
+  readonly app: string;
+  /** The account it is; absent for a custom connector's HTTP headers. */
+  readonly account?: string;
+  /** The app's name, as a person and a bot read it. */
+  readonly title: string;
+  /** The catalog entry of its app, or undefined for a custom connector. */
+  readonly catalog: string | undefined;
+  readonly scope: SignerScope;
+  readonly sign:
+    | {
+        readonly kind: "token";
+        readonly header: string;
+        readonly prefix: string;
+        readonly secret: string;
+        readonly aad: string;
+      }
+    | {
+        readonly kind: "oauth";
+        readonly secret: string;
+        readonly aad: string;
+        readonly expiresAt?: number;
+      }
+    | { readonly kind: "headers"; readonly secret: string; readonly aad: string };
+};
+
+/**
+ * How a server was added. `http`: by its URL, Streamable HTTP. `command`: a stdio server the Session started on the
+ * workspace's computer behind a bridge (src/mcp-bridge.mjs) that serves Streamable HTTP on one of the computer's ports,
+ * so it is reached the same way, at `http://localhost:<port>/mcp`. A stdio session is one stream for the process's
+ * life, which the Session, holding no invocation across its evictions, cannot keep; the bridge keeps it on the
+ * computer, where Nimbus starts the bridge again when it fails and after a reset.
+ *
+ * `http://localhost:<port>/…` is the workspace's computer: the Session reaches that port over the computer's binding
+ * (the sandbox server port), never over the internet, so a server a bot started there is added by its URL too.
+ */
+type McpTransportKind = "http" | "command";
+
+/** One tool a server offers, as it answered `tools/list`. */
+export type McpTool = {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: JsonObject;
+};
+
+/** The MCP server of an app (src/apps.ts), as the registry builds its tools from it. */
+export type McpServer = {
+  /** The app's id. */
+  readonly id: string;
+  /** The short name in its tools' names: `mcp__<name>__<tool>`. */
+  readonly name: string;
+  readonly transport: McpTransportKind;
+  readonly url: string;
+  /** A `command` server's command line, which the bridge runs on the computer. */
+  readonly command?: string;
+  /** The app's accounts: with more than one, each tool takes `app_account`, one of their labels. */
+  readonly accounts?: readonly McpAccount[];
+  /** The server's own words on how to use it (`instructions` of its initialize answer), cut. */
+  readonly instructions: string;
+  readonly tools: McpTool[];
+  readonly by: string;
+  /** When it was added, and when its tools were last listed; Unix milliseconds. */
+  readonly at: number;
+  readonly listedAt: number;
+};
+
+/** One account of an app, as its tools name it. */
+type McpAccount = {
+  readonly id: string;
+  readonly label: string;
+  readonly status: "connected" | "disconnected";
+};
 
 export type AccountStatus = "connected" | "disconnected";
 

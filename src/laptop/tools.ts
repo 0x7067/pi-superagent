@@ -12,7 +12,7 @@ import {
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
 import { str } from "@earendil-works/pi-schema";
-import type { Outward } from "../approvals.ts";
+import type { Outward } from "../outward.ts";
 import { resolvePosixPath, SandboxExecutionEnv } from "../sandbox/env.ts";
 import type { Laptops } from "./hub.ts";
 import type { LaptopMachine } from "./protocol.ts";

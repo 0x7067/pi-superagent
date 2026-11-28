@@ -1,3 +1,4 @@
+import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-durable";
 import {
@@ -24,7 +25,7 @@ import {
   signInOf,
 } from "./apps.ts";
 import type { CatalogEntry } from "./catalog.ts";
-import type { FetchLike, Signer, TokenSource } from "./connectors.ts";
+import type { FetchLike, TokenSource } from "./connectors.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
 import { isWorkspaceId, type WorkspaceSelector } from "./workspaces.ts";
 
