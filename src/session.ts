@@ -11,7 +11,6 @@ import {
   type ConversationRecord,
   type ConversationView,
   type Cursor,
-  type Storage,
   type EntryId,
   Harness,
   type TaskGraph,
@@ -64,7 +63,8 @@ import {
   workspaceFromSessionName,
 } from "./workspaces.ts";
 import { readSettings, settingsKeysOf } from "./settings.ts";
-import { RETIRED_TASK_KINDS, retiredWorkConversations, retireWorkItems } from "./retired-work.ts";
+import { purgeRetiredWorkBeforeOpen, retireWorkItems } from "./retired-work.ts";
+import { removeLegacyConversationsBeforeOpen } from "./session/legacy-conversations.ts";
 import {
   deleteTemplatesFrom,
   deviceDirectory,
@@ -190,36 +190,6 @@ const HEARTBEAT_MS = 60_000;
 const waitingCards = (graph: ActivityGraph): number =>
   Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
 const CONVERSATION_DELETIONS = "pending-conversation-deletions";
-
-/** Chats from older builds have neither ownership nor the durable marker for a person's chat. */
-async function legacyConversations(storage: Storage): Promise<ConversationId[]> {
-  const result: ConversationId[] = [];
-  let cursor: Cursor | undefined;
-  do {
-    const page = await storage.scanConversations(
-      {},
-      CONVERSATION_PAGE_SIZE,
-      cursor,
-      BACKGROUND_CONTEXT,
-    );
-    for (const record of page.items) {
-      if (inSession(record)) continue;
-      const markers = await storage.scanDocuments(
-        {
-          scope: { kind: "conversation", conversationId: record.id },
-          kind: PersonChat.definition.kind,
-          at: "current",
-        },
-        1,
-        undefined,
-        BACKGROUND_CONTEXT,
-      );
-      if (markers.items.length === 0) result.push(record.id);
-    }
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return result;
-}
 
 /**
  * One conversation waiting to be removed while the session can restart without interrupting work. A deletion a person
@@ -632,30 +602,12 @@ export class Session extends DurableObject<SessionEnv> {
       ...requested.filter((id) => !explicit.kept.some((keep) => keep.id === id)),
       ...own.deleted,
     ]);
-    // Chats an older version let a person start or fork are not the session's, and nothing opens them: they go before
-    // the Harness opens.
-    // A retained fork can still read its source. Keep that source closed until its fork goes.
-    const retainedSources: ConversationId[] = [];
-    if (!(await this.ctx.storage.get<boolean>("retired-coding-state-purged"))) {
-      const retired = await retiredWorkConversations(storage, BACKGROUND_CONTEXT);
-      const retirement = await storage.removeConversationsBeforeOpen(retired, "owned-tree");
-      retainedSources.push(
-        ...retired.filter((id) => retirement.kept.some((item) => item.id === id)),
-      );
-      if (retainedSources.length === 0) {
-        await storage.purgeDefinitionsBeforeOpen(["app.work-items"], RETIRED_TASK_KINDS);
-        await this.ctx.storage.put("retired-coding-state-purged", true);
-      }
-    }
-    const removed = await storage.removeConversationsBeforeOpen(
-      await legacyConversations(storage),
-      "owned-tree",
+    const retainedSources = await purgeRetiredWorkBeforeOpen(
+      storage,
+      this.ctx.storage,
+      BACKGROUND_CONTEXT,
     );
-    if (removed.deleted.length > 0 || removed.kept.length > 0) {
-      console.log(
-        JSON.stringify({ message: "Removed conversations the session does not hold", ...removed }),
-      );
-    }
+    await removeLegacyConversationsBeforeOpen(storage);
     const sandboxes = this.#sandboxProvider();
     const reached: SandboxProvider = (id) => {
       this.#refuseErased();
