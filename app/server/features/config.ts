@@ -9,6 +9,7 @@ import {
 } from "../../../src/settings.ts";
 import { spendRoute } from "../../../src/spend-route.ts";
 import { json, send, sessionOf, sockets, type Feature } from "../core.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 const configSummary = (stored: SettingsDocument) => ({
   keys: settingsKeysOf(stored.text),
@@ -85,37 +86,8 @@ function settingsOf(scope: string) {
   return settings;
 }
 
-// A test can hold the HTTP reply even after the workspace has applied the operation.
-const heldReplies = new Map<
-  string,
-  {
-    readonly arrived: PromiseWithResolvers<void>;
-    readonly resume: PromiseWithResolvers<void>;
-  }
->();
-
-const replyKey = (scope: string, resource: string, method: string): string =>
-  `${scope}/${resource}/${method}`;
-
-async function settingsReply(
-  scope: string,
-  resource: "config" | "spend",
-  method: string,
-  answer: Promise<Response>,
-): Promise<Response> {
-  const held = heldReplies.get(replyKey(scope, resource, method));
-  const response = await answer;
-  if (held !== undefined) {
-    held.arrived.resolve();
-    await held.resume.promise;
-  }
-  return response;
-}
-
 export const config: Feature = {
   select(scenario) {
-    for (const reply of heldReplies.values()) reply.resume.resolve();
-    heldReplies.clear();
     byWorkspace.clear();
     if (scenario === "s-config")
       byWorkspace.set(
@@ -124,34 +96,12 @@ export const config: Feature = {
       );
   },
   snapshot: (socket) => settingsOf(socket.data.workspace).snapshot(),
-  open: [
-    (request, { path }) => {
-      const control =
-        /^\/test\/settings-reply\/(hold|wait|release)\/([^/]+)\/(config|spend)\/(GET|PUT|DELETE)$/u.exec(
-          path,
-        );
-      if (request.method !== "POST" || control === null) return undefined;
-      const [, action, scope, resource, method] = control;
-      const key = replyKey(scope, resource, method);
-      if (action === "hold") {
-        if (heldReplies.has(key)) return json({ ok: false }, 409);
-        heldReplies.set(key, { arrived: Promise.withResolvers(), resume: Promise.withResolvers() });
-        return json({ ok: true });
-      }
-      const held = heldReplies.get(key);
-      if (held === undefined) return json({ ok: false }, 404);
-      if (action === "wait") return held.arrived.promise.then(() => json({ ok: true }));
-      heldReplies.delete(key);
-      held.resume.resolve();
-      return json({ ok: true });
-    },
-  ],
   api: [
     (request, { path, workspace }) => {
       if (path !== "/api/config") return undefined;
       const scope = workspace ?? "";
       const answer = configRoute(request, settingsOf(scope), "kim", workspace === undefined, json);
-      return settingsReply(scope, "config", request.method, answer);
+      return workspaceReply(scope, "config", request.method, answer);
     },
     (request, { path, workspace }) => {
       if (path !== "/api/spend") return undefined;
@@ -163,7 +113,7 @@ export const config: Feature = {
         "kim",
         json,
       );
-      return settingsReply(scope, "spend", request.method, answer);
+      return workspaceReply(scope, "spend", request.method, answer);
     },
   ],
 };
