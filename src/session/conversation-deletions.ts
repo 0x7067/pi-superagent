@@ -29,8 +29,9 @@ export async function enqueueConversationDeletion(
 export async function removeQueuedConversations(
   storage: Pick<SqliteStorage, "removeConversationsBeforeOpen">,
   journal: Pick<DurableObjectStorage, "get" | "put" | "delete">,
-): Promise<{ readonly changed: boolean; finish(harness: Harness): Promise<void> }> {
+): Promise<{ readonly changed: boolean; finish(harness: Harness): Promise<void> } | undefined> {
   const pending = (await journal.get<PendingDeletion[]>(CONVERSATION_DELETIONS)) ?? [];
+  if (pending.length === 0) return undefined;
   const requested = pending.filter((entry) => typeof entry === "number");
   const fromApp = pending.filter((entry) => typeof entry !== "number");
   const explicit = await storage.removeConversationsBeforeOpen(requested, "exact");
@@ -46,10 +47,6 @@ export async function removeQueuedConversations(
   const finish = async (harness: Harness) => {
     // Agent tool requests receive a result in Main. People who deleted a chat in the app saw its row disappear.
     if (requested.length > 0) {
-      const gone = new Set([
-        ...requested.filter((id) => !explicitRetained.has(id)),
-        ...own.deleted,
-      ]);
       await harness.commit(async (tx) => {
         const { agents } = await tx.doc(Subagents, ROOT_CONVERSATION_ID);
         for (const [id, subagent] of Object.entries(agents))

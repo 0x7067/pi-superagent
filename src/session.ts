@@ -699,7 +699,7 @@ export class Session extends DurableObject<SessionEnv> {
     if (retainedSources.length > 0)
       await retireWorkItems(harness, retainedSources, BACKGROUND_CONTEXT);
     // A workspace being deleted reports nothing: a report is a submission, which would start its work again.
-    if (!this.#deletionBegun) await deletion.finish(harness);
+    if (!this.#deletionBegun) await deletion?.finish(harness);
 
     // The session's main conversation is opened here, before the supervisor is armed: the supervisor's task names it
     // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
@@ -909,7 +909,7 @@ export class Session extends DurableObject<SessionEnv> {
       // A workspace being deleted is open only for its erasure to read it: nothing of its work starts again.
       if (this.#deletionBegun) return;
       await claimEmailAddress(this.#host, harness, this.env);
-      if (deletion.changed && this.#connections().length > 0)
+      if (deletion?.changed && this.#connections().length > 0)
         await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
