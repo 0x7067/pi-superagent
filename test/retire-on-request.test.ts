@@ -1,8 +1,15 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import worker from "../src/index.ts";
 import { instanceDirectory } from "../src/session-index.ts";
+
+afterEach(async () => {
+  await runInDurableObject(instanceDirectory(env), async (_instance, state) => {
+    await state.storage.deleteAlarm();
+    await state.storage.deleteAll();
+  });
+});
 
 it("a normal request leaves legacy instance data alone and an operator can select an exact ID", async () => {
   const id = crypto.randomUUID();
