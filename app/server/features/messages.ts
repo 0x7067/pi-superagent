@@ -84,11 +84,11 @@ export const messages: Feature = {
       socket.data.next += 1;
       const photos = Array.isArray(command.images) ? command.images : [];
       // An entry carries an image the way the Worker stores one: the person's words, then the image parts.
-      const content =
+      const content: Parameters<typeof user>[2] =
         photos.length === 0
           ? command.content
           : [
-              ...(command.content === "" ? [] : [{ type: "text", text: command.content }]),
+              ...(command.content === "" ? [] : [{ type: "text" as const, text: command.content }]),
               ...photos.map((each: { type: string; data: string }) => image(each.data, each.type)),
             ];
       append(

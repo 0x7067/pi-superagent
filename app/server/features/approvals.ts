@@ -269,11 +269,7 @@ export const approvals: Feature = {
     "approval.rules"(socket, command, result) {
       // As the Worker does: a change that lets more run without asking (an Allow rule, a removal, Auto Review off) is
       // held until the person confirms it, and every answer carries the rules after it.
-      const change = command.change as
-        | { action: "add"; effect: "ask" | "allow"; when: string; tool: string; operation?: string }
-        | { action: "remove"; id: string }
-        | { action: "auto_review"; on: boolean }
-        | undefined;
+      const { change } = command;
       const loosens =
         change !== undefined &&
         ((change.action === "add" && change.effect === "allow") ||

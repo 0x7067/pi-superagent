@@ -1,5 +1,6 @@
 // The entries a conversation's view holds, built as the Worker stores them (pi-ai's messages under pi-durable's entries),
 // and the one operation that adds an entry to a view a socket holds.
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { send, type Socket } from "./core.ts";
 
 export const usage = {
@@ -27,11 +28,11 @@ export const CHART =
   "iVBORw0KGgoAAAANSUhEUgAAAHgAAABQCAIAAABd+SbeAAAAwUlEQVR42u3csQ2AIBRFUbYgcQKHdUoaWzaQDaQgfEg4N68lxBMrC1MprwUsfQoJNGjQAg0aNALQoAUaNGiBBi3QoEHreOicr+5AgwYNGjRo0KBBgwa9B/SMe0GDBg0aNGjQpz0waNCgQYMGDRo0aNCgQYMGDRr0yMWrzoIGDRo0aNCgQcecrc/dHWjQoEGDBg0aNGjQoEGDBg0aNGjQoEGDXg/tH+b/m/JGazzQoEELNGjQCECDFmjQoBUD7fNQzBr6k2DFSriMAgAAAABJRU5ErkJggg==";
 /** One image part of a message, as pi-ai's user content holds it. */
 export const image = (data: string = CHART, mimeType = "image/png") => ({
-  type: "image",
+  type: "image" as const,
   data,
   mimeType,
 });
-export const user = (id: number, conversationId: number, content: string) => ({
+export const user = (id: number, conversationId: number, content: UserMessage["content"]) => ({
   id,
   conversationId,
   kind: "pi.user",

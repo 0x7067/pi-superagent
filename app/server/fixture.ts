@@ -74,7 +74,8 @@ import {
   send,
   sessionOf,
   sockets,
-  type CommandResult,
+  type CommandHandlers,
+  type FixtureCommand,
   type Data,
   type RouteContext,
   type Socket,
@@ -97,6 +98,13 @@ import { transcripts, view } from "./features/transcripts.ts";
 import { triggers } from "./features/triggers.ts";
 import { voice } from "./features/voice.ts";
 import { primaryHeld, workspaces, workspacesFeature } from "./features/workspaces.ts";
+
+import {
+  InvalidClientCommand,
+  parseClientCommand,
+  type ClientCommand,
+  type ResultCommand,
+} from "../../src/protocol.ts";
 
 // The session's conversations list the scenario's rows before the chats a person started.
 features.push(
@@ -121,7 +129,7 @@ features.push(
   many,
 );
 /** Each command's handler, by its type. */
-const commands = new Map(features.flatMap((feature) => Object.entries(feature.commands ?? {})));
+const commands: CommandHandlers = Object.assign({}, ...features.map((feature) => feature.commands));
 
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
 const SESSION_TITLE = "Fix the deploy's rollback";
@@ -154,20 +162,31 @@ const connect = (socket: Socket): void => {
   for (const feature of features) feature.connected?.(socket);
 };
 
+function dispatch<K extends ResultCommand["type"]>(socket: Socket, command: FixtureCommand<K>) {
+  commands[command.type]?.(socket, command, {
+    type: "command.result",
+    command: command.type,
+    requestId: command.requestId,
+  });
+}
+
 const handle = (socket: Socket, raw: string): void => {
-  const command = JSON.parse(raw);
+  let command: ClientCommand;
+  try {
+    command = parseClientCommand(raw);
+  } catch (error) {
+    if (!(error instanceof InvalidClientCommand)) throw error;
+    send(socket, { type: "error", error: { code: "invalid_command", message: error.message } });
+    socket.close(1002, "Invalid command frame");
+    return;
+  }
   if (command.type === "presence.typing") {
-    lastTyping = command.typing === true;
+    lastTyping = command.typing;
     return;
   }
   if (mode.deaf) return;
   received.set(command.type, (received.get(command.type) ?? 0) + 1);
-  const result: CommandResult = {
-    type: "command.result",
-    command: command.type,
-    requestId: command.requestId,
-  };
-  commands.get(command.type)?.(socket, command, result);
+  if ("requestId" in command) dispatch(socket, command);
 };
 
 /** The answer the first of the features' routes of a phase gives to the request, if one does. */
@@ -222,6 +241,7 @@ const server = Bun.serve<Data>({
             served?: boolean;
             voice?: string;
             machine?: string;
+            computer?: string;
             signIn?: string;
             workspaceDelete?: string;
             devices?: string;
