@@ -1,6 +1,14 @@
 use SheetHeader, AppTile, Icon, Spin from "./parts.contract"
 use AppItem, Apps, Installed, Live, Mono, Plugin, appStatusWord, routeView, scopePath from "./shapes.contract"
 
+shape AppsSignIn
+  scope: string
+  app: string
+  baseline: string
+  url: string
+
+fn emptyAppsSignIn(): AppsSignIn = AppsSignIn(scope="", app="", baseline="", url="")
+
 members App
   // Connect apps (docs/adr/0002-connectors.md): the apps the workspace added, the catalog, what a person searches for,
   // and whether Featured shows all.
@@ -14,9 +22,7 @@ members App
   state requestedPluginScope = ""
   // A sign-in in the browser: its page (Reopen), the app it is for, and what that app looked like when it started, so
   // the sheet knows when it finished.
-  state signInUrl = ""
-  state signInApp = ""
-  state signInBaseline = ""
+  state pendingSignIn: AppsSignIn = emptyAppsSignIn()
   // An app's page: a token a person pastes, and the label of another account they are adding.
   state appTokenDraft = ""
   state accountLabel = ""
@@ -60,6 +66,8 @@ members App
   derive pluginIsSlack = pluginPage.filter(a => a.catalog == "slack").length > 0
   derive pluginTerm = pluginQuery.trim().toLowerCase()
   derive pluginsShown = appsCatalog.filter(p => requestedPlugin != "" and requestedPluginScope == scopeId ? p.id == requestedPlugin : pluginTerm == "" ? (pluginsAll or p.featured) : `${p.title} ${p.line} ${p.category}`.toLowerCase().includes(pluginTerm))
+  derive signInApp = pendingSignIn.scope == scopeId ? pendingSignIn.app : ""
+  derive signInUrl = pendingSignIn.scope == scopeId ? pendingSignIn.url : ""
   derive signInTitle = match appsInstalled.filter(a => a.id == signInApp).at(0) { case some(a) => a.title, case none => "" }
   // Connect apps and Vault read the workspace's apps whenever they open, from the menu or a reload of their address;
   // while a sign-in runs in the browser, every 3 s, so the app shows Connected without a reload. A sign-in left open
@@ -68,11 +76,11 @@ members App
     after(1, loadApps)
   task appsReloadScope when appsSheetOpen and staleApps and not pending(appsRead) key=scopeId
     after(1, loadApps)
-  task signingIn when signInApp != "" key=`sign-in-${signInApp}-${signInBaseline}`
+  task signingIn when signInApp != "" key=`sign-in-${scopeId}-${signInApp}-${pendingSignIn.baseline}`
     every(3000, loadApps)
   task unslackCopying when slackUrlCopied key="slack-url-copy"
     after(2000, clearSlackUrlCopied)
-  task signInExpiry when signInApp != "" key=`sign-in-end-${signInApp}-${signInBaseline}`
+  task signInExpiry when pendingSignIn.app != "" or pendingSignIn.url != "" key=`sign-in-end-${pendingSignIn.scope}-${pendingSignIn.app}-${pendingSignIn.baseline}`
     after(600000, endSignIn)
   action openApps
     requestedPlugin = ""
@@ -106,7 +114,7 @@ members App
             setAppsSnapshot(r)
             showRequestedPlugin(r.installed)
             // A sign-in finished once its app changed: signed in, or another account added.
-            if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != signInBaseline, case none => true }
+            if signInApp != "" and match r.installed.filter(a => a.id == signInApp).at(0) { case some(a) => `${a.status}:${a.accounts.length}` != pendingSignIn.baseline, case none => true }
               endSignIn()
               haptic("success")
       case none
@@ -124,12 +132,10 @@ members App
   // new one with the label typed.
   action authenticate(a: Installed, account: string, label: string)
     appsError = ""
-    signInApp = a.id
-    signInBaseline = `${a.status}:${a.accounts.length}`
+    pendingSignIn = AppsSignIn(scope=scopeId, app=a.id, baseline=`${a.status}:${a.accounts.length}`, url="")
     send appsChanged = changeApps(token, scopeId, "sign-in", a.id, account, "", label)
   action endSignIn
-    signInUrl = ""
-    signInApp = ""
+    pendingSignIn = emptyAppsSignIn()
   action editAppToken(v: string)
     appTokenDraft = v
   action saveAppToken(id: string, account: string)
@@ -225,11 +231,20 @@ members App
     appTokenDraft = ""
     addingAccount = false
     accountLabel = ""
-    if r.signInUrl != ""
-      signInUrl = r.signInUrl
+  action acceptSignInLink(r: Apps)
+    if r.ok and r.signInUrl != ""
+      if pendingSignIn.scope == r.scope
+        pendingSignIn = AppsSignIn(scope=r.scope, app=pendingSignIn.app, baseline=pendingSignIn.baseline, url=r.signInUrl)
+      else
+        pendingSignIn = AppsSignIn(scope=r.scope, app="", baseline="", url=r.signInUrl)
   action afterAppsChange
     match appsChanged
       case some(r)
+        if pendingSignIn.scope == r.scope
+          if r.ok
+            acceptSignInLink(r)
+          else
+            endSignIn()
         if r.scope == scopeId
           appsError = r.ok ? "" : r.error
           if r.ok
@@ -240,8 +255,6 @@ members App
             addHost = ""
             addSecret = ""
             addExtra = ""
-          else
-            signInApp = ""
       case none
         appsError = ""
   // A custom connector added: the form closes, and an OAuth server's sign-in opens as Authenticate's would.
@@ -252,6 +265,7 @@ members App
           appsError = r.ok ? "" : r.error
           if r.ok
             applyApps(r)
+            acceptSignInLink(r)
             customOpen = false
             customName = ""
             customUrl = ""
