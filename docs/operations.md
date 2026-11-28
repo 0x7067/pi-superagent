@@ -380,7 +380,9 @@ Changes to repository documentation alone skip Vitest. Main always runs the full
 `scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
 balance the recorded case times in `app/test-times.json`. The longest tests go first, each to the emptiest shard.
 A new test counts as the average until `node scripts/app-test-times.mjs --missing` records its time. The recorder
-subtracts the build and runner startup paid once per shard. A pull request whose app inputs are all features' own
+subtracts the build and runner startup paid once per shard. The same recorder can import completed browser job logs with
+`node scripts/app-test-times.mjs --ci-log job-1.log job-2.log`. Use logs from the same runner type when updating the
+shard weights. The import checks the browser totals and rejects duplicate cases before writing. A pull request whose app inputs are all features' own
 files (`app/screens/<name>.contract`, `app/data/<name>.ts`, `app/server/features/<name>.ts`) and test files runs
 instead, in one job, the tests of those features and the smoke set (`entry` and `reload`): a feature's tests are
 `app/<name>.test.contract` and each test file whose first line `// covers: …` names it. Main runs every app test.
