@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for a new pi-superagent CI image for %i every 30 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

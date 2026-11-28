@@ -345,11 +345,34 @@ with Node, pnpm, bun, the system libraries, rustup and Exact at `sandbox/EXACT_C
 packages in pnpm's store, and main's web app built once, so Exact's build caches are warm. A job spends seconds on
 setup instead of minutes.
 
-`ci/runner/build.sh` builds the image from `origin/main` into the machine's Docker, and only when main moved. A
-systemd user timer on each runner machine runs it every 30 minutes. An image behind main costs time, never
-correctness: a job installs what the lockfile added, and sets Exact up itself when `sandbox/EXACT_COMMIT` names another
-commit. To try a change to the Dockerfile before it merges, run `ci/runner/build.sh <commit>` on the runner machine;
-the timer's next run puts main's image back.
+`ci/runner/build.sh` builds the image into the runner machine's Docker when the image label differs from the requested
+commit. The systemd user service reads the script and build context from the same `origin/main` commit directly from
+Git. It uses the checkout at `~/.local/share/pi-superagent-ci` to fetch commits. Existing work in that checkout
+can stay in place during refresh.
+
+Install the units on the coordinator as the user with read access to the repository. Configure one instance per
+Docker daemon. The coordinator already reaches Studio's daemon at `ssh://studio-ci`, so the guest needs no GitHub
+credentials. On the server, point the instance at the dedicated Docker socket and add a dependency on its service.
+
+```sh
+mkdir -p ~/.config/systemd/user
+install -m 644 ci/runner/systemd/pi-superagent-ci-image@.service \
+  ci/runner/systemd/pi-superagent-ci-image@.timer ~/.config/systemd/user/
+systemctl --user edit pi-superagent-ci-image@studio-ci.service
+```
+
+Use this drop-in for the Studio instance.
+
+```ini
+[Service]
+Environment=DOCKER_HOST=ssh://studio-ci
+```
+
+Enable the timer for each configured daemon with
+`systemctl --user enable --now pi-superagent-ci-image@studio-ci.timer`.
+To refresh now, start that instance's service. A job using an older image installs what the lockfile added and sets
+up Exact when `sandbox/EXACT_COMMIT` names a different version. To try a Dockerfile change before it merges, run
+`ci/runner/build.sh <commit>` with `DOCKER_HOST` pointing to that daemon. The next timer run restores main's image.
 
 For pull requests that add or modify TypeScript source or test files, CI uses Vitest's import graph to select tests.
 An empty selection, an unavailable base, deletions, renames and changes outside those inputs run the full suite.
