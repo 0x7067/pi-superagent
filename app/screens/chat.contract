@@ -218,11 +218,6 @@ members App
     else
       liveSpotted = live.runningTurn
       liveElapsed = 1
-  action openRequestedPlugin(app: string, title: string)
-    openApps()
-    pluginQuery = title
-    requestedPlugin = app
-    requestedPluginScope = scopeId
   action editFormFirst(v: string)
     formFirst = v
   action editFormSecond(v: string)

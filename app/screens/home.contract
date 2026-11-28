@@ -127,10 +127,6 @@ members App
     renameDraft = who
     renameError = ""
     nav = push(nav, scopePath(scopeId, "/profile"))
-  action openVault
-    appsError = ""
-    nav = push(nav, scopePath(scopeId, "/vault"))
-    loadApps()
   action openMachine
     nav = push(nav, scopePath(scopeId, "/machine"))
   action openRules

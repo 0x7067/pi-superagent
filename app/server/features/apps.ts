@@ -4,8 +4,10 @@
 //                                    conversation 1 asking for a Linear API key; answering it adds that app. s-apps opens
 //                                    with Linear connected as two accounts, Notion disconnected and a command server.
 //                                    A sign-in answers a provider's page and waits until /test/mode {"signIn": "finish"}
-//                                    connects it (as ana@example.com), or {"signIn": "refuse"} drops it.
+//                                    connects it (as ana@example.com), or {"signIn": "refuse"} drops it. For a
+//                                    personal workspace, the mode also names its id in signInWorkspace.
 import { json, mode, send, sockets, type Feature } from "../core.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 /** The workspace's apps as the Worker answers /api/apps, and the Secure Forms waiting; `s-form` opens with one. */
 type FixtureForm = {
@@ -97,16 +99,6 @@ const MCP_TOOLS = [
   { name: "search", description: "Search everything", on: true },
   { name: "read", description: "Read one item", on: true },
 ];
-const apps = {
-  seq: 0,
-  installed: [] as FixtureApp[],
-  logins: [] as { id: string; site: string; username: string; totp: boolean }[],
-  forms: [] as FixtureForm[],
-  /** Slack (src/slack.ts): whether a signing secret is kept, and the bot that answers. */
-  slack: { configured: false, bot: 1 },
-  /** The sign-in a provider's page holds open: its app, the account it signs in again, and a new one's label. */
-  signIn: undefined as { app: string; account: string; label: string } | undefined,
-};
 /** An app as a catalog entry adds it: Needs auth until an account signs in. */
 const fromCatalog = (id: string, entry: (typeof CATALOG)[number]): FixtureApp => ({
   id,
@@ -138,7 +130,7 @@ const SLACK_BOTS = [
 ];
 
 /** The sheet's state as the Worker answers it: names and statuses, never a credential. */
-const appsView = (signIn?: { id: string; url: string }) => ({
+const appsView = (apps: FixtureApps, signIn?: { id: string; url: string }) => ({
   ready: true,
   apps: apps.installed.map((app) => ({ ...app, status: statusOf(app) })),
   catalog: CATALOG.map((entry) => {
@@ -170,7 +162,9 @@ const appsView = (signIn?: { id: string; url: string }) => ({
 });
 
 /** The provider's page said yes (as ana@example.com) or no: the sign-in it held ends. */
-export function endSignIn(outcome: "finish" | "refuse") {
+export function endSignIn(outcome: "finish" | "refuse", workspace = "") {
+  const apps = appsByWorkspace.get(workspace);
+  if (apps === undefined) return;
   const pending = apps.signIn;
   apps.signIn = undefined;
   if (pending === undefined || outcome === "refuse") return;
@@ -189,7 +183,8 @@ export function endSignIn(outcome: "finish" | "refuse") {
 }
 
 /** The Worker's /api/apps, from memory: adds, removes and answers a form as src/workspace-apps.ts does. */
-async function appsAnswer(request: Request, path: string): Promise<Response> {
+async function appsAnswer(request: Request, path: string, workspace: string): Promise<Response> {
+  const apps = workspaceApps(workspace);
   const [, , , collection, id, action] = path.split("/");
   const body = (request.method === "POST" ? await request.json().catch(() => ({})) : {}) as Record<
     string,
@@ -198,11 +193,11 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
   const text = (key: string): string =>
     typeof body[key] === "string" ? (body[key] as string) : "";
   const next = (prefix: string): string => `${prefix}_${++apps.seq}`;
-  if (collection === undefined && request.method === "GET") return json(appsView());
+  if (collection === undefined && request.method === "GET") return json(appsView(apps));
   if (collection === "slack" && id === undefined) {
     if (request.method === "DELETE") {
       apps.slack = { configured: false, bot: 1 };
-      return json(appsView());
+      return json(appsView(apps));
     }
     if (typeof body.bot === "number") {
       if (!SLACK_BOTS.some((bot) => bot.id === body.bot))
@@ -220,30 +215,30 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
         );
       apps.slack.configured = true;
     }
-    return json(appsView());
+    return json(appsView(apps));
   }
   if (collection === "logins" && request.method === "DELETE" && id !== undefined) {
     const index = apps.logins.findIndex((each) => each.id === id);
     if (index === -1) return json({ error: "No such login" }, 404);
     apps.logins.splice(index, 1);
-    return json(appsView());
+    return json(appsView(apps));
   }
   const app = apps.installed.find((each) => each.id === collection);
   if (app !== undefined) {
     if (id === undefined && request.method === "DELETE") {
       apps.installed = apps.installed.filter((each) => each !== app);
-      return json(appsView());
+      return json(appsView(apps));
     }
     if (id === "accounts" && action !== undefined && request.method === "DELETE") {
       app.accounts = app.accounts.filter((each) => each.id !== action);
-      return json(appsView());
+      return json(appsView(apps));
     }
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-    if (id === "refresh") return json(appsView());
+    if (id === "refresh") return json(appsView(apps));
     if (id === "tools") {
       const off = Array.isArray(body.off) ? (body.off as string[]) : [];
       for (const tool of app.tools) tool.on = !off.includes(tool.name);
-      return json(appsView());
+      return json(appsView(apps));
     }
     if (id === "accounts") {
       if (text("token") !== "") {
@@ -259,7 +254,7 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
         const index = app.accounts.findIndex((each) => each.id === replaced);
         if (index === -1) app.accounts.push(account);
         else app.accounts[index] = account;
-        return json(appsView());
+        return json(appsView(apps));
       }
       if (app.signIn !== "oauth")
         return json({ error: `${app.title} takes a token, not a sign-in` }, 400);
@@ -268,7 +263,7 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
         id: `sgn_${++apps.seq}`,
         url: `https://auth.example/authorize?app=${app.name}`,
       };
-      return json(appsView(signIn));
+      return json(appsView(apps, signIn));
     }
     return json({ error: "Not found" }, 404);
   }
@@ -280,7 +275,7 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
     if (apps.installed.some((each) => each.catalog === id))
       return json({ error: `${entry.title} is already added` }, 400);
     apps.installed.push(fromCatalog(`app_${String(++apps.seq).padStart(16, "0")}`, entry));
-    return json(appsView());
+    return json(appsView(apps));
   }
   if (collection === "custom") {
     const name = text("name").trim();
@@ -311,7 +306,7 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
       accounts: [],
       tools: MCP_TOOLS.map((tool) => ({ ...tool })),
     });
-    return json(appsView());
+    return json(appsView(apps));
   }
   if (collection === "logins") {
     apps.logins.push({
@@ -320,7 +315,7 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
       username: text("username"),
       totp: text("totp") !== "",
     });
-    return json(appsView());
+    return json(appsView(apps));
   }
   if (collection === "forms" && id !== undefined) {
     const form = apps.forms.find((each) => each.id === id);
@@ -348,70 +343,101 @@ async function appsAnswer(request: Request, path: string): Promise<Response> {
         });
     }
     apps.forms = apps.forms.filter((each) => each.id !== id);
-    for (const socket of sockets) send(socket, { type: "session.forms", forms: apps.forms });
-    return json(appsView());
+    for (const socket of sockets) {
+      if (socket.data.workspace === workspace)
+        send(socket, { type: "session.forms", forms: apps.forms });
+    }
+    return json(appsView(apps));
   }
   return json({ error: "Not found" }, 404);
 }
 
+type FixtureApps = {
+  seq: number;
+  installed: FixtureApp[];
+  logins: { id: string; site: string; username: string; totp: boolean }[];
+  forms: FixtureForm[];
+  /** Slack (src/slack.ts): whether a signing secret is kept, and the bot that answers. */
+  slack: { configured: boolean; bot: number };
+  /** The sign-in a provider's page holds open: the app, the account it signs in again, and the new label. */
+  signIn?: { app: string; account: string; label: string };
+};
+const appsByWorkspace = new Map<string, FixtureApps>();
+
+function newApps(): FixtureApps {
+  const installed: FixtureApp[] =
+    mode.scenario === "s-apps"
+      ? [
+          {
+            ...fromCatalog("app_00000000000000a1", CATALOG[2]!),
+            accounts: [
+              { id: "acc_work", label: "work", who: "ana@work.example", status: "connected" },
+              { id: "acc_home", label: "home", who: "ana@example.com", status: "connected" },
+            ],
+          },
+          {
+            ...fromCatalog("app_00000000000000a2", CATALOG[3]!),
+            accounts: [
+              { id: "acc_notion", label: "", who: "ana@example.com", status: "disconnected" },
+            ],
+          },
+          {
+            id: "app_00000000000000a3",
+            name: "everything",
+            title: "everything",
+            type: "command",
+            line: "",
+            site: "",
+            signIn: "none",
+            many: false,
+            command: "npx -y @modelcontextprotocol/server-everything",
+            url: "http://localhost:8700/mcp",
+            accounts: [],
+            tools: MCP_TOOLS.map((tool) => ({ ...tool })),
+          },
+        ]
+      : [];
+  const forms: FixtureForm[] =
+    mode.scenario === "s-form" || mode.scenario === "s-question"
+      ? [
+          {
+            id: "form_7",
+            kind: "secret",
+            conversationId: 1,
+            label: "Linear API key",
+            reason: "To file the issue you asked for",
+            host: "api.linear.app",
+            askedAt: 1_700_000_000_000,
+          },
+        ]
+      : [];
+  return { seq: 0, installed, logins: [], forms, slack: { configured: false, bot: 1 } };
+}
+
+function workspaceApps(workspace: string): FixtureApps {
+  let apps = appsByWorkspace.get(workspace);
+  if (apps === undefined) {
+    apps = newApps();
+    appsByWorkspace.set(workspace, apps);
+  }
+  return apps;
+}
+
 export const appsFeature: Feature = {
   select() {
-    apps.slack = { configured: false, bot: 1 };
-    apps.signIn = undefined;
-    apps.logins = [];
-    apps.installed =
-      mode.scenario === "s-apps"
-        ? [
-            {
-              ...fromCatalog("app_00000000000000a1", CATALOG[2]!),
-              accounts: [
-                { id: "acc_work", label: "work", who: "ana@work.example", status: "connected" },
-                { id: "acc_home", label: "home", who: "ana@example.com", status: "connected" },
-              ],
-            },
-            {
-              ...fromCatalog("app_00000000000000a2", CATALOG[3]!),
-              accounts: [
-                { id: "acc_notion", label: "", who: "ana@example.com", status: "disconnected" },
-              ],
-            },
-            {
-              id: "app_00000000000000a3",
-              name: "everything",
-              title: "everything",
-              type: "command",
-              line: "",
-              site: "",
-              signIn: "none",
-              many: false,
-              command: "npx -y @modelcontextprotocol/server-everything",
-              url: "http://localhost:8700/mcp",
-              accounts: [],
-              tools: MCP_TOOLS.map((tool) => ({ ...tool })),
-            },
-          ]
-        : [];
-    apps.forms =
-      mode.scenario === "s-form" || mode.scenario === "s-question"
-        ? [
-            {
-              id: "form_7",
-              kind: "secret",
-              conversationId: 1,
-              label: "Linear API key",
-              reason: "To file the issue you asked for",
-              host: "api.linear.app",
-              askedAt: 1_700_000_000_000,
-            },
-          ]
-        : [];
+    appsByWorkspace.clear();
   },
-  snapshot: () => (apps.forms.length === 0 ? {} : { forms: apps.forms }),
+  snapshot: (socket) => {
+    const { forms } = workspaceApps(socket.data.workspace);
+    return forms.length === 0 ? {} : { forms };
+  },
   api: [
-    (request, { path: apiPath }) => {
-      if (apiPath === "/api/apps" || apiPath.startsWith("/api/apps/"))
-        return appsAnswer(request, apiPath);
-      return undefined;
+    (request, { path: apiPath, workspace }) => {
+      if (apiPath !== "/api/apps" && !apiPath.startsWith("/api/apps/")) return undefined;
+      const answer = appsAnswer(request, apiPath, workspace ?? "");
+      return workspace === undefined
+        ? answer
+        : workspaceReply(workspace, "apps", request.method, answer);
     },
   ],
 };
