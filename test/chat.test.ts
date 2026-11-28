@@ -2577,6 +2577,10 @@ describe("chat application", () => {
     expect(rows.conversations).not.toContain(seeded.child);
     expect(rows.conversations).toContain(seeded.forked);
     expect(rows.entries).toBe(0);
+    const waiting = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get("pending-conversation-deletions"),
+    );
+    expect(waiting).toBeUndefined();
     // Its memory went with its conversation: no document and no task of it is left.
     const kept = await runInDurableObject(stub, (_instance, state) => ({
       documents: state.storage.sql
@@ -2625,6 +2629,32 @@ describe("chat application", () => {
       harness.snapshot(SharedMemory, BACKGROUND_CONTEXT),
     );
     expect(shared?.notes.map(({ id }) => id)).toEqual(["m3"]);
+
+    // An outside dependency can appear after the app's check but before the restart. Keep such a request pending.
+    const blocked = { id: seeded.forked, fromApp: true };
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put("pending-conversation-deletions", [blocked]),
+    );
+    await evictDurableObject(stub);
+    const held = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "keep-dependent-chat"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const heldSocket = held.webSocket!;
+    const heldMessages = jsonMessages(heldSocket);
+    heldSocket.accept();
+    expect(
+      (
+        await heldMessages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot")
+      ).session.conversations.map(({ id }) => id),
+    ).toEqual([1, seeded.forked, seeded.fork]);
+    expect(
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.get("pending-conversation-deletions"),
+      ),
+    ).toEqual([blocked]);
+    heldSocket.close(1000, "test complete");
   });
 
   it("restores typing presence after Durable Object eviction", async () => {

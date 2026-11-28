@@ -42,7 +42,6 @@ import {
   type ComputerView,
   computerId,
 } from "./computer.ts";
-import { Subagents } from "./subagents.ts";
 import {
   type BotAgent,
   isChat,
@@ -66,6 +65,10 @@ import {
 } from "./workspaces.ts";
 import { readSettings, settingsKeysOf } from "./settings.ts";
 import { purgeRetiredWorkBeforeOpen, retireWorkItems } from "./retired-work.ts";
+import {
+  enqueueConversationDeletion,
+  removeQueuedConversations,
+} from "./session/conversation-deletions.ts";
 import { removeLegacyConversationsBeforeOpen } from "./session/legacy-conversations.ts";
 import {
   deviceDirectory,
@@ -177,15 +180,6 @@ const HEARTBEAT_MS = 60_000;
 /** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
 const waitingCards = (graph: ActivityGraph): number =>
   Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
-const CONVERSATION_DELETIONS = "pending-conversation-deletions";
-
-/**
- * One conversation waiting to be removed while the session can restart without interrupting work. A deletion a person
- * asked for in the app (`fromApp`) takes the conversations its chat owns — the subagents it started — with it, and is
- * not announced in the main chat, because the person who asked watched it happen; one the agent's own tool queued
- * keeps anything another conversation needs and reports its result. An id alone is how an earlier version stored one.
- */
-type PendingDeletion = number | { readonly id: number; readonly fromApp: true };
 /** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
 const SPEND_STATE = "model-spend";
 /** The origin people reach this session at, as the last request through the Worker named it: a trigger's URL uses it. */
@@ -563,20 +557,7 @@ export class Session extends DurableObject<SessionEnv> {
     }
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
-    const pending = (await this.ctx.storage.get<PendingDeletion[]>(CONVERSATION_DELETIONS)) ?? [];
-    // Two kinds of pending deletion, and the difference is what each may take with it. One a person asked for in the
-    // app goes with the conversations its chat owns — the subagents it started — and is not announced: the person who
-    // asked watched it happen. One the agent's own tool queued keeps whatever another conversation still reads.
-    const fromApp = pending.flatMap((entry) =>
-      typeof entry === "number" ? [] : [entry.id as ConversationId],
-    );
-    const requested = pending.flatMap((entry) => (typeof entry === "number" ? [entry] : []));
-    const explicit = await storage.removeConversationsBeforeOpen(requested, "exact");
-    const own = await storage.removeConversationsBeforeOpen(fromApp, "owned-tree");
-    const gone = new Set([
-      ...requested.filter((id) => !explicit.kept.some((keep) => keep.id === id)),
-      ...own.deleted,
-    ]);
+    const deletion = await removeQueuedConversations(storage, this.ctx.storage);
     const retainedSources = await purgeRetiredWorkBeforeOpen(
       storage,
       this.ctx.storage,
@@ -718,29 +699,7 @@ export class Session extends DurableObject<SessionEnv> {
     if (retainedSources.length > 0)
       await retireWorkItems(harness, retainedSources, BACKGROUND_CONTEXT);
     // A workspace being deleted reports nothing: a report is a submission, which would start its work again.
-    if (requested.length > 0 && !this.#deletionBegun) {
-      await harness.commit(async (tx) => {
-        const { agents } = await tx.doc(Subagents, ROOT_CONVERSATION_ID);
-        for (const [id, subagent] of Object.entries(agents))
-          if (gone.has(subagent.conversationId)) delete agents[id];
-      }, BACKGROUND_CONTEXT);
-      const main = await harness.root(BACKGROUND_CONTEXT);
-      for (const id of requested) {
-        const kept = explicit.kept.find((item) => item.id === id);
-        await main.submit(
-          {
-            type: "input",
-            requestId: `conversation-deletion:${id}:${kept?.reason ?? "deleted"}`,
-            content:
-              kept === undefined
-                ? `Conversation deletion result: chat ${id} was permanently deleted.`
-                : `Conversation deletion result: chat ${id} was not deleted because ${kept.reason}.`,
-          },
-          BACKGROUND_CONTEXT,
-        );
-      }
-      await this.ctx.storage.delete(CONVERSATION_DELETIONS);
-    }
+    if (!this.#deletionBegun) await deletion?.finish(harness);
 
     // The session's main conversation is opened here, before the supervisor is armed: the supervisor's task names it
     // as its owner, and a task needs its owner to exist. Opening it here keeps that write out of the alarm and report
@@ -950,7 +909,8 @@ export class Session extends DurableObject<SessionEnv> {
       // A workspace being deleted is open only for its erasure to read it: nothing of its work starts again.
       if (this.#deletionBegun) return;
       await claimEmailAddress(this.#host, harness, this.env);
-      if (gone.size > 0 && this.#connections().length > 0) await this.#broadcastSessionSnapshot();
+      if (deletion?.changed && this.#connections().length > 0)
+        await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
@@ -1385,12 +1345,7 @@ export class Session extends DurableObject<SessionEnv> {
     id: ConversationId,
     options: { readonly fromApp?: true } = {},
   ): Promise<void> {
-    const entry: PendingDeletion = options.fromApp === true ? { id, fromApp: true } : id;
-    await this.ctx.storage.transaction(async (tx) => {
-      const waiting = (await tx.get<PendingDeletion[]>(CONVERSATION_DELETIONS)) ?? [];
-      if (!waiting.some((each) => (typeof each === "number" ? each : each.id) === id))
-        await tx.put(CONVERSATION_DELETIONS, [...waiting, entry]);
-    });
+    await enqueueConversationDeletion(this.ctx.storage, id, options.fromApp === true);
     if (options.fromApp === true) this.#deleting.add(id);
     this.#pendingDeletion = true;
     await this.#arm(this.#harness.wake());
