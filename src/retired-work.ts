@@ -8,10 +8,11 @@ import {
   type Storage,
   type TaskId,
 } from "@earendil-works/pi-durable";
+import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
 import { SandboxAssignment } from "./subagents.ts";
 
 /** The task kinds the work-item machinery defined: its runs, its triage, its deliveries and its hand-back expiry. */
-export const RETIRED_TASK_KINDS = [
+const RETIRED_TASK_KINDS = [
   "app.work-item-run",
   "app.triage",
   "app.work-item-ack",
@@ -21,6 +22,7 @@ export const RETIRED_TASK_KINDS = [
 
 /** The document the work items were stored in, which nothing defines any more. */
 const WORK_ITEMS_KIND = "app.work-items";
+const RETIRED_WORK_PURGED = "retired-coding-state-purged";
 
 /** The statuses of a task that has not ended. */
 const LIVE_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
@@ -39,8 +41,8 @@ const conversationOf = (value: JsonValue | undefined): ConversationId | undefine
  * The conversations the stored work items and their triage ran in, read from storage before the Harness opens: the
  * document has no definition the Harness could read it through.
  */
-export async function retiredWorkConversations(
-  storage: Storage,
+async function retiredWorkConversations(
+  storage: Pick<Storage, "scanDocuments" | "document">,
   context: Context,
 ): Promise<ConversationId[]> {
   const page = await storage.scanDocuments(
@@ -60,6 +62,26 @@ export async function retiredWorkConversations(
     if (id !== undefined && id !== ROOT_CONVERSATION_ID) found.add(id);
   }
   return [...found];
+}
+
+/** Remove retired work before opening the Harness. A surviving fork keeps its source as closed history. */
+export async function purgeRetiredWorkBeforeOpen(
+  storage: Pick<
+    SqliteStorage,
+    "scanDocuments" | "document" | "removeConversationsBeforeOpen" | "purgeDefinitionsBeforeOpen"
+  >,
+  journal: Pick<DurableObjectStorage, "get" | "put">,
+  context: Context,
+): Promise<ConversationId[]> {
+  if (await journal.get<boolean>(RETIRED_WORK_PURGED)) return [];
+  const retired = await retiredWorkConversations(storage, context);
+  const retirement = await storage.removeConversationsBeforeOpen(retired, "owned-tree");
+  const retainedSources = retired.filter((id) => retirement.kept.some((item) => item.id === id));
+  if (retainedSources.length === 0) {
+    await storage.purgeDefinitionsBeforeOpen([WORK_ITEMS_KIND], RETIRED_TASK_KINDS);
+    await journal.put(RETIRED_WORK_PURGED, true);
+  }
+  return retainedSources;
 }
 
 /**
