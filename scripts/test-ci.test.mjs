@@ -21,6 +21,7 @@ test("documentation and browser weights do not widen a related Worker test selec
         ["A", "src/feature.ts"],
         ["M", "test/feature.test.ts"],
         ["M", "docs/operations.md"],
+        ["D", "docs/old-notes.md"],
         ["M", "app/test-times.json"],
       ),
     ),
