@@ -11,11 +11,9 @@
 // The version is tagged with a digest of what the build reads: the same inputs give the same digest, so a live
 // version with that tag is already this build.
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { sandboxLockfile } from "./sandbox-lockfile.mjs";
+import { SANDBOX_BUILD_CONFIG, sandboxReleaseTag } from "./sandbox-release.mjs";
 
 const WRANGLER = resolve("node_modules/.bin/wrangler");
 const OUT = resolve("dist-sandboxes");
@@ -32,12 +30,7 @@ const run = (command, args, inherit = false, env = resolvedEnv) =>
     stdio: inherit ? "inherit" : ["ignore", "pipe", "inherit"],
   })?.trim();
 
-run(
-  resolve("node_modules/.bin/vite"),
-  ["build", "-c", "vite.sandboxes.config.ts"],
-  true,
-  process.env,
-);
+run(resolve("node_modules/.bin/vite"), ["build", "-c", SANDBOX_BUILD_CONFIG], true, process.env);
 
 const workerDir = readdirSync(OUT).find((name) => name !== "client");
 if (workerDir === undefined) throw new Error(`${OUT} holds no built Worker`);
@@ -45,62 +38,7 @@ const configPath = join(OUT, workerDir, "wrangler.json");
 const config = JSON.parse(readFileSync(configPath, "utf8"));
 const name = config.name;
 
-// What the build reads, as git tree hashes of the files on disk: the sandbox Worker's code and configuration, the
-// dependency lockfile (Nimbus's code and assets come from it) and the browser image's directory. The built output cannot be
-// the digest: its comments and chunk names carry paths from the checkout, which differ from machine to machine.
-const inputs = workingTree([
-  "src/sandboxes.ts",
-  // Agent-side adapters are not shipped by this Worker.
-  ...readdirSync("src/sandbox")
-    .filter((name) => name !== "env.ts" && name !== "nimbus.ts")
-    .map((name) => `src/sandbox/${name}`),
-  "wrangler.sandboxes.jsonc",
-  "vite.sandboxes.config.ts",
-  "scripts/nimbus-runtime-catalog.mjs",
-  "pnpm-lock.yaml",
-  "browser",
-]);
-// Hash the same Git blob as before after removing the metadata for the dev inspector patch.
-inputs["pnpm-lock.yaml"] = execFileSync(
-  "git",
-  ["hash-object", "--path=pnpm-lock.yaml", "--stdin"],
-  {
-    input: sandboxLockfile(readFileSync("pnpm-lock.yaml", "utf8")),
-    encoding: "utf8",
-  },
-).trim();
-const digest = createHash("sha256");
-digest.update(`${name}\0`);
-for (const [path, hash] of Object.entries(inputs)) {
-  // Pinned, an image is the registry's image of its committed directory (pin-sandbox-image.mjs tags it by
-  // HEAD:<dir>); otherwise wrangler builds the directory as it is on disk, uncommitted edits included.
-  const image = path === "browser";
-  digest.update(`${path}\0${image && pin ? run("git", ["rev-parse", `HEAD:${path}`]) : hash}\0`);
-}
-const tag = digest.digest("hex").slice(0, 12);
-
-/**
- * The git hash of each path as it is on disk, ignored files left out as git leaves them: written through an index of
- * its own, so the repository's index stays as it is. Equal to `HEAD:<path>` when the tree is clean.
- */
-function workingTree(paths) {
-  const dir = mkdtempSync(join(tmpdir(), "sandbox-tree-"));
-  try {
-    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
-    const git = (...args) =>
-      execFileSync("git", args, {
-        encoding: "utf8",
-        env,
-        stdio: ["ignore", "pipe", "inherit"],
-      }).trim();
-    git("read-tree", "HEAD");
-    git("add", "--all", "--", ...paths);
-    const tree = git("write-tree");
-    return Object.fromEntries(paths.map((path) => [path, git("rev-parse", `${tree}:${path}`)]));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
+const tag = sandboxReleaseTag(name, pin, _environment);
 
 /** The versions the Worker serves; none before its first deploy, when wrangler finds no such Worker. */
 const liveVersions = () => {

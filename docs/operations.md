@@ -133,6 +133,9 @@ once (`wrangler r2 bucket create <name>`) and publishes the runtimes with
 Dependabot proposes each release as a weekly pull request. Another deployment, for another repository, is the same two
 deploys under their own Worker names and `GITHUB_REPO`, the agent's `script_name` naming its own sandbox Worker.
 
+The sandbox version tag follows runtime imports from the Worker entry and Vite config, plus Wrangler configuration,
+the dependency lockfile, and the browser image. Changes confined to agent-side adapters leave that tag alone.
+
 ### Cloudflare Access
 
 Put Cloudflare Access in front of the agent Worker:
