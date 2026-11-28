@@ -1,10 +1,10 @@
 // The session's conversations: the rows a scenario lists, what a conversation holds when it is opened or paged, and
 // search across them.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
-import { conversationState } from "../conversation-state.ts";
+import { defaultBotPicture } from "../../../src/protocol.ts";
+import { conversationState, MANY_SCENARIO } from "../conversation-state.ts";
 import { json, send, type FixtureReceipt, type Feature, type Socket } from "../core.ts";
 import { append, assistant, range, stamp, user } from "../entries.ts";
-import { defaultBotPicture } from "./chats.ts";
 import { view } from "./transcripts.ts";
 
 let lastOpened: number | undefined;
@@ -67,7 +67,7 @@ const conversationsOf = (socket: Socket): ConversationRow[] => {
           { id: 43, title: "Weekend edition", owner: { conversationId: 1 }, forkParent: 42 },
         ]
       : []),
-    ...owned(ids).map((row) =>
+    ...owned(id === MANY_SCENARIO ? [1, 31] : ids).map((row) =>
       bots[row.id] === undefined
         ? row
         : { id: row.id, title: bots[row.id], picture: defaultBotPicture(row.id) },

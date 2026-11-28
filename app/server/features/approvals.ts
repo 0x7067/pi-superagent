@@ -15,8 +15,10 @@
 // approval (docs/adr/0003-extensions-and-laptops.md): a new extension, its code whole (task 37), and a changed one, its
 // change since the person last approved it (task 38). approval.decide drops the call it answers, as in s-approvals.
 import type { ApprovalRuleSummary } from "../../../src/protocol.ts";
+import { MANY_SCENARIO } from "../conversation-state.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
 import { task } from "./activity.ts";
+import { manyActivity } from "./many.ts";
 
 /** The last approval.decide a client sent, and the calls answered in this test. */
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
@@ -244,6 +246,7 @@ function activityOf(scenario: string, decided: ReadonlySet<number>): unknown {
   if (scenario === "s-approvals") return approvalGraph(decided);
   if (scenario === "s-question") return questionGraph(decided);
   if (scenario === "s-extension") return extensionGraph(decided);
+  if (scenario === MANY_SCENARIO) return manyActivity(decided);
   if (scenario === "s-chats" || scenario === "s-long-repo") return approvalGraph(decided, [31]);
   return undefined;
 }

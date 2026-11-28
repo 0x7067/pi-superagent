@@ -127,11 +127,17 @@ features.push(
   devicesFeature,
   workspacesFeature,
   workspaceReplies,
-  // Last: s-many's chats and calls are answered here, in front of chats.ts and approvals.ts, which answer the rest.
   many,
 );
 /** Each command's handler, by its type. */
-const commands: CommandHandlers = Object.assign({}, ...features.map((feature) => feature.commands));
+const commands: CommandHandlers = {};
+for (const feature of features) {
+  if (feature.commands === undefined) continue;
+  for (const command of Object.keys(feature.commands)) {
+    if (Object.hasOwn(commands, command)) throw new Error(`Duplicate fixture command: ${command}`);
+  }
+  Object.assign(commands, feature.commands);
+}
 
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
 const SESSION_TITLE = "Fix the deploy's rollback";

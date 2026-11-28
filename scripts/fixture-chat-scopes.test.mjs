@@ -485,3 +485,44 @@ test(
     assert.equal(heardNote(other), false);
   },
 );
+
+test("the many-bot fixture uses the workspace chat rules", { timeout: 10_000 }, async (t) => {
+  const port = await startFixture(t, "s-many");
+  await createWorkspace(t, port, "ws-first");
+  await createWorkspace(t, port, "ws-other");
+  const first = await connect(t, port, "ws-first");
+  const peer = await connect(t, port, "ws-first");
+  const other = await connect(t, port, "ws-other");
+  const conversationId = 17;
+  const row = (client) =>
+    client.frames
+      .filter(({ type }) => type === "session.snapshot")
+      .at(-1)
+      .session.conversations.find(({ id }) => id === conversationId);
+  const originalName = row(other).title;
+  const renamed = await first.command({
+    type: "conversation.manage",
+    conversationId,
+    action: { kind: "rename", title: "Private workspace audit" },
+  });
+  assert.equal(renamed.ok, true);
+  const barrier = { type: "conversation.entries", conversationId: 1, order: "ascending", limit: 1 };
+  await Promise.all([peer.command(barrier), other.command(barrier)]);
+  assert.equal(row(peer).title, "Private workspace audit");
+  assert.equal(row(other).title, originalName);
+  assert.equal(row(await connect(t, port, "ws-other")).title, originalName);
+  const fork = await first.command({
+    type: "fork.submit",
+    conversationId,
+    entryId: 1,
+    direction: "Keep an audit branch",
+  });
+  assert.equal(fork.ok, true);
+  const deletion = await first.command({
+    type: "conversation.manage",
+    conversationId,
+    action: { kind: "delete" },
+  });
+  assert.equal(deletion.ok, false);
+  assert.match(deletion.error.message, /forked from this chat/);
+});

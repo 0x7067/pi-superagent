@@ -1,10 +1,11 @@
+import { defaultBotPicture, MAIN_BOT_PICTURE } from "../../../src/protocol.ts";
 // A person's message: prompt.submit, as the Worker takes one into a conversation, a group or a page's bot.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
 import { conversationState } from "../conversation-state.ts";
 import { json, send, sayInRow, sendWorkspaceSnapshot, type Feature } from "../core.ts";
 import { append, assistant, image, stamp, user } from "../entries.ts";
-import { defaultBotPicture } from "./chats.ts";
+
 import { embeddedPage } from "./library.ts";
 import { setSendStage, view } from "./transcripts.ts";
 
@@ -126,7 +127,7 @@ export const messages: Feature = {
           data: {
             from: first,
             name: first === 1 ? "Main" : (own?.rename ?? own?.title ?? `Bot ${first}`),
-            picture: first === 1 ? "🤖" : (own?.picture ?? defaultBotPicture(first)),
+            picture: first === 1 ? MAIN_BOT_PICTURE : (own?.picture ?? defaultBotPicture(first)),
             text: "I can take this one.",
             at: stamp(300),
           },
