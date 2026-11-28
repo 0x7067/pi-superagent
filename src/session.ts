@@ -42,7 +42,7 @@ import {
   type ComputerView,
   computerId,
 } from "./computer.ts";
-import { SandboxAssignment, Subagents } from "./subagents.ts";
+import { Subagents } from "./subagents.ts";
 import {
   type BotAgent,
   isChat,
@@ -68,7 +68,6 @@ import { readSettings, settingsKeysOf } from "./settings.ts";
 import { purgeRetiredWorkBeforeOpen, retireWorkItems } from "./retired-work.ts";
 import { removeLegacyConversationsBeforeOpen } from "./session/legacy-conversations.ts";
 import {
-  deleteTemplatesFrom,
   deviceDirectory,
   instanceDirectory,
   sessionIndex,
@@ -78,7 +77,7 @@ import {
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
-import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
+import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
   InvalidClientCommand,
@@ -147,6 +146,7 @@ import { chatCommands } from "./session/chats.ts";
 import { ConversationRows } from "./session/conversation-rows.ts";
 import { computerView, controlComputer } from "./session/computer.ts";
 import { draftCommands } from "./session/drafts.ts";
+import { ERASED, finishErasure, readErasure, recordErasure } from "./session/erasure.ts";
 import { claimEmailAddress, email as receiveEmail, emailSender } from "./session/email.ts";
 import { libraryCommands, librarySummaries, pageFile, pageGrant } from "./session/library.ts";
 import { demonstrated, promptCommands, voiceNote } from "./session/prompt.ts";
@@ -205,20 +205,6 @@ const SPEND_STATE = "model-spend";
 const PUBLIC_ORIGIN = "public-origin";
 /** Set when a bot used the workspace's computer since the supervisor last read its disk, which clears it. */
 const COMPUTER_USED = "computer-used";
-
-/**
- * A deleted workspace's record of what it still holds outside itself that only its own storage names: the sandboxes
- * its subagents ran in, and the templates its bots shared before the template store recorded where each came from.
- * Once it is written the session opens nothing again; it goes last, with the rest of the storage (`eraseWorkspace`).
- */
-const ERASURE = "workspace-erasure";
-/** What a deleted workspace answers, and the reason its sockets close with. */
-const ERASED = "This workspace was deleted";
-type Erasure = {
-  readonly resetId?: string;
-  readonly sandboxes: readonly { readonly id: string; readonly kind: SandboxKind }[];
-  readonly templates: readonly string[];
-};
 
 type LegacyPartyServerAttachment = {
   readonly __user?: unknown;
@@ -566,7 +552,7 @@ export class Session extends DurableObject<SessionEnv> {
     if (state !== undefined) {
       if (
         state === "absent" ||
-        (state === "deleting" && (await this.ctx.storage.get(ERASURE)) !== undefined)
+        (state === "deleting" && (await readErasure(this.ctx.storage)) !== undefined)
       ) {
         this.#erased = true;
         return;
@@ -574,7 +560,7 @@ export class Session extends DurableObject<SessionEnv> {
       this.#deletionBegun = state === "deleting";
     }
     if (this.ctx.id.name?.startsWith(REPO_SESSION_PREFIX)) {
-      if ((await this.ctx.storage.get<Erasure>(ERASURE))?.resetId !== undefined) {
+      if ((await readErasure(this.ctx.storage))?.resetId !== undefined) {
         this.#erased = true;
         return;
       }
@@ -1477,7 +1463,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #resetRepository(name: string, id: string): Promise<boolean> {
-    const erasure = await this.ctx.storage.get<Erasure>(ERASURE);
+    const erasure = await readErasure(this.ctx.storage);
     if (erasure !== undefined && erasure.resetId !== id) return false;
     if (erasure === undefined && (await this.#index.repositoryResetCompleted(name, id)))
       return true;
@@ -1487,40 +1473,25 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   async #erase(resetId?: string): Promise<void> {
-    let erasure = await this.ctx.storage.get<Erasure>(ERASURE);
+    let erasure = await readErasure(this.ctx.storage);
     if (erasure === undefined) {
       // Erased before, by this object or before it opened: nothing is left.
       if (this.#erased) return;
       // A failure here resets the object, which opens again as it was and is erased by the next request.
       erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure(resetId));
     }
-    // What other people reach goes first, so a release below that fails leaves none of it: a template's link stops
-    // working (a bot someone imported from it is their own copy and stays theirs), and mail to the address is refused,
-    // as to one that never existed.
-    const name = this.ctx.id.name ?? "";
-    const templates = templateStore(this.env);
-    for (const code of erasure.templates) await templates.delete(code);
-    await deleteTemplatesFrom(this.env, name);
-    await sessionIndex(this.env).forgetEmailAddress(name);
-    if (resetId === undefined) await this.#index.erase();
-    // A call to the computer or the browser under way when the work stopped settles before they are released.
-    await this.#reach.settled();
-    const key = this.ctx.id.toString();
-    const sandboxes = this.#sandboxProvider();
-    // A Linux sandbox went with its class, and its storage with it: there is nothing of it to release.
-    for (const { id, kind } of erasure.sandboxes)
-      if (kind !== "linux") await sandboxes(id).destroy(ERASED);
-    await sandboxes(computerId(key)).destroy(ERASED);
-    // The browser stops without saving, and its saved profile goes: sign-ins, cookies, a demonstration it kept.
-    await this.env.BROWSER.getByName(computerId(key)).reset();
-    // Write the receipt first. A retry still finishes a reset whose erasure record survived.
-    if (resetId !== undefined) await this.#index.completeRepositoryReset(name, resetId);
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
-    if (resetId !== undefined) {
-      await this.ctx.storage.setAlarm(Date.now() + 1000);
+    if (
+      await finishErasure(erasure, {
+        env: this.env,
+        storage: this.ctx.storage,
+        sessionName: this.ctx.id.name ?? "",
+        sessionKey: this.ctx.id.toString(),
+        index: this.#index,
+        reach: this.#reach,
+        sandboxes: () => this.#sandboxProvider(),
+      })
+    )
       this.#reopenAfterReset = true;
-    }
   }
 
   /**
@@ -1540,7 +1511,7 @@ export class Session extends DurableObject<SessionEnv> {
   }
 
   /** Stops everything the open session runs, closes its sockets, and records what is left outside it. */
-  async #stopForErasure(resetId?: string): Promise<Erasure> {
+  async #stopForErasure(resetId?: string) {
     this.#erased = true;
     for (const socket of this.ctx.getWebSockets()) {
       try {
@@ -1551,49 +1522,18 @@ export class Session extends DurableObject<SessionEnv> {
         // A socket that closed on its own needs nothing.
       }
     }
-    const erasure = {
-      ...(await this.#heldOutside()),
-      ...(resetId === undefined ? {} : { resetId }),
-    };
-    await this.#activity.stop();
-    for (const view of this.#views.values()) await view.stop();
-    this.#views.clear();
-    // Every running task is signalled and waited for; nothing it does after commits.
-    await this.#harness.close(BACKGROUND_CONTEXT);
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.put(ERASURE, erasure);
-    return erasure;
-  }
-
-  /**
-   * What the workspace holds outside its storage that only its storage names: the sandboxes its subagents ran in (the
-   * shared computer is found by its name), and the templates its bots shared, which the store may not know came from
-   * here when they were shared before it recorded a template's source.
-   */
-  async #heldOutside(): Promise<Erasure> {
-    const conversations = await this.#harness.commit(async (tx) => {
-      const ids: ConversationId[] = [];
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        ids.push(...page.items.map(({ id }) => id));
-        cursor = page.next;
-      } while (cursor !== undefined);
-      return ids;
-    }, BACKGROUND_CONTEXT);
-    const sandboxes = new Map<string, SandboxKind>();
-    const templates = new Set<string>();
-    for (const id of conversations) {
-      const assignment = await this.#harness.snapshot(SandboxAssignment, id, BACKGROUND_CONTEXT);
-      if (assignment?.id !== undefined && assignment.shared !== true)
-        sandboxes.set(assignment.id, assignment.kind ?? "nimbus");
-      const shared = (await this.#harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
-      if (shared !== undefined) templates.add(shared);
-    }
-    return {
-      sandboxes: [...sandboxes].map(([id, kind]) => ({ id, kind })),
-      templates: [...templates],
-    };
+    return recordErasure(
+      this.#harness,
+      this.ctx.storage,
+      async () => {
+        await this.#activity.stop();
+        for (const view of this.#views.values()) await view.stop();
+        this.#views.clear();
+        // Every running task is signalled and waited for; nothing it does after commits.
+        await this.#harness.close(BACKGROUND_CONTEXT);
+      },
+      resetId,
+    );
   }
 
   override async alarm(): Promise<void> {
