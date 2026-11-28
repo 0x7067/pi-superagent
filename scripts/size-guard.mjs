@@ -11,22 +11,24 @@
 // it through the root's `provide`, so one screen's change never reaches into another's file.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { importsOf, localImportTargets } from "./source-imports.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const limits = JSON.parse(readFileSync(join(root, "scripts/size-limits.json"), "utf8"));
+const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
 const SOURCE = /\.(?:ts|mts|mjs|js|contract|forma)$/;
-const SHARED_SCREEN_FILES = new Set(["shapes.contract", "parts.contract"]);
+const SHARED_SCREEN_FILES = ["shapes.contract", "parts.contract"];
 
 const files = execFileSync(
   "git",
-  ["ls-files", "--cached", "--others", "--exclude-standard", "app", "src"],
+  ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "app", "src"],
   {
     cwd: root,
     encoding: "utf8",
   },
 )
-  .split("\n")
+  .split("\0")
   .filter((path) => SOURCE.test(path));
 
 const problems = [];
@@ -47,12 +49,19 @@ for (const path of files) {
         `(AGENTS.md, "Where code goes") rather than raising the ceiling.`,
     );
   if (path.startsWith("app/screens/") && path.endsWith(".contract")) {
-    for (const [, used] of text.matchAll(/^use .* from "\.\/([^"]+)"$/gm))
-      if (!SHARED_SCREEN_FILES.has(basename(used)) && !(limits.regions[path] ?? []).includes(used))
+    const allowed = new Set(
+      [...SHARED_SCREEN_FILES, ...(limits.regions[path] ?? [])].map(
+        (file) => `app/screens/${file}`,
+      ),
+    );
+    for (const { specifier } of importsOf(path, text)) {
+      const [target] = localImportTargets(path, specifier, mounts);
+      if (target !== undefined && !allowed.has(target))
         problems.push(
-          `${path} uses ./${used}: a screen uses only shapes.contract and parts.contract; what it shares with ` +
-            `another screen comes through the root's \`provide\`.`,
+          `${path} uses ${target}: a screen shares shapes.contract, parts.contract and its declared regions; ` +
+            "state shared across screens comes through the root's `provide`.",
         );
+    }
   }
 }
 for (const path of Object.keys(limits.files))
