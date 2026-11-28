@@ -3,6 +3,7 @@
 test "a delayed settings reply cannot replace the open workspace's settings"
   at "/"
   size 390x844
+  prefer prefers-reduced-motion reduce
   request POST "/test/mode" {"scenario": "s-alpha"}
   request POST "/api/workspaces" {"id": "ws-a"}
   request POST "/api/workspaces" {"id": "ws-b"}
@@ -18,24 +19,18 @@ test "a delayed settings reply cannot replace the open workspace's settings"
   tap "settings-button"
   clock settle
   tap "settings-config"
-  clock +500 real
+  clock +1
   request POST "/test/config-read/wait/ws-b"
   back
-  clock +500 real
   back
-  clock +500 real
   tap "header-title"
-  clock +500 real
   tap "menu-workspace-ws-a"
-  clock +500 real
   clock until state scopeId == "ws:ws-a" within 15000
   clock until state live.status == "live" within 15000
   tap "all-chip"
-  clock +500 real
   tap "settings-button"
-  clock +500 real
   tap "settings-config"
-  clock +500 real
+  clock +1
   request POST "/test/config-read/release/ws-b"
   clock data
   expect text "config-in-force-text" == "maxDailySpend: 10"
