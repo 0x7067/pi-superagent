@@ -375,9 +375,10 @@ up Exact when `sandbox/EXACT_COMMIT` names a different version. To try a Dockerf
 `ci/runner/build.sh <commit>` with `DOCKER_HOST` pointing to that daemon. The next timer run restores main's image.
 
 For pull requests that add or modify TypeScript source or test files, CI uses Vitest's import graph to select tests.
-An empty selection, an unavailable base, deletions, renames and changes outside those inputs run the full suite.
-Changes to repository documentation alone skip Vitest. Main always runs the full suite. The web app's tests run only when
-`scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
+An empty selection, an unavailable base, a removed or renamed Worker input, or an unknown input runs the full suite.
+Documentation and browser shard weights stay out of Worker test selection on a pull request, including when those
+files are removed or renamed. A pull request confined to those files skips Vitest. Main always runs the full suite.
+The web app's tests run only when `scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
 balance the recorded case times in `app/test-times.json`. The longest tests go first, each to the emptiest shard.
 A new test counts as the average until `node scripts/app-test-times.mjs --missing` records its time. The recorder
 subtracts the build and runner startup paid once per shard. The same recorder can import raw browser job logs and logs saved with

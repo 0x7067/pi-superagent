@@ -1,37 +1,52 @@
 // On a PR, use Vitest's dependency graph for source and test changes it can own.
 // Everything else may be an input the graph cannot see, so run the full suite.
 import { spawnSync } from "node:child_process";
-import { createVitest, TestsNotFoundError } from "vitest/node";
-
-const base = process.argv[2];
-const diff =
-  base &&
-  spawnSync("git", ["diff", "--name-status", "--no-renames", "-z", base, "HEAD", "--"], {
-    encoding: "utf8",
-  });
-const fields = diff?.status === 0 ? diff.stdout.split("\0").slice(0, -1) : [];
-const paths = fields.filter((_, index) => index % 2 === 1);
 
 const documentation = /^(?:(?:AGENTS|CLAUDE|PHILOSOPHY|PRODUCT|README)\.md|docs\/[^\n]+\.md)$/;
 const source = /^(?:src|test)\/(?:[\w-]+\/)*[\w.-]+\.ts$/;
-if (paths.length > 0 && paths.every((path) => documentation.test(path))) {
-  console.log("Vitest: documentation-only change");
-} else if (
-  paths.length > 0 &&
-  fields.every((value, index) =>
-    index % 2 === 0
-      ? value === "A" || value === "M"
-      : source.test(value) && !value.endsWith(".d.ts"),
-  )
-) {
-  console.log("Vitest: selecting tests for changed TypeScript files");
-  await runAffectedSuite(paths);
-} else {
-  console.log("Vitest: change inputs require the full suite");
-  runFullSuite();
+const browserTimings = "app/test-times.json";
+
+/** Select Worker tests from git's NUL-delimited, no-renames diff. Unknown inputs require the full suite. */
+export function planVitest(diff) {
+  if (!diff.endsWith("\0")) return { kind: "full" };
+  const fields = diff.slice(0, -1).split("\0");
+  if (fields.length % 2 !== 0 || fields.some((field) => field === "")) return { kind: "full" };
+  const paths = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [status, path] = [fields[i], fields[i + 1]];
+    if (documentation.test(path) || path === browserTimings) continue;
+    if ((status !== "A" && status !== "M") || !source.test(path) || path.endsWith(".d.ts"))
+      return { kind: "full" };
+    paths.push(path);
+  }
+  return paths.length === 0 ? { kind: "skip" } : { kind: "related", paths };
+}
+
+if (import.meta.main) {
+  const base = process.argv[2];
+  const diff =
+    base &&
+    spawnSync("git", ["diff", "--name-status", "--no-renames", "-z", base, "HEAD", "--"], {
+      encoding: "utf8",
+    });
+  const plan = planVitest(diff?.status === 0 ? diff.stdout : "");
+  switch (plan.kind) {
+    case "skip":
+      console.log("Vitest: only documentation or browser shard weights changed");
+      break;
+    case "related":
+      console.log("Vitest: selecting tests for changed TypeScript files");
+      await runAffectedSuite(plan.paths);
+      break;
+    case "full":
+      console.log("Vitest: change inputs require the full suite");
+      runFullSuite();
+      break;
+  }
 }
 
 async function runAffectedSuite(paths) {
+  const { createVitest, TestsNotFoundError } = await import("vitest/node");
   // Match the CLI's test environment when using Vitest's Node API.
   process.env.TEST = "true";
   process.env.VITEST = "true";
