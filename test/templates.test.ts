@@ -20,9 +20,14 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { BotExtensions, readBotExtensions } from "../src/extensions.ts";
 import { computerId } from "../src/computer.ts";
-import { HANDOFF_PREFIX, listBots, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
+import { HANDOFF_PREFIX, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
 import { BotMemory } from "../src/memory.ts";
-import { createChat, MAX_AGENT_INSTRUCTIONS, PersonChat } from "../src/person-chat.ts";
+import {
+  createChat,
+  listContactableBots,
+  MAX_AGENT_INSTRUCTIONS,
+  PersonChat,
+} from "../src/person-chat.ts";
 import { DeliverScheduledInstruction, liveDeliveries } from "../src/schedule.ts";
 import { SkillLibrary } from "../src/skills.ts";
 import {
@@ -241,7 +246,9 @@ describe("a bot shared as a template", () => {
     await say(b.root, "Import this bot.");
     expect(imported).toBeGreaterThan(1);
     const copy = imported as ConversationId;
-    expect((await listBots(b.harness, context)).find(({ id }) => id === copy)).toMatchObject({
+    expect(
+      (await listContactableBots(b.harness, context)).find(({ id }) => id === copy),
+    ).toMatchObject({
       name: "Invoices",
       picture: "📈",
     });
@@ -333,7 +340,7 @@ describe("a bot shared as a template", () => {
     expect(templates.bodies.size).toBe(1);
 
     // Main keeps its code as well, and recording it makes Main no chat.
-    const bots = (await listBots(world.harness, context)).length;
+    const bots = (await listContactableBots(world.harness, context)).length;
     await say(world.root, "Share yourself as a template.");
     await say(world.root, "Share yourself again.");
     expect(codes).toHaveLength(4);
@@ -343,12 +350,12 @@ describe("a bot shared as a template", () => {
     expect(
       (await world.harness.snapshot(PersonChat, ROOT_CONVERSATION_ID, context))?.chat,
     ).toBeUndefined();
-    expect(await listBots(world.harness, context)).toHaveLength(bots);
+    expect(await listContactableBots(world.harness, context)).toHaveLength(bots);
 
-    const before = (await listBots(world.harness, context)).length;
+    const before = (await listContactableBots(world.harness, context)).length;
     await say(world.root, "Import t_0000000000.");
     expect(results.at(-1)).toBe("Not imported: no template has code t_0000000000.");
-    expect(await listBots(world.harness, context)).toHaveLength(before);
+    expect(await listContactableBots(world.harness, context)).toHaveLength(before);
     await world.harness.close(context);
   });
 });
@@ -637,7 +644,7 @@ describe("a routine's workflow in a template", () => {
       if (role === "toolResult") results.push(text);
       return answer("Done.");
     });
-    return { world, results, before: await listBots(world.harness, context) };
+    return { world, results, before: await listContactableBots(world.harness, context) };
   }
 
   it("refuses, making nothing, a stored template whose agent could not set its script up", async () => {
@@ -651,7 +658,7 @@ describe("a routine's workflow in a template", () => {
     const { world, results, before } = await importer(templates, code);
     await say(world.root, `Import ${code}.`);
     expect(results.at(-1)).toMatch(/^Not imported: .*\bschedule\b/u);
-    expect(await listBots(world.harness, context)).toEqual(before);
+    expect(await listContactableBots(world.harness, context)).toEqual(before);
     expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
     await world.harness.close(context);
   });
@@ -667,7 +674,7 @@ describe("a routine's workflow in a template", () => {
     const { world, results, before } = await importer(templates, code);
     await say(world.root, `Import ${code}.`);
     expect(results.at(-1)).toMatch(/^Not imported: .*\bwrite\b/u);
-    expect(await listBots(world.harness, context)).toEqual(before);
+    expect(await listContactableBots(world.harness, context)).toEqual(before);
     expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
     await world.harness.close(context);
   });
@@ -712,7 +719,7 @@ describe("a routine's workflow in a template", () => {
     ).wait(context);
     expect(settled.status).toBe("done");
     expect(results.at(-1)).toMatch(/^Not imported, and nothing was made: /u);
-    expect(await listBots(world.harness, context)).toEqual(before);
+    expect(await listContactableBots(world.harness, context)).toEqual(before);
     await world.harness.close(context);
   });
 
@@ -742,11 +749,11 @@ describe("a routine's workflow in a template", () => {
       async (tx) => (await createChat(tx, { name: "Helper" })).id,
       context,
     );
-    const before = await listBots(world.harness, context);
+    const before = await listContactableBots(world.harness, context);
     await say(world.root, "Ask the helper three times, then import the template.");
     expect(sent).toBe(MAX_MESSAGES_PER_RUN);
     expect(results.at(-1)).toMatch(/^Not imported, and nothing was made: .*new turn/u);
-    expect(await listBots(world.harness, context)).toEqual(before);
+    expect(await listContactableBots(world.harness, context)).toEqual(before);
     await world.harness.close(context);
   });
 
@@ -846,10 +853,10 @@ describe("a template's agent", () => {
       if (role === "toolResult") results.push(text);
       return answer("Done.");
     });
-    const before = await listBots(world.harness, context);
+    const before = await listContactableBots(world.harness, context);
     await say(world.root, `Import ${code}.`);
     expect(results.at(-1)).toMatch(/^Not imported: .*\bgh\b/u);
-    expect(await listBots(world.harness, context)).toEqual(before);
+    expect(await listContactableBots(world.harness, context)).toEqual(before);
     expect((await world.harness.snapshot(SkillLibrary, context))?.skills ?? []).toEqual([]);
     const live = await world.harness.commit(
       async (tx) =>
@@ -963,11 +970,15 @@ describe("a stored template", () => {
 
   it("reads with its agent, and is no template when its agent does not hold together", () => {
     expect(parseTemplate({ ...OLD_TEMPLATE, agent: RESEARCHER })?.agent).toEqual(RESEARCHER);
+    const agent = { ...RESEARCHER, model: "openrouter/z-ai/glm-5.3-flash" };
+    expect(parseTemplate({ ...OLD_TEMPLATE, agent })?.agent).toEqual(agent);
     // Never read as the general bot: that would widen what the template's author chose.
     for (const agent of [
       "researcher",
       { tools: "remember" },
       { model: "faux-2" },
+      { model: "" },
+      { model: "faux/faux-1\nfaux-2" },
       { instructions: 7 },
       { instructions: "x".repeat(MAX_AGENT_INSTRUCTIONS + 1) },
     ])

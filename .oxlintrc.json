@@ -176,6 +176,10 @@
               {
                 "group": ["./templates", "./templates.ts", "./templates.js"],
                 "message": "Templates consume bot configuration and marketplace listings. Keep those modules independent of template tools."
+              },
+              {
+                "group": ["./handoff", "./handoff.ts", "./handoff.js"],
+                "message": "Handoff consumes the workspace bot directory. Keep the directory independent of handoff tools."
               }
             ]
           }

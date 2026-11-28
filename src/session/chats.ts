@@ -8,12 +8,12 @@ import {
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { forkFromApp } from "../fork.ts";
-import { listBots } from "../handoff.ts";
 import { forgetSharedNotesOf } from "../memory.ts";
 import {
   applyChatChange,
   createChat,
   isChat,
+  listContactableBots,
   PersonChat,
   releasePrimaryBot,
 } from "../person-chat.ts";
@@ -142,7 +142,9 @@ export const chatCommands: Pick<
     // is a group chat of those bots instead, each of which must be a bot of this workspace. The snapshot goes out
     // before the answer, so a client that opens the new bot finds it listed.
     if (command.members !== undefined) {
-      const bots = new Set((await listBots(host.harness, BACKGROUND_CONTEXT)).map(({ id }) => id));
+      const bots = new Set(
+        (await listContactableBots(host.harness, BACKGROUND_CONTEXT)).map(({ id }) => id),
+      );
       const stranger = command.members.find((id) => !bots.has(id as ConversationId));
       if (stranger !== undefined) {
         refuse(

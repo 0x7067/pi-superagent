@@ -2,16 +2,21 @@ import type { Context } from "@earendil-works/chord/context";
 import {
   type ConversationId,
   type ConversationRecord,
+  type Cursor,
   defineDoc,
   defineExtension,
   defineTask,
   type Extension,
   type Harness,
+  ROOT_CONVERSATION_ID,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { parseModelRef } from "./model-ref.ts";
 import {
   type BotPicture,
   defaultBotPicture,
+  MAIN_BOT_NAME,
+  MAIN_BOT_PICTURE,
   MAX_BOT_LABEL_CHARACTERS,
   MAX_BOT_NAME_CHARACTERS,
 } from "./protocol.ts";
@@ -39,9 +44,6 @@ export type BotAgent = {
 export const MAX_AGENT_NAMES = 200;
 export const MAX_AGENT_INSTRUCTIONS = 4_000;
 
-/** `<provider>/<model id>`, as `modelRef` reads it. */
-const MODEL_NAME = /^[^/]+\/.+$/u;
-
 /**
  * A stored agent, read back, or `undefined` when it does not hold together. A name that is no string is left out, which
  * only narrows what the bot runs; anything else that is wrong rejects the agent whole, never widening it to the main one.
@@ -57,7 +59,10 @@ export function parseBotAgent(value: unknown): BotAgent | undefined {
   const tools = names(v.tools);
   if (v.extensions !== undefined && extensions === undefined) return undefined;
   if (v.tools !== undefined && tools === undefined) return undefined;
-  if (v.model !== undefined && (typeof v.model !== "string" || !MODEL_NAME.test(v.model)))
+  if (
+    v.model !== undefined &&
+    (typeof v.model !== "string" || parseModelRef(v.model) === undefined)
+  )
     return undefined;
   if (
     v.instructions !== undefined &&
@@ -230,6 +235,58 @@ export const isChat = async (
   id: ConversationId,
   context: Context,
 ): Promise<boolean> => (await harness.snapshot(PersonChat, id, context))?.chat === true;
+
+export type Bot = {
+  readonly id: ConversationId;
+  readonly name: string;
+  readonly picture: BotPicture;
+};
+
+async function* workspaceChats(harness: Harness, context: Context) {
+  const records = await harness.commit(async (tx) => {
+    const chats: ConversationRecord[] = [];
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanConversations({}, 200, cursor);
+      for (const record of page.items) {
+        if (record.id !== ROOT_CONVERSATION_ID && record.owner === undefined) chats.push(record);
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
+    return chats;
+  }, context);
+  for (const record of records) {
+    const chat = await harness.snapshot(PersonChat, record.id, context);
+    if (chat?.chat === true) yield { record, chat };
+  }
+}
+
+/** Main and the active individual bots available to receive messages. */
+export async function listContactableBots(harness: Harness, context: Context): Promise<Bot[]> {
+  const bots: Bot[] = [
+    { id: ROOT_CONVERSATION_ID, name: MAIN_BOT_NAME, picture: MAIN_BOT_PICTURE },
+  ];
+  for await (const {
+    record: { id },
+    chat,
+  } of workspaceChats(harness, context)) {
+    if (chat.archived === true || chat.members !== undefined) continue;
+    bots.push({ id, name: chatName(chat) || `Chat ${id}`, picture: pictureOf(chat, id) });
+  }
+  return bots;
+}
+
+/** Main and the chats that retain workspace configuration, including archived chats and groups. */
+export async function listConfiguredChatIds(
+  harness: Harness,
+  context: Context,
+): Promise<ConversationId[]> {
+  const ids = [ROOT_CONVERSATION_ID];
+  for await (const { record } of workspaceChats(harness, context)) {
+    if (record.parent === undefined) ids.push(record.id);
+  }
+  return ids;
+}
 
 /**
  * Creates a bot: a chat of the person's own. The conversation is ownerless, so the session answers it as it answers the

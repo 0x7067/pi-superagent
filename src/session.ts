@@ -30,7 +30,8 @@ import { DEVICE_SIGNED_OUT, deviceTag } from "./devices.ts";
 import { LaptopHub, type Laptops } from "./laptop/hub.ts";
 import { LAPTOP_PING, LAPTOP_PONG } from "./laptop/protocol.ts";
 import { normalizeUsername } from "./identity.ts";
-import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS, modelRef } from "./chat.ts";
+import { type Agent, createAgent, DEFAULT_MAX_SUBAGENTS } from "./chat.ts";
+import { modelRef } from "./model-ref.ts";
 import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
 import type { SpendState } from "./model-spend.ts";
 import { type InboundEmail } from "./email.ts";
@@ -43,7 +44,13 @@ import {
   computerId,
 } from "./computer.ts";
 import { SandboxAssignment, Subagents } from "./subagents.ts";
-import { type BotAgent, isChat, PersonChat, PrimaryBot } from "./person-chat.ts";
+import {
+  type BotAgent,
+  isChat,
+  listConfiguredChatIds,
+  PersonChat,
+  PrimaryBot,
+} from "./person-chat.ts";
 import { readDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import {
@@ -676,10 +683,11 @@ export class Session extends DurableObject<SessionEnv> {
     const spent = await this.ctx.storage.get<SpendState>(SPEND_STATE);
     this.#origin = await this.ctx.storage.get<string>(PUBLIC_ORIGIN);
     const sendEmail = emailSender(this.env.EMAIL);
+    const mainModel = modelRef(this.env.MAIN_MODEL);
     const agent = createAgent({
       ...(this.#repo === "" ? {} : { repo: this.#repo }),
       // A verification deployment with no model key runs the scripted model (src/faux-model.ts).
-      ...(modelRef(this.env.MAIN_MODEL).provider === FAUX_PROVIDER ? { models: fauxModels() } : {}),
+      ...(mainModel.provider === FAUX_PROVIDER ? { models: fauxModels() } : {}),
       servesOwnCode: this.#servesOwnCode,
       // Each template records this session as its source, so deleting the workspace deletes the templates it shared.
       templates: templateStore(this.env, this.ctx.id.name),
@@ -710,7 +718,7 @@ export class Session extends DurableObject<SessionEnv> {
       sessionTitles: this.#titles(),
       ...(sendEmail === undefined ? {} : { sendEmail }),
       version: this.env.VERSION.tag ?? "",
-      mainModel: modelRef(this.env.MAIN_MODEL),
+      mainModel,
       workerModel: modelRef(this.env.WORKER_MODEL),
       maxSubagents: DEFAULT_MAX_SUBAGENTS,
       // The isolates the extensions a bot wrote run in, once their person approved the code (src/extensions.ts).
@@ -1304,22 +1312,8 @@ export class Session extends DurableObject<SessionEnv> {
 
   /** The workspace's bots: the main conversation and the chats people keep. */
   async #bots(): Promise<ConversationId[]> {
-    const records = await this.#harness.commit(async (tx) => {
-      const found: ConversationRecord[] = [];
-      let cursor: Cursor | undefined;
-      do {
-        const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-        found.push(...page.items);
-        cursor = page.next;
-      } while (cursor !== undefined);
-      return found;
-    }, BACKGROUND_CONTEXT);
-    const bots: ConversationId[] = [];
-    for (const record of records) {
-      if (record.owner !== undefined || record.parent !== undefined) continue;
-      if (await this.#isBot(record.id)) bots.push(record.id);
-    }
-    return bots;
+    const ids = await listConfiguredChatIds(this.#harness, BACKGROUND_CONTEXT);
+    return ids.filter((id) => !this.#deleting.has(id));
   }
 
   /** What the workspace's apps need of this session: its Harness, its sealed box, its MCP registry and its bots. */

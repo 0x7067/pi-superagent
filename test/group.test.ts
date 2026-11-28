@@ -19,7 +19,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { botPost, GROUP_PREFIX, MAX_GROUP_HOPS, readGroup, sayInGroup } from "../src/group.ts";
-import { listBots } from "../src/handoff.ts";
+import { listContactableBots } from "../src/person-chat.ts";
 import { createChat } from "../src/person-chat.ts";
 import { conversationSnapshot } from "../src/client/session-state.ts";
 import { personInput } from "../src/protocol.ts";
@@ -372,9 +372,9 @@ describe("a group chat of bots", () => {
     expect(results.at(-1)).toBe("Not posted: you are not a member of Launch.");
     expect(await transcript(world.harness, group)).toEqual(["Alice: Hello."]);
     // A group is no bot: handoffs never list it.
-    expect((await listBots(world.harness, context)).map(({ name }) => name)).not.toContain(
-      "Launch",
-    );
+    expect(
+      (await listContactableBots(world.harness, context)).map(({ name }) => name),
+    ).not.toContain("Launch");
     await world.harness.close(context);
   });
 });
