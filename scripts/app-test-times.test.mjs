@@ -81,3 +81,32 @@ test("a partial, failed or duplicated browser log leaves the timings file untouc
     assert.equal(await scratch.read(), before);
   }
 });
+
+test("GitHub CLI prefixes and raw logs produce the same browser weights", async (t) => {
+  const scratch = await checkout(t);
+  const cli = complete
+    .split("\n")
+    .map((line) => `app-test (focused)\tRun pnpm app:test\t${line}`)
+    .join("\n");
+  const run = await scratch.importLogs(cli);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(await scratch.read()), {
+    "web case": 2000,
+    "native case": 1,
+    "second web case": 3000,
+  });
+});
+
+test("a job failure after a browser child exits before readiness leaves the weights untouched", async (t) => {
+  const scratch = await checkout(t);
+  const before = await scratch.read();
+  const failure = job([
+    [18, "Building the app"],
+    [19, "feature.test.contract: compile failed"],
+    [20, "##[error]Process completed with exit code 1."],
+  ]);
+  const run = await scratch.importLogs(`${complete}\n${failure}`);
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /CI job reported an error/);
+  assert.equal(await scratch.read(), before);
+});

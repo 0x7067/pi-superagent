@@ -77,11 +77,17 @@ function ciTimings(path) {
   let section;
   let complete = 0;
   for (const row of readFileSync(path, "utf8").split(/\r?\n/u)) {
-    const match = /^(\S+Z) (.*)$/u.exec(row);
+    // GitHub CLI prefixes the raw timestamped line with the job and the step.
+    const match = /^(?:[^\t]*\t[^\t]*\t)?(\d{4}-\d{2}-\d{2}T\S+Z) (.*)$/u.exec(
+      row.replace(/^\uFEFF/u, ""),
+    );
     if (!match) continue;
     const [, stamp, line] = match;
     const now = Date.parse(stamp);
     if (!Number.isFinite(now)) continue;
+    // A focused job runs several contracts. A child can fail before opening a timed section.
+    if (line.startsWith("##[error]"))
+      throw new Error(`CI job reported an error in ${path}: ${line}`);
     if (line.startsWith("web: app served")) {
       if (section !== undefined) throw new Error(`Unfinished browser run in ${path}`);
       section = { passed: 0, skipped: 0 };
