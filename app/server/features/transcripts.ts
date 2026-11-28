@@ -1,3 +1,4 @@
+import { EMPTY_ANSWER_NUDGE } from "../../../src/protocol.ts";
 // What each scenario's conversations hold: the view a socket is sent on connect or when a conversation is opened.
 // Scenarios with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
@@ -31,7 +32,6 @@
 // s-quote holds an agent's long answer, a teammate's message, and a request that already carries the quote it answers.
 // Sessions with history: s-history opens on its newest entries, with older ones to load; s-gap opens on its oldest
 // two and, after a reconnect, on its newest, leaving the entries between as a gap to fill.
-//   POST /test/stage {"n": n}               s-send's sent message moves to stage n (see `view`), on every socket.
 //   POST /test/finish                       the streamed answer of session s-stream is committed.
 import { conversationState } from "../conversation-state.ts";
 import { PORT, json, send, sockets, type Feature, type Socket } from "../core.ts";
@@ -50,20 +50,11 @@ import {
 } from "../entries.ts";
 import { EMBEDDED_PAGE, RELEASE_NOTES_PAGE } from "./library.ts";
 
-/** The host's nudge after an empty answer, as src/protocol.ts's EMPTY_ANSWER_NUDGE says it to the model. */
-const EMPTY_ANSWER_NUDGE =
-  "Your last turn ended with no words for the person and no tool call, so they saw nothing. Carry on: call the tool " +
-  "you meant to call, or answer them.";
 /** The key s-trigger's create_trigger made, which its result's details carry for the person. */
 const TRIGGER_KEY = "pst_7f3a9c2e5b1d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d1f3a5c7e9b0d2f4a";
 /** The email alias s-trigger's create_trigger made: mail to the workspace's address with it as the `+tag` fires it. */
 const TRIGGER_EMAIL_ALIAS = "1-6e2d9a4c8b1f3e5a7c9d0b2f4a6c8e1d";
 /** A conversation's view as a socket sends it on connect or when the conversation is opened. */
-let sendStage = 0;
-/** s-send's stage, which a prompt.submit there and POST /test/stage move on. */
-export const setSendStage = (stage: number): void => {
-  sendStage = stage;
-};
 export const view = (socket: Socket, conversationId: number): unknown => {
   let entries: unknown[] =
     conversationId === 2
@@ -876,21 +867,6 @@ export const view = (socket: Socket, conversationId: number): unknown => {
       ],
     };
   }
-  // s-send stages one sent message: 1 queued behind a run, 2 started with no text yet, 3 streaming, 4 committed.
-  if (socket.data.id === "s-send" && conversationId === 1 && sendStage > 0) {
-    const run = { taskId: 5, inputs: [2], turns: 0 };
-    if (sendStage === 1) {
-      docs["pi.live"] = { run, generation: { attempt: 1, message: message("") } };
-      docs["pi.inbox"] = { items: [{ id: 7, mode: "followUp", content: "Hello there" }] };
-    } else {
-      entries = [...entries, user(4, 1, "Hello there")];
-      if (sendStage === 2)
-        docs["pi.live"] = { run, generation: { attempt: 1, message: message("") } };
-      if (sendStage === 3)
-        docs["pi.live"] = { run, generation: { attempt: 1, message: message("Looking into it") } };
-      if (sendStage === 4) entries = [...entries, assistant(5, 1, "Looking into it. All good.")];
-    }
-  }
   let before: number | undefined;
   if (socket.data.id === "s-silent" && conversationId === 1) {
     // A scheduled check that held its silence: its run's rows are the record, the run ends by tool with no chat
@@ -971,17 +947,6 @@ export const view = (socket: Socket, conversationId: number): unknown => {
 
 export const transcripts: Feature = {
   open: [
-    (request, { url }) => {
-      if (url.pathname === "/test/stage" && request.method === "POST") {
-        return request.json().then((body: { n: number }) => {
-          sendStage = body.n;
-          for (const socket of sockets)
-            send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
-          return json({ ok: true });
-        });
-      }
-      return undefined;
-    },
     (request, { url }) => {
       if (url.pathname === "/test/finish" && request.method === "POST") {
         for (const socket of sockets) {

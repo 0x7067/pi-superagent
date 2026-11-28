@@ -24,6 +24,9 @@ async function connect(t, port, workspace, username = "kim") {
   await first.promise;
   return {
     frames,
+    send(fields) {
+      socket.send(JSON.stringify(fields));
+    },
     closed: new Promise((resolve) => socket.addEventListener("close", resolve, { once: true })),
     async command(fields) {
       const requestId = crypto.randomUUID();
@@ -526,3 +529,66 @@ test("the many-bot fixture uses the workspace chat rules", { timeout: 10_000 }, 
   assert.equal(deletion.ok, false);
   assert.match(deletion.error.message, /forked from this chat/);
 });
+
+test(
+  "the first fixture connection in each workspace gets its own transcript",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-gap");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const barrier = {
+      type: "conversation.entries",
+      conversationId: 1,
+      order: "ascending",
+      limit: 1,
+    };
+    const entryIds = async (workspace) => {
+      const client = await connect(t, port, workspace);
+      await client.command(barrier);
+      return client.frames
+        .find(({ type }) => type === "conversation.view")
+        .view.entries.map(({ id }) => id);
+    };
+    assert.deepEqual(await entryIds("ws-first"), [2, 3]);
+    assert.deepEqual(await entryIds("ws-other"), [2, 3]);
+    assert.deepEqual(await entryIds("ws-first"), [20, 21]);
+  },
+);
+
+test(
+  "a held fixture history reply only follows the reconnect in its workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-page-lost");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const barrier = {
+      type: "conversation.entries",
+      conversationId: 1,
+      order: "ascending",
+      limit: 1,
+    };
+    const hold = async (client, id) => {
+      client.send({ ...barrier, requestId: id, limit: 2 });
+      await client.command(barrier);
+    };
+    const saw = (client, id) =>
+      client.frames.some(({ type, requestId }) => type === "command.result" && requestId === id);
+
+    const first = await connect(t, port, "ws-first");
+    await hold(first, "first-history");
+    assert.equal(saw(first, "first-history"), false);
+    const other = await connect(t, port, "ws-other");
+    await hold(other, "other-history");
+    assert.equal(saw(other, "first-history"), false);
+    assert.equal(saw(other, "other-history"), false);
+
+    const firstAgain = await connect(t, port, "ws-first");
+    const otherAgain = await connect(t, port, "ws-other");
+    await Promise.all([firstAgain.command(barrier), otherAgain.command(barrier)]);
+    assert.equal(saw(firstAgain, "first-history"), true);
+    assert.equal(saw(firstAgain, "other-history"), false);
+    assert.equal(saw(otherAgain, "other-history"), true);
+  },
+);

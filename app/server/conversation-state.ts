@@ -1,4 +1,4 @@
-import { mode } from "./core.ts";
+import { mode, type FixtureReceipt } from "./core.ts";
 
 type FixtureChat = {
   id: number;
@@ -76,6 +76,8 @@ const MANY_BOTS: readonly FixtureChat[] = [
 ];
 
 type FixtureConversations = {
+  connections: number;
+  heldHistory?: FixtureReceipt<"conversation.entries">;
   personChats: FixtureChat[];
   deletedChats: Set<number>;
   forks: Map<number, { title: string; parent: number; entries: unknown[] }>;
@@ -119,7 +121,7 @@ export function conversationState(
         { id: 41, title: "", rename: "Planning", members: [1, 40] },
       );
     }
-    state = { personChats, deletedChats: new Set(), forks: new Map() };
+    state = { connections: 0, personChats, deletedChats: new Set(), forks: new Map() };
     scenarios.set(scenario, state);
   }
   return state;

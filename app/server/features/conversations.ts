@@ -3,12 +3,11 @@
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 import { defaultBotPicture } from "../../../src/protocol.ts";
 import { conversationState, MANY_SCENARIO } from "../conversation-state.ts";
-import { json, send, type FixtureReceipt, type Feature, type Socket } from "../core.ts";
+import { json, send, type Feature, type Socket } from "../core.ts";
 import { append, assistant, range, stamp, user } from "../entries.ts";
 import { view } from "./transcripts.ts";
 
 let lastOpened: number | undefined;
-let lostPage: FixtureReceipt<"conversation.entries"> | undefined;
 
 const owned = (ids: number[]): { id: number; owner?: { conversationId: number } }[] =>
   ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
@@ -106,9 +105,16 @@ export const conversations: Feature = {
       };
     }),
   connected(socket: Socket) {
-    if (socket.data.id === "s-page-lost" && socket.data.connection > 1 && lostPage !== undefined) {
-      send(socket, { ...lostPage, ok: true, page: { items: [user(2, 1, "Stale reply")] } });
-      lostPage = undefined;
+    if (socket.data.id === "s-page-lost" && socket.data.connection > 1) {
+      const session = conversationState(socket.data.workspace, socket.data.id);
+      if (session.heldHistory !== undefined) {
+        send(socket, {
+          ...session.heldHistory,
+          ok: true,
+          page: { items: [user(2, 1, "Stale reply")] },
+        });
+        delete session.heldHistory;
+      }
     }
     // Session s-alpha streams one more answer once connected.
     if (socket.data.id === "s-alpha")
@@ -194,7 +200,7 @@ export const conversations: Feature = {
     },
     "conversation.entries"(socket, command, result) {
       if (socket.data.id === "s-page-lost" && socket.data.connection === 1 && command.limit !== 1) {
-        lostPage = result;
+        conversationState(socket.data.workspace, socket.data.id).heldHistory = result;
         return;
       }
       // A page of the stored entries in the range asked for, as many as the limit allows.

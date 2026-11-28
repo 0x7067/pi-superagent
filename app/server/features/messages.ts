@@ -7,7 +7,6 @@ import { json, send, sayInRow, sendWorkspaceSnapshot, type Feature } from "../co
 import { append, assistant, image, stamp, user } from "../entries.ts";
 
 import { embeddedPage } from "./library.ts";
-import { setSendStage, view } from "./transcripts.ts";
 
 let lastPrompt: string | undefined;
 let lastPromptImages = 0;
@@ -78,12 +77,6 @@ export const messages: Feature = {
       }
       lastPrompt = `${command.conversationId}/${command.content}`;
       lastPromptImages = Array.isArray(command.images) ? command.images.length : 0;
-      if (socket.data.id === "s-send") {
-        setSendStage(1);
-        send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
-        send(socket, { ...result, ok: true, submissionId: 1 });
-        return;
-      }
       socket.data.next += 1;
       const photos = Array.isArray(command.images) ? command.images : [];
       // An entry carries an image the way the Worker stores one: the person's words, then the image parts.
