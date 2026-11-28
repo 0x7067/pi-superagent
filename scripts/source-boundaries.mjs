@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
+import { dependencyCycles } from "./source-cycles.mjs";
 import { importsOf, localImportTargets } from "./source-imports.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -21,18 +22,24 @@ const files = new Set(
     { cwd: root, encoding: "utf8" },
   )
     .split("\0")
-    .filter((file) => /\.[cm]?[jt]s$/u.test(file) && existsSync(join(root, file))),
+    .filter(
+      (file) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(file) && existsSync(join(root, file)),
+    ),
 );
 
+const edges = [];
 for (const file of files) {
   const app = isAppSource(file);
-  if (!app && !isClient(file) && !shared.has(file)) continue;
+  const clientRuntime = app || isClient(file) || shared.has(file);
 
   const source = readFileSync(join(root, file), "utf8");
   for (const { specifier, kind } of importsOf(file, source)) {
     if (kind === "type") continue;
     const targets = localImportTargets(file, specifier, mounts);
-    const target = targets.find((path) => files.has(path)) ?? targets[0];
+    const resolved = targets.find((path) => files.has(path));
+    if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
+    if (!clientRuntime) continue;
+    const target = resolved ?? targets[0];
     if (target === undefined) {
       if (!isHostModule(specifier)) continue;
       console.error(`source boundary: ${file} imports host module ${JSON.stringify(specifier)}.`);
@@ -45,4 +52,9 @@ for (const file of files) {
     }
     process.exitCode = 1;
   }
+}
+
+for (const cycle of dependencyCycles(files, edges)) {
+  console.error(`source boundary: runtime dependency cycle among ${cycle.join(", ")}.`);
+  process.exitCode = 1;
 }

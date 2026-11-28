@@ -14,7 +14,8 @@ the sections below and in [Operations](operations.md).
 The app runtime accesses code under `src/` through the host-independent shared
 modules (`identity.ts`, `image.ts`, `protocol.ts` and `said.ts`) or `src/client/`. The shared modules stay independent of
 client state and the Worker. Lint checks static imports, re-exports and literal dynamic imports, resolves Exact's
-source mounts, and allows TypeScript type-only references. The Worker, app fixture server and Exact build launcher
+source mounts, and allows TypeScript type-only references. The same graph algorithm rejects runtime dependency
+cycles among modules under `src/` and `app/` during lint. The Worker, app fixture server and Exact build launcher
 have their own runtime dependencies.
 
 ## Workspaces

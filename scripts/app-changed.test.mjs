@@ -55,7 +55,12 @@ test("the app selector follows the mounted sources from feature files and detect
   write("app/screens/example.contract");
   write("scripts/exact-build.mjs");
   write("sandbox/exact-setup.mjs");
-  for (const file of ["app-changed.mjs", "source-imports.mjs", "architecture-graph.mjs"])
+  for (const file of [
+    "app-changed.mjs",
+    "source-imports.mjs",
+    "architecture-graph.mjs",
+    "source-cycles.mjs",
+  ])
     copyFileSync(resolve(import.meta.dirname, file), resolve(root, "scripts", file));
   symlinkSync(
     resolve(import.meta.dirname, "../node_modules"),
