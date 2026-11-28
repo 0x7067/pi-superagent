@@ -3,6 +3,12 @@
 import { spawn } from "@exact/child-process";
 import { applyImmutable } from "@earendil-works/chord/delta";
 import type { ConversationView } from "@earendil-works/pi-durable";
+import {
+  CommandAcknowledgements,
+  disconnected,
+  type ConfirmedCommand,
+  type UnsentCommand,
+} from "./shared/client/command-acknowledgements.ts";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
@@ -77,6 +83,7 @@ import { hooksSources } from "./data/hooks.ts";
 import { imagesSources, imageType, photosOf, toBase64 } from "./data/images.ts";
 import { machineSources } from "./data/machine.ts";
 import { replyBlocks } from "./data/reply.ts";
+import { routineSources } from "./data/routines.ts";
 import { workspacesSources } from "./data/workspaces.ts";
 
 const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
@@ -113,11 +120,7 @@ type Runtime = {
   pages: Map<string, PendingPage>;
   searches: Map<string, { term: string; settle: (found: Found) => void }>;
   chats: Map<string, { settle: (made: Made) => void }>;
-  /**
-   * The chat management, and the approval answers, a person asked for, by request id, until the Worker answers or the
-   * socket drops.
-   */
-  manages: Map<string, { settle: (managed: Managed) => void }>;
+  readonly acknowledgements: CommandAcknowledgements;
   /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
   rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
@@ -174,35 +177,38 @@ const dispatch = (runtime: Runtime, action: SessionAction): void => {
   runtime.state = sessionReducer(runtime.state, action);
 };
 
-const newRuntime = (conversation: number, username: string, scope: string): Runtime => ({
-  scope,
-  state: initialSessionState,
-  views: new Map(),
-  windows: new Map(),
-  pages: new Map(),
-  searches: new Map(),
-  chats: new Map(),
-  manages: new Map(),
-  rules: new Map(),
-  forks: new Map(),
-  frames: new Map(),
-  framing: new Map(),
-  framed: new Set(),
-  outbox: new CommandOutbox(),
-  probes: new Set(),
-  connection: { kind: "connecting" },
-  generation: 0,
-  failures: 0,
-  countedAttempt: -1,
-  conversationOpened: false,
-  heard: false,
-  selectedConversation: conversation,
-  username,
-  draftSeq: 0,
-  draftSeen: "null",
-  workspaceResetId: null,
-  workspaceResetSeq: 0,
-});
+const newRuntime = (conversation: number, username: string, scope: string): Runtime => {
+  const runtime: Runtime = {
+    scope,
+    state: initialSessionState,
+    views: new Map(),
+    windows: new Map(),
+    pages: new Map(),
+    searches: new Map(),
+    chats: new Map(),
+    acknowledgements: new CommandAcknowledgements((command) => sendFrame(runtime, command)),
+    rules: new Map(),
+    forks: new Map(),
+    frames: new Map(),
+    framing: new Map(),
+    framed: new Set(),
+    outbox: new CommandOutbox(),
+    probes: new Set(),
+    connection: { kind: "connecting" },
+    generation: 0,
+    failures: 0,
+    countedAttempt: -1,
+    conversationOpened: false,
+    heard: false,
+    selectedConversation: conversation,
+    username,
+    draftSeq: 0,
+    draftSeen: "null",
+    workspaceResetId: null,
+    workspaceResetSeq: 0,
+  };
+  return runtime;
+};
 
 const windowOf = (runtime: Runtime, conversationId: number): TranscriptRanges => {
   let window = runtime.windows.get(conversationId);
@@ -441,20 +447,7 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     );
     return;
   }
-  if (
-    parsed.type === "command.result" &&
-    (parsed.command === "conversation.manage" ||
-      parsed.command === "approval.decide" ||
-      parsed.command === "schedule.test")
-  ) {
-    const pending = runtime.manages.get(parsed.requestId);
-    runtime.manages.delete(parsed.requestId);
-    if (pending === undefined) return;
-    pending.settle(
-      parsed.ok ? { ok: true, error: "" } : { ok: false, error: parsed.error.message },
-    );
-    return;
-  }
+  if (parsed.type === "command.result" && runtime.acknowledgements.receive(parsed)) return;
   if (parsed.type === "command.result" && parsed.command === "approval.rules") {
     const settle = runtime.rules.get(parsed.requestId);
     runtime.rules.delete(parsed.requestId);
@@ -690,11 +683,7 @@ const failChats = (runtime: Runtime): void => {
     settle({ ok: false, conversationId: 0, error: "The session is not connected" });
   }
   runtime.chats.clear();
-  // A change to a chat that a dropped socket carried is not made either: the app says so rather than showing it as done.
-  for (const { settle } of runtime.manages.values()) {
-    settle({ ok: false, error: "The session is not connected" });
-  }
-  runtime.manages.clear();
+  runtime.acknowledgements.drop();
   for (const settle of runtime.rules.values()) settle(rulesRefused("The session is not connected"));
   runtime.rules.clear();
 };
@@ -1756,36 +1745,9 @@ const rulesChange = (
 /** A chat the Worker made: its conversation id, or why it made none. */
 type Made = Result<"createChat">;
 
-/** A chat management command the Worker answered: its refusal in its own words, or nothing at all. */
-/** The four sources share this answer: the Worker's own words when it refused one of them, and usually nothing. */
-type Managed = Result<"renameChat">;
-
-/**
- * One of the four things a person may do to a chat of their own, sent as the one command the Worker answers: the app
- * shows it as done only when the Worker says so, and shows its own words when it refuses.
- */
-const manage = (
-  runtime: Runtime | undefined,
-  conversationId: number,
-  action: ChatManageAction,
-): Promise<Managed> => {
-  const refused = (error: string): Managed => ({ ok: false, error });
-  if (runtime === undefined) return Promise.resolve(refused("The session is not connected"));
-  const requestId = crypto.randomUUID();
-  return new Promise<Managed>((resolve) => {
-    const sent = sendFrame(runtime, {
-      type: "conversation.manage",
-      requestId,
-      conversationId,
-      action,
-    });
-    if (!sent) {
-      resolve(refused(runtime.state.error ?? "The session is not connected"));
-      return;
-    }
-    runtime.manages.set(requestId, { settle: resolve });
-  });
-};
+/** The app waits for the Worker's receipt before showing a chat management action as done. */
+const manage = (id: string, conversationId: number, action: ChatManageAction) =>
+  commands.confirm(id, { type: "conversation.manage", conversationId, action });
 
 /**
  * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
@@ -1894,6 +1856,13 @@ const follow = (
   });
 };
 
+const commands = {
+  send: (workspace: string, command: UnsentCommand) =>
+    runtimes.get(workspace)?.acknowledgements.send(command) ?? disconnected(),
+  confirm: (workspace: string, command: ConfirmedCommand) =>
+    runtimes.get(workspace)?.acknowledgements.confirm(command) ?? Promise.resolve(disconnected()),
+};
+
 const sources: Sources = {
   ...workspacesSources,
   ...configSources,
@@ -1903,6 +1872,7 @@ const sources: Sources = {
   ...appsSources,
   ...devicesSources,
   ...imagesSources,
+  ...routineSources(commands),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);
@@ -2088,18 +2058,13 @@ const sources: Sources = {
       resolve({ ok: false, conversationId: 0, error: runtime.state.error ?? "" });
     });
   },
-  // A person cancelled a scheduled instruction from the Activity list: the session ends its delivery and sends the
-  // list without it, so nothing is drawn away before the server has it.
   /**
    * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
    * only that the frame left: the draft itself comes back in that person's own snapshot.
    */
-  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, {
+  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots]) =>
+    commands.send(id, {
       type: "draft.save",
-      requestId: crypto.randomUUID(),
       draft: {
         text,
         quoteAuthor,
@@ -2107,19 +2072,8 @@ const sources: Sources = {
         conversationId,
         images: shots.map(({ path, type, name, bytes }) => ({ path, type, name, bytes })),
       },
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  clearDraft: ([id, conversationId]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, {
-      type: "draft.clear",
-      requestId: crypto.randomUUID(),
-      conversationId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
+    }),
+  clearDraft: ([id, conversationId]) => commands.send(id, { type: "draft.clear", conversationId }),
   /**
    * A person's answer to a call parked at the approvals gate. `edited` says the card's message was changed, and the
    * changed words go with the answer; the card leaves once the session's graph no longer holds the call.
@@ -2129,55 +2083,12 @@ const sources: Sources = {
     if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
     if (decision !== "allow" && decision !== "always" && decision !== "deny")
       return Promise.resolve(ack(false, "That is not an answer this card offers"));
-    const requestId = crypto.randomUUID();
-    return new Promise((resolve) => {
-      const sent = sendFrame(runtime, {
-        type: "approval.decide",
-        requestId,
-        taskId,
-        decision,
-        ...(edited && decision !== "deny" ? { body } : {}),
-      });
-      if (!sent) {
-        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
-        return;
-      }
-      runtime.manages.set(requestId, { settle: resolve });
+    return commands.confirm(id, {
+      type: "approval.decide",
+      taskId,
+      decision,
+      ...(edited && decision !== "deny" ? { body } : {}),
     });
-  },
-  testSchedule: ([id, scheduleId]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return Promise.resolve(ack(false, "The session is not connected"));
-    const requestId = crypto.randomUUID();
-    return new Promise((resolve) => {
-      if (!sendFrame(runtime, { type: "schedule.test", requestId, scheduleId })) {
-        resolve(ack(false, runtime.state.error ?? "The session is not connected"));
-        return;
-      }
-      runtime.manages.set(requestId, { settle: resolve });
-    });
-  },
-  cancelSchedule: ([id, scheduleId]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, {
-      type: "schedule.cancel",
-      requestId: crypto.randomUUID(),
-      scheduleId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
-  },
-  // A person paused or resumed a scheduled instruction from the Activity list: the session marks the row once the
-  // pause is committed, so the mark is never drawn before the server has it.
-  pauseSchedule: ([id, scheduleId, pause]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const sent = sendFrame(runtime, {
-      type: pause ? "schedule.pause" : "schedule.resume",
-      requestId: crypto.randomUUID(),
-      scheduleId,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
   },
   /**
    * The person sends what an embedded page proposed, with their own press in the app: the session gives it to the bot
@@ -2210,13 +2121,7 @@ const sources: Sources = {
     if (runtime === undefined) return ack(false, "The session is not connected");
     if (action !== "share" && action !== "unshare" && action !== "remove")
       return ack(false, `Unknown Library action: ${action}`);
-    const sent = sendFrame(runtime, {
-      type: "library.manage",
-      requestId: crypto.randomUUID(),
-      itemId,
-      action,
-    });
-    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+    return commands.send(id, { type: "library.manage", itemId, action });
   },
   setTyping: ([id, conversationId, typing]) => {
     const runtime = runtimes.get(id);
@@ -2242,18 +2147,16 @@ const sources: Sources = {
    * everything it needs to check first.
    */
   renameChat: ([id, conversationId, title]) =>
-    manage(runtimes.get(id), conversationId, { kind: "rename", title }),
+    manage(id, conversationId, { kind: "rename", title }),
   archiveChat: ([id, conversationId, archived]) =>
-    manage(runtimes.get(id), conversationId, { kind: "archive", archived }),
-  pinChat: ([id, conversationId, pinned]) =>
-    manage(runtimes.get(id), conversationId, { kind: "pin", pinned }),
+    manage(id, conversationId, { kind: "archive", archived }),
+  pinChat: ([id, conversationId, pinned]) => manage(id, conversationId, { kind: "pin", pinned }),
   // A bot's label: its role in a few words; empty words take it away.
-  labelChat: ([id, conversationId, label]) =>
-    manage(runtimes.get(id), conversationId, { kind: "label", label }),
+  labelChat: ([id, conversationId, label]) => manage(id, conversationId, { kind: "label", label }),
   // A bot's picture is one of the set the Worker accepts; the menu offers no other.
   pictureChat: ([id, conversationId, picture]) =>
     isBotPicture(picture)
-      ? manage(runtimes.get(id), conversationId, { kind: "picture", picture })
+      ? manage(id, conversationId, { kind: "picture", picture })
       : { ok: false, error: "That picture is not one a bot can wear" },
   // A group chat of the bots the person picked: the Worker refuses any that is not a bot of the workspace.
   createGroupChat: ([id, name, members]) => {
@@ -2275,8 +2178,7 @@ const sources: Sources = {
       runtime.chats.set(requestId, { settle: resolve });
     });
   },
-  deleteChat: ([id, conversationId]) =>
-    manage(runtimes.get(id), conversationId, { kind: "delete" }),
+  deleteChat: ([id, conversationId]) => manage(id, conversationId, { kind: "delete" }),
   createChat: ([id, name]) => {
     const runtime = runtimes.get(id);
     const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
