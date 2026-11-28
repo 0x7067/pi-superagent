@@ -1,3 +1,4 @@
+import { jsonResponse as json } from "./http-response.ts";
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { RemoteCodemodeSandbox } from "@earendil-works/pi-codemode/portable";
@@ -160,9 +161,6 @@ import {
 } from "./session/settings.ts";
 import { createTrigger, deleteTrigger, hook, triggers, triggerUrl } from "./session/triggers.ts";
 import { logEvent, reportError } from "./worker-log.ts";
-
-const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers });
 
 /** When the older device token a socket was opened with was issued, as the Worker verified it; absent for any other. */
 const deviceIssuedAt = (request: Request): number | undefined => {

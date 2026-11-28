@@ -1,3 +1,5 @@
+import type { JsonReply as Reply } from "./http-response.ts";
+
 type ConfigSession = {
   configView(): Promise<unknown>;
   clearConfigOverride(by: string): Promise<unknown>;
@@ -6,8 +8,6 @@ type ConfigSession = {
     readonly by: string;
   }): Promise<{ readonly ok: boolean }>;
 };
-
-type Reply = (body: unknown, status: number, headers?: Record<string, string>) => Response;
 
 /** Read, set or clear a workspace's settings document. */
 export async function configRoute(

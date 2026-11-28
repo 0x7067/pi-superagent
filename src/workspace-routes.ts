@@ -1,3 +1,4 @@
+import { noStoreJson as reply } from "./http-response.ts";
 import { type Authorization, withVerifiedIdentity } from "./auth.ts";
 import { normalizeUsername } from "./identity.ts";
 import { workspaceDirectory } from "./session-index.ts";
@@ -31,9 +32,6 @@ import {
  *   (`/computer/…`): the same calls the repository's workspace answers under `/api/`, so the app speaks to both one
  *   way.
  */
-
-const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 export const workspaceRoute = /^\/api\/workspaces(?:\/([^/]+)(?:\/(.*))?)?\/?$/u;
 

@@ -1,3 +1,5 @@
+import type { JsonReply as Reply } from "./http-response.ts";
+
 import type { Authorization } from "./auth.ts";
 import { BROWSER_PATH, browserRoute } from "./browser.ts";
 import { computerAction, computerRoute } from "./computer-route.ts";
@@ -14,8 +16,6 @@ import { repoSessionName, type WorkspaceId, workspaceSessionName } from "./works
 type Scope =
   | { readonly kind: "repository"; readonly repository: string }
   | { readonly kind: "personal"; readonly id: WorkspaceId };
-type Reply = (body: unknown, status: number, headers?: HeadersInit) => Response;
-
 function matchOperation(operation: string, repository: boolean) {
   switch (operation) {
     case "config":

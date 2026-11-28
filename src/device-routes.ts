@@ -1,3 +1,4 @@
+import { noStoreJson as reply } from "./http-response.ts";
 import { type Authorization, personKeyId } from "./auth.ts";
 import {
   deviceDirectory,
@@ -25,9 +26,6 @@ import { repoSessionName, type WorkspaceOwner, workspaceSessionName } from "./wo
  * `?person=<email>`, and may revoke any device by its id without one.
  */
 export const devicesRoute = /^\/api\/devices(?:\/([^/]+))?\/?$/u;
-
-const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 type DevicesEnv = Pick<Env, "SESSION_INDEX" | "SESSIONS" | "GITHUB_REPO" | "PERSON_TOKEN_SECRET">;
 

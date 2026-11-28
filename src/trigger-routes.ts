@@ -1,3 +1,4 @@
+import { noStoreJson as reply } from "./http-response.ts";
 import { boundedText } from "./bounded-body.ts";
 import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-session.ts";
 import type { Session } from "./session.ts";
@@ -9,9 +10,6 @@ import { reportError } from "./worker-log.ts";
  * The HTTP side of event triggers: the public route a sender calls, and the signed-in route a person manages a
  * workspace's triggers through. The Session holds the triggers; these only find the workspace and shape the answer.
  */
-
-const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 /**
  * The public path a trigger's calls take: `/api/hooks/<id>`, with `?workspace=<uuid>` for a workspace a person

@@ -1,3 +1,5 @@
+import type { JsonReply as Reply } from "./http-response.ts";
+
 /** The session's side of the weekly pool, as its Durable Object stub serves it. */
 type SpendSession = {
   spendView(): Promise<unknown>;
@@ -6,8 +8,6 @@ type SpendSession = {
     readonly by: string;
   }): Promise<{ readonly ok: boolean }>;
 };
-
-type Reply = (body: unknown, status: number, headers?: Record<string, string>) => Response;
 
 /**
  * `GET`, `PUT {"usd": <dollars>}` and `DELETE` on a workspace's weekly pool of model spend: one handler for the

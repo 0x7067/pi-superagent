@@ -1,3 +1,4 @@
+import { jsonResponse as json, noStoreJson } from "./http-response.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
 import { instanceDirectory, sessionIndex, templateStore } from "./session-index.ts";
@@ -18,9 +19,6 @@ import { conversationFromLink } from "./client/conversation-link.ts";
 export { Session } from "./session.ts";
 export { SessionIndex } from "./session-index.ts";
 // The sandboxes (NimbusSession, BrowserComputer) are another Worker: src/sandboxes.ts.
-
-const json = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers });
 
 /**
  * A path of the web app as its router declares them: no trailing slash but the root's, and one leading slash, so the
@@ -115,15 +113,13 @@ export default {
       const id = legacy[1];
       const directory = instanceDirectory(env);
       if (id === undefined && request.method === "GET")
-        return json({ instances: await directory.instanceIds() }, 200, {
-          "Cache-Control": "no-store",
-        });
+        return noStoreJson({ instances: await directory.instanceIds() });
       if (!isWorkspaceId(id)) return json({ error: "No such retired instance" }, 404);
       if (request.method !== "DELETE")
         return json({ error: "Method not allowed" }, 405, { Allow: "DELETE" });
       const queued = await directory.retireInstances([id]);
       return queued === 1
-        ? json({ queued: true }, 202, { "Cache-Control": "no-store" })
+        ? noStoreJson({ queued: true }, 202)
         : json({ error: "No such retired instance" }, 404);
     }
 
@@ -142,7 +138,7 @@ export default {
       const session = env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO));
       const reset = await session.resetRepository(env.GITHUB_REPO, input.requestId);
       return reset
-        ? json({ reset: true }, 200, { "Cache-Control": "no-store" })
+        ? noStoreJson({ reset: true })
         : json({ error: "Another repository reset is in progress" }, 409);
     }
 
@@ -187,7 +183,7 @@ export default {
         Math.floor(Date.now() / 1000),
         typeof input === "object" && input !== null && "label" in input ? input.label : undefined,
       );
-      return json(issued, 200, { "Cache-Control": "no-store" });
+      return noStoreJson(issued);
     }
 
     // The laptop connector itself, which the CLI and the Mac app run (src/laptop/connector.mjs).

@@ -1,3 +1,4 @@
+import { noStoreJson } from "./http-response.ts";
 import { bool, lit, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   defineExtension,
@@ -299,12 +300,10 @@ export async function browserRoute(
   teacher: BrowserTeacher,
 ): Promise<Response> {
   const stub = namespace.getByName(computerId(sessionKey));
-  const json = (body: unknown, status = 200) =>
-    Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
   if (rest === "" && request.method === "GET") return takeOverPage();
   if (rest === "record" && request.method === "POST")
-    return json(await stub.record((await chatOf(request)).bot));
-  if (rest === "screens" && request.method === "GET") return json(await stub.screens());
+    return noStoreJson(await stub.record((await chatOf(request)).bot));
+  if (rest === "screens" && request.method === "GET") return noStoreJson(await stub.screens());
   // The preview a chat's details panel shows: a still of the bot's screen, or 204 while it has none to show. Looking
   // never starts the browser or opens a screen.
   if (rest === "still" && request.method === "GET") {
@@ -321,14 +320,14 @@ export async function browserRoute(
 
   if (rest === "show" && request.method === "POST") {
     await stub.show((await chatOf(request)).bot);
-    return json({ ok: true });
+    return noStoreJson({ ok: true });
   }
   if (rest === "record/stop" && request.method === "POST") {
     const { body, bot } = await chatOf(request);
     const description =
       typeof field(body, "description") === "string" ? String(field(body, "description")) : "";
     if (description.length > MAX_DEMONSTRATION_DESCRIPTION)
-      return json(
+      return noStoreJson(
         {
           ok: false,
           error: `Say what the task is for in ${MAX_DEMONSTRATION_DESCRIPTION} characters at most`,
@@ -341,7 +340,7 @@ export async function browserRoute(
       typeof named === "number" && Number.isFinite(named) ? named : undefined,
     );
     if (stopped === undefined)
-      return json({ ok: false, error: "That recording is no longer there to save" }, 404);
+      return noStoreJson({ ok: false, error: "That recording is no longer there to save" }, 404);
     // To the bot whose screen it was recorded on, whichever screen the page shows now.
     const { bot: recordedFor, ...demonstration } = stopped;
     const identity = request.headers.get(IDENTITY_HEADER);
@@ -354,7 +353,7 @@ export async function browserRoute(
     // Forgotten only once the bot has it: a hand-off that failed or threw leaves it for the person's next stop, which
     // hands over the same demonstration under the same request id.
     if (result.ok) await stub.forgetRecording(demonstration.startedAt);
-    return json(result, result.ok ? 200 : 422);
+    return noStoreJson(result, result.ok ? 200 : 422);
   }
   if (rest === "record/cancel" && request.method === "POST") {
     // The person changed their mind about the demonstration their page shows, named by when it started: it goes, and
@@ -363,15 +362,17 @@ export async function browserRoute(
     const { body } = await chatOf(request);
     const startedAt = field(body, "startedAt");
     if (typeof startedAt !== "number" || !Number.isFinite(startedAt))
-      return json({ ok: false, error: "Name the recording to cancel by when it started" }, 400);
+      return noStoreJson(
+        { ok: false, error: "Name the recording to cancel by when it started" },
+        400,
+      );
     await stub.cancelRecording(startedAt);
-    return json({ ok: true });
+    return noStoreJson({ ok: true });
   }
-  if (rest === "status" && request.method === "GET")
-    return Response.json(await stub.status(), { headers: { "Cache-Control": "no-store" } });
+  if (rest === "status" && request.method === "GET") return noStoreJson(await stub.status());
   if ((rest === "restart" || rest === "reset" || rest === "stop") && request.method === "POST") {
     await (rest === "restart" ? stub.restart() : rest === "reset" ? stub.reset() : stub.stop());
-    return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
+    return noStoreJson({ ok: true });
   }
   if (rest.startsWith("screen/")) {
     const url = new URL(request.url);
