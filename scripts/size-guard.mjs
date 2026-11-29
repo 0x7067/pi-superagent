@@ -31,8 +31,37 @@ const slotDeclaration = new RegExp(String.raw`^(state|mutation|resource)[ \t]+($
 const writeAction = new RegExp(String.raw`^(?:send[ \t]+)?(${exactName})[ \t]*=(?!=)`, "u");
 const mutationShape = /^mutation[ \t]+\S+[ \t]+as[ \t]+shape[ \t]+\S+/u;
 const beforeComment = (content) => content.split("//", 1)[0].trimEnd();
-// A parameter type may have quoted enum values containing parentheses or comment markers.
-const signatureTokens = (content) => content.replace(/"(?:\\.|[^"\\])*"|\/\/.*$/gu, "");
+// Exact ignores indentation inside brackets. The scanner keeps brackets in comments and strings out of the count.
+function bracketDelta(line) {
+  const interpolations = [];
+  let quote = "";
+  let depth = 0;
+  for (let index = 0; index < line.length; index++) {
+    const character = line[index];
+    const next = line[index + 1];
+    if (quote !== "") {
+      if (character === "\\") index++;
+      else if (character === quote) quote = "";
+      else if (quote === "`" && character === "$" && next === "{") {
+        interpolations.push(depth);
+        quote = "";
+        index++;
+      }
+    } else if (character === "/" && next === "/") {
+      break;
+    } else if (character === '"' || character === "`") {
+      quote = character;
+    } else if (character === "}" && interpolations.at(-1) === depth) {
+      interpolations.pop();
+      quote = "`";
+    } else if ("([{".includes(character)) {
+      depth++;
+    } else if (")]}".includes(character)) {
+      depth--;
+    }
+  }
+  return depth;
+}
 
 const ownershipAt = process.argv.indexOf("--ownership", 2);
 const ref = ownershipAt < 0 ? undefined : process.argv[ownershipAt + 1];
@@ -76,13 +105,12 @@ function appMembers(text) {
   let memberIndent;
   let inApp = false;
   let member;
-  let inActionParameters = false;
+  let brackets = 0;
   for (const [at, line] of text.split("\n").entries()) {
     const content = line.trimStart();
     if (content === "" || content.startsWith("//")) continue;
-    if (inActionParameters) {
-      // Exact ignores indentation while the signature's parentheses are open.
-      inActionParameters = !signatureTokens(content).includes(")");
+    if (brackets > 0) {
+      brackets += bracketDelta(content);
       continue;
     }
     const indent = line.length - content.length;
@@ -100,15 +128,13 @@ function appMembers(text) {
         const slot = slotDeclaration.exec(content);
         if (slot) slots.push({ kind: slot[1], name: slot[2], line: at + 1 });
         member = /^action\s/u.test(content) ? "action" : slot?.[1];
-        if (member === "action") {
-          const signature = signatureTokens(content);
-          inActionParameters = signature.includes("(") && !signature.includes(")");
-        }
+        if (member === "action") brackets = bracketDelta(content);
         if (member === "mutation") {
           const shape = mutationShape.exec(content);
           if (shape) writes.push(...refreshedByMutation(content.slice(shape[0].length), at + 1));
         }
       } else if (indent > memberIndent && member === "action") {
+        brackets = bracketDelta(content);
         const write = writeAction.exec(content);
         if (write) writes.push({ name: write[1], line: at + 1 });
         const refresh = refreshAction.exec(beforeComment(content));

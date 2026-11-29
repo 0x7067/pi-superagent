@@ -20,9 +20,15 @@ test("screen dependencies and App member writes follow their declared owners", (
   write(
     "app/screens/chat.contract",
     `use Composer from "./composer.contract"
+shape Draft
+  message: string
+
 members App
   action quote
-    setMessage("words")
+    let example = Draft(
+      message = "The recipe includes ) and //",
+    )
+    setMessage(example.message)
 component Preview
   state message = ""
   action type
