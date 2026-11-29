@@ -1,4 +1,4 @@
-// Fails when a source file under app/ or src/ grows past its ceiling, or a screen uses another screen's file.
+// Fails when a source file under app/ or src/ grows past its ceiling, or a screen crosses a declared dependency or state boundary.
 // Usage: node scripts/size-guard.mjs (run by `pnpm lint`); `--print` lists each file's lines beside its ceiling.
 //
 // Several agents change this repository at once, and their changes collide in a file every feature appends to
@@ -33,6 +33,38 @@ const files = execFileSync(
 
 const problems = [];
 const rows = [];
+const membersByFile = new Map();
+
+// A members App block lets a feature extend App without giving up file ownership. Exact writes
+// are action statements, and both their targets and declarations occupy the start of a line.
+function appMembers(text) {
+  const slots = [];
+  const writes = [];
+  let memberIndent;
+  let inApp = false;
+  let inAction = false;
+  for (const [at, line] of text.split("\n").entries()) {
+    const content = line.trimStart();
+    if (content === "" || content.startsWith("//")) continue;
+    const indent = line.length - content.length;
+    if (indent === 0) {
+      inApp = /^(?:component|members)[ \t]+App\s*$/u.test(content);
+      memberIndent = undefined;
+      inAction = false;
+    } else if (inApp) {
+      memberIndent ??= indent;
+      if (indent === memberIndent) {
+        inAction = /^action\s/u.test(content);
+        const slot = /^(?:state|mutation)\s+([\p{ID_Start}_]\p{ID_Continue}*)/u.exec(content);
+        if (slot) slots.push(slot[1]);
+      } else if (indent > memberIndent && inAction) {
+        const write = /^(?:send\s+)?([\p{ID_Start}_]\p{ID_Continue}*)[ \t]*=(?!=)/u.exec(content);
+        if (write) writes.push({ name: write[1], line: at + 1 });
+      }
+    }
+  }
+  return { slots, writes };
+}
 for (const path of files) {
   let text;
   try {
@@ -40,6 +72,8 @@ for (const path of files) {
   } catch {
     continue; // listed by git, deleted in the working tree
   }
+  if (path.startsWith("app/") && path.endsWith(".contract") && !path.endsWith(".test.contract"))
+    membersByFile.set(path, appMembers(text));
   const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
   const ceiling = limits.files[path] ?? limits.default;
   rows.push({ path, lines, ceiling });
@@ -67,6 +101,23 @@ for (const path of files) {
 for (const path of Object.keys(limits.files))
   if (!rows.some((row) => row.path === path))
     problems.push(`scripts/size-limits.json names ${path}, which is gone: remove its ceiling.`);
+
+const ownedSlots = new Map();
+for (const path of limits.localWrites ?? []) {
+  const members = membersByFile.get(path);
+  if (!members?.slots.length) {
+    problems.push(`scripts/size-limits.json names ${path}, which has no App members to protect.`);
+    continue;
+  }
+  for (const slot of members.slots) ownedSlots.set(slot, path);
+}
+for (const [path, members] of membersByFile) {
+  for (const { name, line } of members.writes) {
+    const owner = ownedSlots.get(name);
+    if (owner !== undefined && owner !== path)
+      problems.push(`${path}:${line} writes ${name}, owned by ${owner}. Call its action instead.`);
+  }
+}
 
 if (process.argv.includes("--print"))
   for (const { path, lines, ceiling } of rows.toSorted((a, b) => b.lines - a.lines).slice(0, 30))

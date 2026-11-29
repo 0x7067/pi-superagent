@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, BatchPrepared, ChatMade, ComposerDraft, Identity, Live, Name, Page, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, ChatMade, Identity, Live, Name, Page, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -105,6 +105,7 @@ component App
     askWorkspaceDelete
     attachCancelled
     attachImage
+    attachmentPending
     authenticate
     availableDecisions
     azBots
@@ -564,20 +565,7 @@ component App
   state nameError = ""
   state renameDraft = ""
   state renameError = ""
-  state message = ""
-  state quoteAuthor = ""
-  state quoteText = ""
-  state sending = ""
-  state sendingScope = ""
-  state sendingChat = 0
-  state composerScope = ""
-  state composerChat = 0
-  state parkedDrafts: ComposerDraft[] = []
-  state shots: Shot[] = []
-  state shotError = ""
-  state savedDraftKey = ""
   state noShots: Shot[] = []
-  state dragging = false
   state attempt = 0
   state waited = 0
   state started = false
@@ -589,8 +577,6 @@ component App
   state lastSpace = "" persist
   // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
   state deviceAfterMade = false
-  state typingOn = false
-  state typingIn = 0
   // The waiting call a person last answered from the list, whose refusal the list says; "" once a card answers.
   // The chat a person is managing: its id and the name its row shows, which the platform's own alerts name.
   state chatAimed = 0
@@ -665,12 +651,6 @@ component App
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
   mutation picturedChat as shape Ack then afterChatPicture
-  mutation submitted as shape Ack then afterSubmit
-  derive submittedPending = pending(submitted)
-  mutation clearedDraft as shape Ack
-  mutation forgottenShots as shape Ack
-  mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
-  mutation typed as shape Ack queue
   mutation cancelled as shape Ack
   mutation pausedSchedule as shape Ack
   mutation opened as shape Ack then afterOpened
@@ -780,10 +760,6 @@ component App
   derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not answered.includes(d.identity))
   derive decisionIndex = availableDecisions.length == 0 ? 0 : min(decisionCursor, availableDecisions.length - 1)
   derive pinned = availableDecisions.slice(decisionIndex, decisionIndex + 1)
-  // What the composer holds, as one string. The draft is written when this changes and compared against the last one
-  // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
-  // and the images are in it because a reload must give them back with the words.
-  derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
   task opening mount
     after(1, start)
   // A window with chips has no list of its own: back at the workspace's address, or under a sheet with no conversation
@@ -810,7 +786,7 @@ component App
   // same: the app gives up on the connection and the reconnect below replays what the outbox still holds.
   task beating when live.status == "live" key=`beat-${attempt}`
     every(10000, beat)
-  task waitingSubmit when pending(submitted) key="submit-wait"
+  task waitingSubmit when submittedPending key="submit-wait"
     after(10000, declareStall)
   task offlineGrace when connection == "offline" and not offlineShown key=`offline-${attempt}`
     after(1500, showOfflineNow)
@@ -833,8 +809,6 @@ component App
     after(1, adoptIdentity)
   task ticking mount
     every(60000, tick)
-  task typingPause when typingOn key=message
-    after(1500, stopTyping)
   // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
   // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
   task holdingRows when live.activityLoaded and live.work.length + live.scheduled.length > 0 and workKey != rememberedKey key=`work ${workKey}`
@@ -973,67 +947,9 @@ component App
     let into = landing.params.workspace != "" ? `ws:${landing.params.workspace}` : (landing.name.startsWith("repo") ? "" : "entry")
     let here = atEntry ? "entry" : scopeId
     nav = into != here ? open(nav, url) : (onDetail and url.startsWith(scopePath(scopeId, "/chat/")) ? replace(base, url) : go(base, url))
-  action stopTyping
-    if typingOn
-      send typed = setTyping(openId, typingIn, false)
-      typingOn = false
-  action editMessage(v: string)
-    message = v
-    if canSend
-      if v == ""
-        if typingOn
-          send typed = setTyping(openId, typingIn, false)
-          typingOn = false
-      else
-        if not typingOn or typingIn != live.active
-          send typed = setTyping(openId, live.active, true)
-          typingOn = true
-          typingIn = live.active
-  action afterSubmit
-    if match submitted { case some(r) => r.ok, case none => false } and sending != ""
-      let finished = parkedDrafts.filter(d => d.key == sending)
-      if draftKey == sending
-        let sent = shots.map(s => s.path)
-        message = ""
-        shots = []
-        shotError = ""
-        quoteAuthor = ""
-        quoteText = ""
-        savedDraftKey = draftKey
-        send clearedDraft = clearDraft(sendingScope, sendingChat)
-        if sent.length > 0
-          send forgottenShots = forgetShots(sent)
-      else if finished.length > 0
-        let sent = match finished.at(0) { case some(d) => d.shots.map(s => s.path), case none => [] }
-        if sent.length > 0
-          send forgottenShots = forgetShots(sent)
-        parkedDrafts = parkedDrafts.filter(d => d.key != sending)
-        send clearedDraft = clearDraft(sendingScope, sendingChat)
-    sending = ""
-  action composerDragEnter(e: DragEvent)
-    if e.files.length > 0 and canSend
-      dragging = true
-  action composerDragLeave
-    dragging = false
-  action composerDrop(e: DragEvent)
-    dragging = false
-    if e.files.length > 0 and canSend
-      preventDefault()
-      shotError = ""
-      send batchPrepared = prepareFiles(e.files, shots.length)
-  action afterBatchPrepared
-    match batchPrepared
-      case some(r)
-        if r.shots.length > 0
-          shots = shots.concat(r.shots)
-        shotError = r.error
-      case none
-        shotError = ""
   action openRouted
     if canSend and routed != "" and routed != `${live.active}`
-      if typingOn
-        send typed = setTyping(openId, typingIn, false)
-        typingOn = false
+      stopTyping()
       nearEnd = targetEntry == 0
       send opened = openRoutedConversation(openId, routed)
   action alias
@@ -1086,11 +1002,11 @@ component App
   // A bot shared as a template, as Grok Bot's Share does: the bot builds the template and posts its code in its own
   // chat (https://docs.x.ai/grok-bot/bots#share-a-bot), so the person sees what it holds before passing it on.
   action shareBot(id: number)
-    if live.status == "live" and not pending(submitted)
+    if live.status == "live" and not submittedPending
       if live.active != id
         send opened = openConversation(openId, id)
       follow(scopePath(scopeId, `/chat/${id}`))
-      send submitted = submitPrompt(openId, id, "Share yourself as a template.", noShots, "", "")
+      submitPlainPrompt(id, "Share yourself as a template.")
   // A bot from another workspace's template: the platform's own prompt takes its code or link, and Main adds it.
   action askImport
     if live.status == "live"

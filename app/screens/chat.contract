@@ -95,10 +95,10 @@ members App
     highlighted = 0
   // A failed turn is asked again as it was: the person's words go back to the bot, and the thread follows them.
   action tryAgain(text: string)
-    if canSend and text != ""
+    if canSend and not submittedPending and text != ""
       nearEnd = true
       haptic("impact-light")
-      send submitted = submitPrompt(openId, live.active, text, noShots, "", "")
+      submitPlainPrompt(live.active, text)
   action copyReply(id: number, body: string)
     if body != ""
       copyText(body)
@@ -153,11 +153,8 @@ members App
   derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
   derive selShown = selParts.length > 0 and selText.trim() != ""
   action quoteReply(author: string, body: string)
-    quoteAuthor = author
-    quoteText = quoteExcerpt(body)
     revealed = 0
-    focus("composer")
-    haptic("selection")
+    quoteInComposer(author, body)
   // A selection confined to one reply quotes that reply's selected words. Each paragraph of the reader's selection
   // reports its own part, so a drag across lines arrives as several events and the parts are joined in order; a new
   // selection in another reply starts over, and a paragraph that stops being selected drops its part.
@@ -239,12 +236,6 @@ members App
           formThird = ""
       case none
         formError = ""
-  action focusStarterComposer
-    focus("composer")
-  action useStarter(text: string)
-    if message.trim() == ""
-      message = text
-      focus("composer")
   // A message's own actions: the row its tap reveals, and the fork it offers.
   action revealMessage(id: number)
     revealed = revealed == id ? 0 : id
@@ -314,6 +305,7 @@ component ChatScreen
     copyCode: action
     copyReply: action
     tryAgain: action
+    submittedPending: bool
     copyTriggerKey: action
     declineForm: action
     discardProposal: action
@@ -751,7 +743,7 @@ component ChatScreen
                                   text m.turnFailure color="text.secondary" testId=`turn-failure-reason-${m.id}`
                                 if m.turnRetry != "" and canSend
                                   // A finger's target on a phone, drawn at the caption's size: the pill sits inside it.
-                                  button press=tryAgain(m.turnRetry) appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) margin=(phone ? "-10px 0" : "-4px 0") padding=0 background-color="transparent" font-size=12 font-weight=600 color="text.primary" testId=`turn-retry-${m.id}`
+                                  button press=tryAgain(m.turnRetry) disabled=submittedPending appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) margin=(phone ? "-10px 0" : "-4px 0") padding=0 background-color="transparent" font-size=12 font-weight=600 color="text.primary" testId=`turn-retry-${m.id}`
                                     row align-items="center" height=28 padding="0 10px" border-radius="radius.pill" background-color="surface.chip"
                                       :hover
                                         background-color="surface.hover"

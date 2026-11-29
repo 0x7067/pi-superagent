@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 
-test("screen dependencies are checked by their resolved path", (t) => {
+test("screen dependencies and App member writes follow their declared owners", (t) => {
   const root = mkdtempSync(resolve(tmpdir(), "size-guard-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const write = (name, contents) => {
@@ -17,8 +17,30 @@ test("screen dependencies are checked by their resolved path", (t) => {
   write("app/app.json", JSON.stringify({ typescript: { sources: {} } }));
   write("app/screens/shapes.contract", "");
   write("app/screens/parts.contract", "");
-  write("app/screens/chat.contract", 'use Composer from "./composer.contract"\n');
-  write("app/screens/composer.contract", 'use Icon from "./parts.contract"\n');
+  write(
+    "app/screens/chat.contract",
+    `use Composer from "./composer.contract"
+members App
+  action quote
+    setMessage("words")
+component Preview
+  state message = ""
+  action type
+    message = "local"
+`,
+  );
+  write(
+    "app/screens/composer.contract",
+    `use Icon from "./parts.contract"
+members App
+  state message = ""
+  mutation submitted as shape Ack
+  action setMessage(text: string)
+    message = text
+  action sendMessage
+    send submitted = submitPrompt(message)
+`,
+  );
   write("app/screens/routines.contract", 'use Shapes from "../screens/shapes.contract"\n');
   write("app/app.contract", 'use Chat from "./screens/chat.contract"\n');
 
@@ -30,6 +52,7 @@ test("screen dependencies are checked by their resolved path", (t) => {
     JSON.stringify({
       default: 1500,
       files: {},
+      localWrites: ["app/screens/composer.contract"],
       regions: { "app/screens/chat.contract": ["composer.contract"] },
     }),
   );
@@ -49,8 +72,26 @@ test("screen dependencies are checked by their resolved path", (t) => {
     "app/screens/routines.contract",
     'use Chat from "../screens/chat.contract"\nuse Shapes from "./nested/shapes.contract"\n',
   );
+  write(
+    "app/app.contract",
+    `use Chat from "./screens/chat.contract"
+component App
+    action changeElsewhere
+        if true
+            message = "words"
+            send submitted = submitPrompt(message)
+`,
+  );
   const invalid = check();
   assert.equal(invalid.status, 1, invalid.stderr);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/chat\.contract/);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/nested\/shapes\.contract/);
+  assert.match(
+    invalid.stderr,
+    /app\/app\.contract:5 writes message, owned by .*composer\.contract/,
+  );
+  assert.match(
+    invalid.stderr,
+    /app\/app\.contract:6 writes submitted, owned by .*composer\.contract/,
+  );
 });

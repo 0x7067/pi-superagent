@@ -112,6 +112,7 @@ shape Shot
 
 shape ComposerDraft
   key: string
+  needsSaving: bool
   scope: string
   conversation: number
   text: string
@@ -126,14 +127,6 @@ shape SelPart
 
 shape RestoredShots
   shots: Shot[]
-
-shape Prepared
-  ok: bool
-  error: string
-  path: string
-  type: string
-  name: string
-  bytes: number
 
 shape BatchPrepared
   shots: Shot[]
@@ -667,6 +660,8 @@ shape Live
   archivedCount: number
   forks: Row[]
   decisions: Decision[]
+  promptCharacterLimit: number
+  voiceDurationLimitMs: number
   draftText: string
   draftQuoteAuthor: string
   draftQuoteText: string
