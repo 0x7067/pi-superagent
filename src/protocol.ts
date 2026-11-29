@@ -1,3 +1,4 @@
+import { readDraftImage, restoreDraft, type Draft, type DraftImage } from "./draft.ts";
 import {
   type ApprovalRulesChange,
   type ApprovalRulesRequest,
@@ -201,46 +202,6 @@ export type PromptImage = {
   readonly type: ImageType;
   readonly data: string;
 };
-
-/**
- * A prepared image a draft holds: the file a person attached, in the host's durable store, as the message will read it.
- * A draft keeps the reference, not the bytes: the session's documents are no file host, and the file is already on the
- * device that attached it.
- */
-export interface DraftImage {
-  readonly path: string;
-  readonly type: string;
-  readonly name: string;
-  readonly bytes: number;
-}
-
-/**
- * What a person was writing when they left, kept per person so a reload, a crash or another device finds it. The
- * conversation is part of it: a draft belongs to the chat it was written in, and reopening the app returns there.
- */
-export interface Draft {
-  readonly text: string;
-  readonly quoteAuthor: string;
-  readonly quoteText: string;
-  readonly conversationId: number;
-  readonly images: readonly DraftImage[];
-}
-
-/** The draft a person's snapshot carries: absent while they have written nothing. */
-export const EMPTY_DRAFT: Draft = {
-  text: "",
-  quoteAuthor: "",
-  quoteText: "",
-  conversationId: 0,
-  images: [],
-};
-
-/** Whether a draft holds nothing to restore. */
-export const isDraftEmpty = (draft: Draft): boolean =>
-  draft.text === "" &&
-  draft.quoteAuthor === "" &&
-  draft.quoteText === "" &&
-  draft.images.length === 0;
 
 /** An image as a message carries it for display: its media type, and its bytes in base64. */
 export interface ImagePart {
@@ -1216,17 +1177,11 @@ function requireDraft(value: unknown): Draft {
   if (images.length > MAX_IMAGES_PER_MESSAGE) throw new InvalidClientCommand(IMAGE_REFUSALS.count);
   const kept: DraftImage[] = [];
   for (const image of images) {
-    if (
-      !isRecord(image) ||
-      typeof image.path !== "string" ||
-      image.path === "" ||
-      typeof image.type !== "string" ||
-      typeof image.name !== "string" ||
-      typeof image.bytes !== "number"
-    ) {
+    const saved = readDraftImage(image);
+    if (saved === undefined || saved.path === "") {
       throw new InvalidClientCommand("draft.images must name their files");
     }
-    kept.push({ path: image.path, type: image.type, name: image.name, bytes: image.bytes });
+    kept.push(saved);
   }
   return {
     text: words("text"),
@@ -2168,37 +2123,6 @@ function parseConfigOverride(
   };
 }
 
-/** The draft a snapshot carries, read as the session stored it: a part that does not read is its empty value. */
-const parseDraft = (value: unknown): Draft => {
-  if (!isRecord(value)) return EMPTY_DRAFT;
-  const text = (part: unknown): string => (typeof part === "string" ? part : "");
-  const conversationId =
-    typeof value.conversationId === "number" && Number.isSafeInteger(value.conversationId)
-      ? value.conversationId
-      : 0;
-  const images: DraftImage[] = [];
-  if (Array.isArray(value.images)) {
-    for (const image of value.images) {
-      if (
-        isRecord(image) &&
-        typeof image.path === "string" &&
-        typeof image.type === "string" &&
-        typeof image.name === "string" &&
-        typeof image.bytes === "number"
-      ) {
-        images.push({ path: image.path, type: image.type, name: image.name, bytes: image.bytes });
-      }
-    }
-  }
-  return {
-    text: text(value.text),
-    quoteAuthor: text(value.quoteAuthor),
-    quoteText: text(value.quoteText),
-    conversationId,
-    images,
-  };
-};
-
 /** Validate the application envelope. View payloads remain owned by pi-durable's typed protocol. */
 export function parseServerEventEnvelope(message: string): ServerEvent {
   const value: unknown = JSON.parse(message);
@@ -2236,7 +2160,9 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
           ...(value.session.forms === undefined ? {} : { forms: parseForms(value.session.forms) }),
           ...(typeof value.session.version === "string" ? { version: value.session.version } : {}),
           ...(config === undefined ? {} : { config }),
-          ...(value.session.draft === undefined ? {} : { draft: parseDraft(value.session.draft) }),
+          ...(value.session.draft === undefined
+            ? {}
+            : { draft: restoreDraft(value.session.draft) }),
         },
       };
     }

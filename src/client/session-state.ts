@@ -14,10 +14,10 @@ import type {
   UsageState,
 } from "@earendil-works/pi-durable";
 import { CompactionEntry, ResetEntry, ToolResultEntry } from "@earendil-works/pi-durable/entries";
+import type { Draft } from "../draft.ts";
 import {
   ROOT_CONVERSATION_ID,
   type ActivityGraph,
-  type Draft,
   parseScheduledInstruction,
   queuedInputs,
   botPost,

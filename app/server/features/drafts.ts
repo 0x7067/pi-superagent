@@ -1,4 +1,4 @@
-import { EMPTY_DRAFT, isDraftEmpty, type Draft } from "../../../src/protocol.ts";
+import { EMPTY_DRAFT, isDraftEmpty, type Draft } from "../../../src/draft.ts";
 import { json, send, type Feature, type Socket } from "../core.ts";
 
 // The Worker stores a person's draft inside their workspace's session.

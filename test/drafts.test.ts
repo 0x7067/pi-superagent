@@ -4,7 +4,8 @@ import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { clearDraft, DRAFT_KIND, readDraft, writeDraft } from "../src/drafts.ts";
-import type { Draft } from "../src/protocol.ts";
+import type { Draft } from "../src/draft.ts";
+import { parseClientCommand, parseServerEventEnvelope } from "../src/protocol.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -92,5 +93,39 @@ describe("the draft a person leaves", () => {
 
   it("uses a new family so old display-name records cannot be mistaken for private drafts", () => {
     expect(DRAFT_KIND).toBe("app.draft.person");
+  });
+});
+
+describe("drafts crossing the socket", () => {
+  it("restores the readable parts of a saved draft and refuses an invalid new save", () => {
+    const image = {
+      path: "app:/uploads/image.png",
+      type: "image/png",
+      name: "image.png",
+      bytes: 12,
+    };
+    const stored = {
+      text: "Still writing",
+      quoteAuthor: 9,
+      images: [{ path: "missing fields" }, image],
+    };
+
+    expect(
+      parseServerEventEnvelope(
+        JSON.stringify({ type: "session.snapshot", session: { conversations: [], draft: stored } }),
+      ),
+    ).toMatchObject({
+      session: { draft: draft("Still writing", { images: [image] }) },
+    });
+
+    expect(() =>
+      parseClientCommand(JSON.stringify({ type: "draft.save", requestId: "save", draft: stored })),
+    ).toThrow("draft.images must name their files");
+
+    expect(
+      parseClientCommand(
+        JSON.stringify({ type: "draft.save", requestId: "save", draft: { images: [image] } }),
+      ),
+    ).toMatchObject({ draft: draft("", { images: [image] }) });
   });
 });

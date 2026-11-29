@@ -1,9 +1,10 @@
 import { defineDocFamily, type Harness, type Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { type Draft, EMPTY_DRAFT, isDraftEmpty } from "./protocol.ts";
+import { EMPTY_DRAFT, isDraftEmpty, restoreDraft, type Draft, type DraftImage } from "./draft.ts";
 
-/** An image a draft holds, as a document stores it: plain JSON, with no reader's types in the way. */
-type StoredDraftImage = { path: string; type: string; name: string; bytes: number };
+type StoredDraft = {
+  -readonly [Key in keyof Draft]?: Key extends "images" ? DraftImage[] : Draft[Key];
+};
 
 /** The old family used unverified display names; its records cannot be attributed to a person. */
 export const DRAFT_KIND = "app.draft.person";
@@ -14,16 +15,7 @@ export const DRAFT_KIND = "app.draft.person";
  * draft still there. The images are references into the app's own durable store: the session holds no files, and an
  * image whose file has gone restores without it.
  */
-const Drafts = defineDocFamily<
-  {
-    text?: string;
-    quoteAuthor?: string;
-    quoteText?: string;
-    conversationId?: number;
-    images?: StoredDraftImage[];
-  },
-  null
->({
+const Drafts = defineDocFamily<StoredDraft, null>({
   kind: DRAFT_KIND,
   family: true,
   version: 1,
@@ -43,18 +35,7 @@ export async function readDraft(
 ): Promise<Draft | undefined> {
   const stored = await harness.snapshot(Drafts, person, context);
   if (stored === undefined) return undefined;
-  const draft: Draft = {
-    text: stored.text ?? "",
-    quoteAuthor: stored.quoteAuthor ?? "",
-    quoteText: stored.quoteText ?? "",
-    conversationId: stored.conversationId ?? 0,
-    images: (stored.images ?? []).map((image) => ({
-      path: image.path,
-      type: image.type,
-      name: image.name,
-      bytes: image.bytes,
-    })),
-  };
+  const draft = restoreDraft(stored);
   return isDraftEmpty(draft) ? undefined : draft;
 }
 
