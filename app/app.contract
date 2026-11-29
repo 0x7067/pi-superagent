@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, Identity, Live, Name, Page, Rule, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, Identity, Live, Name, Page, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -577,12 +577,6 @@ component App
   state lastSpace = "" persist
   // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
   state deviceAfterMade = false
-  // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
-  // they confirm it.
-  state rulesError = ""
-  state rulesAuto = true
-  state rulesAsks: Rule[] = []
-  state rulesAllows: Rule[] = []
   state stalled = false
   // Attempts in a row that never opened: two say the connection is failing, however short each wait between them.
   state stallCount = 0
