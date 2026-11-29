@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { appDir, appTests, writeTestSelection } from "./app-tests.mjs";
 
@@ -60,4 +61,29 @@ test("a named selection uses the decoded title Exact reports", (t) => {
   assert.deepEqual(appTests(directory), [
     { name: 'quoted "word", path \\logs, and 🔑', text: authored },
   ]);
+});
+
+test("cancelling the launcher removes the selected contract", { timeout: 10_000 }, async (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), "app-test-cancel-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(
+    resolve(directory, "bun"),
+    '#!/bin/sh\nfor argument; do contract=$argument; done\nprintf "%s\\n" "$contract"\nexec sleep 60\n',
+    { mode: 0o700 },
+  );
+  const child = spawn(process.execPath, [launcher, "test", "--case", appTests()[0].name], {
+    env: { ...process.env, PATH: [directory, process.env.PATH].join(delimiter) },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => child.kill());
+  const closed = once(child, "close");
+  const [selection] = await once(child.stdout, "data", { signal: t.signal });
+  const file = resolve(appDir, String(selection).trim());
+  assert.ok(existsSync(file));
+
+  child.kill("SIGTERM");
+  const [status] = await closed;
+
+  assert.equal(status, 143);
+  assert.equal(existsSync(dirname(file)), false);
 });

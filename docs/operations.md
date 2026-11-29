@@ -67,7 +67,7 @@ must match, except for the old SDK exported at `/opt/exact` by the Linux sandbox
 - `pnpm app:test` runs the app's web tests in headless Chromium. Exact starts a fresh `app/server/fixture.ts`
   process per case. `pnpm app:shot` lets Exact start that same server with the requested scenario. Both use a
   stable checkout-local port so separate worktrees can run at the same time. Fixture runs in one worktree take
-  turns from checkout setup through the last test. Each feature's scenarios, commands and routes live in
+  turns under a filesystem lock from checkout setup through teardown. Each feature's scenarios, commands and routes live in
   `app/server/features/`. The fixture selects a scenario and routes to the feature.
   For a focused rerun, use `pnpm app:test --case "<exact test name>"`. Repeat `--case` to run several named
   cases with their inherited settings and fixture files.

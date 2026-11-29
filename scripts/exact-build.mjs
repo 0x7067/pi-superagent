@@ -10,7 +10,9 @@
 //   node scripts/exact-build.mjs exact <verb> ...  use the pin-checked Exact launcher directly
 // Live commands set Exact's backend override. Only fixture commands inline a loopback address that
 // Exact's app-server resolver can discover and start; a live drive can never start the fake server.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { constants } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appDir, appTests, shardTests, writeTestSelection } from "./app-tests.mjs";
@@ -113,19 +115,20 @@ env.FIXTURE_SOCKET_URL = env.FIXTURE_URL.replace(/^http/, "ws");
 if (origin) env.EXACT_BACKEND_ORIGIN = origin;
 if (name !== "shot") delete env.SUPERAGENT_FIXTURE_SCENARIO;
 
-let result;
+const child = spawn("bun", [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest], {
+  cwd: appDir,
+  stdio: "inherit",
+  env,
+});
+const interrupt = () => child.kill("SIGINT");
+const terminate = () => child.kill("SIGTERM");
+process.on("SIGINT", interrupt);
+process.on("SIGTERM", terminate);
 try {
-  result = spawnSync(
-    "bun",
-    [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
-    {
-      cwd: appDir,
-      stdio: "inherit",
-      env,
-    },
-  );
+  const [status, signal] = await once(child, "close");
+  process.exitCode = status ?? (signal === null ? 1 : 128 + constants.signals[signal]);
 } finally {
+  process.off("SIGINT", interrupt);
+  process.off("SIGTERM", terminate);
   selection?.remove();
 }
-if (result.error) throw result.error;
-process.exit(result.status ?? 1);
