@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -48,12 +48,21 @@ async function launch() {
     // The app's own packages are Exact's standard modules (`@exact/recording`, for voice notes), installed from the
     // checkout the link above names. The repository's install cannot install them: the link does not exist before this
     // runs. A package the app declares and has not installed is installed here, from app/pnpm-lock.yaml.
-    const declared = Object.keys(
+    const declared = Object.entries(
       JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf8")).dependencies ?? {},
     );
-    if (
-      declared.some((name) => !existsSync(resolve(appDir, "node_modules", name, "package.json")))
-    ) {
+    const packages = declared.map(([name, spec]) => ({
+      spec,
+      installed: statSync(resolve(appDir, "node_modules", name, "package.json"), {
+        throwIfNoEntry: false,
+      }),
+    }));
+    // The native receipt records file metadata. A hard link created in another worktree changes that
+    // metadata in this one, so keep these packages in private copies and convert existing links once.
+    const shared = packages.some(
+      ({ spec, installed }) => spec.startsWith("file:") && (installed?.nlink ?? 0) > 1,
+    );
+    if (shared || packages.some(({ installed }) => installed === undefined)) {
       // Without the machine's global virtual store: these are `file:` directories, which the store cannot hash (pnpm
       // 11.15.1 throws "Cannot read properties of undefined (reading 'split')" in formatGlobalVirtualStorePath), and a
       // local directory gains nothing from sharing. Workaround for that pnpm bug; drop it once pnpm hashes directories.
@@ -64,6 +73,8 @@ async function launch() {
           "--ignore-workspace",
           "--frozen-lockfile",
           "--config.enable-global-virtual-store=false",
+          "--config.package-import-method=copy",
+          ...(shared ? ["--force"] : []),
         ],
         { cwd: appDir, stdio: ["inherit", "inherit", "inherit"] },
       );
