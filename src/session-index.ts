@@ -29,6 +29,7 @@ export type SessionListing = {
 };
 
 const MAX_LISTED = 200;
+const WORKSPACE_DIRECTORY_NAME = "workspace-directory";
 
 /** How long the directory waits before it tries again to finish a workspace's deletion that a request could not. */
 const DELETION_RETRY_MS = 5 * 60_000;
@@ -118,6 +119,15 @@ export class SessionIndex extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#sessionsTable();
+    if (ctx.id.name === WORKSPACE_DIRECTORY_NAME) {
+      void ctx.blockConcurrencyWhile(async () => {
+        // An older Worker could mark a deletion and stop before writing its alarm.
+        const pending = this.#workspaceDirectory()
+          .exec("SELECT 1 FROM workspaces WHERE deleting_at IS NOT NULL LIMIT 1")
+          .toArray();
+        if (pending.length > 0) await this.#armErasure();
+      });
+    }
   }
 
   #sessionsTable(): void {
@@ -185,6 +195,9 @@ export class SessionIndex extends DurableObject<Env> {
             OR (earlier.created_at = workspaces.created_at AND earlier.id <= workspaces.id))
       )`);
     }
+    sql.exec(
+      "CREATE INDEX IF NOT EXISTS workspaces_erasing ON workspaces (id) WHERE deleting_at IS NOT NULL",
+    );
     this.#workspacesReady = true;
     return sql;
   }
@@ -652,7 +665,7 @@ export class SessionIndex extends DurableObject<Env> {
 /** The directory of the workspaces people created: one object, so a person's list is one read. */
 export const workspaceDirectory = (
   env: Pick<Env, "SESSION_INDEX">,
-): DurableObjectStub<SessionIndex> => env.SESSION_INDEX.getByName("workspace-directory");
+): DurableObjectStub<SessionIndex> => env.SESSION_INDEX.getByName(WORKSPACE_DIRECTORY_NAME);
 
 /** The one index of this deployment. */
 export const sessionIndex = (env: Pick<Env, "SESSION_INDEX">): DurableObjectStub<SessionIndex> =>
