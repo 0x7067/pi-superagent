@@ -23,6 +23,7 @@ import {
   LOAD_EXTENSION_TOOL_NAME,
   NOT_APPROVED,
 } from "./approvals.ts";
+import { sha256Hex } from "./crypto.ts";
 import type { ApprovalCard } from "./protocol.ts";
 import { enableBeforeLaptopTools } from "./laptop/tools.ts";
 
@@ -107,11 +108,6 @@ export const extensionToolsOf = (
   approved
     .filter((each) => each.owner === owner)
     .flatMap(({ name, tools }) => tools.map((tool) => extensionToolName(name, tool.name)));
-
-export async function sha256(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The isolate.
@@ -377,7 +373,7 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
           if (runner === undefined) return refused("This deployment runs no extensions.");
           if (api.env === undefined) return refused("This conversation has no computer.");
           const file = await api.env.readTextFile(extensionPath(record.name), context);
-          if (!file.ok || (await sha256(file.value)) !== current.hash)
+          if (!file.ok || (await sha256Hex(file.value)) !== current.hash)
             return refused(
               `${extensionPath(record.name)} ${file.ok ? "changed" : "is gone"} since the person approved it, so ` +
                 `${name} did not run. Call ${LOAD_EXTENSION_TOOL_NAME} with name "${record.name}" to show them the ` +
@@ -454,7 +450,7 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
         return refused(
           `Not loaded: ${path} is longer than ${MAX_EXTENSION_CHARACTERS} characters.`,
         );
-      const hash = await sha256(code);
+      const hash = await sha256Hex(code);
       const all = await readBotExtensions(api, context);
       const current = all.find((each) => each.name === name);
       if (current !== undefined && current.owner !== api.conversationId)

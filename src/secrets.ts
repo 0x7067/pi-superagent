@@ -1,4 +1,5 @@
 import { decodeBase64Url, encodeBase64Url } from "./base64url.ts";
+import { randomHex } from "./crypto.ts";
 
 /**
  * The workspace's secrets at rest: a connector's token, a vault login's password, a TOTP seed. Each is sealed with
@@ -93,7 +94,4 @@ export function secretBox(secret: string | undefined, workspace: string): Secret
 }
 
 /** A short random id for a record: 16 hex digits, with a prefix that says what it names. */
-export const recordId = (prefix: string): string =>
-  `${prefix}_${[...crypto.getRandomValues(new Uint8Array(8))]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("")}`;
+export const recordId = (prefix: string): string => `${prefix}_${randomHex(8)}`;

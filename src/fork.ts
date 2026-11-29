@@ -10,8 +10,9 @@ import {
   ROOT_CONVERSATION_ID,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { sha256Hex } from "./crypto.ts";
 import { inheritComputer } from "./computer.ts";
-import { BotExtensions, extensionToolsOf, sha256 } from "./extensions.ts";
+import { BotExtensions, extensionToolsOf } from "./extensions.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { Anchor, BACKGROUND } from "./subagents.ts";
 
@@ -84,7 +85,7 @@ export async function forkFromApp(
   if (said === "") throw new Error("Say what should be different before forking.");
   await harness.root(context);
   harness.resume();
-  const receiptKey = await sha256(
+  const receiptKey = await sha256Hex(
     JSON.stringify([input.identity ?? input.by, input.requestId ?? crypto.randomUUID(), said]),
   );
   const requestId = `${HOST_REQUEST_PREFIX.fork}${input.conversationId}:${input.entryId}:${receiptKey}`;

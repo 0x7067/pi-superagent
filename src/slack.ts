@@ -1,4 +1,5 @@
 import { AppRefusal } from "./app-refusal.ts";
+import { hex, sha256Hex } from "./crypto.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -124,9 +125,6 @@ const SlackThreadIndex = defineDocFamily<{ conversationId?: ConversationId }, nu
 });
 
 const encoder = new TextEncoder();
-
-const hex = (bytes: ArrayBuffer): string =>
-  [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /** What Slack sent: the raw body, and the two headers its signature is made of. */
 export type SlackRequest = {
@@ -277,9 +275,7 @@ export function readSlackEnvelope(body: string): SlackEnvelope {
 
 /** The request id a Slack event takes in its thread's conversation: the same for every retry Slack makes. */
 export async function slackRequestId(eventId: string): Promise<string> {
-  const id = /^[A-Za-z0-9]{1,64}$/u.test(eventId)
-    ? eventId
-    : hex(await crypto.subtle.digest("SHA-256", encoder.encode(eventId)));
+  const id = /^[A-Za-z0-9]{1,64}$/u.test(eventId) ? eventId : await sha256Hex(eventId);
   return `${HOST_REQUEST_PREFIX.slack}${id}`;
 }
 

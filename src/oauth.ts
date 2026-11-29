@@ -1,4 +1,5 @@
 import { AppRefusal } from "./app-refusal.ts";
+import { randomHex, sha256Hex } from "./crypto.ts";
 import { decodeBase64Url } from "./base64url.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
@@ -187,18 +188,6 @@ export type TokenSet = {
     readonly revocation_endpoint_auth_methods_supported?: readonly string[];
   };
 };
-
-const encoder = new TextEncoder();
-
-export async function sha256(text: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(text)));
-  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-const randomHex = (bytes: number): string =>
-  [...crypto.getRandomValues(new Uint8Array(bytes))]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
 
 /** The tag an OAuth sign-in id or state uses to name its workspace. */
 export const selectorTag = (selector: WorkspaceSelector): string =>
@@ -527,7 +516,7 @@ export async function startSignIn(
   const requestedScope = authorizeUrl.searchParams.get("scope");
   const record: SignInRecord = {
     id,
-    state: await sha256(state),
+    state: await sha256Hex(state),
     app: app.id,
     ...(start.account === undefined ? {} : { account: start.account }),
     label,
@@ -585,7 +574,7 @@ export type OpenSignInResult =
 export async function openSignIn(host: OAuthHost, id: string): Promise<OpenSignInResult> {
   const now = (host.now ?? Date.now)();
   const cookie = randomHex(32);
-  const hash = await sha256(cookie);
+  const hash = await sha256Hex(cookie);
   const found = await host.harness.commit(async (tx) => {
     const doc = await tx.doc(SignIns);
     const index = doc.signIns.findIndex((each) => each.id === id);
@@ -673,9 +662,9 @@ export function whoSignedIn(tokens: Record<string, unknown>): string {
  */
 export async function finishSignIn(host: OAuthHost, callback: Callback): Promise<CallbackOutcome> {
   const now = (host.now ?? Date.now)();
-  const stateHash = await sha256(callback.state);
+  const stateHash = await sha256Hex(callback.state);
   const sent = callback.cookies[cookieName(stateHash)];
-  const cookieHash = sent === undefined ? undefined : await sha256(sent);
+  const cookieHash = sent === undefined ? undefined : await sha256Hex(sent);
   // The record is spent before anything else: a state works once, whatever follows.
   const spent = await host.harness.commit(async (tx) => {
     const doc = await tx.doc(SignIns);
