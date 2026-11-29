@@ -45,11 +45,12 @@ import {
   parseServerEventEnvelope,
   promptContent,
   queuedInputs,
+  type ScheduledSummary,
 } from "../src/protocol.ts";
 import { IMAGE_PROBLEMS } from "../src/image.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { PNG_IMAGE } from "./images.ts";
-import { DeliverScheduledInstruction, RoutineRuns } from "../src/schedule.ts";
+import { DeliverScheduledInstruction, PausedSchedules, RoutineRuns } from "../src/schedule.ts";
 import { SUPERVISOR_INTERVAL_MS } from "../src/supervisor.ts";
 import { Anchor, BACKGROUND, SandboxAssignment, Subagents } from "../src/subagents.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
@@ -609,19 +610,32 @@ describe("chat application", () => {
     for (const client of [person, stranger, service]) client.socket.close(1000, "test complete");
   });
 
-  it("restores a saved test run for a one-time instruction after eviction", async () => {
+  it.each([
+    { state: "an active routine", paused: false },
+    { state: "a paused routine whose delivery ended", paused: true },
+  ])("restores $state and its test run after eviction", async ({ paused }) => {
     const sessionId = uniqueName("one-time-trial-history");
-    const when = Date.parse("2100-01-01T00:00:00.000Z");
+    const when = paused ? 1_700_000_001_000 : Date.parse("2100-01-01T00:00:00.000Z");
     const routine = "schedule:once";
     const run = { id: "schedule:test:once", at: 1_700_000_000_000, outcome: "succeeded" } as const;
     await seedSession(sessionId, createChatHarnessOptions(), async (harness) => {
       const root = await harness.root(BACKGROUND_CONTEXT);
       await root.commit(async (tx) => {
-        await tx.createTask(
-          DeliverScheduledInstruction,
-          { id: routine, conversationId: root.id, instruction: "Check reports", runAt: when },
-          { ownership: { kind: "conversation" }, background: true },
-        );
+        const instruction = {
+          id: routine,
+          conversationId: root.id,
+          instruction: "Check reports",
+          runAt: when,
+        };
+        if (paused) {
+          // Its deadline has passed and there is no delivery record left in the active task scan.
+          (await tx.doc(PausedSchedules)).paused.push(instruction);
+        } else {
+          await tx.createTask(DeliverScheduledInstruction, instruction, {
+            ownership: { kind: "conversation" },
+            background: true,
+          });
+        }
         (await tx.doc(RoutineRuns, root.id, routine, null)).runs.push(run);
       }, BACKGROUND_CONTEXT);
     });
@@ -635,11 +649,16 @@ describe("chat application", () => {
     try {
       const snapshot = await messages.nextMatching<{
         type: string;
-        session: { scheduled?: unknown };
+        session: { scheduled?: readonly ScheduledSummary[] };
       }>(({ type }) => type === "session.snapshot");
       expect(snapshot.session.scheduled).toEqual([
-        expect.objectContaining({ id: routine, nextAt: when, runs: [run] }),
+        expect.objectContaining({
+          id: routine,
+          nextAt: when,
+          runs: [run],
+        }),
       ]);
+      expect(snapshot.session.scheduled?.[0]?.paused === true).toBe(paused);
     } finally {
       socket.close();
     }

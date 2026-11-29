@@ -7,7 +7,6 @@ import {
   ROOT_CONVERSATION_ID,
   type Conversation,
   type ConversationId,
-  type Cursor,
   type EntryId,
   Harness,
   type TaskGraph,
@@ -82,7 +81,6 @@ import {
   PERSON_INPUT_KIND,
   userInputText,
   type ClientCommand,
-  type ScheduledRun,
   REPOSITORY_RESET_CLOSE,
   WORKSPACE_DELETED_CLOSE,
   type ServerEvent,
@@ -90,15 +88,7 @@ import {
 } from "./protocol.ts";
 import { Library, LIBRARY_KIND, type PageStore } from "./pages.ts";
 import { sqlitePageStore } from "./pages-store.ts";
-import {
-  DeliverScheduledInstruction,
-  PausedSchedules,
-  pausedInstructions,
-  routineOf,
-  RoutineRuns,
-  type ScheduledInstruction,
-  ScheduledList,
-} from "./schedule.ts";
+import { ScheduledList } from "./schedule.ts";
 import { type EventOutcome, type TriggerEvent } from "./triggers.ts";
 import {
   receiveSlackEvent,
@@ -127,12 +117,7 @@ import {
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
-import {
-  apiBase,
-  type CommandHandlers,
-  CONVERSATION_PAGE_SIZE,
-  type SessionHost,
-} from "./session/host.ts";
+import { apiBase, type CommandHandlers, type SessionHost } from "./session/host.ts";
 import {
   connectionState,
   reciprocateClose,
@@ -688,34 +673,8 @@ export class Session extends DurableObject<SessionEnv> {
           let libraryChanged = false;
           for (const change of publication.changes) {
             this.#rows.observe(change);
-            if (
-              change.type === "task" &&
-              change.value.kind === DeliverScheduledInstruction.definition.name
-            ) {
-              scheduledChanged = this.#scheduled.track(change.value) || scheduledChanged;
-              continue;
-            }
-            if (change.type === "document") {
-              // A routine's run started or ended, or a cancel retired its history with it.
-              if (
-                change.record.kind === RoutineRuns.definition.kind &&
-                change.record.key !== undefined
-              ) {
-                const runs =
-                  change.kind === "change"
-                    ? (change.value as unknown as { runs: ScheduledRun[] }).runs
-                    : [];
-                scheduledChanged =
-                  this.#scheduled.runs(change.record.key, runs) || scheduledChanged;
-                continue;
-              }
-              if (change.kind !== "change") continue;
-              // A paused or resumed instruction: the list a person sees marks it, or no longer does.
-              if (change.record.kind === PausedSchedules.definition.kind) {
-                const { paused } = change.value as unknown as { paused: ScheduledInstruction[] };
-                scheduledChanged = this.#scheduled.pause(paused) || scheduledChanged;
-                continue;
-              }
+            scheduledChanged = this.#scheduled.observe(change) || scheduledChanged;
+            if (change.type === "document" && change.kind === "change") {
               // A bot published to the Library, or a person shared, unshared or removed an item.
               if (change.record.kind === LIBRARY_KIND) {
                 libraryChanged = true;
@@ -751,7 +710,7 @@ export class Session extends DurableObject<SessionEnv> {
       // Bots configured before a server was added, or by an older version, get its tools' names.
       await syncMcp(this.#apps());
       // After the observer, so no commit falls between; a task seen by both is set twice to the same entry.
-      await this.#loadScheduled();
+      await this.#scheduled.restore(harness, BACKGROUND_CONTEXT);
       await this.#sockets.restore();
       // A workspace being deleted is open only for its erasure to read it: nothing of its work starts again.
       if (this.#deletionBegun) return;
@@ -1452,47 +1411,6 @@ export class Session extends DurableObject<SessionEnv> {
    */
   async #broadcastSessionSnapshot(): Promise<void> {
     this.#sockets.broadcast(await this.#sessionSnapshotEvent());
-  }
-
-  /**
-   * Reads the instructions already waiting or running, the paused ones and their routines' recent runs, as an earlier
-   * instance left them.
-   */
-  async #loadScheduled(): Promise<void> {
-    const routines = new Map<string, ConversationId>();
-    const note = (instruction: ScheduledInstruction): void => {
-      routines.set(routineOf(instruction), instruction.conversationId);
-    };
-    await this.#harness.commit(async (tx) => {
-      const paused = await pausedInstructions(tx);
-      this.#scheduled.pause(paused);
-      paused.forEach(note);
-      for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
-        let cursor: Cursor | undefined;
-        do {
-          const page = await tx.scanTasks(
-            { kind: DeliverScheduledInstruction.definition.name, status },
-            CONVERSATION_PAGE_SIZE,
-            cursor,
-          );
-          for (const task of page.items) {
-            this.#scheduled.track(task);
-            note(task.input as ScheduledInstruction);
-          }
-          cursor = page.next;
-        } while (cursor !== undefined);
-      }
-    }, BACKGROUND_CONTEXT);
-    // One small document per routine: a bot holds 50 at most.
-    for (const [routine, conversationId] of routines) {
-      const history = await this.#harness.snapshot(
-        RoutineRuns,
-        conversationId,
-        routine,
-        BACKGROUND_CONTEXT,
-      );
-      if (history !== undefined) this.#scheduled.runs(routine, history.runs);
-    }
   }
 
   /** The graph with its tasks' conversations, after every graph tagged before it. */
