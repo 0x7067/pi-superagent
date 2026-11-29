@@ -21,18 +21,16 @@ test "a delayed settings reply cannot replace the open workspace's settings"
   tap "settings-config"
   clock +1
   request POST "/test/workspace-reply/wait/ws-b/config/GET"
-  back
-  back
-  tap "header-title"
-  tap "menu-workspace-ws-a"
+  // Follow the destination's settings link without remounting the app. The old reply is still held.
+  type "root" "/ws/ws-a/config"
   clock until state scopeId == "ws:ws-a" within 15000
   clock until state live.status == "live" within 15000
-  tap "all-chip"
-  tap "settings-button"
-  tap "settings-config"
-  clock +1
+  // Land the old reply before the destination's config read starts one tick later.
   request POST "/test/workspace-reply/release/ws-b/config/GET"
   clock data
+  expect tree missing "config-in-force-text"
+  clock +1
+  clock until state configInForce == "maxDailySpend: 10" within 15000
   expect text "config-in-force-text" == "maxDailySpend: 10"
   expect text "config-dry-run-state" == "Off: bots act"
 
@@ -60,16 +58,12 @@ test "a delayed pool save leaves the open workspace's unsaved pool in place"
   tap "spend-save"
   request POST "/test/workspace-reply/wait/ws-b/spend/PUT"
   expect disabled "spend-save"
-  back
-  back
-  tap "header-title"
-  tap "menu-workspace-ws-a"
+  // Follow the destination's settings link without remounting the app. The old reply is still held.
+  type "root" "/ws/ws-a/config"
   clock until state scopeId == "ws:ws-a" within 15000
   clock until state live.status == "live" within 15000
-  tap "all-chip"
-  tap "settings-button"
-  tap "settings-config"
   clock +1
+  clock until state settingsScope == "ws:ws-a" within 15000
   type "spend-input" "75"
   expect enabled "spend-save"
   request POST "/test/workspace-reply/release/ws-b/spend/PUT"
