@@ -42,6 +42,7 @@ import {
   MAX_CLIENT_REPORT,
   MAX_IMAGE_BYTES,
   parseClientCommand,
+  parseServerEventEnvelope,
   promptContent,
   queuedInputs,
 } from "../src/protocol.ts";
@@ -3066,9 +3067,13 @@ describe("chat application", () => {
 
       socket.send(data());
 
-      await expect(
-        messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
-      ).resolves.toMatchObject({ type: "error", error: { code: errorCode } });
+      const frameError = await messages.nextMatching<{ type: string }>(
+        ({ type }) => type === "error",
+      );
+      expect(parseServerEventEnvelope(JSON.stringify(frameError))).toMatchObject({
+        type: "error",
+        error: { code: errorCode },
+      });
       await expect(closed).resolves.toMatchObject({ code: closeCode });
     },
   );

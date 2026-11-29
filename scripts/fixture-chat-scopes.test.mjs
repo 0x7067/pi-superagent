@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
-import { MAX_CLIENT_FRAME_CHARACTERS } from "../src/protocol.ts";
+import { MAX_CLIENT_FRAME_CHARACTERS, parseServerEventEnvelope } from "../src/protocol.ts";
 
 async function connect(t, port, workspace, username = "kim") {
   const socket = new WebSocket(
@@ -745,7 +745,10 @@ test(
         const client = await connect(t, port, "ws-frames");
         client.sendRaw(raw);
         const closed = await client.closed;
-        assert.equal(client.frames.find((frame) => frame.type === "error")?.error.code, error);
+        const frameError = client.frames.find((frame) => frame.type === "error");
+        const decoded = parseServerEventEnvelope(JSON.stringify(frameError));
+        assert.equal(decoded.type, "error");
+        assert.equal(decoded.error.code, error);
         assert.equal(closed.code, code);
       });
     }
