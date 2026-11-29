@@ -17,7 +17,7 @@ import {
   releasePrimaryBot,
 } from "../person-chat.ts";
 import type { ChatManageAction } from "../protocol.ts";
-import { liveDeliveries, stopDelivery } from "../schedule.ts";
+import { stopConversationSchedules } from "../schedule.ts";
 import { searchConversations } from "../search.ts";
 import { stopRunningSubagents } from "../subagents.ts";
 import { type CommandHandlers, refuse, type SessionHost } from "./host.ts";
@@ -95,17 +95,12 @@ async function manageChat(
   // memory too (https://docs.x.ai/grok-bot/bots#delete-a-bot): its routines stop now, so none is delivered while its
   // rows wait for the restart, and the shared facts it saved leave the workspace's document. Its own memory is a
   // document of its conversation, and goes with the conversation's rows.
-  const { children, routines } = await host.harness.commit(async (tx) => {
+  const children = await host.harness.commit(async (tx) => {
     await forgetSharedNotesOf(tx, id);
     if (host.workspace !== undefined) await releasePrimaryBot(tx, id);
-    return {
-      children: await stopRunningSubagents(tx, id),
-      routines: await liveDeliveries(tx, id, true),
-    };
+    return stopRunningSubagents(tx, id);
   }, BACKGROUND_CONTEXT);
-  for (const routine of routines) {
-    if (!routine.cancelled) await stopDelivery(host.harness, routine, BACKGROUND_CONTEXT);
-  }
+  await stopConversationSchedules(host.harness, id, BACKGROUND_CONTEXT);
   // A bot shared as a template takes the template with it, so its link stops working, as Grok Bot's deletion does.
   const shared = (await host.harness.snapshot(PersonChat, id, BACKGROUND_CONTEXT))?.shared;
   if (shared !== undefined) await host.deleteTemplate(shared);

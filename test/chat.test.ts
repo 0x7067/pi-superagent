@@ -2572,6 +2572,15 @@ describe("chat application", () => {
           },
           { ownership: { kind: "conversation" }, conversationId: chat.id, background: true },
         );
+        const paused = await tx.doc(PausedSchedules);
+        for (const conversationId of [chat.id, ROOT_CONVERSATION_ID]) {
+          paused.paused.push({
+            id: `schedule:paused-${conversationId}`,
+            conversationId,
+            instruction: "Wait while paused.",
+            runAt: Date.parse("2099-01-02T08:00:00.000Z"),
+          });
+        }
         const forked = await tx.createConversation({ ownership: { kind: "ownerless" } });
         (await tx.doc(PersonChat, forked.id)).chat = true;
         const at = await tx.appendEntry(forked.id, {
@@ -2605,13 +2614,26 @@ describe("chat application", () => {
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
     socket.accept();
-    type Snapshot = { type: string; session: { conversations: Array<{ id: number }> } };
+    type Snapshot = {
+      type: string;
+      session: { conversations: Array<{ id: number }>; scheduled?: ScheduledSummary[] };
+    };
     type Result = { type: string; requestId?: string; ok?: boolean; error?: { message: string } };
-    expect(
-      (
-        await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot")
-      ).session.conversations.map(({ id }) => id),
-    ).toEqual([1, seeded.chat, seeded.child, seeded.forked, seeded.fork]);
+    const before = await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot");
+    expect(before.session.conversations.map(({ id }) => id)).toEqual([
+      1,
+      seeded.chat,
+      seeded.child,
+      seeded.forked,
+      seeded.fork,
+    ]);
+    expect(before.session.scheduled?.map(({ id }) => id).sort()).toEqual(
+      [
+        `schedule:paused-${ROOT_CONVERSATION_ID}`,
+        `schedule:paused-${seeded.chat}`,
+        "schedule:routine",
+      ].sort(),
+    );
 
     const manage = (requestId: string, conversationId: number, action: unknown) => {
       socket.send(
@@ -2638,12 +2660,17 @@ describe("chat application", () => {
         action: { kind: "delete" },
       }),
     );
-    expect(
-      (
-        await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot")
-      ).session.conversations.map(({ id }) => id),
-      // The chat's own row goes at once; the conversation it owns goes with it when the session opens again.
-    ).toEqual([1, seeded.child, seeded.forked, seeded.fork]);
+    const after = await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot");
+    // The chat's own row goes at once; the conversation it owns goes with it when the session opens again.
+    expect(after.session.conversations.map(({ id }) => id)).toEqual([
+      1,
+      seeded.child,
+      seeded.forked,
+      seeded.fork,
+    ]);
+    expect(after.session.scheduled?.map(({ id }) => id)).toEqual([
+      `schedule:paused-${ROOT_CONVERSATION_ID}`,
+    ]);
     expect(
       await messages.nextMatching<Result>(
         ({ type, requestId }) => type === "command.result" && requestId === "remove",

@@ -35,6 +35,7 @@ import {
   type ScheduleRecurrence,
   type ScheduledInstruction,
   testInstruction,
+  stopDuplicateDelivery,
 } from "../src/schedule.ts";
 import {
   createCancelScheduleTool,
@@ -1522,6 +1523,38 @@ describe("the schedule tools", () => {
       expect(await answers()).toContain("Stopped the daily check.");
       expect(await live()).toEqual([]);
       expect(await session.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("stopping a delivery selected before its deadline also stops the successor it later arms", async () => {
+    const { faux, session, main, deliver, answers, live, setClock } = await openScheduleTools();
+    const routine = "schedule:oven";
+    try {
+      const delivery = await deliver({
+        id: routine,
+        instruction: "Check the oven",
+        runAt: NOW + 60_000,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await drain(session);
+      const [selected] = await main.commit((tx) => liveDeliveries(tx, main.id), context);
+      if (selected === undefined) throw new Error("There is no scheduled delivery to select");
+      faux.setResponses([
+        async () => {
+          await stopDuplicateDelivery(session, selected.instruction, context);
+          return fauxAssistantMessage([fauxText("The oven is off.")]);
+        },
+      ]);
+
+      setClock(NOW + 60_000);
+      session.resume();
+      await session.waitForTask(delivery, context);
+      await drain(session);
+
+      expect(await answers()).toContain("The oven is off.");
+      expect(await live()).toEqual([]);
     } finally {
       await session.close(context);
     }

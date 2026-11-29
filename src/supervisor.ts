@@ -31,7 +31,7 @@ import {
   type LiveDelivery,
   liveDeliveries,
   type ScheduledInstruction,
-  stopDelivery,
+  stopDuplicateDelivery,
 } from "./schedule.ts";
 import { type SubagentRecord, Subagents } from "./subagents.ts";
 import { logEvent, reportError } from "./worker-log.ts";
@@ -341,7 +341,7 @@ export async function superviseSession(
   for (const target of stopping) {
     const at = notes.seen(target.id, target.signature, now);
     if (notes.handled(target.id, target.signature)) continue;
-    await stopDelivery(harness, target.delivery, context);
+    await stopDuplicateDelivery(harness, target.delivery.instruction, context);
     // The chain this instruction carried cannot continue, and nobody asked for it: the session says which one stopped
     // and why, once, where a person can reschedule it as what they meant. Cancelling is code; saying it is a model
     // turn, so a paused session cancels now and says it when it may spend again.
