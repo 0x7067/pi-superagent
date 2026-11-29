@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { test } from "node:test";
@@ -80,6 +89,57 @@ test("Bun discovery respects the app environment and an explicit override", (t) 
     exactBunCommand({ ...env, BUN: "/example/explicit" }, directory),
     "/example/explicit",
   );
+});
+
+test("cancelling during startup leaves no selected contract", { timeout: 10_000 }, async (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), "app-test-startup-cancel-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const scripts = resolve(directory, "scripts");
+  cpSync(import.meta.dirname, scripts, { recursive: true });
+  const app = resolve(directory, "app");
+  mkdirSync(resolve(app, "fixtures"), { recursive: true });
+  writeFileSync(
+    resolve(app, "example.test.contract"),
+    'test "one browser case"\n  expect tree has "root"\n',
+  );
+  const startup = createServer();
+  t.after(() => startup.close());
+  startup.listen(0, "127.0.0.1");
+  await once(startup, "listening", { signal: t.signal });
+  const entered = once(startup, "connection", { signal: t.signal });
+  writeFileSync(
+    resolve(directory, "git"),
+    '#!/usr/bin/env node\nrequire("node:net").connect(Number(process.env.APP_TEST_STARTUP_PORT), "127.0.0.1");\n',
+    { mode: 0o700 },
+  );
+  const child = spawn(
+    process.execPath,
+    [resolve(scripts, "exact-build.mjs"), "test", "--case", "one browser case"],
+    {
+      detached: true,
+      env: {
+        ...process.env,
+        APP_TEST_STARTUP_PORT: String(startup.address().port),
+        PATH: [directory, process.env.PATH].join(delimiter),
+      },
+    },
+  );
+  t.after(() => {
+    if (child.pid) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    }
+  });
+  // An inherited stdout pipe would otherwise keep "close" waiting for the stub command.
+  const exited = once(child, "exit");
+  const [probe] = await entered;
+  t.after(() => probe.destroy());
+  child.kill("SIGTERM");
+  assert.deepEqual(await exited, [null, "SIGTERM"]);
+  assert.equal(existsSync(resolve(app, ".shards")), false);
 });
 
 test(
