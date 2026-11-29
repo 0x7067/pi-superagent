@@ -1,0 +1,23 @@
+// covers: chat home
+
+test "switching chats clears the search highlight before it can light another message"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock +5
+  type "search-input" "disk"
+  clock +300
+  clock data
+  tap "hit-2-4"
+  clock +5
+  clock until state live.active == 2 within 15000
+  clock +50
+  expect state highlighted == 3
+  type "search-input" ""
+  tap "conversation-1"
+  clock +5
+  clock until state live.active == 1 within 15000
+  expect state highlighted == 0

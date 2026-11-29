@@ -254,7 +254,7 @@ members App
   action post
     if sendable
       stopTyping()
-      nearEnd = true
+      followTranscriptEnd()
       sending = draftKey
       sendingScope = composerScope
       sendingChat = composerChat
@@ -347,7 +347,7 @@ members App
         releaseVoice()
         if voiceSending
           if voiceHere
-            nearEnd = true
+            followTranscriptEnd()
           let workspace = voiceScope == "repo" ? "" : voiceScope
           send voiceSent = sendVoiceNote(voiceScope, voiceToken, workspace, voiceConversation, voiceAuthor, m.path, m.mimeType, m.duration, m.size)
       case none

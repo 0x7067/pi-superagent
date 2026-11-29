@@ -3,10 +3,20 @@ use Composer from "./composer.contract"
 use ComputerView from "./computer.contract"
 use DetailsPanel from "./details.contract"
 use AppTile, BotMark, Icon, SidebarToggle, Stamp, LostPill from "./parts.contract"
-use Ack, Apps, ChatMade, Decision, Execution, Form, FrameStep, Live, Message, Mono, ReplyBlock, SelPart, Time, botJobs, callsNoun, fadein, quoteExcerpt, starterTasks, turn, Bot from "./shapes.contract"
+use Ack, Apps, ChatMade, Decision, EnsureResult, Execution, Form, FrameStep, Live, Message, Mono, ReplyBlock, SelPart, Time, botJobs, callsNoun, fadein, quoteExcerpt, starterTasks, turn, Bot from "./shapes.contract"
 use ChipBar, PagePeek from "./switcher.contract"
 
+shape TranscriptPoint
+  scope: string
+  conversation: number
+  entry: number
+
 members App
+  state nearEnd = true
+  state transcriptTarget: option<TranscriptPoint> = none
+  state transcriptHighlight: option<TranscriptPoint> = none
+  state requestedTarget = ""
+  mutation entryAsked as shape EnsureResult then afterEnsureEntry
   // What the reader selected inside a reply: one part per paragraph, joined in order. See markSelection.
   state selEntry = 0
   state selParts: SelPart[] = []
@@ -74,25 +84,63 @@ members App
     after(2000, clearCopiedTrigger)
   task uncopyingCode when copiedCode != "" key=copiedCode
     after(2000, clearCopiedCode)
+  derive targetEntry = match transcriptTarget { case some(t) => t.scope == openId ? t.entry : 0, case none => 0 }
+  derive targetConv = match transcriptTarget { case some(t) => t.conversation, case none => 0 }
+  derive targetKey = match transcriptTarget { case some(t) => `${t.scope}|${t.conversation}|${t.entry}`, case none => "" }
+  derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
+  derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
+  derive highlighted = match transcriptHighlight { case some(h) => h.scope == openId and h.conversation == live.active ? h.entry : 0, case none => 0 }
+  derive highlightKey = match transcriptHighlight { case some(h) => `${h.scope}|${h.conversation}|${h.entry}`, case none => "" }
+  // Search selects an entry. The transcript pages until its row mounts or history runs out.
+  task loadingTarget when live.loaded and canSend and live.error == "" and targetEntry != 0 and live.active == targetConv and resolvedTarget == 0 key=`${targetKey}|${live.entries.length}|${live.earlier}|${live.gaps}`
+    after(1, requestTargetEntry)
+  task stoppingTarget when targetEntry != 0 and live.error != "" key=`${targetKey}|${live.error}`
+    after(1, abandonTargetEntry)
+  task focusingTarget when live.loaded and resolvedTarget != 0 key=targetKey
+    after(20, focusTargetEntry)
   // Smart auto-scroll: follow new messages and streaming text only while nearEnd is true and no search hit is targeted.
   task latest when live.loaded and nearEnd and targetEntry == 0 key=`${live.active} ${live.newest} ${live.queued.length} ${live.responding} ${live.liveSteps} ${floatH} ${keysUp} ${viewport.height} ${top(nav).id}`
     after(1, toEnd)
-  task clearingHighlight when highlighted != 0 key=`hl-${highlighted}`
+  task clearingHighlight when highlightKey != "" key=highlightKey
     after(2400, clearHighlight)
   task seconding when live.responding and live.runningTurn != 0 and live.status == "live" and not down key=`${live.active}-${live.runningTurn}`
     every(1000, ticking)
   action toEnd
     scrollIntoView("transcript-end", block="end", behavior="instant")
-  action jumpToLatest
+  action followTranscriptEnd
     nearEnd = true
-    targetEntry = 0
-    highlighted = 0
+  action prepareTranscriptRoute
+    nearEnd = targetEntry == 0
+  action resetTranscriptNavigation
+    nearEnd = true
+    transcriptTarget = none
+    transcriptHighlight = none
+  action seekTranscript(conversation: number, entry: number)
+    nearEnd = false
+    transcriptTarget = some(TranscriptPoint(scope=openId, conversation=conversation, entry=entry))
+  action requestTargetEntry
+    if canSend and targetEntry != 0
+      requestedTarget = targetKey
+      send entryAsked = ensureEntry(openId, targetConv, targetEntry)
+  action afterEnsureEntry
+    if targetEntry != 0 and requestedTarget == targetKey and (match entryAsked { case some(r) => not r.ok or r.exhausted, case none => false })
+      abandonTargetEntry()
+  action abandonTargetEntry
+    transcriptTarget = none
+  action focusTargetEntry
+    let id = resolvedTarget
+    if id != 0
+      transcriptHighlight = some(TranscriptPoint(scope=openId, conversation=live.active, entry=id))
+      abandonTargetEntry()
+      scrollIntoView(`message-${id}`, block="center", behavior="smooth")
+  action jumpToLatest
+    resetTranscriptNavigation()
     scrollIntoView("transcript-end", block="end", behavior="smooth")
   action onTranscriptScroll(left: number, top: number, e: ScrollEvent)
     if targetEntry == 0
       nearEnd = e.scrollHeight - (top + e.clientHeight) <= 140
   action clearHighlight
-    highlighted = 0
+    transcriptHighlight = none
   // A failed turn is asked again as it was: the person's words go back to the bot, and the thread follows them.
   action tryAgain(text: string)
     if canSend and not submittedPending and text != ""

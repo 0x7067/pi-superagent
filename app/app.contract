@@ -603,9 +603,6 @@ component App
   state silent = false
   state stallMs = 0
   state offlineShown = false
-  state nearEnd = true
-  state targetEntry = 0
-  state highlighted = 0
   state libraryCopied = ""
   state clock = 0
   // What the Activity sheet showed last, kept through a momentary gap in the session's tasks so the tab never blanks.
@@ -910,8 +907,7 @@ component App
   action clearLibraryCopied
     libraryCopied = ""
   action follow(url: string)
-    nearEnd = true
-    targetEntry = 0
+    resetTranscriptNavigation()
     let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" or routeView(top(nav).name) == "rules" or routeView(top(nav).name) == "machine"
     // The sheet of every bot, and the settings and the A-Z list inside it, give way to the conversation they open: each
     // is popped, the sheet's own stack holding no home for `go` to pop to.
@@ -931,7 +927,7 @@ component App
   action openRouted
     if canSend and routed != "" and routed != `${live.active}`
       stopTyping()
-      nearEnd = targetEntry == 0
+      prepareTranscriptRoute()
       send opened = openRoutedConversation(openId, routed)
   action alias
     let decision = searchParam(top(nav), "decision")

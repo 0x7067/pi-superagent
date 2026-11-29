@@ -10,6 +10,7 @@
   },
   "localWrites": [
     "app/screens/approval.contract",
+    "app/screens/chat.contract",
     "app/screens/composer.contract",
     "app/screens/profile.contract"
   ],
