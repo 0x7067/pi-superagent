@@ -69,12 +69,8 @@ import {
   type ScheduledSummary,
   type SecureFormSummary,
 } from "./shared/protocol.ts";
-import type {
-  ApprovalRuleSummary,
-  ApprovalRulesChange,
-  ApprovalRulesSummary,
-} from "./shared/approval-rules.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
+import { approvalRulesSources } from "./data/approval-rules.ts";
 import { appsSources } from "./data/apps.ts";
 import { authorized, recordOf, scopeApi, useOrigin } from "./data/http.ts";
 import { computerSources, computerBase, computerUrl } from "./data/computer.ts";
@@ -123,8 +119,6 @@ type Runtime = {
   pages: Map<string, PendingPage>;
   chats: Map<string, { settle: (made: Made) => void }>;
   readonly acknowledgements: CommandAcknowledgements;
-  /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
-  rules: Map<string, (answered: RulesView) => void>;
   forks: Map<string, (forked: Result<"forkMessage">) => void>;
   readonly pageFrames: PageFrames;
   outbox: CommandOutbox;
@@ -177,7 +171,6 @@ const newRuntime = (conversation: number, username: string, scope: string): Runt
     pages: new Map(),
     chats: new Map(),
     acknowledgements: new CommandAcknowledgements((command) => sendFrame(runtime, command)),
-    rules: new Map(),
     forks: new Map(),
     pageFrames: new PageFrames(origin),
     outbox: new CommandOutbox(),
@@ -373,20 +366,6 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     return;
   }
   if (parsed.type === "command.result" && runtime.acknowledgements.receive(parsed)) return;
-  if (parsed.type === "command.result" && parsed.command === "approval.rules") {
-    const settle = runtime.rules.get(parsed.requestId);
-    runtime.rules.delete(parsed.requestId);
-    if (settle === undefined) return;
-    settle(
-      parsed.ok
-        ? rulesViewOf(parsed.rules)
-        : {
-            ...rulesRefused(parsed.error.message),
-            confirm: parsed.error.code === "confirm",
-          },
-    );
-    return;
-  }
   if (parsed.type === "command.result" && parsed.command === "library.grant") {
     runtime.pageFrames.accept(parsed.requestId, parsed.ok ? parsed.grant : undefined);
     return;
@@ -599,8 +578,6 @@ const failChats = (runtime: Runtime): void => {
   }
   runtime.chats.clear();
   runtime.acknowledgements.drop();
-  for (const settle of runtime.rules.values()) settle(rulesRefused("The session is not connected"));
-  runtime.rules.clear();
 };
 
 /** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
@@ -1507,105 +1484,6 @@ const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
-/** The approval rules as the sheet shows them, or why a read or a change was refused. */
-type RulesView = Result<"readRules">;
-
-const rulesRefused = (error: string): RulesView => ({
-  ok: false,
-  error,
-  confirm: false,
-  autoReview: true,
-  asks: [],
-  allows: [],
-});
-
-/** What narrows a rule beyond its tool, in one line: "gh pr comment · #12 · contains “deploy”". */
-const ruleDetail = (rule: ApprovalRuleSummary): string =>
-  [
-    rule.tool,
-    rule.operation ?? "",
-    rule.target ?? "",
-    rule.contains === undefined ? "" : `contains “${rule.contains}”`,
-  ]
-    .filter((part) => part !== "")
-    .join(" · ");
-
-const rulesViewOf = (rules: ApprovalRulesSummary): RulesView => {
-  const row = (rule: ApprovalRuleSummary) => ({
-    id: rule.id,
-    when: rule.when,
-    detail: ruleDetail(rule),
-  });
-  return {
-    ok: true,
-    error: "",
-    confirm: false,
-    autoReview: rules.autoReview,
-    asks: rules.rules.filter(({ effect }) => effect === "ask").map(row),
-    allows: rules.rules.filter(({ effect }) => effect === "allow").map(row),
-  };
-};
-
-/**
- * Reads the rules, or makes one change to them: the Worker answers with the rules after it, or refuses. A change that
- * lets more run without asking is refused with `confirm` until the person confirms it and it is sent `confirmed`.
- */
-const askRules = (
-  runtime: Runtime | undefined,
-  change: ApprovalRulesChange | undefined,
-  confirmed: boolean,
-): Promise<RulesView> => {
-  if (runtime === undefined) return Promise.resolve(rulesRefused("The session is not connected"));
-  const requestId = crypto.randomUUID();
-  return new Promise((resolve) => {
-    const sent = sendFrame(runtime, {
-      type: "approval.rules",
-      requestId,
-      ...(change === undefined ? {} : { change }),
-      ...(confirmed ? { confirmed: true as const } : {}),
-    });
-    if (!sent) {
-      resolve(rulesRefused(runtime.state.error ?? "The session is not connected"));
-      return;
-    }
-    runtime.rules.set(requestId, resolve);
-  });
-};
-
-/** A change as the sheet names it: its action, and the fields that action takes. */
-const rulesChange = (
-  action: string,
-  effect: string,
-  when: string,
-  tool: string,
-  operation: string,
-  target: string,
-  contains: string,
-  id: string,
-  on: boolean,
-): ApprovalRulesChange | string => {
-  switch (action) {
-    case "add":
-      if (when.trim() === "" || tool.trim() === "")
-        return "Say when the rule applies, and its tool.";
-      return {
-        action: "add",
-        effect: effect === "allow" ? "allow" : "ask",
-        when: when.trim(),
-        tool: tool.trim(),
-        ...(operation.trim() === "" ? {} : { operation: operation.trim() }),
-        ...(target.trim() === "" ? {} : { target: target.trim() }),
-        ...(contains === "" ? {} : { contains }),
-      };
-    case "remove":
-      return { action: "remove", id };
-    case "auto_review":
-      return { action: "auto_review", on };
-    default:
-      return `Nothing to change as ${action}.`;
-  }
-};
-
 /** A chat the Worker made: its conversation id, or why it made none. */
 type Made = Omit<Result<"createChat">, "scope">;
 
@@ -2097,25 +1975,15 @@ const sources: Sources = {
     }
     return done(true, true);
   },
-  readRules: ([id]) => askRules(runtimes.get(id), undefined, false),
-  changeRules: ([
-    id,
-    action,
-    effect,
-    when,
-    tool,
-    operation,
-    target,
-    contains,
-    ruleId,
-    on,
-    confirmed,
-  ]) => {
-    const change = rulesChange(action, effect, when, tool, operation, target, contains, ruleId, on);
-    return typeof change === "string"
-      ? rulesRefused(change)
-      : askRules(runtimes.get(id), change, confirmed);
-  },
+  ...approvalRulesSources((scope) => {
+    const runtime = runtimes.get(scope);
+    return (
+      runtime && {
+        request: (command) => runtime.acknowledgements.request(command),
+        error: () => runtime.state.error,
+      }
+    );
+  }),
   ...searchSources((scope) => {
     const runtime = runtimes.get(scope);
     return (

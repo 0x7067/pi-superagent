@@ -1,4 +1,4 @@
-// covers: approval chat rules settings
+// covers: approval chat rules settings workspaces
 // A call parked at the approvals gate is a card in its conversation and a row under Needs you: the operation, its
 // inputs, the message a person may edit, a deadline for background work, and Allow once, Always allow or Deny.
 test "a parked call shows its operation and inputs, and Allow once answers that call"
@@ -283,3 +283,66 @@ test "a decided approval stays in the transcript as Allowed, Always allowed or D
   tap "decided-rules-4"
   clock settle
   expect tree has "rules-screen"
+
+test "the rules panel keeps the prior workspace out while the new rules are loading"
+  at "/"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  request POST "/api/workspaces" {"id": "ws-other"}
+  request POST "/api/workspaces" {"id": "ws-rules"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-rules" within 15000
+  clock until state live.status == "live" within 15000
+  tap "settings-button"
+  clock settle
+  tap "settings-rules"
+  clock settle
+  clock data
+  type "rules-add-when" "Ask before a draft"
+  type "rules-add-tool" "synthetic_review"
+  tap "rules-add-submit"
+  clock data
+  expect text "rule-when-1" == "Ask before a draft"
+  back
+  back
+  tap "header-title"
+  tap "menu-workspace-ws-other"
+  clock until state scopeId == "ws:ws-other" within 15000
+  clock until state live.status == "live" within 15000
+  tap "settings-button"
+  clock settle
+  request POST "/test/workspace-reply/hold/ws-other/approval-rules/GET"
+  tap "settings-rules"
+  expect tree has "rules-screen"
+  expect tree missing "rule-when-1"
+  request POST "/test/workspace-reply/release/ws-other/approval-rules/GET"
+  clock settle
+  clock data
+  expect text "rules-auto-state" == "On: outward actions ask first"
+  expect tree has "rules-asks-empty"
+
+test "reloading the Approval Rules sheet reads the workspace's saved rules"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "settings-button"
+  clock settle
+  tap "settings-rules"
+  clock settle
+  clock data
+  type "rules-add-when" "Ask before a draft"
+  type "rules-add-tool" "synthetic_review"
+  tap "rules-add-submit"
+  clock data
+  expect text "rule-when-1" == "Ask before a draft"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock data
+  expect tree has "rules-screen"
+  expect text "rule-when-1" == "Ask before a draft"

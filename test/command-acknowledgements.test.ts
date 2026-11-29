@@ -53,6 +53,40 @@ describe("socket command acknowledgements", () => {
     await expect(approved).resolves.toEqual({ ok: false, error: "The session is not connected" });
   });
 
+  it("delivers the approval rules snapshot and confirmation error to their own requests", async () => {
+    const sent: ResultCommand[] = [];
+    const commands = new CommandAcknowledgements((command) => {
+      sent.push(command);
+      return true;
+    });
+    const read = commands.request({ type: "approval.rules" });
+    const edit = commands.request({
+      type: "approval.rules",
+      change: { action: "auto_review", on: false },
+    });
+    const confirmation = {
+      type: "command.result",
+      command: "approval.rules",
+      requestId: sent[1].requestId,
+      ok: false,
+      error: { code: "confirm", message: "Confirm turning off Auto Review." },
+    } satisfies CommandResult;
+    const snapshot = {
+      type: "command.result",
+      command: "approval.rules",
+      requestId: sent[0].requestId,
+      ok: true,
+      rules: { autoReview: true, rules: [] },
+    } satisfies CommandResult;
+
+    commands.receive(confirmation);
+    commands.receive(snapshot);
+    commands.drop();
+
+    await expect(read).resolves.toEqual(snapshot);
+    await expect(edit).resolves.toEqual(confirmation);
+  });
+
   it("replaces only the older search and ignores its late Worker receipt", async () => {
     const sent: ResultCommand[] = [];
     const commands = new CommandAcknowledgements((command) => {

@@ -1,14 +1,42 @@
 use Icon, SheetHeader from "./parts.contract"
-use Live, Mono, Rule, Rules from "./shapes.contract"
+use Live, Mono, Rule, Rules, routeView from "./shapes.contract"
 
 members App
-  // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
-  // they confirm it.
-  state rulesError = ""
-  state rulesAuto = true
-  state rulesAsks: Rule[] = []
-  state rulesAllows: Rule[] = []
+  state rulesSnapshot: option<Rules> = none
+  state rulesIssueScope = ""
+  state rulesIssueMessage = ""
+  derive visibleRules = match rulesSnapshot { case some(r) => r.scope == openId ? some(r) : none, case none => none }
+  derive rulesReady = match visibleRules { case some(r) => r.ok, case none => false }
+  derive rulesAuto = match visibleRules { case some(r) => r.autoReview, case none => true }
+  derive rulesAsks = match visibleRules { case some(r) => r.asks, case none => [] }
+  derive rulesAllows = match visibleRules { case some(r) => r.allows, case none => [] }
   derive approvalRuleCount = rulesAsks.length + rulesAllows.length
+  derive rulesError = rulesIssueScope == openId ? rulesIssueMessage : ""
+  derive rulesSheetOpen = routeView(top(nav).name) == "rules"
+  mutation rulesRead as shape Rules then afterRulesRead
+  derive staleRulesRead = match rulesRead { case some(r) => r.scope != openId, case none => false }
+  task rulesOpening when rulesSheetOpen and live.status == "live" key=`rules-${openId}-${top(nav).id}`
+    after(1, readRulesNow)
+  task rulesReadingCurrent when rulesSheetOpen and staleRulesRead and not pending(rulesRead) and live.status == "live" key=openId
+    after(1, readRulesNow)
+  action setRulesError(message: string)
+    rulesIssueScope = openId
+    rulesIssueMessage = message
+  action openRules
+    setRulesError("")
+    openWorkspaceSheet("/rules")
+  action readRulesNow
+    if not pending(rulesRead)
+      send rulesRead = readRules(openId)
+  action afterRulesRead
+    match rulesRead
+      case some(r)
+        if r.scope == openId
+          setRulesError(r.ok ? "" : r.error)
+          if r.ok
+            rulesSnapshot = some(r)
+      case none
+        setRulesError("")
   state ruleEffect = "ask"
   state ruleWhen = ""
   state ruleTool = ""
@@ -17,6 +45,7 @@ members App
   state ruleContains = ""
   // The optional conditions stay folded until a person asks for them.
   state ruleMore = false
+  state heldScope = ""
   state heldAction = ""
   state heldEffect = ""
   state heldWhen = ""
@@ -26,28 +55,8 @@ members App
   state heldContains = ""
   state heldId = ""
   state heldOn = true
-  mutation rulesRead as shape Rules then afterRulesRead
   mutation rulesChanged as shape Rules then afterRulesChange
-  derive rulesChangedPending = pending(rulesChanged)
-  action openRules
-    rulesError = ""
-    openWorkspaceSheet("/rules")
-    readRulesNow()
-  action readRulesNow
-    if not pending(rulesRead)
-      send rulesRead = readRules(openId)
-  action afterRulesRead
-    match rulesRead
-      case some(r)
-        rulesError = r.ok ? "" : r.error
-        if r.ok
-          rememberRules(r)
-      case none
-        rulesError = ""
-  action rememberRules(r: Rules)
-    rulesAuto = r.autoReview
-    rulesAsks = r.asks
-    rulesAllows = r.allows
+  derive rulesChangedPending = pending(rulesChanged) or pending(rulesRead) or not rulesReady
   action chooseRuleEffect(v: string)
     ruleEffect = v
   action editRuleWhen(v: string)
@@ -65,7 +74,8 @@ members App
   // Every change goes as the chat tool's would: one the Worker holds as loosening comes back asking to be confirmed,
   // and the platform's own alert asks the person before it is sent again, confirmed.
   action changeRule(action: string, id: string, turnOn: bool)
-    rulesError = ""
+    setRulesError("")
+    heldScope = openId
     heldAction = action
     heldEffect = ruleEffect
     heldWhen = ruleWhen
@@ -77,24 +87,27 @@ members App
     heldOn = turnOn
     send rulesChanged = changeRules(openId, action, ruleEffect, ruleWhen, ruleTool, ruleOperation, ruleTarget, ruleContains, id, turnOn, false)
   action confirmRuleChange
-    send rulesChanged = changeRules(openId, heldAction, heldEffect, heldWhen, heldTool, heldOperation, heldTarget, heldContains, heldId, heldOn, true)
+    if heldScope == openId and rulesSheetOpen
+      send rulesChanged = changeRules(heldScope, heldAction, heldEffect, heldWhen, heldTool, heldOperation, heldTarget, heldContains, heldId, heldOn, true)
   action afterRulesChange
     match rulesChanged
       case some(r)
-        rulesError = r.ok or r.confirm ? "" : r.error
-        if r.confirm
-          showModal("rules-confirm")
-        if r.ok
-          rememberRules(r)
-          if heldAction == "add"
-            ruleWhen = ""
-            ruleTool = ""
-            ruleOperation = ""
-            ruleTarget = ""
-            ruleContains = ""
-            ruleMore = false
+        if r.scope == openId and r.scope == heldScope
+          setRulesError(r.ok or r.confirm ? "" : r.error)
+          if r.confirm and rulesSheetOpen
+            showModal("rules-confirm")
+          if r.ok
+            rulesSnapshot = some(r)
+            if heldAction == "add"
+              ruleWhen = ""
+              ruleTool = ""
+              ruleOperation = ""
+              ruleTarget = ""
+              ruleContains = ""
+              ruleMore = false
       case none
-        rulesError = ""
+        if heldScope == openId
+          setRulesError("")
 
 // Approval rules: Auto Review, and the rules that ask first or allow a call.
 component RulesScreen

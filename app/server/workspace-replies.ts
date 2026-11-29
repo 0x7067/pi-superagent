@@ -11,6 +11,7 @@ const heldReplies = new Map<
 
 const resources = [
   "approval",
+  "approval-rules",
   "apps",
   "computer-status",
   "computer-still",

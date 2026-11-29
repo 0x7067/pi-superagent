@@ -310,7 +310,12 @@ export const approvals: Feature = {
         typeof request === "function"
           ? request(approvalsIn(workspace).rules, Date.now(), username)
           : request;
-      send(socket, { ...result, ...outcome });
+      const receipt = { ...result, ...outcome };
+      if (command.change === undefined)
+        void workspaceReply(workspace, "approval-rules", "GET", receipt).then((reply) =>
+          send(socket, reply),
+        );
+      else send(socket, receipt);
     },
   },
   open: [

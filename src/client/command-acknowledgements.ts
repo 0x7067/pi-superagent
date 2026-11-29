@@ -7,7 +7,10 @@ const confirmedTypes = [
 ] as const satisfies readonly PlainResultCommandType[];
 
 type ConfirmedType = (typeof confirmedTypes)[number];
-const payloadTypes = ["session.search"] as const satisfies readonly ResultCommand["type"][];
+const payloadTypes = [
+  "session.search",
+  "approval.rules",
+] as const satisfies readonly ResultCommand["type"][];
 const receiptTypes = new Set<ResultCommand["type"]>([...confirmedTypes, ...payloadTypes]);
 
 type WithoutRequestId<Command> = Command extends ResultCommand ? Omit<Command, "requestId"> : never;
