@@ -71,8 +71,7 @@ members App
         if r.ok
           devicesList = r.devices
           if deviceAimedCurrent
-            token = ""
-            tokenDraft = ""
+            disconnectDevice()
       case none
         devicesError = ""
   action createToken

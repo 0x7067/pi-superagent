@@ -8,7 +8,11 @@
     "src/session.ts": 1679,
     "src/triggers.ts": 1542
   },
-  "localWrites": ["app/screens/composer.contract"],
+  "localWrites": [
+    "app/screens/approval.contract",
+    "app/screens/composer.contract",
+    "app/screens/profile.contract"
+  ],
   "regions": {
     "app/screens/chat.contract": [
       "approval.contract",

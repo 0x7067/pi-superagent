@@ -1,6 +1,6 @@
 import { json, type Feature } from "./core.ts";
 
-// A test can hold the HTTP reply even after the workspace has applied the operation.
+// A test can hold a reply even after the workspace has applied the operation.
 const heldReplies = new Map<
   string,
   {
@@ -9,21 +9,21 @@ const heldReplies = new Map<
   }
 >();
 
-const resources = ["apps", "config", "spend", "triggers", "workspace"] as const;
+const resources = ["apps", "approval", "config", "spend", "triggers", "workspace"] as const;
 const replyControl = new RegExp(
-  `^/test/workspace-reply/(hold|wait|release)/([^/]+)/(${resources.join("|")})/(GET|PUT|DELETE)$`,
+  `^/test/workspace-reply/(hold|wait|release)/([^/]+)/(${resources.join("|")})/(GET|PUT|DELETE|POST)$`,
   "u",
 );
 
 const replyKey = (scope: string, resource: string, method: string): string =>
   `${scope}/${resource}/${method}`;
 
-export async function workspaceReply(
+export async function workspaceReply<T>(
   scope: string,
   resource: (typeof resources)[number],
   method: string,
-  answer: Response | Promise<Response>,
-): Promise<Response> {
+  answer: T | Promise<T>,
+): Promise<T> {
   const held = heldReplies.get(replyKey(scope, resource, method));
   const response = await answer;
   if (held !== undefined) {

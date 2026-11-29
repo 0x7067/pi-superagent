@@ -98,10 +98,6 @@ members App
   // Live full-session message search 250 ms after typing 2+ characters.
   task searching when canSend and searchTerm.length >= 2 key=searchKey
     after(250, runSearch)
-  // The session closed this device's socket because its token was revoked: the app forgets the token and asks for
-  // another, rather than reconnecting with one that no longer signs in.
-  task signingOut when token != "" and live.status == "failed" and live.error == "This device was signed out" key="signed-out"
-    after(1, disconnectDevice)
   // The running line opens the sheet at Working: the section scrolls to its top.
   task jumpingSection when routeView(top(nav).name) == "all" and searchParam(top(nav), "at") != "" key=`at-${top(nav).id}`
     after(60, jumpSection)
@@ -121,17 +117,10 @@ members App
       highlighted = id
       targetEntry = 0
       scrollIntoView(`message-${id}`, block="center", behavior="smooth")
-  action disconnectDevice
-    token = ""
-    tokenDraft = ""
   action openActivity
     nav = push(nav, scopePath(scopeId, "/activity"))
   action openLibrary
     nav = push(nav, scopePath(scopeId, "/library"))
-  action openProfile
-    renameDraft = who
-    renameError = ""
-    nav = push(nav, scopePath(scopeId, "/profile"))
   action openMachine
     nav = push(nav, scopePath(scopeId, "/machine"))
   action openRules

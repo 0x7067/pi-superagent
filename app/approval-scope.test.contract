@@ -1,0 +1,128 @@
+// covers: approval approvals chat switcher workspaces
+
+test "answering one workspace's call leaves the other workspace's call available"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/api/workspaces" {"id": "ws-approval-b"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  tap "approval-allow"
+  request GET "/test/decided/31/allow"
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Post in #releases"
+  type "root" "/ws/ws-approval-b/chat/1"
+  clock until state scopeId == "ws:ws-approval-b" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  expect text "deck-count" == "2 waiting"
+
+test "a refused answer stays with the workspace that sent it"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/api/workspaces" {"id": "ws-approval-b"}
+  request POST "/test/approvals/refuse-next/ws-approval-a"
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-allow"
+  clock until state approvalError == "This approval was refused." within 15000
+  expect text "approval-error" == "This approval was refused."
+  type "root" "/ws/ws-approval-b/chat/1"
+  clock until state scopeId == "ws:ws-approval-b" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  expect tree missing "approval-error"
+  tap "approval-allow"
+  clock until state live.decisions.length == 1 within 15000
+  type "root" "/ws/ws-approval-a/chat/1"
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-error" == "This approval was refused."
+
+test "an edited approval does not replace another workspace's draft"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/api/workspaces" {"id": "ws-approval-b"}
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "decision-dot-1"
+  type "approval-body" "Only workspace A's release"
+  tap "approval-allow"
+  request GET "/test/decided/32/allow?body=Only%20workspace%20A%27s%20release"
+  clock until state live.decisions.length == 1 within 15000
+  type "root" "/ws/ws-approval-b/chat/1"
+  clock until state scopeId == "ws:ws-approval-b" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  tap "decision-dot-1"
+  expect text "approval-body" == "Version 2.4 is out: faster deploys."
+  tap "approval-allow"
+  request GET "/test/decided/32/allow?original"
+  clock until state live.decisions.length == 1 within 15000
+
+test "an unanswered call is available again after switching away before its receipt"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/api/workspaces" {"id": "ws-approval-b"}
+  request POST "/test/approvals/refuse-next/ws-approval-a"
+  request POST "/test/workspace-reply/hold/ws-approval-a/approval/POST"
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-allow"
+  request POST "/test/workspace-reply/wait/ws-approval-a/approval/POST"
+  type "root" "/ws/ws-approval-b/chat/1"
+  clock until state scopeId == "ws:ws-approval-b" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  request POST "/test/workspace-reply/release/ws-approval-a/approval/POST"
+  expect text "deck-count" == "2 waiting"
+  expect tree missing "approval-error"
+  tap "approval-allow"
+  clock until state live.decisions.length == 1 within 15000
+  type "root" "/ws/ws-approval-a/chat/1"
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  expect text "approval-error" == "The session is not connected"
+  tap "approval-allow"
+  clock until state live.decisions.length == 1 within 15000
+
+test "a fresh connection to the same workspace releases an unanswered approval"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/test/approvals/refuse-next/ws-approval-a"
+  request POST "/test/workspace-reply/hold/ws-approval-a/approval/POST"
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-allow"
+  request POST "/test/workspace-reply/wait/ws-approval-a/approval/POST"
+  type "root" "/"
+  clock until state atEntry == true within 15000
+  request POST "/test/workspace-reply/release/ws-approval-a/approval/POST"
+  type "root" "/ws/ws-approval-a/chat/1"
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  clock until state decidedPending == false within 15000
+  expect text "deck-count" == "2 waiting"
+  tap "approval-allow"
+  clock until state live.decisions.length == 1 within 15000

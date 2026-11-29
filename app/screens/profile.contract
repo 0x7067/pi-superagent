@@ -1,7 +1,13 @@
-use Name, routeView from "./shapes.contract"
+use Name, routeView, scopePath from "./shapes.contract"
 
 members App
+  state renameDraft = ""
+  state renameError = ""
   mutation renamed as shape Name then afterRename
+  action openProfile
+    renameDraft = who
+    renameError = ""
+    nav = push(nav, scopePath(scopeId, "/profile"))
   action editRenameDraft(v: string)
     renameDraft = v
   action saveRename

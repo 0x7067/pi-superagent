@@ -20,6 +20,7 @@ import {
   prepareApprovalRulesRequest,
 } from "../../../src/approval-rules.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 import { task } from "./activity.ts";
 import { manyActivity } from "./many.ts";
 import { MANY_SCENARIO } from "./many-bots.ts";
@@ -27,6 +28,7 @@ import { MANY_SCENARIO } from "./many-bots.ts";
 /** The last approval.decide a client sent, and the calls answered in this test. */
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
 type Approvals = {
+  refuseNext: boolean;
   decided: Set<number>;
   rules: ApprovalRulesState;
 };
@@ -36,7 +38,7 @@ const byWorkspace = new Map<string, Approvals>();
 function approvalsIn(workspace: string): Approvals {
   let state = byWorkspace.get(workspace);
   if (state === undefined) {
-    state = { decided: new Set(), rules: emptyApprovalRules() };
+    state = { refuseNext: false, decided: new Set(), rules: emptyApprovalRules() };
     byWorkspace.set(workspace, state);
   }
   return state;
@@ -272,7 +274,7 @@ export const approvals: Feature = {
     return activity === undefined ? {} : { activity };
   },
   commands: {
-    "approval.decide"(socket, command, result) {
+    async "approval.decide"(socket, command, result) {
       // As the Worker does: the answer is the parked call's signal, and the call leaves the graph as it runs or ends.
       lastDecided = {
         taskId: command.taskId,
@@ -280,9 +282,22 @@ export const approvals: Feature = {
         ...(command.body === undefined ? {} : { body: command.body }),
       };
       const { id, workspace } = socket.data;
-      const { decided } = approvalsIn(workspace);
+      const state = approvalsIn(workspace);
+      if (state.refuseNext) {
+        state.refuseNext = false;
+        send(
+          socket,
+          await workspaceReply(workspace, "approval", "POST", {
+            ...result,
+            ok: false,
+            error: { code: "refused", message: "This approval was refused." },
+          }),
+        );
+        return;
+      }
+      const { decided } = state;
       decided.add(command.taskId);
-      send(socket, { ...result, ok: true });
+      send(socket, await workspaceReply(workspace, "approval", "POST", { ...result, ok: true }));
       const activity = activityOf(id, decided);
       if (activity !== undefined)
         for (const peer of workspaceSockets(workspace, id))
@@ -300,13 +315,19 @@ export const approvals: Feature = {
   },
   open: [
     (request, { url }) => {
+      const refused = /^\/test\/approvals\/refuse-next\/([^/]+)$/.exec(url.pathname);
+      if (refused?.[1] !== undefined && request.method === "POST") {
+        approvalsIn(decodeURIComponent(refused[1])).refuseNext = true;
+        return json({ ok: true });
+      }
       const decided = /^\/test\/decided\/(\d+)\/(\w+)$/.exec(url.pathname);
       if (decided !== null && request.method === "GET") {
         const body = url.searchParams.get("body");
+        const original = url.searchParams.has("original");
         const holds =
           lastDecided?.taskId === Number(decided[1]) &&
           lastDecided.decision === decided[2] &&
-          (body === null || lastDecided.body === body);
+          (original ? lastDecided.body === undefined : body === null || lastDecided.body === body);
         return json({ holds, last: lastDecided ?? null }, holds ? 200 : 409);
       }
       return undefined;
