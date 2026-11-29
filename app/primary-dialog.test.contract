@@ -1,0 +1,30 @@
+// covers: details dialogs workspaces
+test "a refused primary bot change stays with the picker that sent it"
+  at "/ws/ws-primary/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario":"s-details"}
+  request POST "/api/workspaces" {"id":"ws-primary"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock until state live.active == 1 within 15000
+  tap "details-toggle-name"
+  tap "details-primary-bot"
+  tap "primary-choice-40"
+  request POST "/test/mode" {"primary":"refuse-write"}
+  request POST "/test/workspace-reply/hold/ws-primary/primary-bot/PUT"
+  tap "primary-confirm"
+  request POST "/test/workspace-reply/wait/ws-primary/primary-bot/PUT"
+  expect state primaryChangedPending == true
+  type "root" key "Escape"
+  tap "details-primary-bot"
+  tap "primary-choice-40"
+  expect state primaryError == ""
+  request POST "/test/workspace-reply/release/ws-primary/primary-bot/PUT"
+  clock data
+  clock until state primaryChangedPending == false within 15000
+  expect state primaryError == ""
+  request POST "/test/mode" {"primary":"ok"}
+  tap "primary-confirm"
+  clock until state live.primaryBot == 40 within 15000

@@ -136,10 +136,6 @@ members App
     if canSend and searchTerm.length >= 2
       searchSent = searchKey
       send found = searchSession(openId, searchTerm)
-  action askPrimaryBot
-    primaryPick = live.primaryBot
-    primaryError = ""
-    showModal("primary-bot")
 
 // Every bot of the workspace: the sheet All opens on a phone, and the sidebar of a wide window. Its header holds the
 // workspace (a tap switches it), a new bot and the settings; then search; then the sections, each bot once.

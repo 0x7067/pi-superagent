@@ -16,6 +16,7 @@ const resources = [
   "computer-still",
   "config",
   "hand-back",
+  "primary-bot",
   "spend",
   "triggers",
   "workspace",

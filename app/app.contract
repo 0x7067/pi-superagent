@@ -577,8 +577,6 @@ component App
   state lastSpace = "" persist
   // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
   state deviceAfterMade = false
-  state primaryPick = 1
-  state primaryError = ""
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""

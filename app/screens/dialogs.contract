@@ -1,12 +1,21 @@
 use BotMark, Icon from "./parts.contract"
-use Ack, ChatMade, Live, Row, scopePath from "./shapes.contract"
+use ChatMade, Live, Row, scopePath from "./shapes.contract"
 
 shape ChatChange
   scope: string
   ok: bool
   error: string
 
+shape PrimaryBotChange
+  request: number
+  ok: bool
+  error: string
+
 members App
+  state primaryPicker = 0
+  state primaryScope = ""
+  state primaryPick = 1
+  state primaryError = ""
   // The name a person types for a new bot, in the platform's own prompt.
   state newBotDraft = ""
   state focusedBotSetup = false
@@ -34,8 +43,10 @@ members App
   mutation archivedChat as shape ChatChange then afterChatArchive
   mutation picturedChat as shape ChatChange then afterChatPicture
   mutation labelledChat as shape ChatChange then afterChatLabel
-  mutation primaryChanged as shape Ack then afterPrimaryChange
+  mutation primaryChanged as shape PrimaryBotChange then afterPrimaryChange
   derive primaryChangedPending = pending(primaryChanged)
+  task leavingPrimaryPicker when primaryScope != "" and primaryScope != scopeId key=scopeId
+    after(1, dismissPrimaryPicker)
   // The bots a group can hold: Main and every bot a person keeps, never another group.
   derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
   derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
@@ -159,21 +170,31 @@ members App
     if live.status == "live" and not pending(made)
       send made = createChat(openId, newBotDraft.trim())
       close("new-bot")
+  action askPrimaryBot
+    primaryPicker = primaryPicker + 1
+    primaryScope = scopeId
+    primaryPick = live.primaryBot
+    primaryError = ""
+    showModal("primary-bot")
+  action dismissPrimaryPicker
+    if primaryScope != scopeId
+      primaryScope = ""
+      close("primary-bot")
   action pickPrimaryBot(id: number)
     primaryPick = id
   action savePrimaryBot
-    if scopeId != "" and not pending(primaryChanged) and groupCandidates.filter(r => r.id == primaryPick).length > 0
+    if primaryScope != "" and primaryScope == scopeId and not primaryChangedPending and groupCandidates.filter(r => r.id == primaryPick).length > 0
       primaryError = ""
-      send primaryChanged = changePrimaryBot(token, scopeId, primaryPick)
+      send primaryChanged = changePrimaryBot(token, primaryScope, primaryPick, primaryPicker)
   action afterPrimaryChange
-    match primaryChanged
-      case some(r)
-        if r.ok
-          close("primary-bot")
-        else
-          primaryError = r.error
-      case none
-        primaryError = "Could not change the primary bot."
+    let current = match primaryChanged { case some(r) => r.request == primaryPicker, case none => false }
+    if primaryScope != "" and primaryScope == scopeId and current
+      let failure = match primaryChanged { case some(r) => r.error, case none => "" }
+      if match primaryChanged { case some(r) => r.ok, case none => false }
+        primaryScope = ""
+        close("primary-bot")
+      else
+        primaryError = failure
 
 // The dialogs that start, import, name or delete a chat, and replace the primary bot.
 component BotDialogs

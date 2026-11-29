@@ -121,12 +121,13 @@ export const workspacesFeature: Feature = {
           return new Promise<void>((release) => primaryHeld.push(release)).then(answer);
         }
         if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
-        return request.json().then(({ conversationId }) => {
+        const answer = request.json().then(({ conversationId }) => {
           const { personChats, deletedChats } = conversationState(scope);
           const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
           if (
-            conversationId !== 1 &&
-            (bot === undefined || bot.archived || bot.members !== undefined)
+            mode.primary === "refuse-write" ||
+            (conversationId !== 1 &&
+              (bot === undefined || bot.archived || bot.members !== undefined))
           )
             return json({ ok: false, error: "Choose an active bot from this workspace." }, 400);
           if (conversationId === 1) workspacePrimaryBots.delete(scope);
@@ -135,6 +136,7 @@ export const workspacesFeature: Feature = {
             send(socket, { type: "session.snapshot", session: sessionOf(socket) });
           return json({ ok: true, conversationId });
         });
+        return workspaceReply(scope, "primary-bot", request.method, answer);
       }
       return undefined;
     },
