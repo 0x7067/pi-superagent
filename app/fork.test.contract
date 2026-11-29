@@ -248,3 +248,34 @@ test "a silent connection returns a pending fork draft for manual retry"
   clock until state forkedOk == true within 15000
   request GET "/test/received/fork.submit/1"
   expect tree missing "fork-box"
+
+test "a lost fork reply retries the same draft and a new draft can use the same words"
+  at "/repo/chat/4"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  clock until state live.loaded == true within 15000
+  tap "message-3" contextmenu
+  tap "fork-message-3"
+  type "fork-direction" "Keep the billing retry."
+  request POST "/test/workspace-reply/hold/repo/fork/POST"
+  tap "fork-go"
+  request POST "/test/workspace-reply/wait/repo/fork/POST"
+  request POST "/test/mode" {"offline": true}
+  clock until state forkError == "The session is not connected" within 15000
+  request POST "/test/workspace-reply/release/repo/fork/POST"
+  request POST "/test/mode" {"offline": false}
+  clock until state forkSendable == true within 15000
+  tap "fork-go"
+  clock until state live.active == 901 within 15000
+  tap "conversation-4"
+  clock until state live.active == 4 within 15000
+  clock until state live.loaded == true within 15000
+  tap "message-3" contextmenu
+  tap "fork-message-3"
+  type "fork-direction" "Keep the billing retry."
+  tap "fork-go"
+  clock until state live.active == 902 within 15000
+  request GET "/test/received/fork.submit/3"

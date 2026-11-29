@@ -18,9 +18,11 @@ const receiptTypes = new Set<ResultCommand["type"]>([...confirmedTypes, ...paylo
 type WithoutRequestId<Command> = Command extends ResultCommand ? Omit<Command, "requestId"> : never;
 type UnsentCommand = WithoutRequestId<ResultCommand>;
 export type ConfirmedCommand = WithoutRequestId<Extract<ResultCommand, { type: ConfirmedType }>>;
+type PayloadCommand = Extract<UnsentCommand, { type: (typeof payloadTypes)[number] }>;
 export type ReceiptCommand =
   | ConfirmedCommand
-  | Extract<UnsentCommand, { type: (typeof payloadTypes)[number] }>;
+  | Exclude<PayloadCommand, { type: "fork.submit" }>
+  | (Extract<PayloadCommand, { type: "fork.submit" }> & { readonly requestId?: string });
 export type SendCommand = Exclude<UnsentCommand, ReceiptCommand>;
 type LocalFailure = Pick<Extract<CommandResult, { ok: false }>, "ok" | "error"> & {
   readonly reason: "not-sent" | "disconnected" | "replaced";
@@ -85,7 +87,8 @@ export class CommandAcknowledgements {
         pending.fail("replaced");
       }
     }
-    const requestId = crypto.randomUUID();
+    const requestId =
+      ("requestId" in command ? command.requestId : undefined) ?? crypto.randomUUID();
     return new Promise((settle) => {
       const fail = (reason: LocalFailure["reason"]): void => settle(unavailable(reason));
       this.#pending.set(requestId, {

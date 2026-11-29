@@ -26,7 +26,7 @@ import {
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { computerId } from "../src/computer.ts";
 import { createAgent, createChatHarnessOptions } from "../src/chat.ts";
 import { modelRef } from "../src/model-ref.ts";
@@ -1894,17 +1894,17 @@ describe("chat application", () => {
     expect(reopened?.model).toEqual(model);
   });
 
-  it("reuses a person's fork across concurrent requests and reopening", async () => {
+  it("recovers a fork interrupted before its first turn and gives an identical new draft its own branch", async () => {
     const context = BACKGROUND_CONTEXT;
     const sessionId = uniqueName("fork-retry");
     const model = { provider: "faux", modelId: "faux-1" };
     const models = createModels();
     const faux = fauxProvider();
-    faux.setResponses([
-      fauxAssistantMessage([fauxText("First branch")]),
-      fauxAssistantMessage([fauxText("Second branch")]),
-      fauxAssistantMessage([fauxText("Another person's branch")]),
-    ]);
+    faux.setResponses(
+      ["Retried branch", "Separate draft", "Changed direction", "Another person"].map((text) =>
+        fauxAssistantMessage([fauxText(text)]),
+      ),
+    );
     models.setProvider(faux.provider);
     const options = { ...createChatHarnessOptions(), models };
     const { input, first } = await seedSession(sessionId, options, async (harness) => {
@@ -1918,40 +1918,49 @@ describe("chat application", () => {
         entryId: entry.id,
         direction: "Try a shorter reply",
         by: "Alice",
+        requestId: "first-draft",
       };
-      const [first, parallel] = await Promise.all([
-        forkFromApp(harness, input, context),
-        forkFromApp(harness, input, context),
-      ]);
-      expect(parallel).toEqual(first);
-      await harness.waitForIdle(context);
-      return { input, first };
+      vi.spyOn(harness, "conversation").mockRejectedValueOnce(
+        Error("Interrupted before submission"),
+      );
+      await expect(forkFromApp(harness, input, context)).rejects.toThrow(
+        "Interrupted before submission",
+      );
+      const conversations = await harness.commit((tx) => tx.scanConversations({}, 10), context);
+      const first = conversations.items.find((record) => record.parent?.at === entry.id);
+      if (first === undefined) throw new Error("No branch was saved before interruption");
+      return { input, first: first.id };
     });
 
     await seedSession(sessionId, options, async (harness) => {
-      const retry = await forkFromApp(
-        harness,
-        { ...input, direction: ` ${input.direction}  ` },
-        context,
-      );
-      expect(retry).toEqual(first);
-      const otherDirection = await forkFromApp(
+      const [retry, concurrent] = await Promise.all([
+        forkFromApp(harness, { ...input, direction: ` ${input.direction}  ` }, context),
+        forkFromApp(harness, input, context),
+      ]);
+      expect(retry.conversationId).toBe(first);
+      expect(concurrent).toEqual(retry);
+      const newDraft = await forkFromApp(harness, { ...input, requestId: "second-draft" }, context);
+      const changedDirection = await forkFromApp(
         harness,
         { ...input, direction: "Try a longer reply" },
         context,
       );
       const otherPerson = await forkFromApp(harness, { ...input, by: "Bob" }, context);
       expect(
-        new Set([first.conversationId, otherDirection.conversationId, otherPerson.conversationId])
-          .size,
-      ).toBe(3);
+        new Set([
+          first,
+          newDraft.conversationId,
+          changedDirection.conversationId,
+          otherPerson.conversationId,
+        ]).size,
+      ).toBe(4);
       await harness.waitForIdle(context);
-      const fork = await harness.conversation(first.conversationId, context);
+      const fork = await harness.conversation(first, context);
       const transcript = await fork?.entries({}, 10, undefined, context);
       expect(transcript?.items.map(userEntryText).filter((text) => text !== undefined)).toEqual([
         "[Alice]\nTry a shorter reply",
       ]);
-      const record = await harness.commit((tx) => tx.conversation(first.conversationId), context);
+      const record = await harness.commit((tx) => tx.conversation(first), context);
       expect(record?.parent).toEqual({ conversationId: input.conversationId, at: input.entryId });
     });
   });

@@ -76,6 +76,7 @@ export async function forkFromApp(
     readonly direction: string;
     readonly by: string;
     readonly identity?: string;
+    readonly requestId?: string;
   },
   context: Context,
 ): Promise<{ readonly conversationId: ConversationId }> {
@@ -83,8 +84,10 @@ export async function forkFromApp(
   if (said === "") throw new Error("Say what should be different before forking.");
   await harness.root(context);
   harness.resume();
-  const directionKey = await sha256(JSON.stringify([input.identity ?? input.by, said]));
-  const requestId = `${HOST_REQUEST_PREFIX.fork}${input.conversationId}:${input.entryId}:${directionKey}`;
+  const receiptKey = await sha256(
+    JSON.stringify([input.identity ?? input.by, input.requestId ?? crypto.randomUUID(), said]),
+  );
+  const requestId = `${HOST_REQUEST_PREFIX.fork}${input.conversationId}:${input.entryId}:${receiptKey}`;
   const conversationId = await harness.commit(async (tx) => {
     const at = await tx.entry(input.entryId);
     if (at === undefined || at.conversationId !== input.conversationId) {

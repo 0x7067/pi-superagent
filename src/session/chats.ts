@@ -178,6 +178,7 @@ export const chatCommands: Pick<
         conversationId: conversation.id,
         entryId: command.entryId as EntryId,
         direction: command.direction,
+        requestId: command.requestId,
         by: connection?.username ?? "Guest",
         ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
       },

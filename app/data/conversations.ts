@@ -206,6 +206,7 @@ export const conversationSources = (
   | "pinChat"
   | "renameChat"
 > => {
+  let forkSessionId: string | undefined;
   const create = async (scope: string, command: CreateCommand): Promise<Result<"createChat">> => {
     const workspace = session(scope);
     if (workspace === undefined) return { scope, ...failed(disconnected().error) };
@@ -239,7 +240,7 @@ export const conversationSources = (
     createChat: ([scope, name]) => create(scope, { type: "conversation.create", name }),
     createGroupChat: ([scope, name, members]) =>
       create(scope, { type: "conversation.create", ...(name === "" ? {} : { name }), members }),
-    forkMessage: async ([scope, conversationId, entryId, direction]) => {
+    forkMessage: async ([scope, conversationId, entryId, direction, draft]) => {
       const workspace = session(scope);
       if (workspace === undefined) return failed(disconnected().error);
       const wanted = direction.trim();
@@ -250,11 +251,13 @@ export const conversationSources = (
         );
       if (entryId < 1) return failed("That message cannot be forked");
 
+      forkSessionId ??= crypto.randomUUID();
       const receipt = await workspace.acknowledgements.request({
         type: "fork.submit",
         conversationId,
         entryId,
         direction: wanted,
+        requestId: `${forkSessionId}-${draft}`,
       });
       return madeOf(receipt, () => workspace.error() ?? "");
     },
