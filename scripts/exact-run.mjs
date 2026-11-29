@@ -6,6 +6,7 @@ import { delimiter, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { appDir } from "./app-tests.mjs";
+import { EXACT_BUN_VERSION } from "./exact-bun.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const setup = spawnSync("node", [resolve(root, "sandbox/exact-setup.mjs")], {
@@ -21,9 +22,10 @@ process.env.PATH = [resolve(exact, ".tools/bin"), process.env.PATH ?? ""].join(d
 const browsers = resolve(exact, ".tools/browsers");
 if (existsSync(browsers)) process.env.PLAYWRIGHT_BROWSERS_PATH = browsers;
 const sdk = (file) => import(pathToFileURL(resolve(exact, "scripts", file)).href);
-// ensureBun may synchronously relaunch this file, so select it before taking a fixture lock.
+// A supervised launch already selected Bun. Validate that process without spawning a replacement.
+if (process.env.PI_EXACT_SUPERVISED_BUN === "1") process.env.BUN = process.execPath;
 const { ensureBun } = await sdk("bun.mjs");
-ensureBun("1.4.2");
+ensureBun(EXACT_BUN_VERSION);
 
 async function launch() {
   let interrupted;

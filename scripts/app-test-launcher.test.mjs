@@ -63,27 +63,37 @@ test("a named selection uses the decoded title Exact reports", (t) => {
   ]);
 });
 
-test("cancelling the launcher removes the selected contract", { timeout: 10_000 }, async (t) => {
-  const directory = mkdtempSync(resolve(tmpdir(), "app-test-cancel-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  writeFileSync(
-    resolve(directory, "bun"),
-    '#!/bin/sh\nfor argument; do contract=$argument; done\nprintf "%s\\n" "$contract"\nexec sleep 60\n',
-    { mode: 0o700 },
-  );
-  const child = spawn(process.execPath, [launcher, "test", "--case", appTests()[0].name], {
-    env: { ...process.env, PATH: [directory, process.env.PATH].join(delimiter) },
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  t.after(() => child.kill());
-  const closed = once(child, "close");
-  const [selection] = await once(child.stdout, "data", { signal: t.signal });
-  const file = resolve(appDir, String(selection).trim());
-  assert.ok(existsSync(file));
+test(
+  "cancelling the configured Bun removes the selected contract",
+  { timeout: 10_000 },
+  async (t) => {
+    const directory = mkdtempSync(resolve(tmpdir(), "app-test-cancel-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    writeFileSync(resolve(directory, "bun"), "#!/bin/sh\nexit 42\n", { mode: 0o700 });
+    const selectedBun = resolve(directory, "chosen-bun");
+    writeFileSync(
+      selectedBun,
+      '#!/bin/sh\nfor argument; do contract=$argument; done\nprintf "%s\\n" "$contract"\nexec sleep 60\n',
+      { mode: 0o700 },
+    );
+    const child = spawn(process.execPath, [launcher, "test", "--case", appTests()[0].name], {
+      env: {
+        ...process.env,
+        BUN: selectedBun,
+        PATH: [directory, process.env.PATH].join(delimiter),
+      },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    t.after(() => child.kill());
+    const closed = once(child, "close");
+    const [selection] = await once(child.stdout, "data", { signal: t.signal });
+    const file = resolve(appDir, String(selection).trim());
+    assert.ok(existsSync(file));
 
-  child.kill("SIGTERM");
-  const [status] = await closed;
+    child.kill("SIGTERM");
+    const [status] = await closed;
 
-  assert.equal(status, 143);
-  assert.equal(existsSync(dirname(file)), false);
-});
+    assert.equal(status, 143);
+    assert.equal(existsSync(dirname(file)), false);
+  },
+);

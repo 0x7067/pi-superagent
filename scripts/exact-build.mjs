@@ -16,6 +16,7 @@ import { constants } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appDir, appTests, shardTests, writeTestSelection } from "./app-tests.mjs";
+import { exactBunCommand } from "./exact-bun.mjs";
 import { fixturePort } from "./fixture-port.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -115,11 +116,16 @@ env.FIXTURE_SOCKET_URL = env.FIXTURE_URL.replace(/^http/, "ws");
 if (origin) env.EXACT_BACKEND_ORIGIN = origin;
 if (name !== "shot") delete env.SUPERAGENT_FIXTURE_SCENARIO;
 
-const child = spawn("bun", [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest], {
-  cwd: appDir,
-  stdio: "inherit",
-  env,
-});
+env.PI_EXACT_SUPERVISED_BUN = "1";
+const child = spawn(
+  exactBunCommand(env),
+  [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
+  {
+    cwd: appDir,
+    stdio: "inherit",
+    env,
+  },
+);
 const interrupt = () => child.kill("SIGINT");
 const terminate = () => child.kill("SIGTERM");
 process.on("SIGINT", interrupt);
