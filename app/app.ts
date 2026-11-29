@@ -43,6 +43,7 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
   MAX_MESSAGE_IMAGE_BYTES,
+  MAX_PAGE_MESSAGE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
@@ -562,6 +563,7 @@ const emptyLive = (status: string): Result<"follow"> => ({
   work: [],
   scheduled: [],
   library: [],
+  pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
   forms: [],
   pulseLabel: "",
 });
@@ -1544,6 +1546,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       })),
     })),
     library: libraryView(state.library, origin, runtime.pageFrames),
+    pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
     forms: state.forms.map((form) => ({
       id: form.id,
       kind: form.kind,

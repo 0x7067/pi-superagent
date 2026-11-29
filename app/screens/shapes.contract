@@ -687,6 +687,7 @@ shape Live
   work: Work[]
   scheduled: Sched[]
   library: Lib[]
+  pageMessageLimit: number
   forms: Form[]
   pulseLabel: string
 

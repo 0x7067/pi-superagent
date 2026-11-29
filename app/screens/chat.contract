@@ -148,9 +148,8 @@ members App
     proposalError = ""
   // The waiting proposal's page is still drawn: it is in this workspace's Library, embedded, at that revision.
   derive proposalLive = proposalText != "" and live.library.filter(l => l.id == proposalItem and l.embed and l.version == proposalVersion).length > 0
-  // A page may propose a click's worth of words (MAX_PAGE_MESSAGE_CHARACTERS in src/protocol.ts): more is refused
-  // under the page, where the person sees why, rather than sent and refused out of sight.
-  derive proposalTooLong = proposalText.length > 4000
+  // The proposal stays under its page when it exceeds the socket protocol's limit.
+  derive proposalTooLong = proposalText.length > live.pageMessageLimit
   derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
   derive selShown = selParts.length > 0 and selText.trim() != ""
   action quoteReply(author: string, body: string)
@@ -634,7 +633,7 @@ component ChatScreen
                               row gap=10 align-items="center" flex-wrap="wrap" padding="10px 12px" background-color="surface.proof" font-size=13 role="status" testId=`embed-proposal-${em.card}`
                                 column flex=1 min-width="10rem" gap=2
                                   if proposalTooLong
-                                    text "Too long to send: a page may send at most 4,000 characters." role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
+                                    text `Too long to send: a page may send at most ${formatNumber(live.pageMessageLimit, "decimal")} characters.` role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
                                   else if proposalError != ""
                                     text proposalError role="alert" font-size=12 font-weight=600 color="signal.fail" testId=`embed-proposal-error-${em.card}`
                                   else
