@@ -18,6 +18,14 @@ process.env.PATH = [resolve(exact, ".tools/bin"), process.env.PATH ?? ""].join(d
 const browsers = resolve(exact, ".tools/browsers");
 if (existsSync(browsers)) process.env.PLAYWRIGHT_BROWSERS_PATH = browsers;
 const sdk = (file) => import(pathToFileURL(resolve(exact, "scripts", file)).href);
+// Fixture runs already take turns on this port. Take the turn before bootstrap too, since
+// Exact's app checkout link and the installed file dependencies are shared by the worktree.
+const fixture = process.env.FIXTURE_URL ? new URL(process.env.FIXTURE_URL) : undefined;
+const { takePort } = await sdk("port-lock.mjs");
+const giveFixtureTurn =
+  fixture?.hostname === "127.0.0.1"
+    ? await takePort(Number(fixture.port), { label: `app fixture in ${appDir}` })
+    : undefined;
 const { linkCheckout, preservePaths } = await sdk("paths.mjs");
 const { physical, spelling, retargeted } = linkCheckout(appDir, undefined, exact);
 process.env.EXACT = physical;
@@ -56,6 +64,11 @@ if (process.env.EXACT_REFRESH_FILE_DEPENDENCIES === physical) {
   installedFileDependencies(appDir);
 }
 const { run } = await sdk("app-cli.mjs");
-process.exit(
-  await run({ dir: appDir, name: "app", exact2: physical, args: process.argv.slice(2) }),
-);
+const status = await run({
+  dir: appDir,
+  name: "app",
+  exact2: physical,
+  args: process.argv.slice(2),
+});
+giveFixtureTurn?.();
+process.exit(status);
