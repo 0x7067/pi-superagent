@@ -45,6 +45,7 @@ import {
   MAX_MESSAGE_IMAGE_BYTES,
   MAX_PAGE_MESSAGE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
+  MAX_VOICE_SECONDS,
   MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
@@ -510,7 +511,13 @@ const connectionOf = ({ connection, heard }: Runtime): string => {
   }
 };
 
+const composerLimits = {
+  promptCharacterLimit: MAX_PROMPT_CHARACTERS,
+  voiceDurationLimitMs: MAX_VOICE_SECONDS * 1000,
+};
+
 const emptyLive = (status: string): Result<"follow"> => ({
+  ...composerLimits,
   status,
   computerUrl: "",
   retryMs: 0,
@@ -1505,6 +1512,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     archivedCount: archivedRows.length,
     forks,
     decisions: decisionsOf(activeId, parked),
+    ...composerLimits,
     draftText: state.draft?.text ?? "",
     draftQuoteAuthor: state.draft?.quoteAuthor ?? "",
     draftQuoteText: state.draft?.quoteText ?? "",

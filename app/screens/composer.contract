@@ -75,7 +75,7 @@ members App
   derive recordingVoice = voiceHere and voiceRecorder != "" and not pending(voiceSaved)
   derive voiceBusy = voiceSending or pending(voiceOpened) or pending(voiceStarted) or pending(voiceSaved) or pending(voiceSent)
   // The take's length as the recorder counts it, held at the five minutes it stops itself at.
-  derive voiceSeconds = floor(min(voiceRec.duration, 300000) / 1000)
+  derive voiceSeconds = floor(min(voiceRec.duration, live.voiceDurationLimitMs) / 1000)
   derive voiceElapsed = `${floor(voiceSeconds / 60)}:${voiceSeconds % 60 < 10 ? "0" : ""}${voiceSeconds % 60}`
   derive finePointer = viewport.pointer == "fine"
   derive composerPlaceholder = activeRows.length > 0 and live.activeTitle != "" ? `Message ${live.activeTitle}` : "Message the agent"
@@ -206,7 +206,7 @@ members App
           voiceTrack = track
           let take = voiceTakes + 1
           voiceTakes = take
-          send voiceStarted = startMediaRecorder(stream=s.id, path=`app:/tmp/voice-${take}`, maxDuration=300000)
+          send voiceStarted = startMediaRecorder(stream=s.id, path=`app:/tmp/voice-${take}`, maxDuration=live.voiceDurationLimitMs)
         else if track != ""
           send voiceEnded = stopTrack(track=track)
       case none
@@ -530,7 +530,7 @@ component Composer
                 background-color="surface.hover"
                 color="text.primary"
               Icon(kind="plus", size=18)
-            textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=100000 placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=submittedPending flex=1 min-width=0 border-width=0 background-color="transparent" padding=(phone ? "11px 2px" : "8px 2px") line-height="22px" testId="composer" id="composer"
+            textarea value=message input=editMessage key=composerKey paste=composerPaste focus=composerIn blur=composerOut rows=1 field-sizing="content" max-height=150 maxlength=live.promptCharacterLimit placeholder=composerPlaceholder outline="none" aria-label="Message" aria-keyshortcuts="Enter Meta+Enter Control+Enter" disabled=(not canSend) readonly=submittedPending flex=1 min-width=0 border-width=0 background-color="transparent" padding=(phone ? "11px 2px" : "8px 2px") line-height="22px" testId="composer" id="composer"
               ::placeholder
                 color="text.tertiary"
             button press=recordVoice disabled=(not canSend or voiceBusy) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Record a voice note" testId="voice-record"

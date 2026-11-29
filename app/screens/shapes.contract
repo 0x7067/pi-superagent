@@ -659,6 +659,8 @@ shape Live
   archivedCount: number
   forks: Row[]
   decisions: Decision[]
+  promptCharacterLimit: number
+  voiceDurationLimitMs: number
   draftText: string
   draftQuoteAuthor: string
   draftQuoteText: string
