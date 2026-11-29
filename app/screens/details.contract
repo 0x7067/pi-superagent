@@ -10,10 +10,15 @@ members App
   state routineAimed = ""
   state routineAimedId = ""
   state routineAimedTitle = ""
-  // The workspace's webhook routines, as the Worker lists them, and the one whose URL was copied last.
-  state hooks: Hook[] = []
-  state hooksError = ""
-  state hookCopied = ""
+  // A webhook list, error and copy feedback belong to the workspace they came from.
+  state hooksSnapshot: option<Hooks> = none
+  state hooksIssueScope = ""
+  state hooksIssueMessage = ""
+  state copiedHookScope = ""
+  state copiedHookId = ""
+  derive hooks = match hooksSnapshot { case some(r) => r.scope == scopeId ? r.hooks : [], case none => [] }
+  derive hooksError = hooksIssueScope == scopeId ? hooksIssueMessage : ""
+  derive hookCopied = copiedHookScope == scopeId ? copiedHookId : ""
   // The label a person is typing for the open bot, in the platform's own prompt.
   state labelDraft = ""
   // The Computer tab: the still of the bot's screen, read again while the tab shows, and whether it has been read.
@@ -34,10 +39,13 @@ members App
   derive openHooks = botHooks.filter(h => `h:${h.id}` == routineOpen)
   derive botLibrary = live.library.filter(l => l.conversationId == live.active)
   // The panel follows the open chat: another chat opens on its routine list, with its screen closed and its sheet down.
-  task followingChat when live.active != 0 key=`panel-${live.active}`
+  task followingChat when live.active != 0 key=`panel-${scopeId}-${live.active}`
     after(1, resetPanel)
   // The webhook routines are read as the Details tab shows, and again after one is deleted.
   task hooksLoading when started and panelShown and detailsTab == "details" and live.status == "live" key=`hooks-${scopeId}-${live.active}-${live.newest}`
+    after(1, loadHooks)
+  derive staleHooksRead = match hooksRead { case some(r) => r.scope != scopeId, case none => false }
+  task hooksReloadScope when started and panelShown and detailsTab == "details" and live.status == "live" and staleHooksRead and not pending(hooksRead) key=scopeId
     after(1, loadHooks)
   // The still of the bot's screen is read as the Computer tab shows and every 5 s while it stays in view, never while
   // the panel is closed, another tab shows or the live screen is open.
@@ -45,7 +53,7 @@ members App
     after(1, loadStill)
   task stillWatching when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-every-${scopeId}-${live.active}`
     every(5000, loadStill)
-  task uncopyingHook when hookCopied != "" key=`hook-${hookCopied}`
+  task uncopyingHook when copiedHookId != "" key=`hook-${copiedHookScope}-${copiedHookId}`
     after(2000, clearHookCopied)
   action closeDetails
     if panelInline
@@ -114,28 +122,32 @@ members App
   action loadHooks
     if not pending(hooksRead)
       send hooksRead = readHooks(token, scopeId)
+  action applyHooks(r: Hooks)
+    if r.scope == scopeId
+      hooksIssueScope = r.scope
+      hooksIssueMessage = r.ok ? "" : r.error
+      if r.ok
+        hooksSnapshot = some(r)
   action afterHooks
     match hooksRead
       case some(r)
-        hooksError = r.ok ? "" : r.error
-        if r.ok
-          hooks = r.hooks
+        applyHooks(r)
       case none
-        hooksError = ""
+        hooksIssueMessage = ""
   action afterHookDeleted
     match hookDeleted
       case some(r)
-        hooksError = r.ok ? "" : r.error
-        if r.ok
-          hooks = r.hooks
+        applyHooks(r)
       case none
-        hooksError = ""
+        hooksIssueMessage = ""
   action copyHookUrl(id: string, url: string)
     copyText(url)
-    hookCopied = id
+    copiedHookId = id
+    copiedHookScope = scopeId
     haptic("success")
   action clearHookCopied
-    hookCopied = ""
+    copiedHookId = ""
+    copiedHookScope = ""
   // The bot's label, in the platform's own prompt: its role in a few words, and empty words take it away.
   action askLabel
     labelDraft = activeRole

@@ -431,6 +431,7 @@ shape Hook
   at: number
 
 shape Hooks
+  scope: string
   ok: bool
   error: string
   hooks: Hook[]

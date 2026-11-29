@@ -29,7 +29,7 @@ const hooksOf = (body: unknown): HooksView["hooks"] => {
 
 /** The workspace's webhook routines; `id` deletes that one first, and the list answers as it is after. */
 const hooksCall = async (token: string, scope: string, id?: string): Promise<HooksView> => {
-  const failed = (error: string): HooksView => ({ ok: false, error, hooks: [] });
+  const failed = (error: string): HooksView => ({ scope, ok: false, error, hooks: [] });
   try {
     if (id !== undefined) {
       const deleted = await fetch(
@@ -49,7 +49,7 @@ const hooksCall = async (token: string, scope: string, id?: string): Promise<Hoo
     const body: unknown = await response.json().catch(() => undefined);
     if (!response.ok)
       return failed(textOf((body as { error?: unknown })?.error) || "Could not read the routines.");
-    return { ok: true, error: "", hooks: hooksOf(body) };
+    return { scope, ok: true, error: "", hooks: hooksOf(body) };
   } catch {
     return failed("Could not reach the session.");
   }
