@@ -14,8 +14,12 @@ export const routineSources = (commands: {
   testSchedule: ([workspace, scheduleId]) =>
     commands.confirm(workspace, { type: "schedule.test", scheduleId }),
   // Activity and Details update when the Worker sends the committed schedule.
-  cancelSchedule: ([workspace, scheduleId]) =>
-    commands.send(workspace, { type: "schedule.cancel", scheduleId }),
-  pauseSchedule: ([workspace, scheduleId, pause]) =>
-    commands.send(workspace, { type: pause ? "schedule.pause" : "schedule.resume", scheduleId }),
+  cancelSchedule: ([workspace, scheduleId, routineId]) =>
+    commands.send(workspace, { type: "schedule.cancel", scheduleId, routineId }),
+  pauseSchedule: ([workspace, scheduleId, routineId, pause]) =>
+    commands.send(workspace, {
+      type: pause ? "schedule.pause" : "schedule.resume",
+      scheduleId,
+      routineId,
+    }),
 });

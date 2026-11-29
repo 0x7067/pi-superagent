@@ -3,26 +3,30 @@ use Live, Sched, Time, Work, scopePath from "./shapes.contract"
 
 members App
   state scheduleAimed = ""
+  state scheduleAimedRoutine = ""
+  state scheduleAimedScope = ""
   state scheduleAimedPaused = false
   // The routine whose recent runs are open under its row in Activity; none while "".
   state runsOpen = ""
   derive lostImmediate = connection == "offline" or connection == "failed"
   derive waitingWork = sheetWork.filter(w => w.section == "waiting")
   // A scheduled row's long press (a right click elsewhere) opens the platform's menu for that one instruction.
-  action aimSchedule(id: string, paused: bool)
+  action aimSchedule(id: string, routine: string, paused: bool)
     scheduleAimed = id
+    scheduleAimedRoutine = routine
+    scheduleAimedScope = openId
     scheduleAimedPaused = paused
   action toggleRuns(routine: string)
     runsOpen = runsOpen == routine ? "" : routine
   action cancelScheduled
-    if scheduleAimed != ""
-      send cancelled = cancelSchedule(openId, scheduleAimed)
-      scheduleAimed = ""
+    if scheduleAimed != "" and scheduleAimedScope == openId
+      cancelRoutine(scheduleAimed, scheduleAimedRoutine)
+    scheduleAimed = ""
   // A pause keeps the instruction and its cadence; a resume runs it again at its next time.
   action pauseScheduled
-    if scheduleAimed != ""
-      send pausedSchedule = pauseSchedule(openId, scheduleAimed, not scheduleAimedPaused)
-      scheduleAimed = ""
+    if scheduleAimed != "" and scheduleAimedScope == openId
+      pauseRoutine(scheduleAimed, scheduleAimedRoutine, scheduleAimedPaused)
+    scheduleAimed = ""
 
 // Activity & schedules: the work under way, and scheduled work with its runs.
 component ActivityScreen
@@ -76,7 +80,7 @@ component ActivityScreen
             text "Scheduled" font-size=12 font-weight=600 color="text.secondary" testId="scheduled-heading"
             for s in sheetScheduled key=s.routine
               column gap=3
-                row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id, s.paused) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
+                row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" contextmenu=aimSchedule(s.id, s.routine, s.paused) contextPopover="scheduled-menu" testId=`scheduled-${s.id}`
                   row width=32 height=32 border-radius="radius.control" background-color="surface.chip" align-items="center" justify-content="center" flex-shrink=0 color="text.secondary" aria-hidden=true
                     Icon(kind="clock", size=16)
                   column flex=1 min-width=0 gap=2

@@ -12,6 +12,7 @@ import {
 import {
   DeliverScheduledInstruction,
   cadenceWords,
+  cancelInstruction,
   copyRecurrence,
   daysProblem,
   describeScheduled,
@@ -23,15 +24,12 @@ import {
   nextRecurrenceRunAt,
   PausedSchedules,
   pauseInstruction,
-  forgetRoutine,
-  removePaused,
   routineOf,
   resumeInstruction,
   type ScheduleRecurrence,
   type ScheduledInstruction,
   scheduledCount,
   ScheduleDeliveries,
-  stopDelivery,
 } from "./schedule.ts";
 import { MAX_PROMPT_CHARACTERS, WEEKDAYS } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -234,18 +232,10 @@ async function scheduleFollowUp(
   context: Context,
 ): Promise<ScheduledInstruction | undefined> {
   return api.commit(async (tx) => {
-    const deliveries = await tx.doc(ScheduleDeliveries);
-    const mine = deliveries.active.filter(
-      ({ conversationId }) => conversationId === api.conversationId,
-    );
-    if (mine.length === 0) return undefined;
-    // A routine's workflow runs without a model run: its calls carry the id of the delivery they run for.
     const workflowRun = workflowSource(api.callId);
-    const source =
-      workflowRun === undefined
-        ? await scheduledRunSource(tx, api.conversationId, mine)
-        : mine.find(({ scheduleId }) => scheduleId === workflowRun);
-    if (source === undefined) return undefined;
+    const { source, stopped, ownsTurn } = await scheduledTurn(tx, api.conversationId, workflowRun);
+    if (stopped) throw new Error("A cancelled scheduled run cannot schedule a follow-up");
+    if (!ownsTurn || source === undefined) return undefined;
     if (recurrence !== undefined) {
       throw new Error(
         "A follow-up runs once, so it has no recurrence; a recurring instruction arms its own next occurrence when it runs",
@@ -290,28 +280,42 @@ async function scheduleFollowUp(
   }, context);
 }
 
-/**
- * The active delivery whose run this is, read from the run's own inputs; undefined when the run is no scheduled
- * instruction's alone.
- */
-async function scheduledRunSource<T extends { readonly scheduleId: string }>(
-  tx: Tx,
-  conversationId: ConversationId,
-  mine: readonly T[],
-): Promise<T | undefined> {
+/** Identify the calling turn from its inputs, including runs detached by cancellation. */
+async function scheduledTurn(tx: Tx, conversationId: ConversationId, workflowRun?: string) {
+  const active = (await tx.doc(ScheduleDeliveries)).active.filter(
+    (delivery) => delivery.conversationId === conversationId,
+  );
+  // A workflow has no model turn. Its calls carry the delivery ID in their own request.
+  const requested =
+    workflowRun === undefined ? await scheduledRunIds(tx, conversationId) : [workflowRun];
+  const unmatched = requested.filter((id) => active.every(({ scheduleId }) => id !== scheduleId));
+  const stopped =
+    unmatched.length === 0
+      ? []
+      : (await liveDeliveries(tx, conversationId, true)).filter(
+          ({ instruction, started, cancelled }) =>
+            started && cancelled && unmatched.includes(instruction.id),
+        );
+  return {
+    source: active.find(({ scheduleId }) => requested.includes(scheduleId)),
+    stopped: stopped.length > 0,
+    ownsTurn:
+      requested.length > 0 &&
+      unmatched.every((id) => stopped.some(({ instruction }) => instruction.id === id)),
+    hasDelivery: active.length > 0 || stopped.length > 0,
+  };
+}
+
+/** The placed request IDs of a scheduled turn, or none if a person's input started or joined it. */
+async function scheduledRunIds(tx: Tx, conversationId: ConversationId): Promise<string[]> {
   const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
-  if (inputs.length === 0) return undefined;
   const requestIds: string[] = [];
   for (const submissionId of inputs) {
     const requestId = (await tx.submission(submissionId))?.requestId;
-    if (requestId === undefined) return undefined;
+    if (requestId === undefined || !requestId.startsWith(HOST_REQUEST_PREFIX.schedule)) return [];
     requestIds.push(requestId);
   }
-  // Every input of the run has to be a scheduled instruction's, never one a person's message started or joined.
-  if (!requestIds.every((requestId) => mine.some(({ scheduleId }) => scheduleId === requestId))) {
-    return undefined;
-  }
-  return mine.find(({ scheduleId }) => requestIds.includes(scheduleId));
+  return requestIds;
 }
 
 /**
@@ -571,66 +575,27 @@ export const createCancelScheduleTool = (harness: HarnessAccess): ToolRegistrati
   execute: async ({ id }, api, context) => {
     const session = harness();
     if (session === undefined) throw new Error("This session has no Harness to cancel with");
-    // A paused instruction is cancelled by dropping it from the paused ones; a delivery of it still waiting ends below.
-    const [wasPaused, found] = await api.commit(async (tx) => {
-      const unpaused = removePaused(await tx.doc(PausedSchedules), id, api.conversationId);
-      const live = await liveInstruction(tx, api.conversationId, id);
-      // The routine ends, and its run history with it.
-      const cancelled = live?.instruction ?? unpaused;
-      if (cancelled !== undefined) await forgetRoutine(tx, cancelled);
-      return [unpaused !== undefined, live] as const;
-    }, context);
-    if (found === undefined && wasPaused) {
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: `Cancelled ${JSON.stringify(id)}. It will not run again.`,
-          },
-        ],
-        details: { id, cancelled: true, delivering: false },
-      };
-    }
-    if (found === undefined) {
+    const result = await cancelInstruction(session, id, context, api.conversationId);
+    if (result.kind === "missing") {
       const ended = await api.commit(
         async (tx) => endedInstruction(tx, api.conversationId, id),
         context,
       );
-      // Cancelling twice is not a failure: nothing is scheduled under that id, which is what was asked for.
       if (ended !== "aborted") throw endedError(id, ended);
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: `${JSON.stringify(id)} was already cancelled; nothing is scheduled under it.`,
-          },
-        ],
-        details: { id, cancelled: false, delivering: false },
-      };
     }
-    // Already delivering and no longer active: an earlier call stopped its chain and this one only arrives again.
-    if (found.delivering && !found.active) {
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: `${JSON.stringify(id)} was already cancelled; the delivery running now is the last`,
-          },
-        ],
-        details: { id, cancelled: false, delivering: true },
-      };
-    }
-    await stopDelivery(session, found, context);
+    const cancelled = result.kind === "cancelled";
+    const delivering = result.kind !== "missing" && result.delivering;
+    const name = JSON.stringify(id);
+    const text = cancelled
+      ? delivering
+        ? `Cancelled ${name}. The delivery running now may finish, and nothing follows it.`
+        : `Cancelled ${name}. It will not run again.`
+      : delivering
+        ? `${name} was already cancelled; the delivery running now is the last`
+        : `${name} was already cancelled; nothing is scheduled under it.`;
     return {
-      output: [
-        {
-          type: "text" as const,
-          text: found.delivering
-            ? `Cancelled ${JSON.stringify(id)}. The delivery running now may finish, and nothing follows it.`
-            : `Cancelled ${JSON.stringify(id)}. It will not run again.`,
-        },
-      ],
-      details: { id, cancelled: true, delivering: found.delivering },
+      output: [{ type: "text" as const, text }],
+      details: { id, cancelled, delivering },
     };
   },
 });
@@ -882,7 +847,7 @@ export const NOTHING_TO_REPORT_TOOL_NAME = "nothing_to_report";
  *
  * The run it may end is the one that carries a scheduled instruction's input: a delivery marks itself active before
  * its input runs, and a busy conversation queues that input behind the turn already running, so an active delivery
- * alone would also end an unrelated person's turn. Every input of the current run must belong to an active delivery.
+ * alone would also end an unrelated person's turn. Every input of the current run must belong to a delivery that started.
  */
 export const nothingToReportTool: ToolRegistration = {
   name: NOTHING_TO_REPORT_TOOL_NAME,
@@ -895,27 +860,16 @@ export const nothingToReportTool: ToolRegistration = {
   parameters: obj({}),
   replay: "safe",
   execute: async (_args: Record<string, never>, api, context) => {
-    const active = (await api.snapshot(ScheduleDeliveries, context))?.active.filter(
-      ({ conversationId }) => conversationId === api.conversationId,
+    const { ownsTurn, hasDelivery } = await api.commit(
+      (tx) => scheduledTurn(tx, api.conversationId),
+      context,
     );
-    if (active === undefined || active.length === 0) {
+    if (!hasDelivery) {
       throw new Error(
         "nothing_to_report ends a scheduled instruction's run; no scheduled instruction is being delivered here",
       );
     }
-    const inputs = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs ?? [];
-    const scheduledRun =
-      inputs.length > 0 &&
-      (await api.commit(async (tx) => {
-        // The delivery submits its input under its schedule id, so the run that may end quietly is the one whose
-        // every placed input is a scheduled instruction's — never a turn a person's message started or joins.
-        for (const submissionId of inputs) {
-          const requestId = (await tx.submission(submissionId))?.requestId;
-          if (active.every(({ scheduleId }) => scheduleId !== requestId)) return false;
-        }
-        return true;
-      }, context));
-    if (scheduledRun !== true) {
+    if (!ownsTurn) {
       throw new Error(
         "nothing_to_report ends a scheduled instruction's run; the turn that called it is not one",
       );

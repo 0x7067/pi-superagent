@@ -1,6 +1,9 @@
 use BotGlyph, BotMark, ComputerStill, Icon, Stamp from "./parts.contract"
 use Ack, Hook, Hooks, Lib, Live, Mono, Sched, Still, Time, botPictures, pictureName from "./shapes.contract"
 
+// Older Workers use the occurrence ID. Send the latest one the app has seen for those versions.
+fn routineOccurrence(rows: Sched[], id: string, routine: string): string = match rows.filter(s => s.routine == routine).at(0) { case some(s) => s.id, case none => id }
+
 members App
   // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
   // on a wide window, open or closed as this device last left it; a full-height sheet on a narrower one, which each
@@ -13,6 +16,8 @@ members App
   derive panelInline = wide and viewport.width >= 1180
   derive panelShown = panelInline ? detailsOpen : detailsSheet
   derive panelRoom = panelInline and detailsOpen ? 340 : 0
+  mutation cancelled as shape Ack
+  mutation pausedSchedule as shape Ack
   // The routine whose detail the panel shows: `s:<routine>` for a scheduled one, `h:<id>` for a webhook; none while "".
   state routineOpen = ""
   state routineTesting = ""
@@ -20,6 +25,7 @@ members App
   // The routine a person is deleting, which the platform's own confirmation names, and the id its deletion takes.
   state routineAimed = ""
   state routineAimedId = ""
+  state routineAimedScope = ""
   state routineAimedTitle = ""
   // A webhook list, error and copy feedback belong to the workspace they came from.
   state hooksSnapshot: option<Hooks> = none
@@ -123,23 +129,25 @@ members App
         routineTestError = ""
     routineTesting = ""
   // A pause keeps the routine and its schedule; a resume runs it again at its next time.
-  action pauseRoutine(id: string, paused: bool)
-    send pausedSchedule = pauseSchedule(openId, id, not paused)
+  action pauseRoutine(id: string, routine: string, paused: bool)
+    send pausedSchedule = pauseSchedule(openId, routineOccurrence(live.scheduled, id, routine), routine, not paused)
+  action cancelRoutine(id: string, routine: string)
+    send cancelled = cancelSchedule(openId, routineOccurrence(live.scheduled, id, routine), routine)
   // Deleting a routine asks first, in the platform's own confirmation, naming the routine.
   action askRoutineDelete(key: string, id: string, title: string)
     routineAimed = key
     routineAimedId = id
+    routineAimedScope = openId
     routineAimedTitle = title
     showModal("routine-delete")
-  // A routine's occurrence changes with each run, so the one deleted is the routine's occurrence as the confirmation is
-  // given, not the one the dialog opened on.
   action confirmRoutineDelete
-    if routineAimed.startsWith("s:")
-      send cancelled = cancelSchedule(openId, match live.scheduled.filter(s => `s:${s.routine}` == routineAimed).at(0) { case some(s) => s.id, case none => routineAimedId })
-    if routineAimed.startsWith("h:")
-      send hookDeleted = deleteHook(token, scopeId, routineAimedId)
-    if routineOpen == routineAimed
-      routineOpen = ""
+    if routineAimedScope == openId
+      if routineAimed.startsWith("s:")
+        cancelRoutine(routineAimedId, routineAimed.slice(2))
+      if routineAimed.startsWith("h:")
+        send hookDeleted = deleteHook(token, scopeId, routineAimedId)
+      if routineOpen == routineAimed
+        routineOpen = ""
     routineAimed = ""
   action loadHooks
     if not pending(hooksRead)
@@ -368,7 +376,7 @@ component DetailsPanel
                           text ((routineTesting == routineOpen or s.runs.filter(r => r.outcome == "running").length > 0) ? "Running…" : "Test routine")
                       button press=draftRoutine(`Edit your routine: ${s.title} (${s.routine})\n\n`) buttonStyle="bordered" testId="routine-edit"
                         text "Edit routine"
-                      button press=pauseRoutine(s.id, s.paused) disabled=(live.status != "live") buttonStyle="bordered" testId="routine-pause"
+                      button press=pauseRoutine(s.id, s.routine, s.paused) disabled=(live.status != "live") buttonStyle="bordered" testId="routine-pause"
                         text (s.paused ? "Resume routine" : "Pause routine")
                       button press=askRoutineDelete(`s:${s.routine}`, s.id, s.title) disabled=(live.status != "live") buttonStyle="bordered" destructive=true testId="routine-delete"
                         text "Delete routine"
