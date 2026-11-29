@@ -1,4 +1,4 @@
-// covers: home search workspaces
+// covers: conversations home search workspaces
 
 test "Search drops the previous term's message hits as soon as the query changes"
   at "/repo/chat/1"
