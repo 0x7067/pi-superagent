@@ -4,7 +4,7 @@ import { parseSync } from "vite";
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
 const requested = process.argv[2] ?? "HEAD";
 const revision = git("rev-parse", "--verify", "--end-of-options", requested + "^{commit}").trim();
-const files = git("ls-tree", "-r", "-z", "--name-only", revision, "src")
+const files = git("ls-tree", "--full-tree", "-r", "-z", "--name-only", revision, "src")
   .split("\0")
   .filter((path) => path.endsWith(".ts"));
 
@@ -15,10 +15,11 @@ const tasks = [];
 const storageWrites = [];
 const sqliteTables = [];
 
-function* nodes(value) {
+function* nodes(value, parent) {
   if (value === null || typeof value !== "object") return;
-  if (typeof value.type === "string") yield value;
-  for (const child of Object.values(value)) yield* nodes(child);
+  const isNode = typeof value.type === "string";
+  if (isNode) yield { node: value, parent };
+  for (const child of Object.values(value)) yield* nodes(child, isNode ? value : parent);
 }
 
 const property = (object, name) =>
@@ -58,24 +59,28 @@ for (const file of files) {
       ? constants.get(node.name)
       : expression(node);
 
-  for (const node of nodes(program)) {
-    if (node.type === "VariableDeclarator" && node.id.type === "Identifier") {
-      const call = node.init;
-      const factory = call?.type === "CallExpression" && factoryNames.get(call.callee.name);
-      if (factory) {
-        const definition = call.arguments[0];
-        const task = factory === "defineTask";
-        (task ? tasks : documents).push({
-          file,
-          line: line(node),
-          name: node.id.name,
-          constructor: factory,
-          kind: value(property(definition, task ? "name" : "kind")),
-          scope: value(property(definition, "scope")),
-        });
-      }
+  for (const { node, parent } of nodes(program)) {
+    if (node.type !== "CallExpression") continue;
+    const factory = node.callee.type === "Identifier" && factoryNames.get(node.callee.name);
+    if (factory) {
+      const binding =
+        parent?.type === "VariableDeclarator" &&
+        parent.init === node &&
+        parent.id.type === "Identifier"
+          ? parent
+          : undefined;
+      const definition = node.arguments[0];
+      const task = factory === "defineTask";
+      (task ? tasks : documents).push({
+        file,
+        line: line(binding ?? node),
+        name: binding?.id.name,
+        constructor: factory,
+        kind: value(property(definition, task ? "name" : "kind")),
+        scope: value(property(definition, "scope")),
+      });
     }
-    if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") continue;
+    if (node.callee.type !== "MemberExpression") continue;
     const operation = node.callee.property.name;
     if (operation === "exec") {
       const sql = expression(node.arguments[0]);

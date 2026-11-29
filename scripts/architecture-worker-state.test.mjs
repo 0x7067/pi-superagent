@@ -25,22 +25,29 @@ export function register(storage: DurableObjectStorage) {
   storage.sql.exec(\`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY)\`);
   return Reconcile;
 }
+const delivery = (notice: string) => defineTask({ name: \`test.delivery-\${notice}\` });
 `,
   );
   git("add", "src");
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
   const revision = git("rev-parse", "HEAD").trim();
   writeFileSync(worker, "");
-  const result = JSON.parse(
-    execFileSync(
-      process.execPath,
-      [join(import.meta.dirname, "architecture-worker-state.mjs"), revision],
-      {
-        cwd: dir,
-        encoding: "utf8",
-      },
-    ),
-  );
+  git("add", "src");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "empty");
+  writeFileSync(worker, "export const changed = true;");
+  const inventory = (cwd) =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [join(import.meta.dirname, "architecture-worker-state.mjs"), revision],
+        {
+          cwd,
+          encoding: "utf8",
+        },
+      ),
+    );
+  const result = inventory(dir);
+  assert.deepEqual(inventory(join(dir, "src")), result);
   assert.equal(result.revision, revision);
   assert.equal(result.coverage, 1);
   assert.deepEqual(result.documents, [
@@ -55,7 +62,10 @@ export function register(storage: DurableObjectStorage) {
   ]);
   assert.deepEqual(
     result.tasks.map(({ name, kind }) => ({ name, kind })),
-    [{ name: "Reconcile", kind: "test.reconcile" }],
+    [
+      { name: "Reconcile", kind: "test.reconcile" },
+      { name: undefined, kind: "`test.delivery-${notice}`" },
+    ],
   );
   assert.deepEqual(result.storageWrites, [
     { file: "src/worker.ts", line: 8, receiver: "storage", operation: "put", key: "account" },
