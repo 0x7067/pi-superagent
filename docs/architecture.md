@@ -11,9 +11,10 @@ type-only edges. The browser CI selector uses the same import reader and follows
 [`app/app.json`](../app/app.json). Runtime-computed imports, Durable Object bindings and service calls are described in
 the sections below and in [Operations](operations.md).
 
-Run `node scripts/size-guard.mjs --ownership` to locate each App state and mutation in the working tree. The JSON
-records the route stack declared by `routes`, each declaration's file and line, and writes from other files.
-The working-tree command uses the same check as lint and exits with an error when a write crosses that boundary.
+Run `node scripts/size-guard.mjs --ownership` to locate App states, mutations, and resources in the working tree.
+The JSON records the route stack declared by `routes`, each declaration's file and line, and writes or refreshes from
+other files. The working-tree command uses the same check as lint and exits with an error when an operation crosses
+that boundary.
 Pass a Git revision, for example `origin/main`, to inspect the committed contracts and their recorded violations.
 
 Run `node scripts/architecture-worker-state.mjs` for the Worker state inventory. It records direct pi-durable document and
