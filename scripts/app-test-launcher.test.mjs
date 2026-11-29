@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { appDir, appTests, writeTestSelection } from "./app-tests.mjs";
@@ -47,4 +48,16 @@ test("selections of the same case own separate files and can both read normal fi
   first.remove();
   assert.equal(existsSync(firstFile), false);
   assert.equal(existsSync(secondFile), true);
+});
+
+test("a named selection uses the decoded title Exact reports", (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), "app-test-titles-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const authored = String.raw`test  "quoted \"word\", path \\logs, and \u{1F511}"
+  expect tree has "sign-in"
+`;
+  writeFileSync(resolve(directory, "example.test.contract"), authored);
+  assert.deepEqual(appTests(directory), [
+    { name: 'quoted "word", path \\logs, and 🔑', text: authored },
+  ]);
 });

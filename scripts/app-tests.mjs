@@ -34,35 +34,51 @@ export function writeTestSelection(label, tests) {
   }
 }
 
-/**
- * Every test of app/*.test.contract, in file order: its name and its text from its `test "` line to the next. A shard
- * mixes tests of many files, so a file's own settings before its first test (such as `prefer permission.microphone
- * granted`) go into each of its tests, as the test's first lines; the file's comments stay behind. A test that sets the
- * same thing itself (`prefer permission.microphone denied`) keeps its own: Exact refuses a setting declared twice.
- */
-/** What a settings line sets, without its value: `prefer permission.microphone granted` sets `prefer permission.microphone`. */
+const testHeader = /^test[ \t]+"((?:[^"\\]|\\.)*)"/u;
+const titleEscapes = { n: "\n", t: "\t", '"': '"', "\\": "\\", "`": "`", $: "$" };
+
+/** Decode the title spelling that Exact's compiler reports as the case name. */
+function caseName(header) {
+  const [, title] = testHeader.exec(header);
+  return title.replace(
+    /\\(?:u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))|(.))/gu,
+    (sequence, braced, bare, escaped) => {
+      const code = braced ?? bare;
+      if (code !== undefined) return String.fromCodePoint(parseInt(code, 16));
+      const value = titleEscapes[escaped];
+      if (value === undefined) throw new Error(`Unknown Exact test title escape ${sequence}`);
+      return value;
+    },
+  );
+}
+
+/** What a settings line sets, without its value. */
 const setting = (line) => line.replace(/\s+\S+$/u, "");
 
-export const appTests = () =>
-  readdirSync(appDir)
+/**
+ * Every test of app/*.test.contract, with its name and source in file order. A shard mixes tests of many files, so
+ * a file's settings are copied into its tests. A test that sets the same thing itself keeps its own value.
+ */
+export const appTests = (directory = appDir) =>
+  readdirSync(directory)
     .filter((file) => file.endsWith(".test.contract"))
     .sort()
     .flatMap((file) => {
-      const [preamble, ...blocks] = readFileSync(resolve(appDir, file), "utf8").split(
-        /^(?=test ")/m,
+      const [preamble, ...blocks] = readFileSync(resolve(directory, file), "utf8").split(
+        /^(?=test[ \t]+")/m,
       );
-      const settings = (preamble.startsWith('test "') ? "" : preamble)
+      const settings = (testHeader.test(preamble) ? "" : preamble)
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line !== "" && !line.startsWith("//"));
       return [preamble, ...blocks]
-        .filter((block) => block.startsWith('test "'))
+        .filter((block) => testHeader.test(block))
         .map((block) => {
           const [first, ...rest] = block.trimEnd().split("\n");
           const own = new Set(rest.map((line) => setting(line.trim())));
           const carried = settings.filter((line) => !own.has(setting(line)));
           const text = [first, ...carried.map((line) => `  ${line}`), ...rest].join("\n");
-          return { name: /^test "([^"]*)"/.exec(block)[1], text: `${text}\n` };
+          return { name: caseName(first), text: `${text}\n` };
         });
     });
 
