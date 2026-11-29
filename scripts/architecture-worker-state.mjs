@@ -201,7 +201,7 @@ for (const [file, { source, program }] of modules) {
           line: line(node),
           receiver,
           operation,
-          key: value(node.arguments[0], topLevel),
+          key: declaredValue(node.arguments[0], topLevel),
         });
     }
   }
