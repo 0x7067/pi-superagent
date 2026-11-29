@@ -458,6 +458,15 @@ export const PausedSchedules = defineDoc<{ paused: ScheduledInstruction[] }>({
   checkpointWhen: (value) => value.paused.length === 0,
 });
 
+/** The person may cancel while a due occurrence and the Harness abort mark are both still in flight. */
+const ScheduleCancellation = defineDoc<{ requested: boolean }>({
+  kind: "app.schedule-cancellation",
+  version: 1,
+  scope: "task",
+  initial: () => ({ requested: false }),
+  checkpointWhen: () => false,
+});
+
 type StoredRun = {
   id: string;
   at: number;
@@ -530,6 +539,12 @@ export const DeliverScheduledInstruction = defineTask<
       const until = await workGate(runtime.hooks);
       if (until !== undefined) return runtime.sleepUntil(until, { phase: "mark" }, context);
       await runtime.commit(async (tx) => {
+        if ((await tx.doc(ScheduleCancellation, task.id)).requested) {
+          return {
+            status: "terminal",
+            outcome: { status: "aborted", reason: "The routine is gone" },
+          };
+        }
         if (task.input.trial && !(await trialSource(tx, routineOf(task.input)))) {
           return {
             status: "terminal",
@@ -777,8 +792,10 @@ export type LiveDelivery = {
   readonly taskId: TaskId;
   /** What it will carry out, and the id a person sees. */
   readonly instruction: ScheduledInstruction;
-  /** Its input is in the conversation now, so it is no longer waiting for its time. */
+  /** Its deadline is being handled, so it is no longer a waiting row. */
   readonly delivering: boolean;
+  /** Its start was committed, even if cancellation has since detached its active delivery. */
+  readonly started: boolean;
   /** It is in the active deliveries, so a recurring successor may still be derived from it. */
   readonly active: boolean;
   /** It is already abort-marked and on its way out: it never runs again. */
@@ -833,6 +850,9 @@ export async function liveDeliveries(
       taskId: record.id,
       instruction,
       delivering: scheduledSummary(record) === undefined,
+      started:
+        record.state.status === "completing" ||
+        (record.state.checkpoint as DeliveryState | undefined)?.phase === "deliver",
       active: active.has(instruction.id),
       // Abort-marked: on its way out, so nothing cancels or changes it again.
       cancelled: record.abortRequested === true,
@@ -1035,8 +1055,13 @@ export async function cancelInstruction(
     for (const { instruction, active } of chain) {
       if (active) removeDelivery(deliveries, instruction.id);
     }
+    const beforeStart = chain.filter(({ started, cancelled }) => !started && !cancelled);
+    // The start phase can win the race to the Session line before Harness.abortTask() marks the task.
+    // This task-scoped decision takes effect with the history retirement and is retired with the task.
+    for (const { taskId } of beforeStart)
+      (await tx.doc(ScheduleCancellation, taskId)).requested = true;
     await forgetRoutine(tx, cancelled);
-    return chain.filter(({ delivering, cancelled }) => !delivering && !cancelled);
+    return beforeStart;
   }, context);
 
   if (waiting === undefined) return false;

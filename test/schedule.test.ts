@@ -11,6 +11,7 @@ import {
   createRegistry,
   defineExtension,
   Harness,
+  hook,
   MemoryStorage,
   type TaskId,
 } from "@earendil-works/pi-durable";
@@ -1147,7 +1148,7 @@ describe("the list of scheduled instructions", () => {
 });
 
 /** Opens a session whose conversation carries the schedule tools, as the chat agent does. */
-async function openScheduleTools() {
+async function openScheduleTools(due?: () => { until: number } | undefined) {
   const faux = fauxProvider();
   const models = createModels();
   models.setProvider(faux.provider);
@@ -1164,7 +1165,12 @@ async function openScheduleTools() {
   ];
   const registry = createRegistry();
   registry.install(
-    defineExtension({ name: "schedule", tasks: [DeliverScheduledInstruction], tools }),
+    defineExtension({
+      name: "schedule",
+      tasks: [DeliverScheduledInstruction],
+      tools,
+      hooks: due === undefined ? [] : [hook(DeliverScheduledInstruction, { due })],
+    }),
   );
   const session = await Harness.open(
     new MemoryStorage(),
@@ -1539,6 +1545,35 @@ describe("the schedule tools", () => {
       await session.close(context);
     }
   });
+
+  it.each([true, false])(
+    "cancels a due routine before delivery starts (gate blocked=%s)",
+    async (blocked) => {
+      const routine = "schedule:oven";
+      let cancellation: Promise<boolean> | undefined;
+      const { session, deliver, live, main, answers } = await openScheduleTools(() => {
+        cancellation ??= cancelInstruction(session, { routineId: routine }, context);
+        return blocked ? { until: NOW + DAY_MS } : undefined;
+      });
+      try {
+        await deliver({
+          id: routine,
+          instruction: "Check the oven",
+          runAt: NOW - 1,
+          recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+        });
+        await drain(session);
+        expect(await cancellation).toBe(true);
+        await drain(session);
+
+        expect(await live()).toEqual([]);
+        expect(await answers()).toEqual([]);
+        expect(await session.snapshot(RoutineRuns, main.id, routine, context)).toBeUndefined();
+      } finally {
+        await session.close(context);
+      }
+    },
+  );
 
   it("moves a deadline without losing the instruction, and refuses a past deadline and an id that changed", async () => {
     const { faux, session, deliver, ask, results, live } = await openScheduleTools();
