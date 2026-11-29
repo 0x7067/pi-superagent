@@ -1,4 +1,4 @@
-// covers: activity home switcher workspaces
+// covers: activity home routines switcher workspaces
 test "the Activity grace keeps rows only in the workspace that had them"
   at "/"
   size 1280x840
