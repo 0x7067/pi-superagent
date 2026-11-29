@@ -20,6 +20,7 @@ import {
   prepareApprovalRulesRequest,
 } from "../../../src/approval-rules.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 import { task } from "./activity.ts";
 import { manyActivity } from "./many.ts";
 import { MANY_SCENARIO } from "./many-bots.ts";
@@ -273,7 +274,7 @@ export const approvals: Feature = {
     return activity === undefined ? {} : { activity };
   },
   commands: {
-    "approval.decide"(socket, command, result) {
+    async "approval.decide"(socket, command, result) {
       // As the Worker does: the answer is the parked call's signal, and the call leaves the graph as it runs or ends.
       lastDecided = {
         taskId: command.taskId,
@@ -284,16 +285,19 @@ export const approvals: Feature = {
       const state = approvalsIn(workspace);
       if (state.refuseNext) {
         state.refuseNext = false;
-        send(socket, {
-          ...result,
-          ok: false,
-          error: { code: "refused", message: "This approval was refused." },
-        });
+        send(
+          socket,
+          await workspaceReply(workspace, "approval", "POST", {
+            ...result,
+            ok: false,
+            error: { code: "refused", message: "This approval was refused." },
+          }),
+        );
         return;
       }
       const { decided } = state;
       decided.add(command.taskId);
-      send(socket, { ...result, ok: true });
+      send(socket, await workspaceReply(workspace, "approval", "POST", { ...result, ok: true }));
       const activity = activityOf(id, decided);
       if (activity !== undefined)
         for (const peer of workspaceSockets(workspace, id))
@@ -319,10 +323,11 @@ export const approvals: Feature = {
       const decided = /^\/test\/decided\/(\d+)\/(\w+)$/.exec(url.pathname);
       if (decided !== null && request.method === "GET") {
         const body = url.searchParams.get("body");
+        const original = url.searchParams.has("original");
         const holds =
           lastDecided?.taskId === Number(decided[1]) &&
           lastDecided.decision === decided[2] &&
-          (body === null || lastDecided.body === body);
+          (original ? lastDecided.body === undefined : body === null || lastDecided.body === body);
         return json({ holds, last: lastDecided ?? null }, holds ? 200 : 409);
       }
       return undefined;

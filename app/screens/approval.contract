@@ -10,16 +10,21 @@ shape ApprovalRefusal
   target: ApprovalTarget
   message: string
 
+shape ApprovalEdit
+  target: ApprovalTarget
+  body: string
+
+fn isApproval(target: ApprovalTarget, scope: string, identity: string): bool = target.scope == scope and target.identity == identity
+
+fn approvalBodyFor(edit: option<ApprovalEdit>, scope: string, d: Decision): string = match edit { case some(e) => isApproval(e.target, scope, d.identity) ? e.body : d.body, case none => d.body }
+
 members App
   state answered: ApprovalTarget[] = []
   state decisionCursor = 0
   state approvalAnswering: option<ApprovalTarget> = none
-  state approvalRefusal: option<ApprovalRefusal> = none
-  // The message of the approval card a person is editing, and which card it is.
-  state approvalEdit = ""
-  state approvalEditFor = ""
-  // The approval card whose further inputs (the command that carries its draft) a person opened.
-  state approvalMore = ""
+  state approvalRefusals: ApprovalRefusal[] = []
+  state approvalEdit: option<ApprovalEdit> = none
+  state approvalMore: option<ApprovalTarget> = none
   mutation decided as shape Ack then afterDecided
   derive decidedPending = pending(decided)
   // What waits for the person, less a call they just answered from the list or its card: it leaves at once, and comes
@@ -29,7 +34,9 @@ members App
   derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not answeredHere.includes(d.identity))
   derive decisionIndex = availableDecisions.length == 0 ? 0 : min(decisionCursor, availableDecisions.length - 1)
   derive pinned = availableDecisions.slice(decisionIndex, decisionIndex + 1)
-  derive approvalError = match approvalRefusal { case some(r) => r.target.scope == openId and pinned.filter(d => d.identity == r.target.identity).length > 0 ? r.message : "", case none => "" }
+  derive approvalBody = match pinned.at(0) { case some(d) => approvalBodyFor(approvalEdit, openId, d), case none => "" }
+  derive approvalDetailsOpen = match approvalMore { case some(m) => pinned.filter(d => isApproval(m, openId, d.identity)).length > 0, case none => false }
+  derive approvalError = match approvalRefusals.filter(r => pinned.filter(d => isApproval(r.target, openId, d.identity)).length > 0).at(0) { case some(r) => r.message, case none => "" }
   task recalling when wanted != "" key=`${top(nav).id}`
     after(1, recall)
   action recall
@@ -51,22 +58,25 @@ members App
       decisionCursor = k
       haptic("selection")
   action editApproval(identity: string, v: string)
-    approvalEditFor = identity
-    approvalEdit = v
+    let target = ApprovalTarget(scope=openId, identity=identity, conversation=live.active)
+    approvalEdit = some(ApprovalEdit(target=target, body=v))
   action toggleApprovalMore(identity: string)
-    approvalMore = approvalMore == identity ? "" : identity
+    if approvalDetailsOpen
+      approvalMore = none
+    else
+      approvalMore = some(ApprovalTarget(scope=openId, identity=identity, conversation=live.active))
   // The answer leaves the card at once; the session's graph drops the call as it runs, expires or ends. A refusal brings
   // the card back with the Worker's words.
   action decide(d: Decision, decision: string)
     if live.status == "live" and not pending(decided)
-      let edited = approvalEditFor == d.identity and approvalEdit != d.body
+      let replyBody = approvalBodyFor(approvalEdit, openId, d)
       haptic("impact-light")
-      approvalRefusal = none
+      approvalRefusals = approvalRefusals.filter(r => not isApproval(r.target, openId, d.identity))
       let sent = ApprovalTarget(scope=openId, identity=d.identity, conversation=live.active)
       approvalAnswering = some(sent)
       let last = availableDecisions.length <= 1
       answered = answered.concat([sent])
-      send decided = decideApproval(openId, d.taskId, decision, edited ? approvalEdit : d.body, edited)
+      send decided = decideApproval(openId, d.taskId, decision, replyBody, replyBody != d.body)
       // The card goes with its last answer, and the focus with it: to the composer on a wide window, to the open bot's
       // pill under the chips, which raises no keyboard.
       if last
@@ -76,8 +86,8 @@ members App
   action afterDecided
     let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
     if refused != ""
-      approvalRefusal = match approvalAnswering { case some(sent) => some(ApprovalRefusal(target=sent, message=refused)), case none => none }
-      answered = answered.filter(a => match approvalAnswering { case some(sent) => a.scope != sent.scope or a.identity != sent.identity, case none => true })
+      approvalRefusals = match approvalAnswering { case some(sent) => approvalRefusals.concat([ApprovalRefusal(target=sent, message=refused)]), case none => approvalRefusals }
+      answered = answered.filter(a => match approvalAnswering { case some(sent) => not isApproval(a, sent.scope, sent.identity), case none => true })
     else if match approvalAnswering { case some(sent) => sent.scope == openId and sent.conversation == live.active, case none => false }
       let next = match pinned.at(0) { case some(d) => d.question ? "approval-body" : "approval-allow", case none => "" }
       if next != ""
@@ -91,10 +101,9 @@ component ApprovalCard
   props
     d: Decision
   inject
-    approvalEdit: string
-    approvalEditFor: string
+    approvalBody: string
+    approvalDetailsOpen: bool
     approvalError: string
-    approvalMore: string
     availableDecisions: Decision[]
     codeRoom: number
     decide: action
@@ -136,7 +145,7 @@ component ApprovalCard
           if d.inputs.length > 0
             column gap=8 max-height=200 overflow="auto" padding=(phone ? "10px 13px" : "11px 14px") border-radius="radius.card" background-color="surface.proof" testId="approval-inputs"
               for i, n in d.inputs key=i.key
-                if n == 0 or approvalMore == d.identity
+                if n == 0 or approvalDetailsOpen
                   column gap=2
                     if n > 0 or d.editable
                       text i.label font-size=11 font-weight=600 color="text.tertiary" testId=`approval-label-${i.key}`
@@ -155,7 +164,7 @@ component ApprovalCard
           // read-only insets above, which says what it is to a screen reader alone.
           if d.editable
             column gap=4
-              textarea value=(approvalEditFor == d.identity ? approvalEdit : d.body) input=editApproval(d.identity) placeholder=d.bodyLabel rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
+              textarea value=approvalBody input=editApproval(d.identity) placeholder=d.bodyLabel rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
                 :focus-visible
                   border-color="focus.ring"
                   box-shadow="shadow.ring"
@@ -174,15 +183,15 @@ component ApprovalCard
               :hover
                 background-color="surface.hover"
               text d.denyLabel
-            button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" flex=1 min-height=44 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=16 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
+            button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and approvalBody.trim() == "")) appearance="none" flex=1 min-height=44 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=16 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
               :hover
                 background-color="fill.accent-hover"
               text d.allowLabel
           if d.inputs.length > 1 or d.offerAlways
             row align-items="center" justify-content="space-between" gap=8
               if d.inputs.length > 1
-                button press=toggleApprovalMore(d.identity) appearance="none" display="flex" align-items="center" gap=4 min-height=44 padding="0 4px" font-size=14 color="text.secondary" aria-expanded=(approvalMore == d.identity) testId="approval-more"
-                  text (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? (approvalMore == d.identity ? "Hide command" : "Show command") : (approvalMore == d.identity ? "Hide details" : "Show details"))
+                button press=toggleApprovalMore(d.identity) appearance="none" display="flex" align-items="center" gap=4 min-height=44 padding="0 4px" font-size=14 color="text.secondary" aria-expanded=(approvalDetailsOpen) testId="approval-more"
+                  text (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? (approvalDetailsOpen ? "Hide command" : "Show command") : (approvalDetailsOpen ? "Hide details" : "Show details"))
               else
                 row
               if d.offerAlways
@@ -191,12 +200,12 @@ component ApprovalCard
       else
         row gap=6 align-items="center" flex-wrap="wrap" flex-shrink=0 padding="14px 18px 16px"
           if d.inputs.length > 1
-            button press=toggleApprovalMore(d.identity) appearance="none" display="flex" align-items="center" gap=4 min-height=28 margin-left=-6 padding="0 6px" border-radius="radius.row" font-size=13 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(approvalMore == d.identity) testId="approval-more"
+            button press=toggleApprovalMore(d.identity) appearance="none" display="flex" align-items="center" gap=4 min-height=28 margin-left=-6 padding="0 6px" border-radius="radius.row" font-size=13 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-expanded=(approvalDetailsOpen) testId="approval-more"
               :hover
                 background-color="surface.hover"
                 color="text.primary"
-              text (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? (approvalMore == d.identity ? "Hide command" : "Show command") : (approvalMore == d.identity ? "Hide details" : "Show details"))
-              Icon(kind=(approvalMore == d.identity ? "chevron-down" : "chevron-right"), size=10)
+              text (d.inputs.length == 2 and d.inputs.filter(x => x.label == "Command").length == 1 ? (approvalDetailsOpen ? "Hide command" : "Show command") : (approvalDetailsOpen ? "Hide details" : "Show details"))
+              Icon(kind=(approvalDetailsOpen ? "chevron-down" : "chevron-right"), size=10)
           row flex=1
           button press=decide(d, "deny") disabled=(live.status != "live" or decidedPending) appearance="none" min-height=36 padding="0 12px" border-radius="radius.pill" background-color="transparent" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease, color 140ms ease" testId="approval-deny"
             :hover
@@ -209,7 +218,7 @@ component ApprovalCard
                 background-color="surface.hover"
                 color="text.primary"
               text "Always allow"
-          button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and (approvalEditFor == d.identity ? approvalEdit : d.body).trim() == "")) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
+          button press=decide(d, "allow") disabled=(live.status != "live" or decidedPending or (d.question and approvalBody.trim() == "")) appearance="none" min-height=36 padding="0 14px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 transition="background-color 140ms ease" id="approval-allow" testId="approval-allow"
             :hover
               background-color="fill.accent-hover"
             text d.allowLabel

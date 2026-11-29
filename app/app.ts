@@ -149,6 +149,7 @@ type Runtime = {
   draftSeen: string;
 };
 const runtimes = new Map<string, Runtime>();
+let followedRuntime: Runtime | undefined;
 
 const DEFAULT_FAILURE = "The session connection failed.";
 const terminalProtocolClose = (code: number): boolean => code === 1002 || code === 1009;
@@ -1718,6 +1719,9 @@ const follow = (
     runtimes.set(id, runtime);
   }
   const current = runtime;
+  // Exact retires the previous workspace stream when follow changes scope. Settle its receipts here.
+  if (followedRuntime !== current) followedRuntime?.acknowledgements.drop();
+  followedRuntime = current;
   current.username = username;
   const query = new URLSearchParams({ username });
   if (token !== "") query.set("token", token);

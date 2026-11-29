@@ -74,10 +74,9 @@ component App
     aimRow
     aimSchedule
     allRows
-    approvalEdit
-    approvalEditFor
+    approvalBody
+    approvalDetailsOpen
     approvalError
-    approvalMore
     appsCatalog
     appsChangedPending
     appsError
