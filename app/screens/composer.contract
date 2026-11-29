@@ -8,6 +8,10 @@ shape AttachmentPreparation
   scope: string
   chat: number
 
+shape ComposerSave
+  ok: bool
+  key: string
+
 shape VoiceProblem
   scope: string
   conversation: number
@@ -67,9 +71,9 @@ members App
   resource voiceRec = mediaRecorderState(recorder=voiceRecorder, interval=250) as shape MediaRecorderInfo else empty()
   // A draft is a write like any other: saved when the composer changes, cleared when it empties or is sent. The images
   // of a restored draft are read and freed through the same seam.
-  mutation savedDraft as shape Ack then afterSavedDraft
+  mutation savedDraft as shape ComposerSave then afterSavedDraft
   mutation droppedDraft as shape Ack then afterDroppedDraft
-  mutation parkedDraft as shape Ack
+  mutation parkedDraft as shape ComposerSave then afterParkedDraft
   mutation restoredShots as shape RestoredShots then afterRestoredShots
   mutation forked as shape Forked then afterForked
   derive voiceRoute = routeView(top(nav).name)
@@ -109,7 +113,7 @@ members App
     after(1, leaveVoice)
   task changingComposer when live.active != 0 and not composerHere key=`${openId}|${live.active}`
     after(1, selectComposer)
-  task savingDraft when started and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
+  task savingDraft when started and composerHere and not pending(restoredShots) and live.workspaceResetSeq <= handledWorkspaceReset and live.status == "live" and live.loaded and draftKey != savedDraftKey key=draftKey
     after(800, saveDraftNow)
   // The session's draft comes back to the composer once per arrival, and only in the conversation it was written in: a
   // link to another chat opens that chat, and the draft waits where it belongs.
@@ -365,7 +369,7 @@ members App
         parkedDrafts = otherDrafts
       if composerChat != 0 and draftKey != savedDraftKey and not pending(submitted)
         if draftContent
-          send parkedDraft = saveDraft(composerScope, composerChat, message, quoteAuthor, quoteText, shots)
+          send parkedDraft = saveDraft(composerScope, composerChat, message, quoteAuthor, quoteText, shots, draftKey)
         else
           send clearedDraft = clearDraft(composerScope, composerChat)
       if composerScope != destinationScope
@@ -399,10 +403,18 @@ members App
     if message.trim() == "" and quoteText == "" and shots.length == 0
       send droppedDraft = clearDraft(openId, live.active)
     else
-      send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots)
+      send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots, draftKey)
   action afterSavedDraft
-    if match savedDraft { case some(r) => r.ok, case none => false }
-      savedDraftKey = savingDraftKey
+    markDraftSaved(savedDraft)
+  action afterParkedDraft
+    markDraftSaved(parkedDraft)
+  // A transport receipt belongs to the version it sent, even if the person has since switched chats or added an image.
+  action markDraftSaved(result: option<ComposerSave>)
+    let key = match result { case some(r) => r.ok ? r.key : "", case none => "" }
+    if key != ""
+      if draftKey == key
+        savedDraftKey = key
+      parkedDrafts = parkedDrafts.map(d => d.key == key and d.needsSaving ? ComposerDraft(key=d.key, needsSaving=false, scope=d.scope, conversation=d.conversation, text=d.text, quoteAuthor=d.quoteAuthor, quoteText=d.quoteText, shots=d.shots) : d)
   action afterDroppedDraft
     if match droppedDraft { case some(r) => r.ok, case none => false }
       savedDraftKey = savingDraftKey
@@ -420,17 +432,18 @@ members App
       send restoredShots = readDraftImages(live.draftImages)
     else
       restoredDraftSeq = live.draftSeq
-    savedDraftKey = draftKey
+      markRestoredDraft(live.draftImages)
   action afterRestoredShots
     if recoveringShotDraft == `${composerScope}|${composerChat}` and recoveringShotSequence == live.draftSeq
       restoredDraftSeq = recoveringShotSequence
-      match restoredShots
-        case some(r)
-          if shots.length == 0
-            shots = r.shots
-          savedDraftKey = draftKey
-        case none
-          savedDraftKey = draftKey
+      let images = match restoredShots { case some(r) => r.shots, case none => [] }
+      if shots.length == 0
+        shots = images
+      markRestoredDraft(images)
+  // A snapshot confirms only the content it restored. Locally kept text, a quote, or an image still needs its own save.
+  action markRestoredDraft(images: Shot[])
+    if savedDraftKey != draftKey
+      savedDraftKey = draftKeyFor(composerScope, composerChat, live.draftText, live.draftQuoteAuthor, live.draftQuoteText, images)
   action attachImage
     if canSend and composerHere and not attachmentPending
       pickerOwner = attachmentOwner

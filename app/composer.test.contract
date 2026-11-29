@@ -1,4 +1,4 @@
-// covers: chat
+// covers: chat images workspaces
 
 test "a draft saves a new quote even when delimiter characters move between fields"
   at "/repo/chat/1"
@@ -40,3 +40,73 @@ test "Retry waits while the composer has a send in flight"
   clock until state submittedPending == true within 15000
   expect disabled "turn-retry-3"
   request GET "/test/received/prompt.submit/0"
+
+test "reopening an unchanged draft keeps the newer workspace draft saved"
+  at "/repo/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "composer" "An older draft in Main"
+  tap "all-bots"
+  tap "az-40"
+  clock +100
+  clock until state live.active == 40 within 15000
+  clock +1
+  request GET "/test/received/draft.save/1"
+  type "composer" "The latest draft in Research"
+  clock +850
+  clock data
+  request GET "/test/received/draft.save/2"
+  tap "all-bots"
+  tap "az-1"
+  clock +100
+  clock until state live.active == 1 within 15000
+  clock +850
+  clock data
+  expect text "composer" == "An older draft in Main"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "all-bots"
+  tap "az-40"
+  clock +100
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect text "composer" == "The latest draft in Research"
+
+test "returning to a saved draft keeps its new attachment through reload"
+  at "/ws/ws-attach-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-attach-a"}
+  request POST "/api/workspaces" {"id": "ws-attach-b"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-attach-a" within 15000
+  clock until state live.status == "live" within 15000
+  type "composer" "Keep this saved text and its new attachment"
+  clock +900
+  clock data
+  request GET "/test/received/draft.save/1"
+  tap "attach"
+  pick "attach" "fixtures/photo.png"
+  clock until state shots.length == 1 within 15000
+  type "root" "/ws/ws-attach-b/chat/1"
+  clock until state live.status == "live" within 15000
+  clock +20
+  clock until state composerScope == "ws:ws-attach-b" within 15000
+  expect tree missing "shot-0"
+  type "root" "/ws/ws-attach-a/chat/1"
+  clock until state live.status == "live" within 15000
+  clock +20
+  clock until state shots.length == 1 within 15000
+  clock +850
+  clock data
+  reload
+  clock settle
+  clock until state shots.length == 1 within 15000
+  expect text "composer" == "Keep this saved text and its new attachment"

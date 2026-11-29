@@ -1987,8 +1987,8 @@ const sources: Sources = {
    * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
    * only that the frame left: the draft itself comes back in that person's own snapshot.
    */
-  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots]) =>
-    commands.send(id, {
+  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots, key]) => ({
+    ok: commands.send(id, {
       type: "draft.save",
       draft: {
         text,
@@ -1997,7 +1997,9 @@ const sources: Sources = {
         conversationId,
         images: shots.map(({ path, type, name, bytes }) => ({ path, type, name, bytes })),
       },
-    }),
+    }).ok,
+    key,
+  }),
   clearDraft: ([id, conversationId]) => commands.send(id, { type: "draft.clear", conversationId }),
   /**
    * A person's answer to a call parked at the approvals gate. `edited` says the card's message was changed, and the
