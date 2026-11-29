@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
 import { dependencyCycles } from "./source-cycles.mjs";
-import { importsOf, localImportTargets } from "./source-imports.mjs";
+import { importsOf, isSourceModule, localImportTargets } from "./source-imports.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
@@ -16,15 +16,12 @@ const isHostModule = (specifier) =>
   /^(?:node|cloudflare|bun):/u.test(specifier) ||
   /^@earendil-works\/[^/]+(?:\/[^/]+)*\/(?:cloudflare|node)(?:\/|$)/u.test(specifier);
 const files = new Set(
-  execFileSync(
-    "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "src", "app"],
-    { cwd: root, encoding: "utf8" },
-  )
+  execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+  })
     .split("\0")
-    .filter(
-      (file) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(file) && existsSync(join(root, file)),
-    ),
+    .filter((file) => isSourceModule(file) && existsSync(join(root, file))),
 );
 
 const edges = [];
@@ -34,11 +31,10 @@ for (const file of files) {
 
   const source = readFileSync(join(root, file), "utf8");
   for (const { specifier, kind } of importsOf(file, source)) {
-    if (kind === "type") continue;
-    const targets = localImportTargets(file, specifier, mounts);
+    const targets = localImportTargets(file, specifier, mounts, kind);
     const resolved = targets.find((path) => files.has(path));
     if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
-    if (!clientRuntime) continue;
+    if (kind === "type" || !clientRuntime) continue;
     const target = resolved ?? targets[0];
     if (target === undefined) {
       if (!isHostModule(specifier)) continue;
@@ -54,7 +50,7 @@ for (const file of files) {
   }
 }
 
-for (const cycle of dependencyCycles(files, edges)) {
-  console.error(`source boundary: runtime dependency cycle among ${cycle.join(", ")}.`);
+for (const cycle of dependencyCycles(files, edges, true)) {
+  console.error(`source boundary: dependency cycle among ${cycle.join(", ")}.`);
   process.exitCode = 1;
 }

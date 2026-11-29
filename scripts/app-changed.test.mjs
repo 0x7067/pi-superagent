@@ -42,13 +42,16 @@ test("the app selector follows the mounted sources from feature files and detect
     }),
   );
   write("app/app.ts", 'import "./data/example.ts";\n');
-  write("app/data/example.ts", 'import "../shared/example";\n');
+  const example =
+    'import "../shared/example";\nexport type Schema = import("../shared/schema").Schema;\n';
+  write("app/data/example.ts", example);
   write("app/server/fixture.ts");
   write("app/example.test.contract");
   write("app/entry.test.contract");
   write("app/reload.test.contract");
   write("src/example.ts", "export const answer = 1;\n");
   write("src/worker-only.ts", "export const answer = 1;\n");
+  write("src/schema.d.ts", 'export { B } from "./type-b.ts";\nexport type Schema = string;\n');
   write("src/type-a.ts", 'import type { B } from "./type-b.ts";\nexport type A = B;\n');
   write("src/type-b.ts", 'import type { A } from "./type-a.ts";\nexport type B = A;\n');
   write("app/app.contract", 'use Test from "./screens/example.contract"\n');
@@ -89,6 +92,21 @@ test("the app selector follows the mounted sources from feature files and detect
         from === "app/app.contract" && to === "app/screens/example.contract" && kind === "Exact",
     ),
   );
+  assert.ok(
+    graph.edges.some(
+      ({ from, to, kind, resolution }) =>
+        from === "app/data/example.ts" &&
+        to === "src/schema.d.ts" &&
+        kind === "type" &&
+        resolution === "local",
+    ),
+  );
+  assert.ok(
+    graph.edges.some(
+      ({ from, to, kind }) =>
+        from === "src/schema.d.ts" && to === "src/type-b.ts" && kind === "type",
+    ),
+  );
   assert.deepEqual(graph.cyclesIncludingTypes, [["src/type-a.ts", "src/type-b.ts"]]);
   assert.deepEqual(graph.cyclesExcludingTypes, []);
 
@@ -96,7 +114,7 @@ test("the app selector follows the mounted sources from feature files and detect
   commit();
   assert.equal(selected(), "false");
 
-  write("app/data/example.ts", 'import "../shared/example";\nexport const feature = true;\n');
+  write("app/data/example.ts", example + "export const feature = true;\n");
   commit();
   assert.equal(
     selected(),
@@ -104,6 +122,16 @@ test("the app selector follows the mounted sources from feature files and detect
   );
 
   write("src/example.ts", "export const answer = 2;\n");
+  commit();
+  assert.equal(selected(), "true");
+
+  write("src/schema.d.ts", "export type Schema = number;\n");
+  commit();
+  assert.equal(selected(), "true");
+
+  write("src/schema.ts", "export type Schema = boolean;\n");
+  commit();
+  git("rm", "src/schema.ts");
   commit();
   assert.equal(selected(), "true");
 

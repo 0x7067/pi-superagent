@@ -1,7 +1,26 @@
 import { posix } from "node:path";
 import { parseSync } from "vite";
 
-/** Static module references, including literal dynamic imports and Exact component imports. */
+export const isSourceModule = (path) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(path);
+
+/** Inline TypeScript import types are AST nodes and do not appear in the parser's module summary. */
+function inlineTypeImports(program) {
+  const imports = [];
+  const pending = [program];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (Array.isArray(node)) {
+      for (const child of node) pending.push(child);
+    } else if (node !== null && typeof node === "object") {
+      if (node.type === "TSImportType" && typeof node.source?.value === "string")
+        imports.push({ specifier: node.source.value, kind: "type" });
+      for (const child of Object.values(node)) pending.push(child);
+    }
+  }
+  return imports;
+}
+
+/** Static module references, including inline import types, literal dynamic imports and Exact component imports. */
 export function importsOf(file, source) {
   if (/\.(contract|forma)$/u.test(file))
     return [...source.matchAll(/^[\t ]*use[^\n]*? from ["']([^"']+)["']/gmu)].map((match) => ({
@@ -9,17 +28,27 @@ export function importsOf(file, source) {
       kind: "Exact",
     }));
 
-  const { module } = parseSync(file, source, { lang: /\.[cm]?ts$/u.test(file) ? "ts" : "js" });
+  const isTypeScript = /\.[cm]?ts$/u.test(file);
+  const isDeclaration = /\.d\.[cm]?ts$/u.test(file);
+  const parsed = parseSync(file, source, { lang: isTypeScript ? "ts" : "js" });
+  const { module } = parsed;
   return [
     ...module.staticImports.map((entry) => ({
       specifier: entry.moduleRequest.value,
       kind:
-        entry.entries.length > 0 && entry.entries.every((item) => item.isType) ? "type" : "import",
+        isDeclaration || (entry.entries.length > 0 && entry.entries.every((item) => item.isType))
+          ? "type"
+          : "import",
     })),
     ...module.staticExports.flatMap((entry) =>
       entry.entries.flatMap((item) =>
         item.moduleRequest
-          ? [{ specifier: item.moduleRequest.value, kind: item.isType ? "type" : "re-export" }]
+          ? [
+              {
+                specifier: item.moduleRequest.value,
+                kind: isDeclaration || item.isType ? "type" : "re-export",
+              },
+            ]
           : [],
       ),
     ),
@@ -27,18 +56,33 @@ export function importsOf(file, source) {
       const literal = /^(["'`])([^"'`]+)\1$/u.exec(source.slice(start, end));
       return literal ? [{ specifier: literal[2], kind: "dynamic import" }] : [];
     }),
+    ...(isTypeScript ? inlineTypeImports(parsed.program) : []),
   ];
 }
 
 /** Possible tracked paths for a local import, in resolution order. */
-export function localImportTargets(file, specifier, mounts) {
+export function localImportTargets(file, specifier, mounts, kind) {
   if (!specifier.startsWith(".")) return [];
   let target = posix.join(posix.dirname(file), specifier.split("?")[0]);
   if (file.startsWith("app/") && target.startsWith("app/")) {
     const [, mount, ...path] = target.split("/");
     if (Object.hasOwn(mounts, mount)) target = posix.join("app", mounts[mount], ...path);
   }
-  return posix.extname(target) === ""
-    ? [target, target + ".ts", target + ".mjs", target + ".js", posix.join(target, "index.ts")]
-    : [target];
+  const extension = posix.extname(target);
+  const typeOnly = kind === "type";
+  if (typeOnly && /^\.[cm]?js$/u.test(extension)) {
+    const base = target.slice(0, -extension.length);
+    const typed = extension.replace(/js$/u, "ts");
+    return [base + typed, `${base}.d${typed}`, target];
+  }
+  if (extension !== "") return [target];
+  return [
+    target,
+    target + ".ts",
+    ...(typeOnly ? [target + ".d.ts"] : []),
+    target + ".mjs",
+    target + ".js",
+    posix.join(target, "index.ts"),
+    ...(typeOnly ? [posix.join(target, "index.d.ts")] : []),
+  ];
 }

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { dependencyCycles } from "./source-cycles.mjs";
-import { importsOf, localImportTargets } from "./source-imports.mjs";
+import { importsOf, isSourceModule, localImportTargets } from "./source-imports.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
 const ref = process.argv[2] ?? "HEAD";
@@ -8,12 +8,12 @@ const revision = git("rev-parse", "--verify", "--end-of-options", ref + "^{commi
 const tracked = new Set(
   git("ls-tree", "-r", "--name-only", "-z", revision).split("\0").filter(Boolean),
 );
-const files = [...tracked].filter((path) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(path));
+const files = [...tracked].filter(isSourceModule);
 const modules = new Set(files);
 const manifest = JSON.parse(git("show", revision + ":app/app.json"));
 const edges = files.flatMap((from) =>
   importsOf(from, git("show", revision + ":" + from)).map(({ specifier, kind }) => {
-    const targets = localImportTargets(from, specifier, manifest.typescript.sources);
+    const targets = localImportTargets(from, specifier, manifest.typescript.sources, kind);
     const to = targets.find((path) => tracked.has(path));
     const resolution =
       to === undefined
