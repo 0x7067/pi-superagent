@@ -13,8 +13,6 @@
  * pictures, and a paid video model would read nothing more.
  */
 
-/** A demonstration records for ten minutes at most, as Grok Bot's does. */
-export const MAX_DEMONSTRATION_MS = 10 * 60_000;
 /** The most steps and pictures one demonstration keeps. */
 export const MAX_DEMONSTRATION_STEPS = 300;
 export const MAX_DEMONSTRATION_FRAMES = 12;

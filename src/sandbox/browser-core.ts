@@ -25,12 +25,12 @@
  * Chrome, which opens again the windows it had (RestoreOnStartup), does not bring them back beside the new ones.
  */
 
+import { MAX_DEMONSTRATION_MS } from "../teaching-policy.ts";
 import {
   type Demonstration,
   type DemonstrationSink,
   DemonstrationRecorder,
   type DevtoolsSocket,
-  MAX_DEMONSTRATION_MS,
 } from "./browser-record.ts";
 
 /** A browser nobody has used, or watched, for this long is stopped. */

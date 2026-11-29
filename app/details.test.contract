@@ -1,4 +1,4 @@
-// covers: chat home hooks triggers workspaces
+// covers: chat computer dialogs home hooks triggers workspaces
 // A chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): the bot's name, label,
 // picture and Share, its routines opened as details, its Library, and its computer — a still that opens the live
 // screen, where the person takes control and hands it back with I'm done. Beside the chat on a wide window, remembered
@@ -556,3 +556,151 @@ test "Details reloads the destination webhooks after a late source reply"
   expect tree has "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
   tap "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
   expect text "routine-webhook-url" == "https://agent.example/api/hooks/40-0a1b2c3d4e5f60718293a4b5c6d7e8f9?workspace=ws-other"
+
+test "a late computer still cannot become another workspace's preview"
+  at "/ws/ws-still/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-other"}
+  request POST "/api/workspaces" {"id": "ws-still"}
+  request PUT "/api/workspaces/ws-other/primary-bot" {"conversationId": 40}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-still" within 15000
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  request POST "/test/workspace-reply/hold/ws-still/computer-still/GET"
+  tap "details-tab-computer"
+  clock +1
+  request POST "/test/workspace-reply/wait/ws-still/computer-still/GET"
+  request POST "/test/mode" {"computer": "asleep"}
+  tap "header-title"
+  tap "menu-workspace-ws-other"
+  clock until state scopeId == "ws:ws-other" within 15000
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock until state live.active == 40 within 15000
+  expect tree has "details-computer"
+  expect tree missing "computer-still"
+  request POST "/test/workspace-reply/release/ws-still/computer-still/GET"
+  clock data
+  expect tree missing "computer-still"
+  clock +1
+  clock data
+  expect text "computer-still-empty" == "Nothing on the screen yet. It shows here once the bot browses."
+
+test "a late live screen reply cannot install another workspace's recording controls"
+  at "/ws/ws-screen/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-other"}
+  request POST "/api/workspaces" {"id": "ws-screen"}
+  request PUT "/api/workspaces/ws-other/primary-bot" {"conversationId": 40}
+  request POST "/api/workspaces/ws-screen/computer/record" {"chat": 40}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-screen" within 15000
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  request POST "/test/workspace-reply/hold/ws-screen/computer-status/GET"
+  tap "computer-open"
+  request POST "/test/workspace-reply/wait/ws-screen/computer-status/GET"
+  expect tree has "computer-live"
+  tap "header-title"
+  tap "menu-workspace-ws-other"
+  clock until state scopeId == "ws:ws-other" within 15000
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock until state live.active == 40 within 15000
+  expect tree missing "computer-live"
+  request POST "/test/workspace-reply/release/ws-screen/computer-status/GET"
+  clock data
+  expect state screenReady == false
+  expect enabled "computer-teach"
+
+test "a recording's deadline follows its own workspace"
+  at "/ws/ws-teach/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-other"}
+  request POST "/api/workspaces" {"id": "ws-teach"}
+  request PUT "/api/workspaces/ws-other/primary-bot" {"conversationId": 40}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-teach" within 15000
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-teach"
+  clock settle
+  clock until state screenReady == true within 15000
+  type "teach-task" "Export the invoices"
+  tap "teach-start"
+  clock settle
+  clock until state teaching == true within 15000
+  tap "header-title"
+  tap "menu-workspace-ws-other"
+  clock until state scopeId == "ws:ws-other" within 15000
+  clock until state live.status == "live" within 15000
+  clock +1
+  clock until state live.active == 40 within 15000
+  expect enabled "computer-teach"
+  clock +60000
+  clock settle
+  tap "computer-teach"
+  clock settle
+  clock until state screenReady == true within 15000
+  type "teach-task" "Compare the inventory"
+  tap "teach-start"
+  clock settle
+  clock until state teaching == true within 15000
+  clock +540000
+  clock settle
+  request GET "/test/computer/record-stop-40?description=Export%20the%20invoices"
+  expect tree has "teach-recording"
+  tap "teach-stop"
+  clock data
+  request GET "/test/computer/record-stop-40?description=Compare%20the%20inventory"
+
+test "a late hand-back reply leaves a reopened computer in the person's control"
+  at "/ws/ws-handback/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario":"s-details"}
+  request POST "/api/workspaces" {"id":"ws-handback"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-handback" within 15000
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-open"
+  clock settle
+  clock until state screenReady == true within 15000
+  tap "computer-take-control"
+  request POST "/test/workspace-reply/hold/ws-handback/hand-back/POST"
+  tap "computer-done"
+  request POST "/test/workspace-reply/wait/ws-handback/hand-back/POST"
+  expect state handedBackPending == true
+  // The acknowledgement is deliberately held. Only wait for the new screen to open.
+  tap "computer-close"
+  expect tree missing "computer-live"
+  tap "computer-open"
+  clock until state screenReady == true within 15000
+  tap "computer-take-control"
+  expect text "computer-state" == "You're in control"
+  request POST "/test/workspace-reply/release/ws-handback/hand-back/POST"
+  clock data
+  clock until state handedBackPending == false within 15000
+  expect text "computer-state" == "You're in control"

@@ -7,6 +7,7 @@
 //                                         `record-stop-40` (with ?description=<words>, only when it carried them).
 import { cors, json, mode, type Feature } from "../core.ts";
 import { CHART } from "../entries.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 /** The last call the app made to the browser, as /test/computer reads it. */
 let lastComputer = "";
@@ -25,20 +26,28 @@ async function computerAnswer(
   const rest = path.slice("/api/computer/".length);
   const body = async (): Promise<Record<string, unknown>> =>
     ((await request.json().catch(() => ({}))) as Record<string, unknown>) ?? {};
-  if (rest === "still" && request.method === "GET")
-    return mode.computer === "asleep"
-      ? new Response(null, { status: 204, headers: cors })
-      : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
+  if (rest === "still" && request.method === "GET") {
+    const answer =
+      mode.computer === "asleep"
+        ? new Response(null, { status: 204, headers: cors })
+        : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
+    return workspaceReply(workspace, "computer-still", "GET", answer);
+  }
   if (rest.startsWith("screen/"))
     return new Response("<!doctype html><title>Screen</title><p>The bot's screen</p>", {
       headers: { ...cors, "Content-Type": "text/html; charset=utf-8" },
     });
   if (rest === "status" && request.method === "GET") {
     const recording = recordings.get(workspace);
-    return json({
-      running: mode.computer !== "asleep",
-      ...(recording === undefined ? {} : { recording: { ...recording, steps: 0 } }),
-    });
+    return workspaceReply(
+      workspace,
+      "computer-status",
+      "GET",
+      json({
+        running: mode.computer !== "asleep",
+        ...(recording === undefined ? {} : { recording: { ...recording, steps: 0 } }),
+      }),
+    );
   }
   if (request.method !== "POST") return json({ error: "Not found" }, 404);
   const sent = await body();

@@ -10,11 +10,8 @@ import { computerId } from "./computer.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import type { LoginBrowser } from "./vault.ts";
 import { IDENTITY_HEADER } from "./auth.ts";
-import {
-  type DemonstrationInput,
-  type DemonstrationResult,
-  MAX_DEMONSTRATION_DESCRIPTION,
-} from "./teach.ts";
+import type { DemonstrationInput, DemonstrationResult } from "./teach.ts";
+import { MAX_DEMONSTRATION_DESCRIPTION, MAX_DEMONSTRATION_MS } from "./teaching-policy.ts";
 
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
@@ -426,7 +423,7 @@ function takeOverPage(): Response {
     <button id="reset" type="button">Sign out of everything</button>
   </span>
   <form id="teaching" class="group" hidden>
-    <input id="task" type="text" maxlength="1000" placeholder="The task you will show, such as: file this week's expenses" aria-label="The task you will show">
+    <input id="task" type="text" maxlength="${MAX_DEMONSTRATION_DESCRIPTION}" placeholder="The task you will show, such as: file this week's expenses" aria-label="The task you will show">
     <span id="clock" class="rec" role="timer" aria-live="off" hidden></span>
     <button id="start" type="submit" class="primary">Start recording</button>
     <button id="save" type="button" class="primary" hidden>Stop &amp; save</button>
@@ -502,7 +499,7 @@ function takeOverPage(): Response {
   const save = document.getElementById("save");
   const cancel = document.getElementById("cancel");
   const timer = document.getElementById("clock");
-  const LIMIT = 10 * 60 * 1000;
+  const LIMIT = ${MAX_DEMONSTRATION_MS};
   const IDLE = "Your bots' browser. Sign in or answer the page, then tell the bot you are done.";
   let state = "browsing";
   let busy = false;
@@ -532,7 +529,7 @@ function takeOverPage(): Response {
   function tick() {
     const elapsed = Date.now() - started;
     if (elapsed >= LIMIT) return stopAndSave();
-    timer.textContent = clock(elapsed) + " of 10:00";
+    timer.textContent = clock(elapsed) + " of " + clock(LIMIT);
   }
   function recording(at) {
     started = at;

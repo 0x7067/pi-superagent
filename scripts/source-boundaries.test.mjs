@@ -29,6 +29,8 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("app/app.json", JSON.stringify({ typescript: { sources: { shared: "../src" } } }));
   write("app/app.ts", 'import "./shared/client/view";');
   write("app/server/fixture.ts", 'import "../shared/worker.ts";');
+  write("app/data/computer.ts", 'import "../shared/teaching-policy.ts";');
+  write("src/teaching-policy.ts", "export const durationMs = 600_000;");
   write("src/client/view.ts", 'export { image } from "../protocol.ts";');
   write("src/protocol.ts", 'export { image } from "./image.ts";');
   write("src/image.ts", 'import type { View } from "./worker.ts"; export const image = 1;');
@@ -127,6 +129,7 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
     "src/image.ts",
     'import "cloudflare:workers"; import "fs"; import "node:path"; import "@earendil-works/pi-durable/storage/sqlite/cloudflare";',
   );
+  write("src/teaching-policy.ts", 'import "./worker.ts";');
   const invalid = check();
   assert.equal(invalid.status, 1, invalid.stderr);
   assert.match(invalid.stderr, /app\/helper\.ts.*app\/server\/fixture\.ts/);
@@ -136,5 +139,6 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   assert.match(invalid.stderr, /src\/image\.ts.*cloudflare:workers/);
   assert.match(invalid.stderr, /src\/image\.ts.*"fs"/);
   assert.match(invalid.stderr, /src\/image\.ts.*node:path/);
+  assert.match(invalid.stderr, /src\/teaching-policy\.ts.*src\/worker\.ts/);
   assert.match(invalid.stderr, /src\/image\.ts.*pi-durable\/storage\/sqlite\/cloudflare/);
 });

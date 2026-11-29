@@ -1,5 +1,6 @@
 // The workspace's browser screen: its stills, the live screen and Teach.
 import type { Result, Sources } from "../app.contract.d.ts";
+import { MAX_DEMONSTRATION_DESCRIPTION, MAX_DEMONSTRATION_MS } from "../shared/teaching-policy.ts";
 import { authorized, base64Of, origin, scopeApi, textOf } from "./http.ts";
 
 /**
@@ -12,19 +13,20 @@ const readStill = async (
   scope: string,
   chat: number,
 ): Promise<Result<"readStill">> => {
+  const empty = { scope, conversation: chat, src: "" };
   try {
     const response = await fetch(`${computerBase(scope)}still?chat=${chat}`, {
       headers: authorized(token),
       redirect: "error",
     });
-    if (response.status === 204 || !response.ok) return { ok: response.ok, src: "" };
+    if (response.status === 204 || !response.ok) return empty;
     const type = response.headers.get("Content-Type") ?? "image/jpeg";
     return {
-      ok: true,
+      ...empty,
       src: `data:${type};base64,${base64Of(new Uint8Array(await response.arrayBuffer()))}`,
     };
   } catch {
-    return { ok: false, src: "" };
+    return empty;
   }
 };
 
@@ -56,8 +58,10 @@ const openScreen = async (
   token: string,
   scope: string,
   chat: number,
+  request: number,
 ): Promise<Result<"openScreen">> => {
   const failed = (error: string): Result<"openScreen"> => ({
+    request,
     ok: false,
     error,
     recordingAt: 0,
@@ -76,6 +80,7 @@ const openScreen = async (
       }
     )?.recording;
     return {
+      request,
       ok: true,
       error: "",
       recordingAt: typeof recording?.startedAt === "number" ? recording.startedAt : 0,
@@ -99,6 +104,11 @@ const teachTask = async (
   startedAt: number,
 ): Promise<Result<"teach">> => {
   const answer = (fields: Partial<Result<"teach">>): Result<"teach"> => ({
+    scope,
+    bot: chat,
+    operation: what,
+    recordingAt: startedAt,
+    description,
     ok: true,
     error: "",
     startedAt: 0,
@@ -147,8 +157,12 @@ export const computerUrl = (scope: string, chat: number): string =>
 export const computerBase = (scope: string): string => `${origin}${scopeApi(scope)}/computer/`;
 
 export const computerSources = {
+  readTeachingPolicy: () => ({
+    durationMs: MAX_DEMONSTRATION_MS,
+    descriptionCharacters: MAX_DEMONSTRATION_DESCRIPTION,
+  }),
   readStill: ([token, scope, chat]) => readStill(token, scope, chat),
-  openScreen: ([token, scope, chat]) => openScreen(token, scope, chat),
+  openScreen: ([token, scope, chat, request]) => openScreen(token, scope, chat, request),
   teach: ([token, scope, chat, what, description, startedAt]) =>
     teachTask(token, scope, chat, what, description, startedAt),
 } satisfies Partial<Sources>;

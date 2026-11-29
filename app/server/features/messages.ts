@@ -5,6 +5,7 @@ import { defaultBotPicture, MAIN_BOT_PICTURE } from "../../../src/protocol.ts";
 import { conversationState } from "../conversation-state.ts";
 import { json, send, sayInRow, sendWorkspaceSnapshot, type Feature } from "../core.ts";
 import { append, assistant, image, stamp, user } from "../entries.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 import { embeddedPage } from "./library.ts";
 
@@ -143,7 +144,14 @@ export const messages: Feature = {
         append(socket, command.conversationId, assistant(200, command.conversationId, "On it."));
         sayInRow(socket, command.conversationId, "On it.");
       }
-      send(socket, { ...result, ok: true, submissionId: 1 });
+      const receipt = { ...result, ok: true, submissionId: 1 };
+      if (command.content === "I'm done on your screen. Please continue.") {
+        void workspaceReply(socket.data.workspace, "hand-back", "POST", receipt).then((reply) =>
+          send(socket, reply),
+        );
+        return;
+      }
+      send(socket, receipt);
     },
   },
   open: [

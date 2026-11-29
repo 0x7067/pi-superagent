@@ -12,6 +12,8 @@
     "app/screens/approval.contract",
     "app/screens/chat.contract",
     "app/screens/composer.contract",
+    "app/screens/computer.contract",
+    "app/screens/details.contract",
     "app/screens/profile.contract"
   ],
   "regions": {
