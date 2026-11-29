@@ -1,4 +1,4 @@
-// covers: composer chat home
+// covers: composer chat conversations home workspaces
 // Forking a message where a person reads it: one Fork action on the message, and the direction is the first request.
 test "a message is forked from here into a conversation of its own, keeping the history up to it"
   at "/repo/chat/4"
@@ -182,3 +182,69 @@ test "a zero-padded chat link can fork a message"
   expect tree has "fork-box"
   type "fork-direction" "Keep the billing retry."
   expect enabled "fork-go"
+
+test "a late fork reply retires only the draft that submitted it"
+  at "/ws/ws-fork-late/chat/2"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-shot"}
+  request POST "/api/workspaces" {"id": "ws-fork-late"}
+  reload
+  clock settle
+  clock until state live.active == 2 within 15000
+  clock until state live.loaded == true within 15000
+  tap "message-3" hover
+  tap "message-actions-3"
+  tap "fork-message-3"
+  type "fork-direction" "Preserve the worker's alternative."
+  request POST "/test/workspace-reply/hold/ws-fork-late/fork/POST"
+  tap "fork-go"
+  request POST "/test/workspace-reply/wait/ws-fork-late/fork/POST"
+  tap "conversation-1"
+  clock +5
+  clock until state live.active == 1 within 15000
+  clock until state live.loaded == true within 15000
+  tap "message-10" hover
+  tap "message-actions-10"
+  tap "fork-message-10"
+  type "fork-direction" "Keep writing the main chat's direction."
+  request POST "/test/workspace-reply/release/ws-fork-late/fork/POST"
+  clock until state forkedOk == true within 15000
+  expect state live.active == 1
+  expect text "fork-direction" == "Keep writing the main chat's direction."
+  tap "conversation-2"
+  clock +5
+  clock until state live.active == 2 within 15000
+  expect tree missing "fork-box"
+
+test "a silent connection returns a pending fork draft for manual retry"
+  at "/repo/chat/4"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  clock until state live.loaded == true within 15000
+  tap "message-3" hover
+  tap "message-actions-3"
+  tap "fork-message-3"
+  type "fork-direction" "Keep the billing retry."
+  request POST "/test/mode" {"deaf": true}
+  tap "fork-go"
+  expect disabled "fork-go"
+  clock +20000
+  clock +1
+  expect text "connection" == "Reconnecting…"
+  expect state live.status == "offline"
+  expect state forkError == "The session is not connected"
+  expect text "fork-direction" == "Keep the billing retry."
+  request GET "/test/received/fork.submit/0"
+  request POST "/test/mode" {"deaf": false}
+  clock +2000
+  clock until state live.status == "live" within 15000
+  clock until state forkSendable == true within 15000
+  expect text "fork-direction" == "Keep the billing retry."
+  request GET "/test/received/fork.submit/0"
+  tap "fork-go"
+  clock until state forkedOk == true within 15000
+  request GET "/test/received/fork.submit/1"
+  expect tree missing "fork-box"

@@ -1,100 +1,113 @@
 use Icon, SheetHeader from "./parts.contract"
-use Live, Mono, Rule, Rules from "./shapes.contract"
+use Live, Mono, Rule, Rules, routeView from "./shapes.contract"
+
+shape ApprovalRuleLimits
+  count: number
+  characters: number
+
+shape RuleDraft
+  scope: string
+  effect: string
+  when: string
+  tool: string
+  operation: string
+  target: string
+  contains: string
+  more: bool
+
+fn blankRuleDraft(scope: string): RuleDraft = RuleDraft(scope=scope, effect="ask", when="", tool="", operation="", target="", contains="", more=false)
 
 members App
-  // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
-  // they confirm it.
-  state rulesError = ""
-  state rulesAuto = true
-  state rulesAsks: Rule[] = []
-  state rulesAllows: Rule[] = []
+  resource ruleLimits = readApprovalRuleLimits() as shape ApprovalRuleLimits else empty()
+  state rulesSnapshot: option<Rules> = none
+  state rulesIssueScope = ""
+  state rulesIssueMessage = ""
+  derive visibleRules = match rulesSnapshot { case some(r) => r.scope == openId ? some(r) : none, case none => none }
+  derive rulesReady = match visibleRules { case some(r) => r.ok, case none => false }
+  derive rulesAuto = match visibleRules { case some(r) => r.autoReview, case none => true }
+  derive rulesAsks = match visibleRules { case some(r) => r.asks, case none => [] }
+  derive rulesAllows = match visibleRules { case some(r) => r.allows, case none => [] }
   derive approvalRuleCount = rulesAsks.length + rulesAllows.length
-  state ruleEffect = "ask"
-  state ruleWhen = ""
-  state ruleTool = ""
-  state ruleOperation = ""
-  state ruleTarget = ""
-  state ruleContains = ""
-  // The optional conditions stay folded until a person asks for them.
-  state ruleMore = false
-  state heldAction = ""
-  state heldEffect = ""
-  state heldWhen = ""
-  state heldTool = ""
-  state heldOperation = ""
-  state heldTarget = ""
-  state heldContains = ""
-  state heldId = ""
-  state heldOn = true
+  derive rulesError = rulesIssueScope == openId ? rulesIssueMessage : ""
+  derive rulesSheetOpen = routeView(top(nav).name) == "rules"
   mutation rulesRead as shape Rules then afterRulesRead
-  mutation rulesChanged as shape Rules then afterRulesChange
-  derive rulesChangedPending = pending(rulesChanged)
+  derive staleRulesRead = match rulesRead { case some(r) => r.scope != openId, case none => false }
+  task rulesOpening when rulesSheetOpen and live.status == "live" key=`rules-${openId}-${top(nav).id}`
+    after(1, readRulesNow)
+  task rulesReadingCurrent when rulesSheetOpen and staleRulesRead and not pending(rulesRead) and live.status == "live" key=openId
+    after(1, readRulesNow)
+  action setRulesError(message: string)
+    rulesIssueScope = openId
+    rulesIssueMessage = message
   action openRules
-    rulesError = ""
+    setRulesError("")
     openWorkspaceSheet("/rules")
-    readRulesNow()
   action readRulesNow
     if not pending(rulesRead)
       send rulesRead = readRules(openId)
   action afterRulesRead
     match rulesRead
       case some(r)
-        rulesError = r.ok ? "" : r.error
-        if r.ok
-          rememberRules(r)
+        if r.scope == openId
+          setRulesError(r.ok ? "" : r.error)
+          if r.ok
+            rulesSnapshot = some(r)
       case none
-        rulesError = ""
-  action rememberRules(r: Rules)
-    rulesAuto = r.autoReview
-    rulesAsks = r.asks
-    rulesAllows = r.allows
+        setRulesError("")
+  state ruleDrafts: RuleDraft[] = []
+  derive ruleDraft = match ruleDrafts.filter(d => d.scope == openId).at(0) { case some(d) => d, case none => blankRuleDraft(openId) }
+  state heldRuleDraft = blankRuleDraft("")
+  state heldAction = ""
+  state heldId = ""
+  state heldOn = true
+  mutation rulesChanged as shape Rules then afterRulesChange
+  derive rulesChangedPending = pending(rulesChanged) or pending(rulesRead) or not rulesReady
+  action storeRuleDraft(draft: RuleDraft)
+    let otherDrafts = ruleDrafts.filter(d => d.scope != draft.scope)
+    ruleDrafts = draft == blankRuleDraft(draft.scope) ? otherDrafts : otherDrafts.concat([draft])
   action chooseRuleEffect(v: string)
-    ruleEffect = v
+    storeRuleDraft(RuleDraft(ruleDraft, effect=v))
   action editRuleWhen(v: string)
-    ruleWhen = v
+    storeRuleDraft(RuleDraft(ruleDraft, when=v))
   action editRuleTool(v: string)
-    ruleTool = v
+    storeRuleDraft(RuleDraft(ruleDraft, tool=v))
   action editRuleOperation(v: string)
-    ruleOperation = v
+    storeRuleDraft(RuleDraft(ruleDraft, operation=v))
   action editRuleTarget(v: string)
-    ruleTarget = v
+    storeRuleDraft(RuleDraft(ruleDraft, target=v))
   action editRuleContains(v: string)
-    ruleContains = v
+    storeRuleDraft(RuleDraft(ruleDraft, contains=v))
   action toggleRuleMore
-    ruleMore = not ruleMore
+    storeRuleDraft(RuleDraft(ruleDraft, more=not ruleDraft.more))
   // Every change goes as the chat tool's would: one the Worker holds as loosening comes back asking to be confirmed,
   // and the platform's own alert asks the person before it is sent again, confirmed.
   action changeRule(action: string, id: string, turnOn: bool)
-    rulesError = ""
-    heldAction = action
-    heldEffect = ruleEffect
-    heldWhen = ruleWhen
-    heldTool = ruleTool
-    heldOperation = ruleOperation
-    heldTarget = ruleTarget
-    heldContains = ruleContains
-    heldId = id
-    heldOn = turnOn
-    send rulesChanged = changeRules(openId, action, ruleEffect, ruleWhen, ruleTool, ruleOperation, ruleTarget, ruleContains, id, turnOn, false)
+    if rulesSheetOpen
+      setRulesError("")
+      let draft = ruleDraft
+      heldRuleDraft = draft
+      heldAction = action
+      heldId = id
+      heldOn = turnOn
+      send rulesChanged = changeRules(draft.scope, action, draft.effect, draft.when, draft.tool, draft.operation, draft.target, draft.contains, id, turnOn, false)
   action confirmRuleChange
-    send rulesChanged = changeRules(openId, heldAction, heldEffect, heldWhen, heldTool, heldOperation, heldTarget, heldContains, heldId, heldOn, true)
+    if heldRuleDraft.scope == openId and rulesSheetOpen
+      let draft = heldRuleDraft
+      send rulesChanged = changeRules(draft.scope, heldAction, draft.effect, draft.when, draft.tool, draft.operation, draft.target, draft.contains, heldId, heldOn, true)
   action afterRulesChange
     match rulesChanged
       case some(r)
-        rulesError = r.ok or r.confirm ? "" : r.error
-        if r.confirm
-          showModal("rules-confirm")
-        if r.ok
-          rememberRules(r)
-          if heldAction == "add"
-            ruleWhen = ""
-            ruleTool = ""
-            ruleOperation = ""
-            ruleTarget = ""
-            ruleContains = ""
-            ruleMore = false
+        if r.scope == openId and r.scope == heldRuleDraft.scope
+          setRulesError(r.ok or r.confirm ? "" : r.error)
+          if r.confirm and rulesSheetOpen
+            showModal("rules-confirm")
+          if r.ok
+            rulesSnapshot = some(r)
+            if heldAction == "add" and ruleDraft == heldRuleDraft
+              storeRuleDraft(RuleDraft(blankRuleDraft(openId), effect=heldRuleDraft.effect))
       case none
-        rulesError = ""
+        if heldRuleDraft.scope == openId
+          setRulesError("")
 
 // Approval rules: Auto Review, and the rules that ask first or allow a call.
 component RulesScreen
@@ -106,16 +119,11 @@ component RulesScreen
     editRuleOperation: action
     editRuleTarget: action
     toggleRuleMore: action
-    ruleMore: bool
+    ruleDraft: RuleDraft
+    ruleLimits: ApprovalRuleLimits
     editRuleTool: action
     editRuleWhen: action
     live: Live
-    ruleContains: string
-    ruleEffect: string
-    ruleOperation: string
-    ruleTarget: string
-    ruleTool: string
-    ruleWhen: string
     rulesAllows: Rule[]
     rulesAsks: Rule[]
     rulesAuto: bool
@@ -135,13 +143,13 @@ component RulesScreen
           button press=changeRule("auto_review", "", not rulesAuto) disabled=(rulesChangedPending or live.status != "live") buttonStyle="bordered" testId="rules-auto-toggle"
             text (rulesAuto ? "Turn off" : "Turn on")
         column gap=6 testId="rules-asks"
-          text `Ask first (${rulesAsks.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-asks-heading"
+          text (ruleLimits.count > 0 ? `Ask first (${rulesAsks.length} of ${ruleLimits.count})` : "Ask first") font-size=12 font-weight=600 color="text.secondary" testId="rules-asks-heading"
           if rulesAsks.length == 0
             text "None yet." font-size=13 color="text.tertiary" testId="rules-asks-empty"
           for r in rulesAsks key=r.id
             RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(rulesChangedPending or live.status != "live"))
         column gap=6 testId="rules-allows"
-          text `Allow automatically (${rulesAllows.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-allows-heading"
+          text (ruleLimits.count > 0 ? `Allow automatically (${rulesAllows.length} of ${ruleLimits.count})` : "Allow automatically") font-size=12 font-weight=600 color="text.secondary" testId="rules-allows-heading"
           if rulesAllows.length == 0
             text "None yet." font-size=13 color="text.tertiary" testId="rules-allows-empty"
           for r in rulesAllows key=r.id
@@ -149,22 +157,22 @@ component RulesScreen
         column gap=8 padding-top=8 border-top-width=1 border-top-style="solid" border-top-color="line.hair" testId="rules-add"
           text "Add a rule" font-size=12 font-weight=600 color="text.secondary"
           row gap=6 flex-wrap="wrap" role="group" aria-label="What the rule does"
-            button press=chooseRuleEffect("ask") buttonStyle=(ruleEffect == "ask" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "ask") testId="rules-add-ask"
+            button press=chooseRuleEffect("ask") buttonStyle=(ruleDraft.effect == "ask" ? "bordered-prominent" : "bordered") aria-pressed=(ruleDraft.effect == "ask") testId="rules-add-ask"
               text "Ask first"
-            button press=chooseRuleEffect("allow") buttonStyle=(ruleEffect == "allow" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "allow") testId="rules-add-allow"
+            button press=chooseRuleEffect("allow") buttonStyle=(ruleDraft.effect == "allow" ? "bordered-prominent" : "bordered") aria-pressed=(ruleDraft.effect == "allow") testId="rules-add-allow"
               text "Allow automatically"
-          input value=ruleWhen input=editRuleWhen placeholder="When, in your words: before any payment" aria-label="When" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-when"
-          input value=ruleTool input=editRuleTool placeholder="Tool, such as bash or send_email" aria-label="Tool" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-tool"
+          input value=ruleDraft.when input=editRuleWhen placeholder="When, in your words: before any payment" aria-label="When" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-when"
+          input value=ruleDraft.tool input=editRuleTool placeholder="Tool, such as bash or send_email" aria-label="Tool" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-tool"
           // Operation, target and the text a call holds narrow a rule; most rules need only the tool.
-          if ruleMore or ruleOperation != "" or ruleTarget != "" or ruleContains != ""
-            input value=ruleOperation input=editRuleOperation placeholder="Operation (optional), such as gh pr comment" aria-label="Operation" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-operation"
-            input value=ruleTarget input=editRuleTarget placeholder="Target (optional), such as #12" aria-label="Target" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-target"
-            input value=ruleContains input=editRuleContains placeholder="Contains (optional): text the call's arguments hold" aria-label="Contains" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-contains"
+          if ruleDraft.more or ruleDraft.operation != "" or ruleDraft.target != "" or ruleDraft.contains != ""
+            input value=ruleDraft.operation input=editRuleOperation placeholder="Operation (optional), such as gh pr comment" aria-label="Operation" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-operation"
+            input value=ruleDraft.target input=editRuleTarget placeholder="Target (optional), such as #12" aria-label="Target" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-target"
+            input value=ruleDraft.contains input=editRuleContains placeholder="Contains (optional): text the call's arguments hold" aria-label="Contains" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-contains"
           else
             button press=toggleRuleMore appearance="none" align-self="flex-start" display="flex" align-items="center" gap=4 min-height=44 padding="0 4px" font-size=14 color="text.secondary" aria-expanded=false testId="rules-add-more"
               text "More conditions"
               Icon(kind="chevron-right", size=10)
-          button press=changeRule("add", "", true) buttonStyle="bordered-prominent" align-self="flex-start" disabled=(ruleWhen.trim() == "" or ruleTool.trim() == "" or rulesChangedPending or live.status != "live") testId="rules-add-submit"
+          button press=changeRule("add", "", true) buttonStyle="bordered-prominent" align-self="flex-start" disabled=(ruleDraft.when.trim() == "" or ruleDraft.tool.trim() == "" or rulesChangedPending or live.status != "live") testId="rules-add-submit"
             text "Add rule"
 
 // The confirmation before an approval rule changes.

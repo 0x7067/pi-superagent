@@ -7,7 +7,9 @@
 //                                    connects it (as ana@example.com), or {"signIn": "refuse"} drops it. For a
 //                                    personal workspace, the mode also names its id in signInWorkspace.
 import { json, mode, send, workspaceSockets, type Feature } from "../core.ts";
-import { workspaceReply } from "../workspace-replies.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
+
+const appsReply = workspaceReplyFor("apps");
 
 /** The workspace's apps as the Worker answers /api/apps, and the Secure Forms waiting; `s-form` opens with one. */
 type FixtureForm = {
@@ -436,9 +438,7 @@ export const appsFeature: Feature = {
     (request, { path: apiPath, workspace }) => {
       if (apiPath !== "/api/apps" && !apiPath.startsWith("/api/apps/")) return undefined;
       const answer = appsAnswer(request, apiPath, workspace ?? "");
-      return workspace === undefined
-        ? answer
-        : workspaceReply(workspace, "apps", request.method, answer);
+      return workspace === undefined ? answer : appsReply(workspace, request.method, answer);
     },
   ],
 };

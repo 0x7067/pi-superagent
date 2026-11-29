@@ -5,9 +5,11 @@ import { defaultBotPicture, MAIN_BOT_PICTURE } from "../../../src/protocol.ts";
 import { conversationState } from "../conversation-state.ts";
 import { json, send, sayInRow, sendWorkspaceSnapshot, type Feature } from "../core.ts";
 import { append, assistant, image, stamp, user } from "../entries.ts";
-import { workspaceReply } from "../workspace-replies.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
 
 import { embeddedPage } from "./library.ts";
+
+const handBackReply = workspaceReplyFor("hand-back");
 
 let lastPrompt: string | undefined;
 let lastPromptImages = 0;
@@ -146,7 +148,7 @@ export const messages: Feature = {
       }
       const receipt = { ...result, ok: true, submissionId: 1 };
       if (command.content === "I'm done on your screen. Please continue.") {
-        void workspaceReply(socket.data.workspace, "hand-back", "POST", receipt).then((reply) =>
+        void handBackReply(socket.data.workspace, "POST", receipt).then((reply) =>
           send(socket, reply),
         );
         return;

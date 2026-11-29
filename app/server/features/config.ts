@@ -10,7 +10,10 @@ import {
 } from "../../../src/settings.ts";
 import { spendRoute } from "../../../src/spend-route.ts";
 import { json, mode, send, sessionOf, workspaceSockets, type Feature } from "../core.ts";
-import { workspaceReply } from "../workspace-replies.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
+
+const configReply = workspaceReplyFor("config");
+const spendReply = workspaceReplyFor("spend");
 
 function workspaceSettings(scope: string, configOverride?: SettingsDocument, spendPool?: number) {
   const spendUsage = () => ({
@@ -95,7 +98,7 @@ export const config: Feature = {
       if (path !== "/api/config") return undefined;
       const scope = workspace ?? "";
       const answer = configRoute(request, settingsOf(scope), "kim", workspace === undefined, json);
-      return workspaceReply(scope, "config", request.method, answer);
+      return configReply(scope, request.method, answer);
     },
     (request, { path, workspace }) => {
       if (path !== "/api/spend") return undefined;
@@ -107,7 +110,7 @@ export const config: Feature = {
         "kim",
         json,
       );
-      return workspaceReply(scope, "spend", request.method, answer);
+      return spendReply(scope, request.method, answer);
     },
   ],
 };

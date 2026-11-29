@@ -11,7 +11,10 @@ import {
   type Socket,
 } from "../core.ts";
 import { conversationState } from "../conversation-state.ts";
-import { workspaceReply } from "../workspace-replies.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
+
+const workspaceDeletionReply = workspaceReplyFor("workspace");
+const primaryBotReply = workspaceReplyFor("primary-bot");
 
 /** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
 const primaryHeld: (() => void)[] = [];
@@ -108,7 +111,7 @@ export const workspacesFeature: Feature = {
       const deleting = /^\/api\/workspaces\/([^/]+)\/?$/u.exec(url.pathname);
       if (deleting !== null && request.method === "DELETE") {
         const scope = deleting[1]!;
-        return workspaceReply(scope, "workspace", request.method, deleteWorkspace(scope));
+        return workspaceDeletionReply(scope, request.method, deleteWorkspace(scope));
       }
       return undefined;
     },
@@ -142,7 +145,7 @@ export const workspacesFeature: Feature = {
             send(socket, { type: "session.snapshot", session: sessionOf(socket) });
           return json({ ok: true, conversationId });
         });
-        return workspaceReply(scope, "primary-bot", request.method, answer);
+        return primaryBotReply(scope, request.method, answer);
       }
       return undefined;
     },

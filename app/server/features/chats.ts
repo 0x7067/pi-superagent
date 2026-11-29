@@ -9,7 +9,9 @@
 import { defaultBotPicture, isBotPicture } from "../../../src/protocol.ts";
 import { clearConversationState, conversationState } from "../conversation-state.ts";
 import { send, sendWorkspaceSnapshot, type Feature } from "../core.ts";
-import { workspaceReply } from "../workspace-replies.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
+
+const createReply = workspaceReplyFor("conversation-create");
 
 export const chats: Feature = {
   select() {
@@ -65,7 +67,7 @@ export const chats: Feature = {
       sendWorkspaceSnapshot(socket);
       send(
         socket,
-        await workspaceReply(socket.data.workspace || "repo", "conversation-create", "POST", {
+        await createReply(socket.data.workspace || "repo", "POST", {
           ...result,
           ok: true,
           conversationId: id,

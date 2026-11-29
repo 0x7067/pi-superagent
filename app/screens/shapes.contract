@@ -516,6 +516,7 @@ shape Rule
 // The workspace's Auto Review: on or off, and its Ask first and Allow automatically rules. `confirm` says the Worker
 // held a change that lets more run without asking until the person confirms it.
 shape Rules
+  scope: string
   ok: bool
   error: string
   confirm: bool

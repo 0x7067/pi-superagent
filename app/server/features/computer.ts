@@ -7,7 +7,10 @@
 //                                         `record-stop-40` (with ?description=<words>, only when it carried them).
 import { cors, json, mode, type Feature } from "../core.ts";
 import { CHART } from "../entries.ts";
-import { workspaceReply } from "../workspace-replies.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
+
+const computerStillReply = workspaceReplyFor("computer-still");
+const computerStatusReply = workspaceReplyFor("computer-status");
 
 /** The last call the app made to the browser, as /test/computer reads it. */
 let lastComputer = "";
@@ -31,7 +34,7 @@ async function computerAnswer(
       mode.computer === "asleep"
         ? new Response(null, { status: 204, headers: cors })
         : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
-    return workspaceReply(workspace, "computer-still", "GET", answer);
+    return computerStillReply(workspace, "GET", answer);
   }
   if (rest.startsWith("screen/"))
     return new Response("<!doctype html><title>Screen</title><p>The bot's screen</p>", {
@@ -39,9 +42,8 @@ async function computerAnswer(
     });
   if (rest === "status" && request.method === "GET") {
     const recording = recordings.get(workspace);
-    return workspaceReply(
+    return computerStatusReply(
       workspace,
-      "computer-status",
       "GET",
       json({
         running: mode.computer !== "asleep",
