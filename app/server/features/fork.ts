@@ -2,17 +2,20 @@
 import { conversationState } from "../conversation-state.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
 import { user } from "../entries.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
 import { view } from "./transcripts.ts";
 
 /** The last fork the app asked for, as `/test/forked/<conversation>/<entry>/<direction>` reads it. */
 let lastFork: { conversationId: number; entryId: number; direction: string } | undefined;
+
+const forkReply = workspaceReplyFor("fork");
 
 export const fork: Feature = {
   select() {
     lastFork = undefined;
   },
   commands: {
-    "fork.submit"(socket, command, result) {
+    async "fork.submit"(socket, command, result) {
       if (command.direction === "fail") {
         // What the server refuses: a fork it cannot make says why, in the app's own error line.
         send(socket, {
@@ -49,7 +52,14 @@ export const fork: Feature = {
             title,
           },
         });
-      send(socket, { ...result, ok: true, conversationId: forkedId });
+      send(
+        socket,
+        await forkReply(socket.data.workspace, "POST", {
+          ...result,
+          ok: true,
+          conversationId: forkedId,
+        }),
+      );
     },
   },
   open: [
