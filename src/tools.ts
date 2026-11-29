@@ -25,6 +25,7 @@ import {
   PausedSchedules,
   pauseInstruction,
   replaceWaitingDelivery,
+  requestDeliveryBranchStop,
   routineOf,
   resumeInstruction,
   type ScheduleRecurrence,
@@ -95,7 +96,7 @@ export const MAX_SCHEDULED_PER_CONVERSATION = 50;
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
 /** The schedule a tool task created, so a safe replay returns it instead of creating another. */
-const ScheduleIntent = defineDoc<{ scheduled?: ScheduledInstruction; replacedTask?: TaskId }>({
+const ScheduleIntent = defineDoc<{ scheduled?: ScheduledInstruction; replacedTasks?: TaskId[] }>({
   kind: "app.schedule-intent",
   version: 1,
   scope: "task",
@@ -679,28 +680,40 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
       throw new Error("This session has no Harness to change a schedule with");
     const changedId = `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`;
     const now = api.now();
-    const { scheduled, replacedTask } = await api.commit(async (tx) => {
+    const { scheduled, replacedTasks } = await api.commit(async (tx) => {
       const intent = await tx.doc(ScheduleIntent, api.taskId);
       if (intent.scheduled !== undefined) {
         return {
           scheduled: copyScheduledInstruction(intent.scheduled),
-          replacedTask: intent.replacedTask,
+          replacedTasks: [...(intent.replacedTasks ?? [])],
         };
       }
       const live = await liveDeliveries(tx, api.conversationId);
+      // A prior version could publish the replacement before stopping the old deadline. Finish that committed move
+      // even when recovery let the old occurrence start and hand off a successor in the meantime.
+      const made = live.find(
+        ({ instruction, cancelled }) => instruction.id === changedId && !cancelled,
+      );
+      if (made !== undefined) {
+        const scheduled = made.instruction;
+        const replacedTasks = await requestDeliveryBranchStop(
+          tx,
+          {
+            id: args.id,
+            routine: routineOf(scheduled),
+            conversationId: api.conversationId,
+          },
+          live,
+        );
+        intent.scheduled = scheduled;
+        intent.replacedTasks = replacedTasks;
+        return { scheduled, replacedTasks };
+      }
       const found = live.find(
         ({ instruction, cancelled, started }) =>
           instruction.id === args.id && (!cancelled || started),
       );
-      // A previous version could commit the replacement before recording the old task's stop.
-      const made = live.find(
-        ({ instruction, cancelled }) => instruction.id === changedId && !cancelled,
-      );
       if (found === undefined) {
-        if (made !== undefined) {
-          intent.scheduled = made.instruction;
-          return { scheduled: made.instruction, replacedTask: undefined };
-        }
         const ended = await endedDelivery(tx, api.conversationId, args.id);
         throw endedError(args.id, ended);
       }
@@ -732,14 +745,13 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
         );
       }
 
-      const scheduled =
-        made?.instruction ?? changedInstruction(found.instruction, changedId, args, now);
-      await replaceWaitingDelivery(tx, found, made === undefined ? scheduled : undefined);
+      const scheduled = changedInstruction(found.instruction, changedId, args, now);
+      const replacedTasks = await replaceWaitingDelivery(tx, found, scheduled);
       intent.scheduled = scheduled;
-      intent.replacedTask = found.taskId;
-      return { scheduled, replacedTask: found.taskId };
+      intent.replacedTasks = replacedTasks;
+      return { scheduled, replacedTasks };
     }, context);
-    if (replacedTask !== undefined) await session.abortTask(replacedTask, context);
+    for (const id of replacedTasks) await session.abortTask(id, context);
     return changeResult(scheduled, now);
   },
 });

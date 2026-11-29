@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import { TASK_KIND } from "../src/protocol.ts";
 import {
   DeliverScheduledInstruction,
+  RoutineRuns,
   ScheduleDeliveries,
   type ScheduledInstruction,
 } from "../src/schedule.ts";
@@ -38,7 +39,7 @@ async function open(
   storage: Storage,
   clock: Clock,
   step: FauxResponseStep,
-  changeSchedules = false,
+  changeSchedules: boolean | "legacy" = false,
 ) {
   const faux = fauxProvider();
   faux.setResponses(Array.from({ length: 20 }, () => step));
@@ -46,7 +47,33 @@ async function open(
   models.setProvider(faux.provider);
   const registry = createRegistry();
   let harness: Harness;
-  const tools = changeSchedules ? [createChangeScheduleTool(() => harness)] : [];
+  const change = createChangeScheduleTool(() => harness);
+  const legacyChange: typeof change = {
+    ...change,
+    // The previous tool could publish the replacement separately, without marking the old task for stop.
+    execute: async ({ id }, api, callContext) => {
+      const task = await api.commit(async (tx) => {
+        const { items } = await tx.scanTasks({ kind: TASK_KIND.scheduledDelivery }, 10);
+        const previous = items.find((item) => (item.input as ScheduledInstruction).id === id);
+        if (previous === undefined) throw new Error("Missing the original reminder");
+        const original = previous.input as ScheduledInstruction;
+        await tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            ...original,
+            id: "schedule:" + api.taskId,
+            routine: original.id,
+            runAt: NOW + 7_200_000,
+          },
+          { ownership: { kind: "conversation" }, background: true },
+        );
+        return previous.id;
+      }, callContext);
+      await harness.abortTask(task, callContext);
+      throw new Error("The simulated previous host should have stopped before replying");
+    },
+  };
+  const tools = changeSchedules ? [changeSchedules === "legacy" ? legacyChange : change] : [];
   registry.install(
     defineExtension({ name: "schedule", tasks: [DeliverScheduledInstruction], tools }),
   );
@@ -174,94 +201,108 @@ describe("what an eviction leaves", () => {
     await second.harness.close(context);
   });
 
-  it("recovers the same replacement after dying before the original delivery's abort", async () => {
-    const clock: Clock = { at: NOW };
-    const original = "schedule:original";
-    const crash = crashable(new MemoryStorage(), [
-      (writes) =>
-        writes.some(
-          (write) =>
-            write.type === "task" &&
-            write.value.kind === TASK_KIND.scheduledDelivery &&
-            (write.value.input as ScheduledInstruction).id === original &&
-            write.value.abortRequested === true,
-        ),
-    ]);
-    const first = await open(
-      crash.storage,
-      clock,
-      () =>
-        fauxAssistantMessage(
-          [fauxToolCall("change_schedule", { id: original, delaySeconds: 7200 })],
-          { stopReason: "toolUse" },
-        ),
-      true,
-    );
-    await first.root.commit(
-      (tx) =>
-        tx.createTask(
-          DeliverScheduledInstruction,
-          {
-            id: original,
-            instruction: "Check the oven.",
-            conversationId: first.root.id,
-            runAt: NOW + 60_000,
-          },
-          { ownership: { kind: "conversation" }, background: true },
-        ),
-      context,
-    );
-    const request = await first.root.submit(
-      {
-        type: "input",
-        content: "Move the oven reminder by two hours.",
-        requestId: "move-reminder",
-      },
-      context,
-    );
-    await crash.died();
-    await first.harness.closed;
-
-    crash.revive();
-    clock.at = NOW + 60_000;
-    const second = await open(
-      crash.storage,
-      clock,
-      () => fauxAssistantMessage([fauxText("The reminder moved.")]),
-      true,
-    );
-    try {
-      await drain(second.harness);
-      expect(await second.harness.commit((tx) => tx.submission(request.id), context)).toMatchObject(
-        { status: "done" },
+  it.each([true, "legacy"] as const)(
+    "recovers one replacement after interruption before abort (%s)",
+    async (previousHost) => {
+      const clock: Clock = { at: NOW };
+      const original = "schedule:original";
+      const crash = crashable(new MemoryStorage(), [
+        (writes) =>
+          writes.some(
+            (write) =>
+              write.type === "task" &&
+              write.value.kind === TASK_KIND.scheduledDelivery &&
+              (write.value.input as ScheduledInstruction).id === original &&
+              write.value.abortRequested === true,
+          ),
+      ]);
+      const first = await open(
+        crash.storage,
+        clock,
+        () =>
+          fauxAssistantMessage(
+            [fauxToolCall("change_schedule", { id: original, delaySeconds: 7200 })],
+            { stopReason: "toolUse" },
+          ),
+        previousHost,
       );
-      expect(
-        await second.harness.commit(
+      await first.root.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              id: original,
+              instruction: "Check the oven.",
+              conversationId: first.root.id,
+              runAt: NOW + 60_000,
+              recurrence: { cadence: { unit: "hour", interval: 4 }, timezone: "UTC" },
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        context,
+      );
+      const request = await first.root.submit(
+        {
+          type: "input",
+          content: "Move the oven reminder by two hours.",
+          requestId: "move-reminder",
+        },
+        context,
+      );
+      await crash.died();
+      await first.harness.closed;
+
+      crash.revive();
+      clock.at = NOW + 60_000;
+      const second = await open(
+        crash.storage,
+        clock,
+        () => fauxAssistantMessage([fauxText("The reminder moved.")]),
+        true,
+      );
+      try {
+        await drain(second.harness);
+        expect(
+          await second.harness.commit((tx) => tx.submission(request.id), context),
+        ).toMatchObject({ status: "done" });
+        const originalSubmission = await second.harness.commit(
           (tx) => tx.submissionByRequest(second.root.id, original),
           context,
-        ),
-      ).toBeUndefined();
-      const live = (await second.harness.inspect(context)).tasks.filter(
-        ({ record }) => record.kind === TASK_KIND.scheduledDelivery,
-      );
-      expect(live.map(({ record }) => record.input)).toEqual([
-        expect.objectContaining({
-          routine: original,
-          instruction: "Check the oven.",
-          runAt: NOW + 7_200_000,
-        }),
-      ]);
-      const text = (await entries(second.harness, second.root))
-        .flatMap((entry) => entry.model ?? [])
-        .filter((message) => message.role === "toolResult");
-      expect(text).toEqual([expect.objectContaining({ isError: false })]);
-      const result = JSON.stringify(text[0]?.content);
-      const replacement = live[0]?.record.input as ScheduledInstruction;
-      expect(result).toContain(replacement.id);
-    } finally {
-      await second.harness.close(context);
-    }
-  });
+        );
+        const history = await second.harness.snapshot(
+          RoutineRuns,
+          second.root.id,
+          original,
+          context,
+        );
+        const expectedStatus = previousHost === "legacy" ? "done" : undefined;
+        const expectedOutcomes = previousHost === "legacy" ? [[original, "succeeded"]] : [];
+        expect(originalSubmission?.status).toBe(expectedStatus);
+        expect((history?.runs ?? []).map(({ id, outcome }) => [id, outcome])).toEqual(
+          expectedOutcomes,
+        );
+        const live = (await second.harness.inspect(context)).tasks.filter(
+          ({ record }) => record.kind === TASK_KIND.scheduledDelivery,
+        );
+        expect(live.map(({ record }) => record.input)).toEqual([
+          expect.objectContaining({
+            routine: original,
+            instruction: "Check the oven.",
+            runAt: NOW + 7_200_000,
+          }),
+        ]);
+        const text = (await entries(second.harness, second.root))
+          .flatMap((entry) => entry.model ?? [])
+          .filter((message) => message.role === "toolResult");
+        expect(text).toEqual([expect.objectContaining({ isError: false })]);
+        const result = JSON.stringify(text[0]?.content);
+        const replacement = live[0]?.record.input as ScheduledInstruction;
+        expect(result).toContain(replacement.id);
+      } finally {
+        await second.harness.close(context);
+      }
+    },
+  );
 
   it("delivers a scheduled instruction once, though an eviction cut off its call and then its record", async () => {
     const storage = new MemoryStorage();
