@@ -82,6 +82,7 @@ type SocketHost = {
   readonly findConversation: (id: ConversationId) => Promise<Conversation | undefined>;
   readonly requireConversation: (id: ConversationId) => Promise<Conversation>;
   readonly dispatch: (socket: WebSocket, command: ClientCommand) => Promise<void>;
+  readonly onIdle: () => Promise<void>;
 };
 
 /** Owns app socket commands, presence, and the transcript watches held by the current Worker instance. */
@@ -95,9 +96,21 @@ export class SessionSockets {
     this.#options = options;
   }
 
+  get busy(): boolean {
+    return this.#operations.busy;
+  }
+
+  async #run(socket: WebSocket, operation: () => Promise<void>): Promise<void> {
+    try {
+      await this.#operations.run(socket, operation);
+    } finally {
+      if (!this.busy) await this.#options.onIdle();
+    }
+  }
+
   async receive(socket: WebSocket, message: unknown): Promise<void> {
     try {
-      await this.#operations.run(socket, () => this.#processMessage(socket, message));
+      await this.#run(socket, () => this.#processMessage(socket, message));
     } catch (error) {
       reportError("Session WebSocket message failed", error);
     }
@@ -105,7 +118,7 @@ export class SessionSockets {
 
   async closed(socket: WebSocket, code: number, reason: string): Promise<void> {
     try {
-      await this.#operations.run(socket, () => this.#disconnect(socket));
+      await this.#run(socket, () => this.#disconnect(socket));
     } catch (error) {
       reportError("Session WebSocket close failed", error);
     } finally {
@@ -115,7 +128,7 @@ export class SessionSockets {
 
   async failed(socket: WebSocket, error: unknown): Promise<void> {
     try {
-      await this.#operations.run(socket, async () => {
+      await this.#run(socket, async () => {
         reportError("Session WebSocket failed", error);
         await this.#disconnect(socket);
       });

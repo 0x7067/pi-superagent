@@ -1,4 +1,4 @@
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { applyImmutable, type Op } from "@earendil-works/chord/delta";
@@ -27,9 +27,10 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
+import { computerId } from "../src/computer.ts";
 import { createAgent, createChatHarnessOptions } from "../src/chat.ts";
 import { modelRef } from "../src/model-ref.ts";
-import { alarmAheadOnce } from "./alarm.ts";
+import { alarmAhead, alarmAheadOnce } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
 import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
@@ -2506,6 +2507,74 @@ describe("chat application", () => {
         ({ type }) => type === "error",
       ),
     ).toMatchObject({ error: { code: "invalid_command" } });
+  });
+
+  it("answers a bot deletion before idle maintenance can restart its socket", async () => {
+    const sessionId = uniqueName("delete-receipt-before-maintenance");
+    const chat = await seedSession(sessionId, createChatHarnessOptions(), (harness) =>
+      harness.commit(async (tx) => {
+        const conversation = await tx.createConversation({ ownership: { kind: "ownerless" } });
+        (await tx.doc(PersonChat, conversation.id)).chat = true;
+        return conversation.id;
+      }, BACKGROUND_CONTEXT),
+    );
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const browser = env.BROWSER.getByName(computerId(stub.id.toString())) as unknown as {
+      holdClose(): Promise<void>;
+      awaitClose(): Promise<void>;
+      releaseClose(): Promise<void>;
+    };
+    await browser.holdClose();
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "delete-receipt"),
+      {
+        headers: { Upgrade: "websocket" },
+      },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    type Snapshot = { type: string; session: { conversations: Array<{ id: number }> } };
+    await messages.nextMatching<Snapshot>(({ type }) => type === "session.snapshot");
+    try {
+      socket.send(
+        JSON.stringify({
+          type: "conversation.manage",
+          requestId: "delete",
+          conversationId: chat,
+          action: { kind: "delete" },
+        }),
+      );
+      await browser.awaitClose();
+      await runInDurableObject(stub, (_instance, state) =>
+        state.storage.setAlarm(Date.parse("2099-01-01T00:00:00Z")),
+      );
+      await expect(runDurableObjectAlarm(stub)).resolves.toBe(true);
+      await browser.releaseClose();
+      const snapshot = await messages.nextMatching<Snapshot>(
+        ({ type }) => type === "session.snapshot",
+      );
+      expect(snapshot.session.conversations.map(({ id }) => id)).not.toContain(chat);
+      expect(
+        await messages.nextMatching<{ type: string; requestId?: string; ok?: boolean }>(
+          ({ type, requestId }) => type === "command.result" && requestId === "delete",
+        ),
+      ).toMatchObject({ ok: true });
+      await expect.poll(() => alarmAhead(stub)).toBeLessThan(5_000);
+      await expect(runDurableObjectAlarm(stub)).rejects.toMatchObject({ durableObjectReset: true });
+      const reopened = env.SESSIONS.getByName(sessionName(sessionId));
+      const removed = await runInDurableObject(reopened, async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        return state.storage.sql
+          .exec<{ id: number }>("SELECT id FROM conversations WHERE id = ?", chat)
+          .toArray();
+      });
+      expect(removed).toEqual([]);
+    } finally {
+      await browser.releaseClose();
+      socket.close(1000, "done");
+    }
   });
 
   it("removes a chat of the person's own for good, quietly, and refuses one a fork still reads", async () => {

@@ -92,6 +92,16 @@ export default defineConfig({
               }
               export class BrowserComputer extends DurableObject {
                 run() { throw new Error("The browser is not available in tests"); }
+                holdClose() {
+                  this.closing = new Promise(resolve => { this.closeStarted = resolve; });
+                  this.heldClose = new Promise(resolve => { this.release = resolve; });
+                }
+                awaitClose() { return this.closing; }
+                releaseClose() { this.release?.(); }
+                async close() {
+                  this.closeStarted?.();
+                  await this.heldClose;
+                }
                 async reset() { await this.ctx.storage.put("reset", true); }
                 wasReset() { return this.ctx.storage.get("reset"); }
               }
