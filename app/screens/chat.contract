@@ -3,7 +3,7 @@ use Composer from "./composer.contract"
 use ComputerView from "./computer.contract"
 use DetailsPanel from "./details.contract"
 use AppTile, BotMark, Icon, SidebarToggle, Stamp, LostPill from "./parts.contract"
-use Ack, Apps, ChatMade, Decision, EnsureResult, Execution, Form, FrameStep, Live, Message, Mono, ReplyBlock, SelPart, Time, botJobs, callsNoun, fadein, quoteExcerpt, starterTasks, turn, Bot from "./shapes.contract"
+use Ack, Apps, ChatMade, Decision, Execution, Form, FrameStep, Live, Message, Mono, ReplyBlock, SelPart, Time, botJobs, callsNoun, fadein, quoteExcerpt, starterTasks, turn, Bot from "./shapes.contract"
 use ChipBar, PagePeek from "./switcher.contract"
 
 shape TranscriptPoint
@@ -11,11 +11,16 @@ shape TranscriptPoint
   conversation: number
   entry: number
 
+shape EnsureResult
+  target: TranscriptPoint
+  ok: bool
+  exhausted: bool
+  error: string
+
 members App
   state nearEnd = true
   state transcriptTarget: option<TranscriptPoint> = none
   state transcriptHighlight: option<TranscriptPoint> = none
-  state requestedTarget = ""
   mutation entryAsked as shape EnsureResult then afterEnsureEntry
   // What the reader selected inside a reply: one part per paragraph, joined in order. See markSelection.
   state selEntry = 0
@@ -120,10 +125,10 @@ members App
     transcriptTarget = some(TranscriptPoint(scope=openId, conversation=conversation, entry=entry))
   action requestTargetEntry
     if canSend and targetEntry != 0
-      requestedTarget = targetKey
       send entryAsked = ensureEntry(openId, targetConv, targetEntry)
   action afterEnsureEntry
-    if targetEntry != 0 and requestedTarget == targetKey and (match entryAsked { case some(r) => not r.ok or r.exhausted, case none => false })
+    let exhausted = match entryAsked { case some(r) => r.target.scope == openId and r.target.conversation == targetConv and r.target.entry == targetEntry and (not r.ok or r.exhausted), case none => false }
+    if targetEntry != 0 and exhausted
       abandonTargetEntry()
   action abandonTargetEntry
     transcriptTarget = none

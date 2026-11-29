@@ -2151,6 +2151,7 @@ const sources: Sources = {
   },
   ensureEntry: ([id, conversationId, entryId]) => {
     const done = (ok: boolean, exhausted: boolean, error = ""): Result<"ensureEntry"> => ({
+      target: { scope: id, conversation: conversationId, entry: entryId },
       ok,
       exhausted,
       error,
