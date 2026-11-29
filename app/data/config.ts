@@ -1,6 +1,7 @@
 // Settings → Configuration: the workspace's config override and its weekly spend pool.
 import type { Result, Sources } from "../app.contract.d.ts";
-import type { SettingsSummary, SpendSummary } from "../shared/protocol.ts";
+import type { SpendSummary } from "../shared/protocol.ts";
+import type { SettingsSummary } from "../shared/settings.ts";
 import { authorized, listOf, objectOf, origin, recordOf, scopeApi, textOf } from "./http.ts";
 
 type ConfigView = Result<"readConfig">;

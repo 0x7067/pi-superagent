@@ -36,13 +36,13 @@ import {
   type LibraryItemSummary,
   type ScheduledSummary,
   type SpendSummary,
-  type SettingsSummary,
   type SecureFormSummary,
   type QueuedInput,
   type ServerEvent,
   type VoiceNote,
   type FromPage,
 } from "../protocol.ts";
+import type { SettingsSummary } from "../settings.ts";
 
 /** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
 export interface TranscriptImage {
