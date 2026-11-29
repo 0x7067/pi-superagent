@@ -158,6 +158,39 @@ describe("a person's devices", () => {
     expect(fromPhone[1]).toMatchObject({ id: laptop.id, current: false });
   });
 
+  it("uses one person directory across email case while keeping each sign-in's display name", async () => {
+    const email = person();
+    const alternate = email.toUpperCase();
+    const first = await mint(await signIn(email), "First device");
+    const second = await mint(await signIn(alternate), "Second device");
+    const created = await call("/api/workspaces", {
+      method: "POST",
+      headers: bearer(first.token),
+      body: JSON.stringify({ name: "Shared owner" }),
+    });
+    expect(created.status).toBe(200);
+    const { workspace } = await created.json<{ workspace: { id: string } }>();
+    const scope = `/api/workspaces/${workspace.id}`;
+
+    for (const [device, spelling] of [
+      [first, email],
+      [second, alternate],
+    ] as const) {
+      const headers = bearer(device.token);
+      const visible = await call(`${scope}/sessions`, { headers });
+      expect(visible.status).toBe(200);
+      await visible.body?.cancel();
+      expect((await list(headers)).map(({ id }) => id).sort()).toEqual(
+        [first.id, second.id].sort(),
+      );
+      for (const path of ["/api/identity", `${scope}/identity`]) {
+        const identity = await call(path, { headers });
+        expect(identity.status).toBe(200);
+        expect(await identity.json()).toEqual({ username: spelling.split("@", 1)[0] });
+      }
+    }
+  });
+
   it("refuses a revoked token from the next request on, whether or not it was just admitted", async () => {
     const alice = await signIn(person());
     const kept = await mint(alice);

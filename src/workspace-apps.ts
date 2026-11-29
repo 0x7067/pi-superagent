@@ -1,3 +1,4 @@
+import { noStoreJson as reply } from "./http-response.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import {
@@ -569,9 +570,6 @@ export async function appsOperation(host: AppsHost, request: AppsRequest): Promi
     throw error;
   }
 }
-
-const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 const KINDS: readonly ConnectorInput["kind"][] = ["github", "slack", "http"];
 

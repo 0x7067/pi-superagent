@@ -1,11 +1,9 @@
+import { noStoreJson as reply } from "../http-response.ts";
 import type { Authorization } from "../auth.ts";
 import CONNECTOR from "./connector.mjs?raw";
 
 /** Where the connector is served, under the devices path a device token reaches through Access. */
 export const LAPTOP_CONNECTOR_PATH = "/api/devices/laptop.mjs";
-
-const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 /**
  * A machine's socket to its workspace (ADR 0003): a WebSocket a device token opens, so a person signs a machine in

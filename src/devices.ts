@@ -91,9 +91,6 @@ export type Revocation =
   | { readonly found: false }
   | { readonly found: true; readonly person: string; readonly devices: DeviceListing[] };
 
-/** A person as the directory keys them: their email, trimmed and lowercased, as a workspace's owner is. */
-export const devicePerson = (email: string): string => email.trim().toLowerCase();
-
 /** A label as given at issue: one line, trimmed and bounded; "" when none was given. */
 export const deviceLabel = (value: unknown): string =>
   typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, MAX_DEVICE_LABEL) : "";

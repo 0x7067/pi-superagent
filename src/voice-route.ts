@@ -1,3 +1,4 @@
+import { noStoreJson as reply } from "./http-response.ts";
 import { IDENTITY_HEADER } from "./auth.ts";
 import { boundedBytes } from "./bounded-body.ts";
 import { normalizeUsername } from "./identity.ts";
@@ -13,9 +14,6 @@ import type { RecordedNote, VoiceNoteResult } from "./voice.ts";
 export type VoiceNoteSession = {
   voiceNote(conversationId: number, note: RecordedNote): Promise<VoiceNoteResult>;
 };
-
-const reply = (body: unknown, status: number, headers?: HeadersInit): Response =>
-  Response.json(body, { status, headers: { ...headers, "Cache-Control": "no-store" } });
 
 /**
  * `POST /api/voice-notes?conversationId=<id>&requestId=<id>&durationMs=<ms>&username=<name>`, the recording as the

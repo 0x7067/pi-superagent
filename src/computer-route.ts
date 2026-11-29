@@ -1,3 +1,5 @@
+import type { JsonReply as Reply } from "./http-response.ts";
+
 import type { ComputerAction, ComputerOutcome, ComputerView } from "./computer.ts";
 
 /** The session's side of Settings → Computer, as its Durable Object stub serves it. */
@@ -8,8 +10,6 @@ type ComputerSession = {
     readonly by: string;
   }): Promise<ComputerOutcome>;
 };
-
-type Reply = (body: unknown, status: number, headers?: HeadersInit) => Response;
 
 /**
  * The workspace's computer as Settings → Computer manages it, at `machine` (`computer/` is its browser's take-over

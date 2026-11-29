@@ -1,12 +1,7 @@
+import { personEmail } from "./identity.ts";
 import { decodeBase64Url, encodeBase64Url } from "./base64url.ts";
 import { sameSecret } from "./signatures.ts";
-import {
-  DEVICE_SIGNED_OUT,
-  deviceDirectory,
-  deviceLabel,
-  devicePerson,
-  olderDevicesOf,
-} from "./devices.ts";
+import { DEVICE_SIGNED_OUT, deviceDirectory, deviceLabel, olderDevicesOf } from "./devices.ts";
 import type { SessionIndex } from "./session-index.ts";
 
 /** What the Worker needs to decide who may use the chat API. */
@@ -128,7 +123,7 @@ export async function issuePersonToken(
   const id = crypto.randomUUID();
   const expiresAt = nowSeconds + PERSON_TOKEN_TTL_SECONDS;
   await deviceDirectory(env).recordDevice(
-    devicePerson(email),
+    personEmail(email),
     id,
     deviceLabel(label),
     nowSeconds * 1000,
@@ -224,7 +219,7 @@ async function deviceAdmitted(
   nowMs: number,
 ): Promise<boolean> {
   if (env.SESSION_INDEX === undefined || env.PERSON_TOKEN_SECRET === undefined) return false;
-  const person = devicePerson(claims.email);
+  const person = personEmail(claims.email);
   const refusal = claims.id === undefined ? undefined : `${person}\n${claims.id}`;
   if (refusal !== undefined && refusedDevices.has(refusal)) return false;
   const expiresAt = claims.expiresAt * 1000;
@@ -421,7 +416,7 @@ export function withVerifiedIdentity(request: Request, authorization: Authorizat
     if (authorization.via === "person" && authorization.email !== undefined)
       headers.set(
         DEVICE_HEADER,
-        authorization.device ?? olderDevicesOf(devicePerson(authorization.email)),
+        authorization.device ?? olderDevicesOf(personEmail(authorization.email)),
       );
     const identity = authorization.via === "token" ? "admin token" : authorization.email;
     if (identity !== undefined) headers.set(IDENTITY_HEADER, identity);
