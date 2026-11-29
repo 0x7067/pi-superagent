@@ -712,7 +712,6 @@ shape Live
   library: Lib[]
   pageMessageLimit: number
   forms: Form[]
-  pulseLabel: string
 
 keyframes fadein
   from opacity=0

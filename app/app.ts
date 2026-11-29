@@ -472,7 +472,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   library: [],
   pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
   forms: [],
-  pulseLabel: "",
 });
 
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {

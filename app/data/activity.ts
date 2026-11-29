@@ -34,22 +34,13 @@ const workOf = (
   };
 };
 
-const pulseOf = (units: readonly ActivityUnit[]): string => {
-  const background = units.filter((unit) => unit.section === "working" && unit.role === "subagent");
-  if (background.length === 0) return "";
-  const first = background[0]!;
-  if (background.length === 1)
-    return first.label === "" ? "Subagent working…" : `Subagent: ${first.label}`;
-  return `${background.length} background tasks active`;
-};
-
 /** Project the task graph once for the Activity sheet and sidebar. */
 export function activityView(
   graph: ActivityGraph | undefined,
   conversations: readonly ConversationSummary[],
-): Pick<Result<"follow">, "activityLoaded" | "work" | "pulseLabel"> {
+): Pick<Result<"follow">, "activityLoaded" | "work"> {
   const { loaded, units } = buildActivity(graph);
-  if (units.length === 0) return { activityLoaded: loaded, work: [], pulseLabel: "" };
+  if (units.length === 0) return { activityLoaded: loaded, work: [] };
   const byId = new Map<number, ConversationSummary>();
   for (const summary of conversations) {
     if (!byId.has(summary.id)) byId.set(summary.id, summary);
@@ -57,7 +48,6 @@ export function activityView(
   return {
     activityLoaded: loaded,
     work: units.map((unit) => workOf(unit, byId.get(unit.conversationId))),
-    pulseLabel: pulseOf(units),
   };
 }
 
