@@ -15,7 +15,7 @@ members App
   action afterRename
     renameError = match renamed { case some(r) => r.name == "" ? "Enter a display name" : "", case none => "" }
     if match renamed { case some(r) => r.name != "", case none => false }
-      username = match renamed { case some(r) => r.name, case none => "" }
+      setDisplayName(match renamed { case some(r) => r.name, case none => "" })
       renameDraft = ""
       if routeView(top(nav).name) == "profile"
         back()

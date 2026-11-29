@@ -9,6 +9,7 @@
     "src/triggers.ts": 1542
   },
   "localWrites": [
+    "app/app.contract",
     "app/screens/approval.contract",
     "app/screens/chat.contract",
     "app/screens/composer.contract",

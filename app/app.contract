@@ -848,13 +848,15 @@ component App
     tokenDraft = ""
   action adoptIdentity
     if username == "" and identity.name != ""
-      username = identity.name
+      setDisplayName(identity.name)
+  action setDisplayName(name: string)
+    username = name
   action saveName
     send named = normalizeName(nameDraft)
   action afterName
     nameError = match named { case some(r) => r.name == "" ? "Enter a display name" : "", case none => "" }
     if match named { case some(r) => r.name != "", case none => false }
-      username = match named { case some(r) => r.name, case none => "" }
+      setDisplayName(match named { case some(r) => r.name, case none => "" })
       nameDraft = ""
   action copyShared(id: string, url: string)
     if url != ""
@@ -890,6 +892,8 @@ component App
     let decision = searchParam(top(nav), "decision")
     if oldLink
       nav = open(nav, path("repoChat", routed) + (decision == "" ? "" : `?decision=${decision}`))
+  action selectConversation(id: number)
+    send opened = openConversation(openId, id)
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
       nav = replace(nav, scopePath(scopeId, `/chat/${live.active}`))
@@ -922,7 +926,7 @@ component App
   action shareBot(id: number)
     if live.status == "live" and not submittedPending
       if live.active != id
-        send opened = openConversation(openId, id)
+        selectConversation(id)
       follow(scopePath(scopeId, `/chat/${id}`))
       submitPlainPrompt(id, "Share yourself as a template.")
   // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
@@ -942,7 +946,9 @@ component App
   // Also as the menu opens, so its workspaces show what waits in each now.
   action retrySpaces
     if not pending(spacesAgain)
-      send spacesAgain = retryList()
+      refreshWorkspaces()
+  action refreshWorkspaces
+    send spacesAgain = retryList()
   action newWorkspace
     if not pending(workspaceMade)
       send workspaceMade = createWorkspace(token)
@@ -953,7 +959,7 @@ component App
         nav = push(open(nav, path("workspaceChat", madeSpace, "1")), "/device")
       else
         follow(path("workspaceChat", madeSpace, "1"))
-      send spacesAgain = retryList()
+      refreshWorkspaces()
     // Made or refused, the sheet's return is spent: a later New workspace opens only the workspace.
     deviceAfterMade = false
   members "./screens/activity.contract"
