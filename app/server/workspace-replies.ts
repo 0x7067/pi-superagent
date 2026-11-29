@@ -1,6 +1,6 @@
 import { json, type Feature } from "./core.ts";
 
-// A test can hold a reply even after the workspace has applied the operation.
+// A test can hold a reply after the workspace has handled the operation.
 const heldReplies = new Map<
   string,
   {
@@ -9,41 +9,31 @@ const heldReplies = new Map<
   }
 >();
 
-const resources = [
-  "approval",
-  "approval-rules",
-  "apps",
-  "computer-status",
-  "computer-still",
-  "conversation-create",
-  "config",
-  "hand-back",
-  "primary-bot",
-  "spend",
-  "triggers",
-  "workspace",
-] as const;
-const replyControl = new RegExp(
-  `^/test/workspace-reply/(hold|wait|release)/([^/]+)/(${resources.join("|")})/(GET|PUT|DELETE|POST)$`,
-  "u",
-);
+const resources = new Set<string>();
+const replyControl =
+  /^\/test\/workspace-reply\/(hold|wait|release)\/([^/]+)\/([^/]+)\/(GET|POST|PUT|DELETE)$/u;
 
 const replyKey = (scope: string, resource: string, method: string): string =>
   `${scope}/${resource}/${method}`;
 
-export async function workspaceReply<T>(
-  scope: string,
-  resource: (typeof resources)[number],
-  method: string,
-  answer: T | Promise<T>,
-): Promise<T> {
-  const held = heldReplies.get(replyKey(scope, resource, method));
-  const response = await answer;
-  if (held !== undefined) {
-    held.arrived.resolve();
-    await held.resume.promise;
-  }
-  return response;
+/** Declare the feature's delayable reply before any test can hold it. */
+export function workspaceReplyFor(resource: string) {
+  if (resources.has(resource)) throw new Error(`Duplicate workspace reply resource: ${resource}`);
+  resources.add(resource);
+
+  return async function reply<Reply>(
+    scope: string,
+    method: string,
+    answer: Reply | Promise<Reply>,
+  ): Promise<Reply> {
+    const held = heldReplies.get(replyKey(scope, resource, method));
+    const response = await answer;
+    if (held !== undefined) {
+      held.arrived.resolve();
+      await held.resume.promise;
+    }
+    return response;
+  };
 }
 
 export const workspaceReplies: Feature = {
@@ -56,6 +46,7 @@ export const workspaceReplies: Feature = {
       const control = replyControl.exec(path);
       if (request.method !== "POST" || control === null) return undefined;
       const [, action, scope, resource, method] = control;
+      if (!resources.has(resource)) return undefined;
       const key = replyKey(scope, resource, method);
       if (action === "hold") {
         if (heldReplies.has(key)) return json({ ok: false }, 409);

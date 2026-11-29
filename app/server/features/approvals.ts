@@ -20,10 +20,13 @@ import {
   prepareApprovalRulesRequest,
 } from "../../../src/approval-rules.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
-import { workspaceReply } from "../workspace-replies.ts";
+import { workspaceReplyFor } from "../workspace-replies.ts";
 import { task } from "./activity.ts";
 import { manyActivity } from "./many.ts";
 import { MANY_SCENARIO } from "./many-bots.ts";
+
+const approvalReply = workspaceReplyFor("approval");
+const approvalRulesReply = workspaceReplyFor("approval-rules");
 
 /** The last approval.decide a client sent, and the calls answered in this test. */
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
@@ -287,7 +290,7 @@ export const approvals: Feature = {
         state.refuseNext = false;
         send(
           socket,
-          await workspaceReply(workspace, "approval", "POST", {
+          await approvalReply(workspace, "POST", {
             ...result,
             ok: false,
             error: { code: "refused", message: "This approval was refused." },
@@ -297,7 +300,7 @@ export const approvals: Feature = {
       }
       const { decided } = state;
       decided.add(command.taskId);
-      send(socket, await workspaceReply(workspace, "approval", "POST", { ...result, ok: true }));
+      send(socket, await approvalReply(workspace, "POST", { ...result, ok: true }));
       const activity = activityOf(id, decided);
       if (activity !== undefined)
         for (const peer of workspaceSockets(workspace, id))
@@ -312,9 +315,7 @@ export const approvals: Feature = {
           : request;
       const receipt = { ...result, ...outcome };
       if (command.change === undefined)
-        void workspaceReply(workspace, "approval-rules", "GET", receipt).then((reply) =>
-          send(socket, reply),
-        );
+        void approvalRulesReply(workspace, "GET", receipt).then((reply) => send(socket, reply));
       else send(socket, receipt);
     },
   },
