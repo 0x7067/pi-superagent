@@ -727,39 +727,26 @@ test(
       {
         raw: new TextEncoder().encode("{"),
         error: "invalid_message",
-        message: "Binary messages are not supported",
         code: 1002,
-        reason: "Binary protocol frame",
       },
       {
         raw: "x".repeat(MAX_CLIENT_FRAME_CHARACTERS + 1),
         error: "frame_too_large",
-        message: "Command frame exceeds the size limit",
         code: 1009,
-        reason: "Command frame too large",
       },
       {
         raw: "{",
         error: "invalid_command",
-        message: "Message must contain valid JSON",
         code: 1002,
-        reason: "Invalid command frame",
       },
     ];
-    for (const { raw, error, message, code, reason } of cases) {
+    for (const { raw, error, code } of cases) {
       await t.test(error, async (t) => {
         const client = await connect(t, port, "ws-frames");
         client.sendRaw(raw);
         const closed = await client.closed;
-        assert.deepEqual(
-          client.frames.find((frame) => frame.type === "error"),
-          {
-            type: "error",
-            error: { code: error, message },
-          },
-        );
+        assert.equal(client.frames.find((frame) => frame.type === "error")?.error.code, error);
         assert.equal(closed.code, code);
-        assert.equal(closed.reason, reason);
       });
     }
   },

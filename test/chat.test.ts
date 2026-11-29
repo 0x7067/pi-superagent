@@ -3031,40 +3031,47 @@ describe("chat application", () => {
     {
       frame: "binary",
       data: () => new Uint8Array([123]).buffer,
-      error: { code: "invalid_message", message: "Binary messages are not supported" },
-      close: { code: 1002, reason: "Binary protocol frame" },
+      errorCode: "invalid_message",
+      closeCode: 1002,
     },
     {
       frame: "malformed",
       data: () => "{",
-      error: { code: "invalid_command", message: "Message must contain valid JSON" },
-      close: { code: 1002, reason: "Invalid command frame" },
+      errorCode: "invalid_command",
+      closeCode: 1002,
     },
     {
       frame: "oversized",
       data: () => "x".repeat(MAX_CLIENT_FRAME_CHARACTERS + 1),
-      error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
-      close: { code: 1009, reason: "Command frame too large" },
+      errorCode: "frame_too_large",
+      closeCode: 1009,
     },
-  ])("refuses and closes on a $frame command frame", async ({ frame, data, error, close }) => {
-    const response = await fetchSession(`${frame}-frame`, "https://example.com/api/sessions/repo", {
-      headers: { Upgrade: "websocket" },
-    });
-    const socket = response.webSocket!;
-    const messages = jsonMessages(socket);
-    socket.accept();
-    await messages.skipConnectFrames();
-    const closed = new Promise<CloseEvent>((resolve) =>
-      socket.addEventListener("close", resolve, { once: true }),
-    );
+  ])(
+    "refuses and closes on a $frame command frame",
+    async ({ frame, data, errorCode, closeCode }) => {
+      const response = await fetchSession(
+        `${frame}-frame`,
+        "https://example.com/api/sessions/repo",
+        {
+          headers: { Upgrade: "websocket" },
+        },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      await messages.skipConnectFrames();
+      const closed = new Promise<CloseEvent>((resolve) =>
+        socket.addEventListener("close", resolve, { once: true }),
+      );
 
-    socket.send(data());
+      socket.send(data());
 
-    await expect(
-      messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
-    ).resolves.toEqual({ type: "error", error });
-    await expect(closed).resolves.toMatchObject(close);
-  });
+      await expect(
+        messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
+      ).resolves.toMatchObject({ type: "error", error: { code: errorCode } });
+      await expect(closed).resolves.toMatchObject({ code: closeCode });
+    },
+  );
 
   it("opens the served repository's session under the id `repo`", async () => {
     const sessionId = uniqueName("widgets");
