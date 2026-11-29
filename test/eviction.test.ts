@@ -4,6 +4,7 @@ import {
   fauxAssistantMessage,
   fauxProvider,
   fauxText,
+  fauxToolCall,
   type FauxResponseStep,
 } from "@earendil-works/pi-ai/providers/faux";
 import {
@@ -16,7 +17,12 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { TASK_KIND } from "../src/protocol.ts";
-import { DeliverScheduledInstruction, ScheduleDeliveries } from "../src/schedule.ts";
+import {
+  DeliverScheduledInstruction,
+  ScheduleDeliveries,
+  type ScheduledInstruction,
+} from "../src/schedule.ts";
+import { createChangeScheduleTool } from "../src/tools.ts";
 import { crashable, endsTask, wroteAssistant } from "./crash.ts";
 import { drain } from "./drain.ts";
 
@@ -28,21 +34,30 @@ const NOW = 1_800_000_000_000;
 type Clock = { at: number };
 
 /** A session over the storage the test hands it, answering with one scripted model. */
-async function open(storage: Storage, clock: Clock, step: FauxResponseStep) {
+async function open(
+  storage: Storage,
+  clock: Clock,
+  step: FauxResponseStep,
+  changeSchedules = false,
+) {
   const faux = fauxProvider();
   faux.setResponses(Array.from({ length: 20 }, () => step));
   const models = createModels();
   models.setProvider(faux.provider);
   const registry = createRegistry();
-  registry.install(defineExtension({ name: "schedule", tasks: [DeliverScheduledInstruction] }));
-  const harness = await Harness.open(
+  let harness: Harness;
+  const tools = changeSchedules ? [createChangeScheduleTool(() => harness)] : [];
+  registry.install(
+    defineExtension({ name: "schedule", tasks: [DeliverScheduledInstruction], tools }),
+  );
+  harness = await Harness.open(
     storage,
     // A retry with no backoff: the test moves the clock rather than waiting on it.
     { models, registry, now: () => clock.at, settings: { retry: { baseDelayMs: 0 } } },
     context,
   );
   const root = await harness.root(context, {
-    agent: { model: { provider: "faux", modelId: "faux-1" }, tools: [] },
+    agent: { model: { provider: "faux", modelId: "faux-1" }, tools },
   });
   return { harness, root };
 }
@@ -157,6 +172,95 @@ describe("what an eviction leaves", () => {
     expect(asked).toEqual(["[Alice]\nSay hello", "[Alice]\nSay hello"]);
     expect(kinds(await entries(second.harness, second.root))).toEqual(["pi.user", "pi.assistant"]);
     await second.harness.close(context);
+  });
+
+  it("recovers the same replacement after dying before the original delivery's abort", async () => {
+    const clock: Clock = { at: NOW };
+    const original = "schedule:original";
+    const crash = crashable(new MemoryStorage(), [
+      (writes) =>
+        writes.some(
+          (write) =>
+            write.type === "task" &&
+            write.value.kind === TASK_KIND.scheduledDelivery &&
+            (write.value.input as ScheduledInstruction).id === original &&
+            write.value.abortRequested === true,
+        ),
+    ]);
+    const first = await open(
+      crash.storage,
+      clock,
+      () =>
+        fauxAssistantMessage(
+          [fauxToolCall("change_schedule", { id: original, delaySeconds: 7200 })],
+          { stopReason: "toolUse" },
+        ),
+      true,
+    );
+    await first.root.commit(
+      (tx) =>
+        tx.createTask(
+          DeliverScheduledInstruction,
+          {
+            id: original,
+            instruction: "Check the oven.",
+            conversationId: first.root.id,
+            runAt: NOW + 60_000,
+          },
+          { ownership: { kind: "conversation" }, background: true },
+        ),
+      context,
+    );
+    const request = await first.root.submit(
+      {
+        type: "input",
+        content: "Move the oven reminder by two hours.",
+        requestId: "move-reminder",
+      },
+      context,
+    );
+    await crash.died();
+    await first.harness.closed;
+
+    crash.revive();
+    clock.at = NOW + 60_000;
+    const second = await open(
+      crash.storage,
+      clock,
+      () => fauxAssistantMessage([fauxText("The reminder moved.")]),
+      true,
+    );
+    try {
+      await drain(second.harness);
+      expect(await second.harness.commit((tx) => tx.submission(request.id), context)).toMatchObject(
+        { status: "done" },
+      );
+      expect(
+        await second.harness.commit(
+          (tx) => tx.submissionByRequest(second.root.id, original),
+          context,
+        ),
+      ).toBeUndefined();
+      const live = (await second.harness.inspect(context)).tasks.filter(
+        ({ record }) => record.kind === TASK_KIND.scheduledDelivery,
+      );
+      expect(live.map(({ record }) => record.input)).toEqual([
+        expect.objectContaining({
+          routine: original,
+          instruction: "Check the oven.",
+          runAt: NOW + 7_200_000,
+        }),
+      ]);
+      const text = (await entries(second.harness, second.root))
+        .flatMap((entry) => entry.model ?? [])
+        .filter((message) => message.role === "toolResult");
+      expect(text).toEqual([expect.objectContaining({ isError: false })]);
+      const result = JSON.stringify(text[0]?.content);
+      const replacement = live[0]?.record.input as ScheduledInstruction;
+      expect(result).toContain(replacement.id);
+    } finally {
+      await second.harness.close(context);
+    }
   });
 
   it("delivers a scheduled instruction once, though an eviction cut off its call and then its record", async () => {
