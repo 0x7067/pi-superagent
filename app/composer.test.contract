@@ -1,3 +1,5 @@
+// covers: chat
+
 test "a draft saves a new quote even when delimiter characters move between fields"
   at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}
