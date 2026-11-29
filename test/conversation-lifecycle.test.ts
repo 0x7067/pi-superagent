@@ -12,6 +12,7 @@ import { Harness, MemoryStorage, type ConversationId } from "@earendil-works/pi-
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
+import { createChat } from "../src/person-chat.ts";
 import { admitPrompt } from "../src/prompt-identity.ts";
 import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { uniqueName } from "./names.ts";
@@ -105,6 +106,34 @@ it("closes only the named chat, retains its transcript, and requires explicit pe
     expect(await ask(`Delete chat ${target}.`, "delete", target)).toContain(
       "Queued permanent deletion",
     );
+
+    const { parent, entry, anchor } = await harness.commit(async (tx) => {
+      const parent = await createChat(tx);
+      const entry = await tx.appendEntry(parent.id, { kind: "app.test-entry", data: "fork point" });
+      const anchor = await tx.createTask(Anchor, null, {
+        ownership: { kind: "conversation" },
+        conversationId: root.id,
+      });
+      return { parent: parent.id, entry: entry.id, anchor };
+    }, context);
+    const { fork, child } = await harness.commit(async (tx) => {
+      const fork = await tx.forkConversation(parent, entry, {
+        ownership: { kind: "task", taskId: anchor },
+      });
+      const task = await tx.createTask(Anchor, null, {
+        ownership: { kind: "conversation" },
+        conversationId: parent,
+      });
+      const child = await tx.createConversation({ ownership: { kind: "task", taskId: task } });
+      return { fork: fork.id, child: child.id };
+    }, context);
+    expect(await ask(`Close chat ${parent}`, "close", parent)).toContain(
+      `Conversation ${child} depends on this chat`,
+    );
+    expect(await ask(`Delete chat ${parent}`, "delete", parent)).toContain(
+      `Conversation ${fork} depends on this chat`,
+    );
+    expect(closed).toEqual([target]);
     expect(queued).toEqual([target]);
   } finally {
     await harness.close(context);

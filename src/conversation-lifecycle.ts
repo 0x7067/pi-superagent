@@ -4,11 +4,11 @@ import {
   ROOT_CONVERSATION_ID,
   section,
   type ConversationId,
-  type Cursor,
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf } from "@earendil-works/pi-schema";
+import { firstForkFrom } from "./fork.ts";
 import { isChat, isRootOrTaskOwned } from "./person-chat.ts";
 import { userInputText } from "./protocol.ts";
 import { SandboxAssignment, Subagents } from "./subagents.ts";
@@ -26,18 +26,9 @@ async function dependency(
   id: ConversationId,
   deleting: boolean,
 ): Promise<number | undefined> {
-  if (!deleting) return (await tx.scanConversations({ ownerConversationId: id }, 1)).items[0]?.id;
-
-  let cursor: Cursor | undefined;
-  do {
-    const page = await tx.scanConversations({}, 100, cursor);
-    for (const record of page.items) {
-      if (record.owner?.conversationId === id || record.parent?.conversationId === id)
-        return record.id;
-    }
-    cursor = page.next;
-  } while (cursor !== undefined);
-  return undefined;
+  const owned = (await tx.scanConversations({ ownerConversationId: id }, 1)).items[0]?.id;
+  if (!deleting) return owned;
+  return (await firstForkFrom(tx, id, owned)) ?? owned;
 }
 
 /** An irreversible action requires the person's words, not a model's paraphrase or a quoted transcript. */
