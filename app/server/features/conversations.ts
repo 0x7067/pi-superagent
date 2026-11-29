@@ -2,9 +2,10 @@
 // search across them.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 import { defaultBotPicture } from "../../../src/protocol.ts";
-import { conversationState, MANY_SCENARIO } from "../conversation-state.ts";
-import { json, send, type Feature, type Socket } from "../core.ts";
+import { conversationState } from "../conversation-state.ts";
+import { json, send, workspaceSockets, type Feature, type Socket } from "../core.ts";
 import { append, assistant, range, stamp, user } from "../entries.ts";
+import { MANY_SCENARIO } from "./many-bots.ts";
 import { view } from "./transcripts.ts";
 
 let lastOpened: number | undefined;
@@ -107,9 +108,16 @@ export const conversations: Feature = {
   connected(socket: Socket) {
     if (socket.data.id === "s-page-lost" && socket.data.connection > 1) {
       const session = conversationState(socket.data.workspace, socket.data.id);
-      if (session.heldHistory !== undefined) {
+      const held = session.heldHistory;
+      // The stale reply is for the reconnect after the first socket has closed.
+      if (
+        held !== undefined &&
+        ![...workspaceSockets(socket.data.workspace, socket.data.id)].some(
+          (peer) => peer.data.connection === held.connection && peer.readyState === WebSocket.OPEN,
+        )
+      ) {
         send(socket, {
-          ...session.heldHistory,
+          ...held.receipt,
           ok: true,
           page: { items: [user(2, 1, "Stale reply")] },
         });
@@ -200,7 +208,10 @@ export const conversations: Feature = {
     },
     "conversation.entries"(socket, command, result) {
       if (socket.data.id === "s-page-lost" && socket.data.connection === 1 && command.limit !== 1) {
-        conversationState(socket.data.workspace, socket.data.id).heldHistory = result;
+        conversationState(socket.data.workspace, socket.data.id).heldHistory = {
+          connection: socket.data.connection,
+          receipt: result,
+        };
         return;
       }
       // A page of the stored entries in the range asked for, as many as the limit allows.

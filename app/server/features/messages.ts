@@ -107,11 +107,15 @@ export const messages: Feature = {
         send(socket, { ...result, ok: true, submissionId: 1 });
         return;
       }
-      // A group chat runs no agent: its first bot answers in the group in its own name and picture, as post_to_group
+      // A group chat runs no agent: its first remaining bot answers in the group in its own name and picture, as post_to_group
       // writes it.
       const grouped = personChats.find(({ id }) => id === command.conversationId)?.members;
       if (grouped !== undefined) {
-        const first = grouped[0] ?? 1;
+        const first = grouped.find((member) => !deletedChats.has(member));
+        if (first === undefined) {
+          send(socket, { ...result, ok: true, conversationId: command.conversationId });
+          return;
+        }
         const own = personChats.find(({ id }) => id === first);
         append(socket, command.conversationId, {
           id: 300 + socket.data.next,

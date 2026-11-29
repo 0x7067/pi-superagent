@@ -13,10 +13,11 @@
 //   15 to 28              idle bots, each with a line; 29 Old experiment and 30 Archived scraper are archived
 // approval.decide answers its two calls as the Worker does: the call leaves the graph.
 //   POST /test/said {"id": n, "said": "…"}  the bot of conversation n says a new line, in whichever scenario is open
-//                                           (an s-many bot keeps it, so a later snapshot carries it too).
-import { conversationState, MANY_SCENARIO } from "../conversation-state.ts";
-import { json, mode, sayInRow, workspaceSockets, type Feature, type Socket } from "../core.ts";
+//   ?workspace=<id>                         send it in a named workspace. An s-many bot keeps it for later snapshots.
+import { conversationState } from "../conversation-state.ts";
+import { json, mode, sayInRow, workspaceSockets, type Feature } from "../core.ts";
 import { task } from "./activity.ts";
+import { MANY_SCENARIO } from "./many-bots.ts";
 
 /** The new lines bots 11 to 13 say once the app is connected: results the person has not opened yet. */
 const NEW_LINES: Readonly<Record<number, string>> = {
@@ -33,11 +34,11 @@ function stopUpdates(workspace: string): void {
   updates.delete(workspace);
 }
 
-function say(socket: Socket, id: number, said: string): void {
-  const { workspace, id: scenario } = socket.data;
+function say(workspace: string, scenario: string, id: number, said: string): void {
   const bot = conversationState(workspace, scenario).personChats.find((chat) => chat.id === id);
   if (bot !== undefined) bot.said = said;
-  sayInRow(socket, id, said);
+  const [socket] = workspaceSockets(workspace, scenario);
+  if (socket !== undefined) sayInRow(socket, id, said);
 }
 
 const GATE = {
@@ -177,7 +178,8 @@ export const many: Feature = {
       workspace,
       setTimeout(() => {
         updates.set(workspace, undefined);
-        for (const [id, said] of Object.entries(NEW_LINES)) say(socket, Number(id), said);
+        for (const [id, said] of Object.entries(NEW_LINES))
+          say(workspace, MANY_SCENARIO, Number(id), said);
       }, 400),
     );
   },
@@ -185,8 +187,7 @@ export const many: Feature = {
     (request, { url }) => {
       if (url.pathname !== "/test/said" || request.method !== "POST") return undefined;
       return request.json().then((body: { id: number; said: string }) => {
-        const [socket] = workspaceSockets("", mode.scenario);
-        if (socket !== undefined) say(socket, body.id, body.said);
+        say(url.searchParams.get("workspace") ?? "", mode.scenario, body.id, body.said);
         return json({ ok: true });
       });
     },

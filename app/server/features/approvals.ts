@@ -15,10 +15,10 @@
 // approval (docs/adr/0003-extensions-and-laptops.md): a new extension, its code whole (task 37), and a changed one, its
 // change since the person last approved it (task 38). approval.decide drops the call it answers, as in s-approvals.
 import type { ApprovalRuleSummary } from "../../../src/protocol.ts";
-import { MANY_SCENARIO } from "../conversation-state.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
 import { task } from "./activity.ts";
 import { manyActivity } from "./many.ts";
+import { MANY_SCENARIO } from "./many-bots.ts";
 
 /** The last approval.decide a client sent, and the calls answered in this test. */
 let lastDecided: { taskId: number; decision: string; body?: string } | undefined;
@@ -53,61 +53,65 @@ const GATE = {
 const approvalGraph = (
   decidedTasks: ReadonlySet<number>,
   calls: readonly number[] = [31, 32],
-): unknown => ({
-  tasks: Object.fromEntries(
-    [
-      task(30, "pi.generation", 1, {
-        background: false,
-        state: { status: "waiting", phase: "tools", on: [...calls], policy: "allSettled" },
-      }),
-      task(31, "pi.tool", 1, {
-        background: false,
-        owner: 30,
-        state: GATE,
-        approval: {
-          askedAt: 1_699_997_400_000,
-          kind: "message",
-          action: "gh pr comment",
-          target: "#12",
-          title: "Comment on pull request #12",
-          inputs: [
-            {
-              label: "Message",
-              value: "Thanks for the review, the retry now covers the deploy step.",
-            },
-            {
-              label: "Command",
-              value:
-                'gh pr comment 12 --body "Thanks for the review, the retry now covers the deploy step."',
-            },
-          ],
-          tool: "bash",
-          offerAlways: true,
-        },
-      }),
-      task(32, "pi.tool", 1, {
-        background: false,
-        owner: 30,
-        state: { ...GATE, until: 1_700_003_600_000 },
-        approval: {
-          askedAt: 1_699_999_200_000,
-          kind: "message",
-          action: "post_message",
-          target: "#releases",
-          title: "Post in #releases",
-          inputs: [{ label: "Channel", value: "#releases" }],
-          body: { field: "text", label: "Message", text: "Version 2.4 is out: faster deploys." },
-          tool: "post_message",
-          expiresAt: 1_700_003_600_000,
-          offerAlways: true,
-        },
-      }),
-    ]
-      .map((each) => ({ each, id: (each as { id: number }).id }))
-      .filter(({ id }) => (id === 30 || calls.includes(id)) && !decidedTasks.has(id))
-      .map(({ each, id }) => [String(id), each]),
-  ),
-});
+): unknown => {
+  const waiting = calls.filter((id) => !decidedTasks.has(id));
+  if (waiting.length === 0) return { tasks: {} };
+  return {
+    tasks: Object.fromEntries(
+      [
+        task(30, "pi.generation", 1, {
+          background: false,
+          state: { status: "waiting", phase: "tools", on: waiting, policy: "allSettled" },
+        }),
+        task(31, "pi.tool", 1, {
+          background: false,
+          owner: 30,
+          state: GATE,
+          approval: {
+            askedAt: 1_699_997_400_000,
+            kind: "message",
+            action: "gh pr comment",
+            target: "#12",
+            title: "Comment on pull request #12",
+            inputs: [
+              {
+                label: "Message",
+                value: "Thanks for the review, the retry now covers the deploy step.",
+              },
+              {
+                label: "Command",
+                value:
+                  'gh pr comment 12 --body "Thanks for the review, the retry now covers the deploy step."',
+              },
+            ],
+            tool: "bash",
+            offerAlways: true,
+          },
+        }),
+        task(32, "pi.tool", 1, {
+          background: false,
+          owner: 30,
+          state: { ...GATE, until: 1_700_003_600_000 },
+          approval: {
+            askedAt: 1_699_999_200_000,
+            kind: "message",
+            action: "post_message",
+            target: "#releases",
+            title: "Post in #releases",
+            inputs: [{ label: "Channel", value: "#releases" }],
+            body: { field: "text", label: "Message", text: "Version 2.4 is out: faster deploys." },
+            tool: "post_message",
+            expiresAt: 1_700_003_600_000,
+            offerAlways: true,
+          },
+        }),
+      ]
+        .map((each) => ({ each, id: (each as { id: number }).id }))
+        .filter(({ id }) => id === 30 || waiting.includes(id))
+        .map(({ each, id }) => [String(id), each]),
+    ),
+  };
+};
 
 /** s-question's question, which the bot of the main conversation asked with `ask`, until the person answers it. */
 const questionGraph = (decidedTasks: ReadonlySet<number>): unknown => ({
@@ -148,6 +152,7 @@ const questionGraph = (decidedTasks: ReadonlySet<number>): unknown => ({
 /** s-extension's two extensions waiting for the person's approval, without the ones they answered. */
 const extensionGraph = (decidedTasks: ReadonlySet<number>): unknown => {
   const waiting = [37, 38].filter((id) => !decidedTasks.has(id));
+  if (waiting.length === 0) return { tasks: {} };
   return {
     tasks: Object.fromEntries([
       [

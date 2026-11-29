@@ -24,6 +24,9 @@ async function connect(t, port, workspace, username = "kim") {
   await first.promise;
   return {
     frames,
+    close() {
+      socket.close();
+    },
     send(fields) {
       socket.send(JSON.stringify(fields));
     },
@@ -395,12 +398,23 @@ test(
         )
         .at(-1);
     assert.equal(lastActivity(peer).tasks["31"], undefined);
+    assert.deepEqual(lastActivity(peer).tasks["30"].state.on, [32]);
     assert.ok(lastActivity(other).tasks["31"]);
     assert.equal(
       other.frames.some(({ type }) => type === "session.activity"),
       false,
     );
     const reconnected = await connect(t, port, "ws-other");
+    assert.ok(lastActivity(reconnected).tasks["31"]);
+    const finalDecision = await first.command({
+      type: "approval.decide",
+      taskId: 32,
+      decision: "deny",
+    });
+    assert.equal(finalDecision.ok, true);
+    await peer.command(rules);
+    assert.deepEqual(lastActivity(peer).tasks, {});
+    assert.deepEqual(lastActivity(await connect(t, port, "ws-first")).tasks, {});
     assert.ok(lastActivity(reconnected).tasks["31"]);
   },
 );
@@ -584,6 +598,12 @@ test(
     assert.equal(saw(other, "first-history"), false);
     assert.equal(saw(other, "other-history"), false);
 
+    const parallelTab = await connect(t, port, "ws-first");
+    await parallelTab.command(barrier);
+    assert.equal(saw(parallelTab, "first-history"), false);
+    first.close();
+    other.close();
+    await Promise.all([first.closed, other.closed]);
     const firstAgain = await connect(t, port, "ws-first");
     const otherAgain = await connect(t, port, "ws-other");
     await Promise.all([firstAgain.command(barrier), otherAgain.command(barrier)]);
@@ -592,3 +612,103 @@ test(
     assert.equal(saw(otherAgain, "other-history"), true);
   },
 );
+
+test(
+  "extension decisions clear completed fixture activity before reconnect",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-extension");
+    await createWorkspace(t, port, "ws-first");
+    const first = await connect(t, port, "ws-first");
+    const snapshotTasks = (client) =>
+      client.frames.find(({ type }) => type === "session.snapshot").session.activity.tasks;
+    assert.deepEqual(snapshotTasks(first)["36"].state.on, [37, 38]);
+    for (const taskId of [37, 38]) {
+      const reply = await first.command({ type: "approval.decide", taskId, decision: "deny" });
+      assert.equal(reply.ok, true);
+    }
+    first.close();
+    await first.closed;
+    assert.deepEqual(snapshotTasks(await connect(t, port, "ws-first")), {});
+  },
+);
+
+test(
+  "fixture bot previews persist with no socket and stay in their workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-many");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const say = async (said) => {
+      const response = await request(t, port, "/test/said?workspace=ws-first", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: 7, said }),
+      });
+      assert.equal(response.status, 200);
+    };
+    const preview = (client) =>
+      client.frames
+        .find(({ type }) => type === "session.snapshot")
+        .session.conversations.find(({ id }) => id === 7).said;
+    await say("A line before the first connection");
+    const first = await connect(t, port, "ws-first");
+    const other = await connect(t, port, "ws-other");
+    assert.equal(preview(first), "A line before the first connection");
+    assert.notEqual(preview(other), preview(first));
+    await say("A line with the workspace connected");
+    const barrier = {
+      type: "conversation.entries",
+      conversationId: 1,
+      order: "ascending",
+      limit: 1,
+    };
+    await Promise.all([first.command(barrier), other.command(barrier)]);
+    const heard = (client) =>
+      client.frames.some(
+        ({ type, conversation }) =>
+          type === "conversation.created" &&
+          conversation.id === 7 &&
+          conversation.said === "A line with the workspace connected",
+      );
+    assert.equal(heard(first), true);
+    assert.equal(heard(other), false);
+  },
+);
+
+test("deleted fixture group members stop answering messages", { timeout: 10_000 }, async (t) => {
+  const port = await startFixture(t, "s-many");
+  await createWorkspace(t, port, "ws-first");
+  await createWorkspace(t, port, "ws-other");
+  const first = await connect(t, port, "ws-first");
+  const other = await connect(t, port, "ws-other");
+  const remove = async (conversationId) =>
+    assert.equal(
+      (
+        await first.command({
+          type: "conversation.manage",
+          conversationId,
+          action: { kind: "delete" },
+        })
+      ).ok,
+      true,
+    );
+  const prompt = { type: "prompt.submit", conversationId: 10, content: "Who can take this?" };
+  const replies = (client) =>
+    client.frames.flatMap(({ type, conversationId, ops }) =>
+      type === "conversation.ops" && conversationId === 10
+        ? ops.flatMap(([, , , , entries]) =>
+            entries.filter(({ kind }) => kind === "app.bot-post").map(({ data }) => data.from),
+          )
+        : [],
+    );
+  await remove(7);
+  assert.equal((await first.command(prompt)).ok, true);
+  assert.equal((await other.command(prompt)).ok, true);
+  assert.deepEqual(replies(first), [11]);
+  assert.deepEqual(replies(other), [7]);
+  await remove(11);
+  assert.equal((await first.command(prompt)).ok, true);
+  assert.deepEqual(replies(first), [11]);
+});
