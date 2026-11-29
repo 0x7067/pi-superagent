@@ -1,4 +1,4 @@
-// covers: dialogs home chats conversations
+// covers: dialogs home chats conversations composer
 // The four things a person may do to a chat they started: rename it, hide it, pin it, delete it. Each lives in the
 // row's own menu — the platform's own, opened by a long press (a right click here) or the row's swipe — and each is
 // the platform's own alert where it asks: the name in a field, and the deletion behind a confirmation that names what
