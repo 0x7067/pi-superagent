@@ -70,11 +70,18 @@ members App
   write("app/screens/nested/shapes.contract", "");
   write(
     "app/screens/routines.contract",
-    'use Chat from "../screens/chat.contract"\nuse Shapes from "./nested/shapes.contract"\n',
+    `use Chat from "../screens/chat.contract"
+use Shapes from "./nested/shapes.contract"
+members App
+  action leave
+    nav = back(nav)
+`,
   );
   write(
     "app/app.contract",
     `use Chat from "./screens/chat.contract"
+routes nav
+  home "/"
 component App
     action changeElsewhere
         if true
@@ -86,12 +93,13 @@ component App
   assert.equal(invalid.status, 1, invalid.stderr);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/chat\.contract/);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/nested\/shapes\.contract/);
+  assert.match(invalid.stderr, /routines\.contract:5 writes nav, owned by app\/app\.contract/);
   assert.match(
     invalid.stderr,
-    /app\/app\.contract:5 writes message, owned by .*composer\.contract/,
+    /app\/app\.contract:7 writes message, owned by .*composer\.contract/,
   );
   assert.match(
     invalid.stderr,
-    /app\/app\.contract:6 writes submitted, owned by .*composer\.contract/,
+    /app\/app\.contract:8 writes submitted, owned by .*composer\.contract/,
   );
 });

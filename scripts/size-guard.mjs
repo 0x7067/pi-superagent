@@ -39,6 +39,7 @@ const membersByFile = new Map();
 // are action statements, and both their targets and declarations occupy the start of a line.
 function appMembers(text) {
   const slots = [];
+  const routeStacks = [];
   const writes = [];
   let memberIndent;
   let inApp = false;
@@ -48,6 +49,8 @@ function appMembers(text) {
     if (content === "" || content.startsWith("//")) continue;
     const indent = line.length - content.length;
     if (indent === 0) {
+      const routeStack = /^routes\s+([\p{ID_Start}_]\p{ID_Continue}*)\s*$/u.exec(content);
+      if (routeStack) routeStacks.push(routeStack[1]);
       inApp = /^(?:component|members)[ \t]+App\s*$/u.test(content);
       memberIndent = undefined;
       inAction = false;
@@ -63,7 +66,7 @@ function appMembers(text) {
       }
     }
   }
-  return { slots, writes };
+  return { slots, routeStacks, writes };
 }
 for (const path of files) {
   let text;
@@ -103,6 +106,9 @@ for (const path of Object.keys(limits.files))
     problems.push(`scripts/size-limits.json names ${path}, which is gone: remove its ceiling.`);
 
 const ownedSlots = new Map();
+for (const [path, { routeStacks }] of membersByFile)
+  for (const stack of routeStacks) ownedSlots.set(stack, path);
+
 for (const path of limits.localWrites ?? []) {
   const members = membersByFile.get(path);
   if (!members?.slots.length) {

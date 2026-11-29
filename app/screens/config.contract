@@ -1,5 +1,5 @@
 use Stamp from "./parts.contract"
-use Config, Live, Mono, Time, WorkspaceReply, routeView, scopePath from "./shapes.contract"
+use Config, Live, Mono, Time, WorkspaceReply, routeView from "./shapes.contract"
 
 members App
   // The name a person types to confirm deleting the workspace, and why the last deletion was refused.
@@ -37,7 +37,7 @@ members App
   task configOpening when routeView(top(nav).name) == "config" and not blocked key=`config-${token}-${top(nav).id}-${scopeId}`
     after(1, loadConfig)
   action openConfig
-    nav = push(nav, scopePath(scopeId, "/config"))
+    openWorkspaceSheet("/config")
   action loadConfig
     if settingsScope != scopeId
       settingsScope = scopeId
