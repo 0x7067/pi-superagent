@@ -5,6 +5,7 @@
 //        does without its AI binding.
 //   GET /test/voice/<type>                            200 only when the last voice note was sent as that media type with
 //                                                     a body, under a request id.
+//   POST /test/voice/refuse                         finishes the upload held by the held-refusal mode.
 import { json, mode, received, workspaceSockets, type Feature } from "../core.ts";
 import { append } from "../entries.ts";
 
@@ -13,9 +14,13 @@ const VOICE_TRANSCRIPT = "Remind me to call Ana at five.";
 /** The last voice note the app sent: its media type, size and request id. */
 let lastVoice = { type: "", bytes: 0, requestId: "" };
 const noteCounts = new Map<string, number>();
+const unavailable = () =>
+  json({ ok: false, error: "Voice notes are not set up for this workspace." }, 422);
+let refuseHeld: (() => void) | undefined;
 
 export const voice: Feature = {
   select() {
+    refuseHeld?.();
     noteCounts.clear();
     lastVoice = { type: "", bytes: 0, requestId: "" };
   },
@@ -24,6 +29,11 @@ export const voice: Feature = {
   },
   open: [
     (request, { url }) => {
+      if (url.pathname === "/test/voice/refuse" && request.method === "POST") {
+        if (refuseHeld === undefined) return json({ ok: false }, 409);
+        refuseHeld();
+        return json({ ok: true });
+      }
       const voiced = /^\/test\/voice\/(.+)$/.exec(url.pathname);
       if (voiced !== null && request.method === "GET") {
         const holds =
@@ -39,18 +49,24 @@ export const voice: Feature = {
     (request, { url, path: apiPath, workspace = "" }) => {
       if (apiPath === "/api/voice-notes" && request.method === "POST") {
         received.set("voice-notes", (received.get("voice-notes") ?? 0) + 1);
-        return request.arrayBuffer().then((body) => {
+        return request.arrayBuffer().then(async (body) => {
           const conversationId = Number(url.searchParams.get("conversationId"));
           lastVoice = {
             type: (request.headers.get("Content-Type") ?? "").split(";")[0]!.trim(),
             bytes: body.byteLength,
             requestId: url.searchParams.get("requestId") ?? "",
           };
-          if (mode.voice === "unavailable")
-            return json(
-              { ok: false, error: "Voice notes are not set up for this workspace." },
-              422,
-            );
+          if (mode.voice === "held-refusal") {
+            if (refuseHeld !== undefined) return json({ ok: false }, 409);
+            const held = Promise.withResolvers<void>();
+            refuseHeld = () => {
+              refuseHeld = undefined;
+              held.resolve();
+            };
+            await held.promise;
+            return unavailable();
+          }
+          if (mode.voice === "unavailable") return unavailable();
           if (body.byteLength === 0)
             return json({ ok: false, error: "That recording is empty." }, 422);
           const voiceNotes = (noteCounts.get(workspace) ?? 0) + 1;

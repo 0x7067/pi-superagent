@@ -4,6 +4,11 @@ use MediaRecorderInfo, RecordedMedia, mediaRecorderState, startMediaRecorder, st
 use Icon from "./parts.contract"
 use Ack, ComposerDraft, Forked, Live, Prepared, RestoredShots, Shot, VoiceSent, fadein, routeView, scopePath from "./shapes.contract"
 
+shape VoiceProblem
+  scope: string
+  conversation: number
+  text: string
+
 members App
   state recoveringShotDraft = ""
   state recoveringShotSequence = 0
@@ -14,8 +19,10 @@ members App
   state voiceScope = ""
   state voiceConversation = 0
   state voiceTakes = 0
-  state voiceDiscard = false
-  state voiceProblem = ""
+  state voiceSending = false
+  state voiceToken = ""
+  state voiceAuthor = ""
+  state voiceProblems: VoiceProblem[] = []
   state savingDraftKey = ""
   state restoredDraftSeq = 0
   state handledWorkspaceReset = 0
@@ -36,9 +43,11 @@ members App
   mutation parkedDraft as shape Ack
   mutation restoredShots as shape RestoredShots then afterRestoredShots
   mutation forked as shape Forked then afterForked
-  derive voiceHere = voiceScope == openId and voiceConversation == live.active
-  derive voiceError = voiceHere ? voiceProblem : ""
-  derive recordingVoice = voiceHere and voiceRecorder != ""
+  derive voiceRoute = routeView(top(nav).name)
+  derive voiceVisible = (voiceRoute == "chat" or voiceRoute == "session") and not forking
+  derive voiceHere = voiceVisible and voiceScope == openId and voiceConversation == live.active
+  derive voiceError = match voiceProblems.filter(p => p.scope == openId and p.conversation == live.active).at(0) { case some(p) => p.text, case none => "" }
+  derive recordingVoice = voiceHere and voiceRecorder != "" and not pending(voiceSaved)
   derive voiceBusy = pending(voiceOpened) or pending(voiceStarted) or pending(voiceSaved) or pending(voiceSent)
   // The take's length as the recorder counts it, held at the five minutes it stops itself at.
   derive voiceSeconds = floor(min(voiceRec.duration, 300000) / 1000)
@@ -58,7 +67,7 @@ members App
   // clears it in the same breath, which is why a sent message leaves no draft behind.
   task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
     after(1, clearWorkspaceAfterReset)
-  task leavingVoice when voiceScope != "" and (voiceScope != openId or (live.active != 0 and voiceConversation != live.active)) key=`${openId}|${live.active}`
+  task leavingVoice when voiceScope != "" and not voiceSending and (not voiceVisible or voiceScope != openId or (live.active != 0 and voiceConversation != live.active)) key=`${top(nav).id}|${live.active}`
     after(1, leaveVoice)
   task changingComposer when live.active != 0 and not composerHere key=`${openId}|${live.active}`
     after(1, selectComposer)
@@ -89,11 +98,10 @@ members App
   // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
   // the Worker transcribes it and the transcript arrives as the person's message.
   action recordVoice
-    if canSend and live.active != 0 and voiceRecorder == "" and not voiceBusy
+    if voiceVisible and canSend and live.active != 0 and voiceRecorder == "" and not voiceBusy
       voiceScope = openId
       voiceConversation = live.active
-      voiceProblem = ""
-      voiceDiscard = false
+      setVoiceProblem(openId, live.active, "")
       haptic("impact-light")
       send voiceOpened = getUserMedia(audio=true)
   action voiceArm
@@ -122,30 +130,41 @@ members App
     change(voiceNoMicrophone)
   action voiceNoMicrophone
     if voiceHere
-      voiceProblem = "The microphone is not available. Allow it for this app, or type the message."
+      setVoiceProblem(voiceScope, voiceConversation, "The microphone is not available. Allow it for this app, or type the message.")
+    clearVoiceOwner()
   task voiceNotStarted when failed(voiceStarted) key=true
     change(voiceAbandon)
   action voiceAbandon
     if voiceHere
-      voiceProblem = "The recording could not start."
+      setVoiceProblem(voiceScope, voiceConversation, "The recording could not start.")
     if voiceTrack != ""
       send voiceEnded = stopTrack(track=voiceTrack)
     voiceTrack = ""
-  // Leaving the composer ends its take. Any pending permission, recorder or upload reply keeps its original owner.
-  action leaveVoice
+    clearVoiceOwner()
+  action setVoiceProblem(scope: string, conversation: number, text: string)
+    let others = voiceProblems.filter(p => p.scope != scope or p.conversation != conversation)
+    voiceProblems = text == "" ? others : others.concat([VoiceProblem(scope=scope, conversation=conversation, text=text)])
+  action clearVoiceOwner
     voiceScope = ""
     voiceConversation = 0
-    voiceProblem = ""
+    voiceSending = false
+    voiceToken = ""
+    voiceAuthor = ""
+  action leaveVoice
+    clearVoiceOwner()
     if voiceRecorder != "" and not pending(voiceSaved)
       send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+  // With Send pressed, file finalization and the upload belong to the origin through their last reply.
   action sendVoice
     if recordingVoice
+      voiceSending = true
+      voiceToken = token
+      voiceAuthor = who
       haptic("impact-light")
       send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
   action discardVoice
     if recordingVoice
-      voiceDiscard = true
-      send voiceSaved = stopMediaRecorder(recorder=voiceRecorder)
+      leaveVoice()
   action voiceFiled
     if voiceTrack != ""
       send voiceEnded = stopTrack(track=voiceTrack)
@@ -153,19 +172,22 @@ members App
     voiceRecorder = ""
     match voiceSaved
       case some(m)
-        if voiceHere and not voiceDiscard
-          nearEnd = true
-          send voiceSent = sendVoiceNote(openId, token, scopeId, live.active, who, m.path, m.mimeType, m.duration, m.size)
+        if voiceSending
+          if voiceHere
+            nearEnd = true
+          let workspace = voiceScope == "repo" ? "" : voiceScope
+          send voiceSent = sendVoiceNote(voiceScope, voiceToken, workspace, voiceConversation, voiceAuthor, m.path, m.mimeType, m.duration, m.size)
       case none
-        if voiceHere
-          voiceProblem = "The recording could not be saved."
+        if voiceSending
+          setVoiceProblem(voiceScope, voiceConversation, "The recording could not be saved.")
+          clearVoiceOwner()
   action afterVoiceSent
-    if voiceHere
-      match voiceSent
-        case some(r)
-          voiceProblem = r.ok ? "" : r.error
-        case none
-          voiceProblem = "The voice note was not sent."
+    match voiceSent
+      case some(r)
+        setVoiceProblem(voiceScope, voiceConversation, r.ok ? "" : r.error)
+      case none
+        setVoiceProblem(voiceScope, voiceConversation, "The voice note was not sent.")
+    clearVoiceOwner()
   action editForkDirection(v: string)
     forkDirection = v
   action cancelFork
@@ -216,6 +238,7 @@ members App
     handledWorkspaceReset = live.workspaceResetSeq
     recoveringShotDraft = ""
     parkedDrafts = parkedDrafts.filter(d => d.scope != openId)
+    voiceProblems = voiceProblems.filter(p => p.scope != openId)
     let paths = shots.map(s => s.path)
     message = ""
     shots = []

@@ -1,4 +1,4 @@
-// covers: composer
+// covers: composer home
 // A voice note: recorded in the composer, sent as audio, and shown as the person's words with its length.
 // The person has allowed the microphone. At the default `prompt`, the request waits on a permission ticket the test
 // never answers, and the microphone never opens.
@@ -122,3 +122,73 @@ test "a voice take does not follow navigation to another bot in the same workspa
   expect tree missing "voice-recording"
   expect enabled "voice-record"
   request GET "/test/received/voice-notes/0"
+
+test "opening the bot directory discards an unsent take even when returning to the same conversation"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "voice-record"
+  clock until state recordingVoice == true within 15000
+  tap "all-bots"
+  clock settle
+  expect tree has "bots-screen"
+  tap "az-1"
+  clock settle
+  expect tree missing "voice-recording"
+  expect enabled "voice-record"
+  request GET "/test/received/voice-notes/0"
+
+test "a voice note sent before changing bots arrives once in its original conversation"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "voice-record"
+  clock until state recordingVoice == true within 15000
+  clock +1000
+  tap "voice-send"
+  tap "all-bots"
+  tap "az-40"
+  clock settle
+  clock until state live.active == 40 within 15000
+  expect tree missing "voice-label-701"
+  tap "all-bots"
+  tap "az-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  expect text "text-701-0" == "Remind me to call Ana at five."
+  request GET "/test/received/voice-notes/1"
+
+test "a late voice refusal waits in the conversation where Send was pressed"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-chats", "voice": "held-refusal"}
+  request POST "/api/workspaces" {"id": "ws-voice-destination"}
+  request POST "/api/workspaces" {"id": "ws-voice-origin"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-voice-origin"
+  tap "voice-record"
+  clock until state recordingVoice == true within 15000
+  clock +1000
+  tap "voice-send"
+  clock until state voiceSentPending == true within 15000
+  tap "header-title"
+  tap "menu-workspace-ws-voice-destination"
+  clock until state scopeId == "ws:ws-voice-destination" within 15000
+  request POST "/test/voice/refuse" {}
+  clock until state voiceBusy == false within 15000
+  expect tree missing "voice-error"
+  tap "header-title"
+  tap "menu-workspace-ws-voice-origin"
+  clock until state scopeId == "ws:ws-voice-origin" within 15000
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect text "voice-error" == "Voice notes are not set up for this workspace."
+  request GET "/test/received/voice-notes/1"
