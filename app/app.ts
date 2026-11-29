@@ -1731,6 +1731,8 @@ const follow = (
   return fetch(`${socketOrigin}${scopeApi(scope)}/sessions/repo?${query.toString()}`, {
     exactStream(event, socket) {
       if (event.type === "open" && socket !== undefined) {
+        // Reopening the same workspace can replace a stream without its close event.
+        current.acknowledgements.drop();
         current.pages.clear();
         current.pageFrames.resetConnection();
         current.generation = attempt;

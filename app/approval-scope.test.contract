@@ -102,3 +102,27 @@ test "an unanswered call is available again after switching away before its rece
   expect text "approval-error" == "The session is not connected"
   tap "approval-allow"
   clock until state live.decisions.length == 1 within 15000
+
+test "a fresh connection to the same workspace releases an unanswered approval"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/test/approvals/refuse-next/ws-approval-a"
+  request POST "/test/workspace-reply/hold/ws-approval-a/approval/POST"
+  reload
+  clock settle
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-allow"
+  request POST "/test/workspace-reply/wait/ws-approval-a/approval/POST"
+  type "root" "/"
+  clock until state atEntry == true within 15000
+  request POST "/test/workspace-reply/release/ws-approval-a/approval/POST"
+  type "root" "/ws/ws-approval-a/chat/1"
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  clock until state decidedPending == false within 15000
+  expect text "deck-count" == "2 waiting"
+  tap "approval-allow"
+  clock until state live.decisions.length == 1 within 15000
