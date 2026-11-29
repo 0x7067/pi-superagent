@@ -1801,6 +1801,58 @@ describe("the schedule tools", () => {
     }
   });
 
+  it("replaces a recurring delivery whose old deadline arrives as the change is published", async () => {
+    const { faux, session, deliver, ask, results, live, setClock } = await openScheduleTools();
+    const original = "schedule:oven";
+    const due = NOW + 60_000;
+    faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("change_schedule", { id: original, delaySeconds: 3600 })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Moved the oven check.")]),
+      fauxAssistantMessage([fauxText("The old oven check fired.")]),
+    ]);
+    const publication = session.observeCommits({
+      advance: ({ changes }) => {
+        if (
+          !changes.some((change) => {
+            if (
+              change.type !== "task" ||
+              change.value.kind !== DeliverScheduledInstruction.definition.name
+            )
+              return false;
+            const input = change.value.input as ScheduledInstruction;
+            return input.routine === original && input.runAt === NOW + 3_600_000;
+          })
+        )
+          return;
+        setClock(due);
+        queueMicrotask(() => session.resume());
+      },
+      end: () => {},
+    });
+    try {
+      await deliver({
+        id: original,
+        instruction: "Check the oven.",
+        runAt: due,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await drain(session);
+      await ask("Move the oven check back by an hour.");
+      await drain(session);
+
+      expect((await results()).at(-1)).toMatchObject({ isError: false });
+      expect((await live()).map(({ input }) => (input as ScheduledInstruction).runAt)).toEqual([
+        NOW + 3_600_000,
+      ]);
+    } finally {
+      publication.detach();
+      await session.close(context);
+    }
+  });
+
   it("moves a deadline without losing the instruction, and refuses a past deadline and an id that changed", async () => {
     const { faux, session, deliver, ask, results, live } = await openScheduleTools();
     faux.setResponses([

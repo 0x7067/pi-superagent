@@ -1046,6 +1046,22 @@ async function requestDeliveryStop(tx: Tx, selected: readonly LiveDelivery[]): P
   return waiting;
 }
 
+/** Replace a waiting delivery and stop its old deadline in the same commit. */
+export async function replaceWaitingDelivery(
+  tx: Tx,
+  previous: LiveDelivery,
+  replacement?: ScheduledInstruction,
+): Promise<void> {
+  if (replacement !== undefined) {
+    await tx.createTask(DeliverScheduledInstruction, replacement, {
+      ownership: { kind: "conversation" },
+      conversationId: replacement.conversationId,
+      background: true,
+    });
+  }
+  await requestDeliveryStop(tx, [previous]);
+}
+
 type InstructionTarget = string | { readonly routineId: string };
 
 const matchesInstruction = (
