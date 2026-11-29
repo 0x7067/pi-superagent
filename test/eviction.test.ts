@@ -24,7 +24,7 @@ import {
   type ScheduledInstruction,
 } from "../src/schedule.ts";
 import { createChangeScheduleTool } from "../src/tools.ts";
-import { crashable, endsTask, wroteAssistant } from "./crash.ts";
+import { type Boundary, crashable, endsTask, wroteAssistant } from "./crash.ts";
 import { drain } from "./drain.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -215,6 +215,18 @@ describe("what an eviction leaves", () => {
               (write.value.input as ScheduledInstruction).id === original &&
               write.value.abortRequested === true,
           ),
+        ...(previousHost === "legacy"
+          ? [
+              ((writes) =>
+                writes.some(
+                  (write) =>
+                    write.type === "task" &&
+                    write.value.kind === TASK_KIND.scheduledDelivery &&
+                    (write.value.input as ScheduledInstruction).id === original &&
+                    write.value.state.status === "terminal",
+                )) satisfies Boundary,
+            ]
+          : []),
       ]);
       const first = await open(
         crash.storage,
@@ -254,12 +266,25 @@ describe("what an eviction leaves", () => {
 
       crash.revive();
       clock.at = NOW + 60_000;
-      const second = await open(
-        crash.storage,
-        clock,
-        () => fauxAssistantMessage([fauxText("The reminder moved.")]),
-        true,
-      );
+      const resumedAt = clock.at;
+      const reopen = () =>
+        open(
+          crash.storage,
+          clock,
+          () => fauxAssistantMessage([fauxText("The reminder moved.")]),
+          true,
+        );
+      let second = await reopen();
+      if (previousHost === "legacy") {
+        second.harness.resume();
+        // drain rejects when the injected storage fault closes the Harness.
+        await drain(second.harness).catch(() => undefined);
+        await crash.died();
+        await second.harness.closed;
+        crash.revive();
+        clock.at += 60_000;
+        second = await reopen();
+      }
       try {
         await drain(second.harness);
         expect(
@@ -276,9 +301,10 @@ describe("what an eviction leaves", () => {
           context,
         );
         const expectedStatus = previousHost === "legacy" ? "done" : undefined;
-        const expectedOutcomes = previousHost === "legacy" ? [[original, "succeeded"]] : [];
+        const expectedOutcomes =
+          previousHost === "legacy" ? [[original, "succeeded", resumedAt]] : [];
         expect(originalSubmission?.status).toBe(expectedStatus);
-        expect((history?.runs ?? []).map(({ id, outcome }) => [id, outcome])).toEqual(
+        expect((history?.runs ?? []).map(({ id, outcome, at }) => [id, outcome, at])).toEqual(
           expectedOutcomes,
         );
         const live = (await second.harness.inspect(context)).tasks.filter(

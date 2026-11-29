@@ -1560,6 +1560,47 @@ describe("the schedule tools", () => {
     }
   });
 
+  it("stops a selected branch across finished handoffs and keeps a replacement of the same routine", async () => {
+    const { faux, session, main, deliver, live, setClock } = await openScheduleTools();
+    const original = {
+      id: "schedule:original",
+      instruction: "Check the oven",
+      conversationId: main.id,
+      runAt: NOW + 60_000,
+      recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" } as const,
+    };
+    const replacement = {
+      ...original,
+      id: "schedule:replacement",
+      routine: original.id,
+      runAt: NOW + 8 * 60 * 60_000,
+    };
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("First check finished.")]),
+      fauxAssistantMessage([fauxText("Second check finished.")]),
+    ]);
+    try {
+      await deliver(original);
+      await deliver(replacement);
+      await drain(session);
+      for (const at of [original.runAt, original.runAt + 2 * 60 * 60_000]) {
+        setClock(at);
+        session.resume();
+        await drain(session);
+      }
+      const before = await live();
+      expect(before).toHaveLength(2);
+      expect(before.map(({ input }) => (input as ScheduledInstruction).id)).not.toContain(
+        original.id,
+      );
+      await stopDuplicateDelivery(session, original, context);
+      await drain(session);
+      expect((await live()).map(({ input }) => input)).toEqual([replacement]);
+    } finally {
+      await session.close(context);
+    }
+  });
+
   it("cancelling a listed successor leaves the current run free to finish without restoring history", async () => {
     const { faux, session, main, deliver, results, answers, live } = await openScheduleTools();
     const routine = "schedule:oven";

@@ -521,7 +521,7 @@ async function recordRun(
   if (index === -1) {
     if (updateOnly) return;
     history.runs.unshift(run);
-  } else if (run.outcome !== "running") {
+  } else if (run.outcome !== "running" && history.runs[index]?.outcome === "running") {
     history.runs[index] = run;
   }
   if (history.runs.length > MAX_SCHEDULED_RUNS) history.runs.splice(MAX_SCHEDULED_RUNS);
@@ -530,6 +530,24 @@ async function recordRun(
 /** Drops a routine's run history, as a cancel ends the routine. */
 const forgetRoutine = (tx: Tx, instruction: ScheduledInstruction): Promise<void> =>
   tx.retireDoc(RoutineRuns, instruction.conversationId, routineOf(instruction));
+
+const recurrenceId = (previous: TaskId): string => `${HOST_REQUEST_PREFIX.schedule}${previous}`;
+
+/** Recover the occurrence that armed this one from the task number built into its ID. */
+async function recurrenceParent(
+  tx: Tx,
+  child: ScheduledInstruction,
+  expectedId: string,
+): Promise<ScheduledInstruction | undefined> {
+  const value = Number(child.id.slice(HOST_REQUEST_PREFIX.schedule.length));
+  if (!Number.isSafeInteger(value) || value < 1) return;
+  const taskId = value as TaskId;
+  if (recurrenceId(taskId) !== child.id) return;
+  const record = await tx.task(taskId);
+  if (record?.kind !== deliveryKind()) return;
+  const parent = record.input as ScheduledInstruction;
+  if (parent.id === expectedId && parent.conversationId === child.conversationId) return parent;
+}
 
 export const DeliverScheduledInstruction = defineTask<
   ScheduledInstruction,
@@ -596,7 +614,7 @@ export const DeliverScheduledInstruction = defineTask<
         // it once and a chain cannot break because a run forgot to hand over.
         if (delivery.recurrence !== undefined && delivery.successor === undefined) {
           const successor: ScheduledInstruction = {
-            id: `${HOST_REQUEST_PREFIX.schedule}${task.id}`,
+            id: recurrenceId(task.id),
             conversationId: delivery.conversationId,
             instruction: delivery.instruction,
             runAt: nextRecurrenceRunAt(delivery.runAt, delivery.recurrence, runtime.now()),
@@ -1025,27 +1043,37 @@ export async function requestDeliveryBranchStop(
   live: readonly LiveDelivery[],
 ): Promise<TaskId[]> {
   const routine = routineOf(instruction);
-  const nextOf = new Map<string, string>();
-  for (const { instruction: each } of live) {
-    if (each.from !== undefined && each.recurrence !== undefined && routineOf(each) === routine)
-      nextOf.set(each.from, each.id);
-  }
+  const known = new Map(live.map(({ instruction: each }) => [each.id, each]));
+  const legacyParents = new Map<string, string>();
   // A successor created by the older sourceScheduleId protocol can lack its parent in the task input.
   for (const active of (await tx.doc(ScheduleDeliveries)).active) {
     if (active.conversationId === instruction.conversationId && active.successor !== undefined)
-      nextOf.set(active.scheduleId, active.successor.id);
+      legacyParents.set(active.successor.id, active.scheduleId);
   }
-  const selected = new Set<string>();
-  for (
-    let id: string | undefined = instruction.id;
-    id !== undefined && !selected.has(id);
-    id = nextOf.get(id)
-  )
-    selected.add(id);
-  return requestDeliveryStop(
-    tx,
-    live.filter(({ instruction: each }) => selected.has(each.id)),
-  );
+
+  const selected: LiveDelivery[] = [];
+  for (const delivery of live) {
+    const seen = new Set<string>();
+    let each: ScheduledInstruction | undefined = delivery.instruction;
+    while (each !== undefined && !seen.has(each.id)) {
+      if (each.conversationId !== instruction.conversationId || routineOf(each) !== routine) break;
+      if (each.id === instruction.id) {
+        selected.push(delivery);
+        break;
+      }
+      if (each.recurrence === undefined) break;
+      const parentId: string | undefined = each.from ?? legacyParents.get(each.id);
+      if (parentId === undefined) break;
+      if (parentId === instruction.id) {
+        selected.push(delivery);
+        break;
+      }
+      seen.add(each.id);
+      each = known.get(parentId) ?? (await recurrenceParent(tx, each, parentId));
+      if (each !== undefined) known.set(each.id, each);
+    }
+  }
+  return requestDeliveryStop(tx, selected);
 }
 
 /** Stops all scheduled work of a deleted bot and removes paused instructions that would otherwise outlive it. */
