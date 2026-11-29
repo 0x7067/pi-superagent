@@ -43,7 +43,6 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
   MAX_MESSAGE_IMAGE_BYTES,
-  MAX_PAGE_MESSAGE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
   MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
@@ -83,6 +82,7 @@ import { configSources, dollars } from "./data/config.ts";
 import { devicesSources } from "./data/devices.ts";
 import { hooksSources } from "./data/hooks.ts";
 import { imagesSources, imageType, photosOf, toBase64 } from "./data/images.ts";
+import { librarySources, libraryView } from "./data/library.ts";
 import { machineSources } from "./data/machine.ts";
 import { replyBlocks } from "./data/reply.ts";
 import { routineSources } from "./data/routines.ts";
@@ -294,16 +294,21 @@ const sendFrame = (runtime: Runtime, command: ClientCommand): boolean => {
   return true;
 };
 
-const sendRetriable = (
+const submitMessage = (
   runtime: Runtime,
-  command: RetriableCommand,
-  complete?: (accepted: boolean) => void,
-): boolean => {
-  runtime.outbox.enqueue(command, complete);
-  if (sendFrame(runtime, command)) return true;
-  runtime.outbox.cancel(command.requestId);
-  return false;
-};
+  message: Omit<RetriableCommand, "type" | "requestId">,
+): Promise<Result<"submitPrompt">> =>
+  new Promise((resolve) => {
+    const command: RetriableCommand = {
+      type: "prompt.submit",
+      requestId: crypto.randomUUID(),
+      ...message,
+    };
+    runtime.outbox.enqueue(command, (ok) =>
+      resolve(ack(ok, ok ? "" : (runtime.state.error ?? ""))),
+    );
+    if (!sendFrame(runtime, command)) runtime.outbox.cancel(command.requestId);
+  });
 
 const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptRead): boolean => {
   const asked = [...runtime.pages.values()].some(
@@ -1538,20 +1543,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
         label: runLabelOf(run),
       })),
     })),
-    // The Worker's paths, on the backend the app talks to: opening one needs the person's sign-in, a shared one none.
-    library: state.library.map((item) => ({
-      id: item.id,
-      kind: item.kind,
-      title: item.title,
-      bot: item.bot,
-      conversationId: item.conversationId,
-      at: item.updatedAt,
-      open: `${origin}${item.open}`,
-      shared: item.shared === undefined ? "" : `${origin}${item.shared}`,
-      embed: item.embed === true,
-      version: item.version,
-      ...runtime.pageFrames.presentation(item),
-    })),
+    library: libraryView(state.library, origin, runtime.pageFrames),
     forms: state.forms.map((form) => ({
       id: form.id,
       kind: form.kind,
@@ -1796,6 +1788,15 @@ const sources: Sources = {
   ...devicesSources,
   ...imagesSources,
   ...routineSources(commands),
+  ...librarySources((scope) => {
+    const runtime = runtimes.get(scope);
+    if (runtime === undefined) return undefined;
+    return {
+      acknowledgements: runtime.acknowledgements,
+      submitPage: (conversationId, page, content) =>
+        submitMessage(runtime, { conversationId, page, content }),
+    };
+  }),
   retryList: () => ack(true),
   confirmOpen: ([id, attempt]) => {
     const runtime = runtimes.get(id);
@@ -1883,20 +1884,10 @@ const sources: Sources = {
     }
     if (runtime.outbox.has("prompt.submit"))
       return ack(false, "A prompt submission is already pending");
-    return new Promise((resolve) => {
-      const accepted = (ok: boolean): void =>
-        resolve(ack(ok, ok ? "" : (runtime.state.error ?? "")));
-      sendRetriable(
-        runtime,
-        {
-          type: "prompt.submit",
-          requestId: crypto.randomUUID(),
-          conversationId,
-          content: prompt,
-          ...(images.length === 0 ? {} : { images }),
-        },
-        accepted,
-      );
+    return submitMessage(runtime, {
+      conversationId,
+      content: prompt,
+      ...(images.length === 0 ? {} : { images }),
     });
   },
   /**
@@ -2012,39 +2003,6 @@ const sources: Sources = {
       decision,
       ...(edited && decision !== "deny" ? { body } : {}),
     });
-  },
-  /**
-   * The person sends what an embedded page proposed, with their own press in the app: the session gives it to the bot
-   * that made the page, marked as from the page (src/pages.ts, `admitPageMessage`).
-   */
-  sendPageMessage: ([id, conversationId, item, text]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    if (text.trim() === "" || text.length > MAX_PAGE_MESSAGE_CHARACTERS)
-      return ack(false, "The page's message is empty or too long to send.");
-    return new Promise((resolve) => {
-      const accepted = (ok: boolean): void =>
-        resolve(ack(ok, ok ? "" : (runtime.state.error ?? "")));
-      sendRetriable(
-        runtime,
-        {
-          type: "prompt.submit",
-          requestId: crypto.randomUUID(),
-          conversationId,
-          content: text,
-          page: item,
-        },
-        accepted,
-      );
-    });
-  },
-  // A person shares a Library item, stops sharing it or removes it: the session sends the Library after the change.
-  manageLibrary: ([id, itemId, action]) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    if (action !== "share" && action !== "unshare" && action !== "remove")
-      return ack(false, `Unknown Library action: ${action}`);
-    return commands.send(id, { type: "library.manage", itemId, action });
   },
   setTyping: ([id, conversationId, typing]) => {
     const runtime = runtimes.get(id);
