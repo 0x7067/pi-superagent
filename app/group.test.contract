@@ -1,4 +1,4 @@
-// covers: dialogs chats many-bots
+// covers: dialogs chats many-bots conversations
 // A group chat of two to six bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat): a sheet picks
 // its bots, its row wears no picture of its own, and a bot's answer there shows in the bot's own name and picture.
 

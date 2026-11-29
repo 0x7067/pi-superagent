@@ -1,4 +1,4 @@
-// covers: composer chat conversations home transcript workspaces
+// covers: chat composer conversations home transcript workspaces
 // Forking a message where a person reads it: one Fork action on the message, and the direction is the first request.
 test "a message is forked from here into a conversation of its own, keeping the history up to it"
   at "/repo/chat/4"
