@@ -1894,6 +1894,68 @@ describe("chat application", () => {
     expect(reopened?.model).toEqual(model);
   });
 
+  it("reuses a person's fork across concurrent requests and reopening", async () => {
+    const context = BACKGROUND_CONTEXT;
+    const sessionId = uniqueName("fork-retry");
+    const model = { provider: "faux", modelId: "faux-1" };
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("First branch")]),
+      fauxAssistantMessage([fauxText("Second branch")]),
+      fauxAssistantMessage([fauxText("Another person's branch")]),
+    ]);
+    models.setProvider(faux.provider);
+    const options = { ...createChatHarnessOptions(), models };
+    const { input, first } = await seedSession(sessionId, options, async (harness) => {
+      const root = await openRoot(harness, { model, tools: [] });
+      const entry = await harness.commit(
+        (tx) => tx.appendEntry(root.id, { kind: "app.test-entry", data: "fork point" }),
+        context,
+      );
+      const input = {
+        conversationId: root.id,
+        entryId: entry.id,
+        direction: "Try a shorter reply",
+        by: "Alice",
+      };
+      const [first, parallel] = await Promise.all([
+        forkFromApp(harness, input, context),
+        forkFromApp(harness, input, context),
+      ]);
+      expect(parallel).toEqual(first);
+      await harness.waitForIdle(context);
+      return { input, first };
+    });
+
+    await seedSession(sessionId, options, async (harness) => {
+      const retry = await forkFromApp(
+        harness,
+        { ...input, direction: ` ${input.direction}  ` },
+        context,
+      );
+      expect(retry).toEqual(first);
+      const otherDirection = await forkFromApp(
+        harness,
+        { ...input, direction: "Try a longer reply" },
+        context,
+      );
+      const otherPerson = await forkFromApp(harness, { ...input, by: "Bob" }, context);
+      expect(
+        new Set([first.conversationId, otherDirection.conversationId, otherPerson.conversationId])
+          .size,
+      ).toBe(3);
+      await harness.waitForIdle(context);
+      const fork = await harness.conversation(first.conversationId, context);
+      const transcript = await fork?.entries({}, 10, undefined, context);
+      expect(transcript?.items.map(userEntryText).filter((text) => text !== undefined)).toEqual([
+        "[Alice]\nTry a shorter reply",
+      ]);
+      const record = await harness.commit((tx) => tx.conversation(first.conversationId), context);
+      expect(record?.parent).toEqual({ conversationId: input.conversationId, at: input.entryId });
+    });
+  });
+
   it("moves saved workers on another provider to the worker model when the session opens", async () => {
     const sessionId = uniqueName("provider-change");
     const options = createChatHarnessOptions();

@@ -179,6 +179,7 @@ export const chatCommands: Pick<
         entryId: command.entryId as EntryId,
         direction: command.direction,
         by: connection?.username ?? "Guest",
+        ...(connection?.identity === undefined ? {} : { identity: connection.identity }),
       },
       BACKGROUND_CONTEXT,
     );
