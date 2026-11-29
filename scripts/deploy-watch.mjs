@@ -8,20 +8,24 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { PRODUCTION_URL, sessionSnapshot } from "./session-status.mjs";
 
 const POLL_MS = 15_000;
-const DEADLINE_MS = 30 * 60_000;
+// CI includes queued jobs and prerequisites before a browser shard's 30-minute job limit.
+const CI_WAIT_MS = 60 * 60_000;
+const DEPLOY_WAIT_MS = 30 * 60_000;
+/** A deferred code update reaches a working session within its max_delay, an hour at most here. */
+const SESSION_WAIT_MS = 60 * 60_000;
 /** How far GitHub's timestamps of one run and the run it triggers may disagree. */
 const CLOCK_SLACK_MS = 60_000;
 const WRANGLER = "node_modules/.bin/wrangler";
 
 const sha = run("git", ["rev-parse", process.argv[2] ?? "origin/main"]);
-const deadline = Date.now() + DEADLINE_MS;
-/** A deferred code update reaches a working session within its max_delay, an hour at most here. */
-const sessionDeadline = Date.now() + DEADLINE_MS + 60 * 60_000;
 console.log(`watching ${sha.slice(0, 12)}`);
 
-const ci = await finished("CI", "ci.yml", "push");
+const ci = await finished("CI", "ci.yml", "push", { waitMs: CI_WAIT_MS });
 // The deploy CI's latest run triggered, not one an earlier run of CI left on the same commit.
-await finished("deploy", "deploy.yml", "workflow_run", Date.parse(ci.updatedAt) - CLOCK_SLACK_MS);
+await finished("deploy", "deploy.yml", "workflow_run", {
+  waitMs: DEPLOY_WAIT_MS,
+  since: Date.parse(ci.updatedAt) - CLOCK_SLACK_MS,
+});
 
 const token = process.env.PI_SUPERAGENT_TOKEN || process.env.ADMIN_TOKEN;
 // Cloudflare names the versions it serves only to a signed-in wrangler. Without one, the session's own version, below,
@@ -58,14 +62,14 @@ if (token === undefined || token === "") {
   // Always production: a merge to main deploys there, and without wrangler this session alone proves the commit live,
   // so an AGENT_URL left from a staging or local run must not answer for it.
   const base = PRODUCTION_URL;
+  const deadline = Date.now() + SESSION_WAIT_MS;
   let last;
   for (;;) {
     const version = (await sessionSnapshot(base, token)).version ?? "";
     if (version !== last) console.log(`session: runs ${version || "an unreported version"}`);
     last = version;
     if (version !== "" && sha.startsWith(version)) break;
-    if (Date.now() > sessionDeadline)
-      fail(`session still runs ${version || "an unreported version"}`);
+    if (Date.now() > deadline) fail(`session still runs ${version || "an unreported version"}`);
     await sleep(POLL_MS);
   }
 }
@@ -76,7 +80,8 @@ process.exit(0);
  * Waits for the newest run of `workflow` on the commit started by `event`, and created at `since` or later, to
  * complete; fails unless it succeeded, and returns it.
  */
-async function finished(label, workflow, event, since = 0) {
+async function finished(label, workflow, event, { waitMs, since = 0 }) {
+  const deadline = Date.now() + waitMs;
   let last = "";
   for (;;) {
     const runs = JSON.parse(
@@ -102,8 +107,7 @@ async function finished(label, workflow, event, since = 0) {
         fail(`${label} ended ${current.conclusion}: ${current.url}`);
       return current;
     }
-    if (Date.now() > deadline)
-      fail(`${label} still ${state} after ${DEADLINE_MS / 60_000} minutes`);
+    if (Date.now() > deadline) fail(`${label} still ${state} after ${waitMs / 60_000} minutes`);
     await sleep(POLL_MS);
   }
 }
