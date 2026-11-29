@@ -870,8 +870,11 @@ async function trialSource(
   const paused = (await tx.doc(PausedSchedules)).paused.find((each) => routineOf(each) === routine);
   if (paused !== undefined) return paused;
   return (deliveries ?? (await liveDeliveries(tx))).find(
-    ({ instruction, cancelled }) =>
-      !cancelled && !instruction.trial && routineOf(instruction) === routine,
+    ({ instruction, cancelled, started, active }) =>
+      !cancelled &&
+      (!started || active) &&
+      !instruction.trial &&
+      routineOf(instruction) === routine,
   )?.instruction;
 }
 

@@ -1516,7 +1516,8 @@ describe("the schedule tools", () => {
         const deliveries = (await live()).length;
         const before = await history();
         const cancelled = await cancelInstruction(session, { routineId: routine }, context);
-        whenCancelled = { deliveries, before, cancelled, after: await history() };
+        const test = await session.commit((tx) => testInstruction(tx, routine, NOW), context);
+        whenCancelled = { deliveries, before, cancelled, after: await history(), test };
         // The person can send the cancellation again while the current run still finishes.
         await cancelInstruction(session, { routineId: routine }, context);
         return fauxAssistantMessage([fauxText("The oven is off.")]);
@@ -1537,6 +1538,7 @@ describe("the schedule tools", () => {
         before: { runs: [expect.objectContaining({ id: routine, outcome: "running" })] },
         cancelled: true,
         after: undefined,
+        test: "missing",
       });
       expect(await answers()).toContain("The oven is off.");
       expect(await live()).toEqual([]);
