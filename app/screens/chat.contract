@@ -95,10 +95,10 @@ members App
     highlighted = 0
   // A failed turn is asked again as it was: the person's words go back to the bot, and the thread follows them.
   action tryAgain(text: string)
-    if canSend and text != ""
+    if canSend and not submittedPending and text != ""
       nearEnd = true
       haptic("impact-light")
-      send submitted = submitPrompt(openId, live.active, text, noShots, "", "")
+      submitPlainPrompt(live.active, text)
   action copyReply(id: number, body: string)
     if body != ""
       copyText(body)
@@ -305,6 +305,7 @@ component ChatScreen
     copyCode: action
     copyReply: action
     tryAgain: action
+    submittedPending: bool
     copyTriggerKey: action
     declineForm: action
     discardProposal: action
@@ -742,7 +743,7 @@ component ChatScreen
                                   text m.turnFailure color="text.secondary" testId=`turn-failure-reason-${m.id}`
                                 if m.turnRetry != "" and canSend
                                   // A finger's target on a phone, drawn at the caption's size: the pill sits inside it.
-                                  button press=tryAgain(m.turnRetry) appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) margin=(phone ? "-10px 0" : "-4px 0") padding=0 background-color="transparent" font-size=12 font-weight=600 color="text.primary" testId=`turn-retry-${m.id}`
+                                  button press=tryAgain(m.turnRetry) disabled=submittedPending appearance="none" display="flex" align-items="center" min-height=(phone ? 44 : 28) margin=(phone ? "-10px 0" : "-4px 0") padding=0 background-color="transparent" font-size=12 font-weight=600 color="text.primary" testId=`turn-retry-${m.id}`
                                     row align-items="center" height=28 padding="0 10px" border-radius="radius.pill" background-color="surface.chip"
                                       :hover
                                         background-color="surface.hover"

@@ -137,6 +137,9 @@ members App
           send typed = setTyping(openId, live.active, true)
           typingOn = true
           typingIn = live.active
+  action submitPlainPrompt(conversation: number, text: string)
+    if not submittedPending
+      send submitted = submitPrompt(openId, conversation, text, noShots, "", "")
   action afterSubmit
     if match submitted { case some(r) => r.ok, case none => false } and sending != ""
       let finished = parkedDrafts.filter(d => d.key == sending)

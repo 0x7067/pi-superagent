@@ -24,3 +24,17 @@ test "a draft saves a new quote even when delimiter characters move between fiel
   expect text "quote-draft-author" == "Quoted from kim"
   expect text "quote-draft-text" == "quoted||"
   expect text "composer" == "next"
+
+test "Retry waits while the composer has a send in flight"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-failed"}
+  reload
+  clock settle
+  clock until state live.entries.1.turnFailed == true within 15000
+  expect enabled "turn-retry-3"
+  request POST "/test/mode" {"deaf": true}
+  type "composer" "Keep this send in flight"
+  tap "send"
+  clock until state submittedPending == true within 15000
+  expect disabled "turn-retry-3"
+  request GET "/test/received/prompt.submit/0"

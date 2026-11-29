@@ -15,11 +15,11 @@ members App
   action editImport(v: string)
     importDraft = v
   action importBot
-    if live.status == "live" and not pending(submitted) and importDraft.trim() != ""
+    if live.status == "live" and not submittedPending and importDraft.trim() != ""
       if live.active != 1
         send opened = openConversation(openId, 1)
       follow(scopePath(scopeId, "/chat/1"))
-      send submitted = submitPrompt(openId, 1, `Import the bot template ${importDraft.trim()}.`, noShots, "", "")
+      submitPlainPrompt(1, `Import the bot template ${importDraft.trim()}.`)
   action editChatName(v: string)
     chatNameDraft = v
   action saveChatName

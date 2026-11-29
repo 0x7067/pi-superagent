@@ -786,7 +786,7 @@ component App
   // same: the app gives up on the connection and the reconnect below replays what the outbox still holds.
   task beating when live.status == "live" key=`beat-${attempt}`
     every(10000, beat)
-  task waitingSubmit when pending(submitted) key="submit-wait"
+  task waitingSubmit when submittedPending key="submit-wait"
     after(10000, declareStall)
   task offlineGrace when connection == "offline" and not offlineShown key=`offline-${attempt}`
     after(1500, showOfflineNow)
@@ -1002,11 +1002,11 @@ component App
   // A bot shared as a template, as Grok Bot's Share does: the bot builds the template and posts its code in its own
   // chat (https://docs.x.ai/grok-bot/bots#share-a-bot), so the person sees what it holds before passing it on.
   action shareBot(id: number)
-    if live.status == "live" and not pending(submitted)
+    if live.status == "live" and not submittedPending
       if live.active != id
         send opened = openConversation(openId, id)
       follow(scopePath(scopeId, `/chat/${id}`))
-      send submitted = submitPrompt(openId, id, "Share yourself as a template.", noShots, "", "")
+      submitPlainPrompt(id, "Share yourself as a template.")
   // A bot from another workspace's template: the platform's own prompt takes its code or link, and Main adds it.
   action askImport
     if live.status == "live"
