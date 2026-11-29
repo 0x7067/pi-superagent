@@ -1,0 +1,42 @@
+// covers: home search workspaces
+
+test "Search drops the previous term's message hits as soon as the query changes"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-shot"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "search-input" "disk"
+  clock +300
+  clock data
+  expect tree has "hit-1-2"
+  type "search-input" "zucchini"
+  expect tree missing "hit-1-2"
+  clock +300
+  clock data
+  expect text "search-empty" == "No messages matching \"zucchini\"."
+
+test "Search keeps the query on a workspace switch and replaces the old workspace's hits"
+  at "/ws/ws-search-a/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-shot"}
+  request POST "/api/workspaces" {"id": "ws-search-a"}
+  request POST "/api/workspaces" {"id": "ws-search-b"}
+  request POST "/test/search/empty/ws-search-b"
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "search-input" "disk"
+  clock +300
+  clock data
+  expect tree has "hit-1-2"
+  type "root" "/ws/ws-search-b/chat/1"
+  clock until state scopeId == "ws:ws-search-b" within 15000
+  clock until state live.status == "live" within 15000
+  expect state searchDraft == "disk"
+  expect tree missing "hit-1-2"
+  clock +300
+  clock data
+  expect text "search-empty" == "No messages matching \"disk\"."
+  request GET "/test/received/session.search/2"

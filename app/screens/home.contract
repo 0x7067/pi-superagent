@@ -7,12 +7,19 @@ members App
   mutation archivedChat as shape Ack then afterChatArchive
   mutation entryAsked as shape EnsureResult then afterEnsureEntry
   mutation rulesRead as shape Rules then afterRulesRead
+  state searchDraft = ""
+  state searchSent = ""
+  derive searchTerm = searchDraft.trim()
+  derive searchLower = searchTerm.toLowerCase()
+  derive filtering = searchLower != ""
+  derive searchKey = `${openId}|${searchTerm}`
   mutation found as shape Found
-  derive foundPending = pending(found)
-  derive hits = match found { case some(r) => r.results, case none => [] }
-  derive searched = match found { case some(r) => r.term, case none => "" }
-  derive searchError = match found { case some(r) => r.error, case none => "" }
-  derive searchMore = match found { case some(r) => r.truncated, case none => false }
+  derive foundPending = searchSent == searchKey and pending(found)
+  derive currentSearch = match found { case some(r) => r.scope == openId and r.query == searchTerm ? some(r) : none, case none => none }
+  derive hits = match currentSearch { case some(r) => r.results, case none => [] }
+  derive searched = match currentSearch { case some(r) => r.term, case none => "" }
+  derive searchError = match currentSearch { case some(r) => r.error, case none => "" }
+  derive searchMore = match currentSearch { case some(r) => r.truncated, case none => false }
   // The sheet of every bot is open on a phone: the home beneath it draws nothing, so each row is drawn once.
   derive sheetOpen = stackEntries.filter(e => routeView(e.name) == "all").length > 0
   // The web draws a phone's sheet at one height with no grabber of its own: the sheet's grabber, tapped or dragged up,
@@ -20,6 +27,11 @@ members App
   state sheetTall = false
   state grabDy = 0
   // A window too short for half a sheet holds All at full height: the grabber closes it rather than offer a height.
+  // The sheet of every bot, at a section when the running line opened it.
+  action openAll(at: string)
+    haptic("selection")
+    sheetTall = at != ""
+    nav = push(nav, scopePath(scopeId, "/all") + (at == "" ? "" : `?at=${at}`))
   action toggleSheetTall
     if shortView
       nav = back(nav)
@@ -84,7 +96,7 @@ members App
   task focusingTarget when live.loaded and targetMounted key=`focus-${targetConv}-${targetEntry}`
     after(20, focusTargetEntry)
   // Live full-session message search 250 ms after typing 2+ characters.
-  task searching when canSend and searchTerm.length >= 2 key=searchTerm
+  task searching when canSend and searchTerm.length >= 2 key=searchKey
     after(250, runSearch)
   // The session closed this device's socket because its token was revoked: the app forgets the token and asks for
   // another, rather than reconnecting with one that no longer signs in.
@@ -162,8 +174,11 @@ members App
     targetEntry = h.entryId
   action editSearch(v: string)
     searchDraft = v
+  action clearSearch
+    searchDraft = ""
   action runSearch
     if canSend and searchTerm.length >= 2
+      searchSent = searchKey
       send found = searchSession(openId, searchTerm)
   action setChatPin(id: number, pinned: bool)
     haptic("impact-light")

@@ -607,7 +607,6 @@ component App
   state groupPick = "|"
   // A template's code or link a person pastes to add a bot from it.
   state importDraft = ""
-  state searchDraft = ""
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""
@@ -771,9 +770,6 @@ component App
   derive screenHere = wideWeb and token == "" and not activeGroup
   derive teaching = teachAt != 0 and teachBot == live.active
   derive teachBotTitle = match live.rows.concat(live.archivedRows).filter(r => r.id == teachBot).at(0) { case some(r) => r.title, case none => "Your bot" }
-  derive searchTerm = searchDraft.trim()
-  derive searchLower = searchTerm.toLowerCase()
-  derive filtering = searchLower != ""
   // What waits for the person, less a call they just answered from the list or its card: it leaves at once, and comes
   // back with the Worker's words if the answer is refused.
   derive wanted = searchParam(top(nav), "decision")
@@ -1053,7 +1049,7 @@ component App
       preventDefault()
       folded = not folded
     if k == "Escape" and searchDraft != ""
-      searchDraft = ""
+      clearSearch()
     // Escape is Cancel wherever Teach a task shows one, as on the take-over page.
     if k == "Escape" and computerLive and (teachAsking or teaching)
       cancelTeach()
@@ -1067,8 +1063,6 @@ component App
     waited = 0
     stalled = false
     silent = false
-  action clearSearch
-    searchDraft = ""
   // The keyboard's focus goes on to what waits next: the next card's own answer, else the composer, or under the chips
   // the open bot's pill, where it raises no keyboard.
   action afterDecided

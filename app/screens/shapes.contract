@@ -281,6 +281,8 @@ shape Hit
   at: number
 
 shape Found
+  scope: string
+  query: string
   term: string
   error: string
   truncated: bool
