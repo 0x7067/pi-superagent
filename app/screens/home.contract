@@ -1,5 +1,15 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Bot, Found, Hit, Live, Row, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
+use Bot, Found, Hit, Live, Row, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, Sched, routineWhen from "./shapes.contract"
+
+shape WorkingBot
+  bot: Bot
+  claim: string
+  subagents: Work[]
+
+shape WorkingSidebar
+  scope: string
+  count: number
+  rows: WorkingBot[]
 
 members App
   state searchDraft = ""
@@ -63,7 +73,9 @@ members App
   derive needBots = sortBy(roster.filter(b => b.tier == 1 or b.tier == 2 or waitingRoots.includes(b.r.id)), b => b.tier * 100000000000000 + b.order)
   derive needSet = needBots.map(b => b.r.id)
   derive workBots = sortBy(roster.filter(b => runIds.includes(b.r.id) and not needSet.includes(b.r.id)), b => markAt(markOf(since, `r|${b.r.id}|`)))
-  derive workSubs = workingWork.filter(w => w.parent != 0 and workBots.filter(b => b.r.id == w.parent).length > 0)
+  derive hasWorkingBots = ownsActivity and workBots.length > 0
+  resource workingSidebar = groupWorkingSidebar(scopeId, workBots, workingWork) when hasWorkingBots as shape WorkingSidebar else empty()
+  derive showWorkingSidebar = hasWorkingBots and workingSidebar.scope == scopeId and workingSidebar.rows.length > 0
   derive workSet = needSet.concat(workBots.map(b => b.r.id))
   // A next run that has passed stays in Scheduled, first and overdue, until it runs; a routine on chosen days is shown by
   // its days.
@@ -183,9 +195,8 @@ component HomeScreen
     token: string
     wide: bool
     wideWeb: bool
-    workBots: Bot[]
-    workSubs: Work[]
-    workingWork: Work[]
+    workingSidebar: WorkingSidebar
+    showWorkingSidebar: bool
     workspaceMadePending: bool
     workspaceOpenedPending: bool
   derive big = sheet or phone
@@ -303,18 +314,17 @@ component HomeScreen
             Section(title="Needs you", count=needBots.length, key="needs", big=big)
               for b, i in needBots key=b.r.id
                 BotRow(b=b, tag="row", claim=(b.tier <= 2 ? b.claim : "A fork needs you"), tone=b.tone, stamp=whenShort(b.state == "waiting" ? needSince(live.needs, sheetWork, b.r.id) : markAt(markOf(since, `f|${b.r.id}|`)), nowMs, time.utcOffset), first=(i == 0), big=big)
-          if workBots.length > 0
-            Section(title="Working", count=workBots.length + workSubs.length, key="working", big=big)
-              for b, i in workBots key=b.r.id
-                BotRow(b=b, tag="row", claim=(workDoing(sheetWork, b.r.id, "working") != "" ? workDoing(sheetWork, b.r.id, "working") : b.claim), tone="run", stamp=elapsedShort(markAt(markOf(since, `r|${b.r.id}|`)), nowMs), first=(i == 0), big=big)
-                for w in workSubs key=w.id
-                  if w.parent == b.r.id
-                    link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" align-items="center" gap=8 min-height=(big ? 40 : 28) padding=(big ? "0 16px 0 60px" : "0 8px 0 40px") border-radius=(big ? "0" : "radius.row") font-size=(big ? 15 : 12) color="text.secondary" transition="background-color 140ms ease" testId=`working-sub-${w.id}`
-                      :hover
-                        background-color="surface.hover"
-                      RunRing(big=big)
-                      text w.title flex=1 min-width=0 line-clamp=1
-                      text elapsedShort(markAt(markOf(since, `r|${w.parent}|`)), nowMs) flex-shrink=0 font-size=(big ? 14 : 11) color="text.tertiary"
+          if showWorkingSidebar
+            Section(title="Working", count=workingSidebar.count, key="working", big=big)
+              for group, i in workingSidebar.rows key=group.bot.r.id
+                BotRow(b=group.bot, tag="row", claim=group.claim, tone="run", stamp=elapsedShort(markAt(markOf(since, `r|${group.bot.r.id}|`)), nowMs), first=(i == 0), big=big)
+                for w in group.subagents key=w.id
+                  link href=scopePath(scopeId, `/chat/${w.id}`) display="flex" align-items="center" gap=8 min-height=(big ? 40 : 28) padding=(big ? "0 16px 0 60px" : "0 8px 0 40px") border-radius=(big ? "0" : "radius.row") font-size=(big ? 15 : 12) color="text.secondary" transition="background-color 140ms ease" testId=`working-sub-${w.id}`
+                    :hover
+                      background-color="surface.hover"
+                    RunRing(big=big)
+                    text w.title flex=1 min-width=0 line-clamp=1
+                    text elapsedShort(markAt(markOf(since, `r|${w.parent}|`)), nowMs) flex-shrink=0 font-size=(big ? 14 : 11) color="text.tertiary"
           if schedBots.length > 0
             Section(title="Scheduled", count=schedBots.length, key="scheduled", big=big)
               for b, i in schedBots key=b.r.id

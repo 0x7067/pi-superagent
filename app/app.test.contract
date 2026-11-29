@@ -1,4 +1,4 @@
-// covers: config transcript routines
+// covers: config transcript routines activity
 test "the app opens on the repository: its name alone, its main chat, and zero Needs you space when clear"
   at "/repo"
   size 390x844

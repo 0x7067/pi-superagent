@@ -5,7 +5,13 @@ import {
   type SocketReceipt,
   type ReceiptCommand,
 } from "../shared/client/command-acknowledgements.ts";
-import { isBotPicture, MAX_PROMPT_CHARACTERS, type ChatManageAction } from "../shared/protocol.ts";
+import {
+  isBotPicture,
+  MAX_PROMPT_CHARACTERS,
+  type ChatManageAction,
+  type ConversationSummary,
+  ROOT_CONVERSATION_ID,
+} from "../shared/protocol.ts";
 
 type Made = Result<"forkMessage">;
 type CreateCommand = Extract<ReceiptCommand, { type: "conversation.create" }>;
@@ -14,6 +20,22 @@ type ConversationSession = {
   readonly error: () => string | undefined;
 };
 
+/**
+ * A conversation's label: "Chat" for the main conversation of a workspace (`inWorkspace`), where a person talks to the
+ * agent; the name its first request gave a chat or a fork; else its place in the session.
+ */
+export const conversationLabel = (
+  { id, owner, title }: ConversationSummary,
+  inWorkspace: boolean,
+): string => {
+  if (id === ROOT_CONVERSATION_ID) return inWorkspace ? "Chat" : `Main conversation (id: ${id})`;
+  // A chat a person started is named after its first message; one nobody has named yet reads "New bot".
+  if (title !== undefined && title !== "") return title;
+  if (owner === undefined) return inWorkspace ? "New bot" : `Conversation (id: ${id})`;
+  return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
+};
+
+/** What a group chat's row draws where a bot draws its picture. */
 const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
 
 const madeOf = (

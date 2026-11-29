@@ -1,4 +1,4 @@
-// covers: home many-bots settings
+// covers: home many-bots settings activity
 // Conversation first: a phone opens into a conversation under a row of chips (Main, then the bots that matter now by
 // the chip rules, then All); All opens the sheet of every bot in its sections; the gear opens the settings, which reach
 // everything the old workspace menu held. s-many holds thirty bots in every state a chip or a row can show.

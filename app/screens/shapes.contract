@@ -652,6 +652,7 @@ shape Config
   by: string
 
 shape Live
+  scope: string
   // The workspace's live browser screen, where a person takes over; "" until the session is known.
   computerUrl: string
   status: string

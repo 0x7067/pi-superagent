@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, Identity, Live, Name, Page, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, Identity, Live, Name, Page, SessionList, Shot, Stall, Time, Viewport, Watch, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -547,14 +547,14 @@ component App
     who
     wide
     wideWeb
-    workBots
+    showWorkingSidebar
+    workingSidebar
     workingWork
     workspaceDeletedPending
     workspaceDeleteDraft
     workspaceDeleteError
     workspaceMadePending
     workspaceOpenedPending
-    workSubs
   state token = "" persist
   state username = "" persist
   state folded = false persist
@@ -582,10 +582,6 @@ component App
   state offlineShown = false
   state libraryCopied = ""
   state clock = 0
-  // What the Activity sheet showed last, kept through a momentary gap in the session's tasks so the tab never blanks.
-  state heldWork: Work[] = []
-  state heldScheduled: Sched[] = []
-  state rememberedKey = ""
   resource list = listSessions(token, scopeId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
@@ -655,14 +651,6 @@ component App
   derive wideWeb = wide and onWeb
   derive sidebarHidden = wideWeb and folded
 
-  // A graph that empties for a moment keeps the rows the sheet showed, so nothing blanks and the reader keeps their
-  // place; the empty line comes only once the session has stayed empty past its grace.
-  derive workKey = live.work.map(w => `${w.id}:${w.section}:${w.doing}:${w.wakeAt}`).join("|") + "#" + live.scheduled.map(s => `${s.id}:${s.nextAt}`).join("|")
-  derive holding = live.work.length + live.scheduled.length == 0 and heldWork.length + heldScheduled.length > 0
-  derive sheetWork = holding ? heldWork : live.work
-  derive sheetScheduled = holding ? heldScheduled : live.scheduled
-  derive stuckWork = sheetWork.filter(w => w.section == "stuck")
-  derive workingWork = sheetWork.filter(w => w.section == "working")
   // The open bot as its row shows it: its picture and label, and whether it is a bot of the person's own to change.
   derive activeRows = live.rows.concat(live.archivedRows).filter(r => r.id == live.active)
   derive activePicture = match activeRows.at(0) { case some(r) => r.picture, case none => "" }
@@ -719,12 +707,6 @@ component App
     after(1, adoptIdentity)
   task ticking mount
     every(60000, tick)
-  // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
-  // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
-  task holdingRows when live.activityLoaded and live.work.length + live.scheduled.length > 0 and workKey != rememberedKey key=`work ${workKey}`
-    after(1, holdRows)
-  task releasingHeld when live.activityLoaded and live.work.length + live.scheduled.length == 0 and heldWork.length + heldScheduled.length > 0 key=`held ${rememberedKey}`
-    after(1500, releaseHeld)
   action start
     linked = routed
     started = true
@@ -784,14 +766,6 @@ component App
     offlineShown = false
   action clearStallCount
     stallCount = 0
-  action holdRows
-    rememberedKey = workKey
-    heldWork = live.work
-    heldScheduled = live.scheduled
-  action releaseHeld
-    rememberedKey = ""
-    heldWork = []
-    heldScheduled = []
   action tick
     clock = performanceNow()
   action retry

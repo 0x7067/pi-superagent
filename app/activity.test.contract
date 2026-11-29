@@ -1,0 +1,51 @@
+// covers: activity home switcher workspaces
+test "the Activity grace keeps rows only in the workspace that had them"
+  at "/"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-new"}
+  request POST "/api/workspaces" {"id": "ws-a"}
+  request POST "/api/workspaces" {"id": "ws-b"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-b" within 15000
+  clock until state live.status == "live" within 15000
+  request POST "/test/activity" {"tasks": "busy"}
+  request POST "/test/scheduled" {"scheduled": "two"}
+  clock until state live.work.length == 6 within 15000
+  clock until state live.scheduled.length == 2 within 15000
+  clock +10
+  expect state sheetWork.length == 6
+  expect state sheetScheduled.length == 2
+  tap "header-title"
+  tap "menu-workspace-ws-a"
+  clock until state scopeId == "ws:ws-a" within 15000
+  clock until state live.status == "live" within 15000
+  clock until state live.work.length == 0 within 15000
+  expect state sheetWork.length == 0
+  expect state sheetScheduled.length == 0
+  tap "nav-activity"
+  expect tree missing "work-7"
+  expect tree missing "scheduled-sch1"
+
+test "the Working section keeps its grouped subagents through the Activity grace"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  clock +10
+  clock data
+  expect text "section-working-count" == "3"
+  expect tree has "working-sub-31"
+  request POST "/test/activity" {"tasks": "none"}
+  request POST "/test/scheduled" {"scheduled": "none"}
+  clock until state live.work.length == 0 within 15000
+  clock until state live.scheduled.length == 0 within 15000
+  expect text "section-working-count" == "3"
+  expect tree has "working-sub-31"
+  clock +1600
+  clock data
+  expect state workBots.length == 0
+  expect tree missing "section-working"
+  expect tree missing "working-sub-31"

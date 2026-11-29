@@ -10,7 +10,6 @@ import {
   type SendCommand,
 } from "./shared/client/command-acknowledgements.ts";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
-import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import { PageFrames } from "./shared/client/page-frame.ts";
 import { quotedReply } from "./shared/client/quote.ts";
@@ -48,12 +47,13 @@ import {
   type SecureFormSummary,
 } from "./shared/protocol.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
+import { activitySources, activityView } from "./data/activity.ts";
 import { approvalRulesSources } from "./data/approval-rules.ts";
 import { appsSources } from "./data/apps.ts";
 import { authorized, scopeApi, useOrigin } from "./data/http.ts";
 import { computerSources, computerBase, computerUrl } from "./data/computer.ts";
 import { configSources, dollars } from "./data/config.ts";
-import { conversationSources } from "./data/conversations.ts";
+import { conversationLabel, conversationSources } from "./data/conversations.ts";
 import { devicesSources } from "./data/devices.ts";
 import { hooksSources } from "./data/hooks.ts";
 import { imagesSources, imageType, toBase64 } from "./data/images.ts";
@@ -421,6 +421,7 @@ const composerLimits = {
 };
 
 const emptyLive = (status: string): Result<"follow"> => ({
+  scope: "",
   ...composerLimits,
   status,
   computerUrl: "",
@@ -479,42 +480,6 @@ const emptyLive = (status: string): Result<"follow"> => ({
   pulseLabel: "",
 });
 
-const workOf = (
-  unit: ActivityUnit,
-  conversations: readonly ConversationSummary[],
-): Result<"follow">["work"][number] => {
-  const summary = conversations.find(({ id }) => id === unit.conversationId);
-  const title =
-    unit.conversationId === ROOT_CONVERSATION_ID
-      ? MAIN_BOT_NAME
-      : unit.role === "subagent"
-        ? unit.label === ""
-          ? "Subagent"
-          : `Subagent: ${unit.label}`
-        : summary === undefined
-          ? `Conversation ${unit.conversationId}`
-          : conversationLabel(summary, true);
-  return {
-    id: unit.conversationId,
-    kind: "chat",
-    title,
-    doing: unit.doing,
-    section: unit.section,
-    wakeAt: unit.wakeAt,
-    // A subagent's work folds under the conversation that started it.
-    parent: unit.role === "subagent" ? (summary?.owner?.conversationId ?? 0) : 0,
-  };
-};
-
-const pulseOf = (units: readonly ActivityUnit[]): string => {
-  const background = units.filter((unit) => unit.section === "working" && unit.role === "subagent");
-  if (background.length === 0) return "";
-  const first = background[0]!;
-  if (background.length === 1)
-    return first.label === "" ? "Subagent working…" : `Subagent: ${first.label}`;
-  return `${background.length} background tasks active`;
-};
-
 type Row = Result<"follow">["rows"][number];
 
 /**
@@ -529,22 +494,6 @@ const chatOrder = (left: ConversationSummary, right: ConversationSummary): numbe
   return right.id - left.id;
 };
 
-/**
- * A conversation's label: "Chat" for the main conversation of a workspace (`inWorkspace`), where a person talks to the
- * agent; the name its first request gave a chat or a fork; else its place in the session.
- */
-const conversationLabel = (
-  { id, owner, title }: ConversationSummary,
-  inWorkspace: boolean,
-): string => {
-  if (id === ROOT_CONVERSATION_ID) return inWorkspace ? "Chat" : `Main conversation (id: ${id})`;
-  // A chat a person started is named after its first message; one nobody has named yet reads "New bot".
-  if (title !== undefined && title !== "") return title;
-  if (owner === undefined) return inWorkspace ? "New bot" : `Conversation (id: ${id})`;
-  return `Subagent (id: ${id}, owner: ${owner.conversationId})`;
-};
-
-/** What a group chat's row draws where a bot draws its picture. */
 const GROUP_PICTURE = "👥";
 
 /**
@@ -827,11 +776,11 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   const state = runtime.state;
   const activeId = state.activeConversationId ?? 0;
   const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
-  const activity = buildActivity(state.activity);
   const parked = parkedCalls(state.activity);
   const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
   const { rows, forks, archivedRows } = homeOf(state);
   return {
+    scope: runtime.scope === "" ? "repo" : runtime.scope,
     activeLabel:
       activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary, false),
     activeTitle:
@@ -881,8 +830,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     spendPool: dollars(state.spend?.poolUsd ?? 0),
     spendLeft: dollars(Math.max(0, (state.spend?.poolUsd ?? 0) - (state.spend?.usedUsd ?? 0))),
     spendResetAt: state.spend?.resetAt ?? 0,
-    activityLoaded: activity.loaded,
-    work: activity.units.map((unit) => workOf(unit, state.conversations)),
+    ...activityView(state.activity, state.conversations),
     scheduled: scheduledView(state.scheduled),
     library: libraryView(state.library, origin, runtime.pageFrames),
     pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
@@ -894,7 +842,6 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
       reason: form.reason,
       host: form.host,
     })),
-    pulseLabel: pulseOf(activity.units),
   };
 };
 
@@ -1016,6 +963,7 @@ const commands = {
 };
 
 const sources: Sources = {
+  ...activitySources,
   ...workspacesSources,
   ...configSources,
   ...machineSources,
