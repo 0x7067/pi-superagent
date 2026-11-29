@@ -9,6 +9,9 @@ shape VoiceProblem
   conversation: number
   text: string
 
+// Lengths keep field boundaries distinct when the person types signs used by the key itself.
+fn draftKeyFor(scope: string, chat: number, message: string, author: string, quote: string, shots: Shot[]): string = [scope, `${chat}`, message, author, quote].concat(shots.map(s => s.path)).map(part => `${part.length}:${part}`).join("")
+
 members App
   state message = ""
   state quoteAuthor = ""
@@ -85,7 +88,7 @@ members App
   // What the composer holds, as one string. The draft is written when this changes and compared against the last one
   // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
   // and the images are in it because a reload must give them back with the words.
-  derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
+  derive draftKey = draftKeyFor(composerScope, composerChat, message, quoteAuthor, quoteText, shots)
   derive attachmentOwner = `${openId}|${live.active}|${live.workspaceResetSeq}`
   derive attachmentPending = pending(batchPrepared)
   derive composerHere = composerScope == openId and composerChat == live.active
@@ -334,7 +337,7 @@ members App
       quoteText = match previous { case some(d) => d.quoteText, case none => "" }
       shots = match previous { case some(d) => d.shots, case none => [] }
       shotError = ""
-      savedDraftKey = match previous { case some(d) => d.key, case none => `${destinationScope}|${destinationChat}||||` }
+      savedDraftKey = match previous { case some(d) => d.key, case none => draftKeyFor(destinationScope, destinationChat, "", "", "", []) }
   action clearWorkspaceAfterReset
     handledWorkspaceReset = live.workspaceResetSeq
     recoveringShotDraft = ""

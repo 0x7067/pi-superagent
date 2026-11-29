@@ -1,0 +1,26 @@
+test "a draft saves a new quote even when delimiter characters move between fields"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  type "composer" "quoted||"
+  tap "send"
+  clock until state live.entries.3.text == "quoted||" within 15000
+  type "composer" "next|kim|quoted"
+  clock +1000
+  clock settle
+  tap "message-101" contextmenu
+  tap "quote-reply-101"
+  type "composer" "next"
+  expect text "quote-draft-author" == "Quoted from kim"
+  expect text "quote-draft-text" == "quoted||"
+  expect text "composer" == "next"
+  clock +1000
+  clock settle
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect text "quote-draft-author" == "Quoted from kim"
+  expect text "quote-draft-text" == "quoted||"
+  expect text "composer" == "next"
