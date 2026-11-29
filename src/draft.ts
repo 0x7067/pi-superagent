@@ -38,6 +38,28 @@ export const isDraftEmpty = (draft: Draft): boolean =>
   draft.quoteText === "" &&
   draft.images.length === 0;
 
+type DraftWrite =
+  | { readonly kind: "keep" }
+  | { readonly kind: "clear" }
+  | { readonly kind: "save"; readonly draft: Draft };
+
+/** A scoped clear leaves drafts from other conversations alone. A legacy draft with no conversation can be cleared. */
+export function planDraftWrite(input: {
+  readonly draft: Draft;
+  readonly currentConversation: number | undefined;
+  readonly onlyConversation: number | undefined;
+}): DraftWrite {
+  const { draft, currentConversation, onlyConversation } = input;
+  if (
+    onlyConversation !== undefined &&
+    currentConversation &&
+    currentConversation !== onlyConversation
+  ) {
+    return { kind: "keep" };
+  }
+  return isDraftEmpty(draft) ? { kind: "clear" } : { kind: "save", draft };
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 

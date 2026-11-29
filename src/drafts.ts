@@ -1,6 +1,13 @@
 import { defineDocFamily, type Harness, type Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
-import { EMPTY_DRAFT, isDraftEmpty, restoreDraft, type Draft, type DraftImage } from "./draft.ts";
+import {
+  EMPTY_DRAFT,
+  isDraftEmpty,
+  planDraftWrite,
+  restoreDraft,
+  type Draft,
+  type DraftImage,
+} from "./draft.ts";
 
 type StoredDraft = {
   -readonly [Key in keyof Draft]?: Key extends "images" ? DraftImage[] : Draft[Key];
@@ -50,25 +57,18 @@ export async function writeDraft(
   onlyConversation?: number,
 ): Promise<void> {
   const stored = await tx.doc(Drafts, person, null);
-  if (
-    onlyConversation !== undefined &&
-    stored.conversationId &&
-    stored.conversationId !== onlyConversation
-  )
-    return;
-  const empty = isDraftEmpty(draft);
-  stored.text = empty ? undefined : draft.text;
-  stored.quoteAuthor = empty ? undefined : draft.quoteAuthor;
-  stored.quoteText = empty ? undefined : draft.quoteText;
-  stored.conversationId = empty ? undefined : draft.conversationId;
-  stored.images = empty
-    ? undefined
-    : draft.images.map((image) => ({
-        path: image.path,
-        type: image.type,
-        name: image.name,
-        bytes: image.bytes,
-      }));
+  const update = planDraftWrite({
+    draft,
+    currentConversation: stored.conversationId,
+    onlyConversation,
+  });
+  if (update.kind === "keep") return;
+  const saved = update.kind === "save" ? update.draft : undefined;
+  stored.text = saved?.text;
+  stored.quoteAuthor = saved?.quoteAuthor;
+  stored.quoteText = saved?.quoteText;
+  stored.conversationId = saved?.conversationId;
+  stored.images = saved?.images.map(({ path, type, name, bytes }) => ({ path, type, name, bytes }));
 }
 
 /** Ends a person's draft: they sent it, or emptied the composer. */

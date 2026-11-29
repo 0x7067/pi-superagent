@@ -91,6 +91,17 @@ describe("the draft a person leaves", () => {
     }
   });
 
+  it("lets a scoped clear remove a legacy draft without a conversation", async () => {
+    const harness = await session();
+    try {
+      await harness.commit((tx) => writeDraft(tx, "kim", draft("An older draft")), context);
+      await harness.commit((tx) => clearDraft(tx, "kim", 7), context);
+      expect(await readDraft(harness, "kim", context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("uses a new family so old display-name records cannot be mistaken for private drafts", () => {
     expect(DRAFT_KIND).toBe("app.draft.person");
   });

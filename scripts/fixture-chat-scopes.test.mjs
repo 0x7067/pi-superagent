@@ -802,3 +802,29 @@ test(
     }
   },
 );
+
+test(
+  "fixture scoped clears preserve a draft in another chat and keep a cleared seed cleared",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-draft");
+    await createWorkspace(t, port, "ws-draft");
+    const snapshot = (client) =>
+      client.frames.find(({ type }) => type === "session.snapshot").session;
+
+    const first = await connect(t, port, "ws-draft");
+    assert.equal(snapshot(first).draft.conversationId, 1);
+    const draft = {
+      text: "Keep this draft",
+      quoteAuthor: "",
+      quoteText: "",
+      conversationId: 7,
+      images: [],
+    };
+    assert.equal((await first.command({ type: "draft.save", draft })).ok, true);
+    assert.equal((await first.command({ type: "draft.clear", conversationId: 8 })).ok, true);
+    assert.deepEqual(snapshot(await connect(t, port, "ws-draft")).draft, draft);
+    assert.equal((await first.command({ type: "draft.clear", conversationId: 7 })).ok, true);
+    assert.equal(snapshot(await connect(t, port, "ws-draft")).draft, undefined);
+  },
+);
