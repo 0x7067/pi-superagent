@@ -45,6 +45,7 @@ import {
   parseServerEventEnvelope,
   promptContent,
   queuedInputs,
+  type ScheduledSummary,
 } from "../src/protocol.ts";
 import { IMAGE_PROBLEMS } from "../src/image.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
@@ -648,16 +649,16 @@ describe("chat application", () => {
     try {
       const snapshot = await messages.nextMatching<{
         type: string;
-        session: { scheduled?: unknown };
+        session: { scheduled?: readonly ScheduledSummary[] };
       }>(({ type }) => type === "session.snapshot");
       expect(snapshot.session.scheduled).toEqual([
         expect.objectContaining({
           id: routine,
           nextAt: when,
           runs: [run],
-          ...(paused ? { paused } : {}),
         }),
       ]);
+      expect(snapshot.session.scheduled?.[0]?.paused === true).toBe(paused);
     } finally {
       socket.close();
     }
