@@ -11,6 +11,12 @@ type-only edges. The browser CI selector uses the same import reader and follows
 [`app/app.json`](../app/app.json). Runtime-computed imports, Durable Object bindings and service calls are described in
 the sections below and in [Operations](operations.md).
 
+Run `node scripts/architecture-worker-state.mjs` for the Worker state inventory. It records direct pi-durable document and
+task declarations, recognized host storage calls and embedded SQLite table declarations, with their source lines.
+Pass a Git revision to reproduce an earlier inventory. Computed keys and SQL stay as source expressions where
+they can be read statically. Runtime binding targets and state passed through other storage adapters are covered
+by the ownership descriptions below.
+
 The app runtime accesses code under `src/` through the host-independent shared
 modules (`approval-rules.ts`, `identity.ts`, `image.ts`, `protocol.ts` and `said.ts`) or `src/client/`. The shared modules stay independent of
 client state and the Worker. Lint checks static imports, re-exports and literal dynamic imports, resolves Exact's
