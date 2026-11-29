@@ -58,6 +58,7 @@ import { defaultBotPicture, PERSON_INPUT_KIND } from "../src/protocol.ts";
 import { PromptIdentitiesDoc } from "../src/prompt-identity.ts";
 import { parkedApprovals } from "../src/approvals.ts";
 import { forkFromApp } from "../src/fork.ts";
+import { enqueueConversationDeletion } from "../src/session/conversation-deletions.ts";
 
 type ProtocolMessage = {
   readonly type?: string;
@@ -2010,6 +2011,59 @@ describe("chat application", () => {
       JSON.stringify({ type: "conversation.open", requestId: "restart", conversationId: 1 }),
     );
     expect((await snapshot()).session.conversations.map(({ id }) => id)).toEqual([1, kept]);
+    socket.close(1000, "test complete");
+  });
+
+  it.each([
+    { fromAppFirst: true, source: "app" },
+    { fromAppFirst: false, source: "agent" },
+  ])("settles overlapping chat deletions queued by the $source first", async ({ fromAppFirst }) => {
+    const sessionId = uniqueName("overlapping-deletions");
+    const { chat, child } = await seedSession(
+      sessionId,
+      createChatHarnessOptions(),
+      async (harness) => {
+        await harness.root(BACKGROUND_CONTEXT);
+        return harness.commit(async (tx) => {
+          const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
+          (await tx.doc(PersonChat, chat.id)).chat = true;
+          const anchor = await tx.createTask(Anchor, null, {
+            ...BACKGROUND,
+            conversationId: chat.id,
+          });
+          const child = await tx.createConversation({
+            ownership: { kind: "task", taskId: anchor },
+          });
+          return { chat: chat.id, child: child.id };
+        }, BACKGROUND_CONTEXT);
+      },
+    );
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    await runInDurableObject(stub, async (_instance, state) => {
+      await enqueueConversationDeletion(state.storage, chat, fromAppFirst);
+      await enqueueConversationDeletion(state.storage, chat, !fromAppFirst);
+      await enqueueConversationDeletion(state.storage, chat, false);
+    });
+    await evictDurableObject(stub);
+    const response = await fetchSession(
+      sessionId,
+      sessionSocketUrl(sessionId, "Alice", "overlapping-deletions"),
+      { headers: { Upgrade: "websocket" } },
+    );
+    const socket = response.webSocket!;
+    const messages = jsonMessages(socket);
+    socket.accept();
+    const frame = await messages.nextMatching<{
+      type: string;
+      session: { conversations: Array<{ id: number }> };
+    }>(({ type }) => type === "session.snapshot");
+    expect(frame.session.conversations.map(({ id }) => id)).not.toContain(chat);
+    expect(frame.session.conversations.map(({ id }) => id)).not.toContain(child);
+    const report = `Conversation deletion result: chat ${chat} was permanently deleted.`;
+    const view = await messages.untilView(1, () => true);
+    expect(
+      submittedTexts(view).filter((text) => text.startsWith("Conversation deletion result:")),
+    ).toEqual([report]);
     socket.close(1000, "test complete");
   });
 

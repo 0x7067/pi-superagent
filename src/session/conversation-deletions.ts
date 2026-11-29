@@ -20,8 +20,11 @@ export async function enqueueConversationDeletion(
   const entry: PendingDeletion = fromApp ? { id, fromApp: true } : id;
   await storage.transaction(async (tx) => {
     const waiting = (await tx.get<PendingDeletion[]>(CONVERSATION_DELETIONS)) ?? [];
-    if (!waiting.some((each) => (typeof each === "number" ? each : each.id) === id))
-      await tx.put(CONVERSATION_DELETIONS, [...waiting, entry]);
+    // The app grants owned-tree removal. An agent request also needs a result in Main.
+    const queued = fromApp
+      ? waiting.some((each) => typeof each !== "number" && each.id === id)
+      : waiting.includes(id);
+    if (!queued) await tx.put(CONVERSATION_DELETIONS, [...waiting, entry]);
   });
 }
 
@@ -40,6 +43,8 @@ export async function removeQueuedConversations(
     "owned-tree",
   );
   const explicitRetained = new Map(explicit.kept.map(({ id, reason }) => [id, reason]));
+  // An app request can remove a tree that exact deletion had to leave in place.
+  for (const id of own.deleted) explicitRetained.delete(id);
   const appRetained = new Set(own.kept.map(({ id }) => id));
   const waiting = fromApp.filter(({ id }) => appRetained.has(id));
 

@@ -418,6 +418,47 @@ describe("deleting a workspace", () => {
     expect((await remove(ana, id)).status).toBe(404);
   });
 
+  it("rearms a marked workspace deletion whose alarm was lost", async () => {
+    const ana = as(person());
+    const id = await create(ana);
+    const { nimbus } = names(id);
+    const directory = workspaceDirectory(env);
+    await nimbus.unavailable(true);
+    // An earlier Worker could persist this marker before scheduling the directory alarm.
+    await runInDurableObject(directory, async (_instance, state) => {
+      state.storage.sql.exec("UPDATE workspaces SET deleting_at = ? WHERE id = ?", AT, id);
+      await state.storage.deleteAlarm();
+    });
+
+    expect((await remove(ana, id)).status).toBe(202);
+    await evictDurableObject(directory);
+    expect(await directory.workspaceState(id)).toBe("deleting");
+    await nimbus.unavailable(false);
+    expect(await runDurableObjectAlarm(directory)).toBe(true);
+    expect(await directory.workspaceState(id)).toBe("absent");
+    expect(await stored(id)).toEqual({ keys: [], tables: [], alarm: null });
+  });
+
+  it("rolls back the erasure alarm when the directory cannot mark a workspace", async () => {
+    const ana = as(person());
+    const id = await create(ana);
+    const directory = workspaceDirectory(env);
+    await runInDurableObject(directory, async (_instance, state) => {
+      await state.storage.deleteAlarm();
+      state.storage.sql
+        .exec(`CREATE TRIGGER reject_erasure_marker BEFORE UPDATE OF deleting_at ON workspaces
+        BEGIN SELECT RAISE(ABORT, 'test marker update failed'); END`);
+    });
+
+    expect(await refusal(remove(ana, id))).toContain("test marker update failed");
+    expect(await directory.workspaceState(id)).toBe("live");
+    expect(await runDurableObjectAlarm(directory)).toBe(false);
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("DROP TRIGGER reject_erasure_marker");
+    });
+    expect((await remove(ana, id)).status).toBe(200);
+  });
+
   it("is refused for a person it does not belong to, and for the repository's workspace", async () => {
     const ana = as(person());
     const bob = as(person());
