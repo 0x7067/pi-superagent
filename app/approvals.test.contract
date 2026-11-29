@@ -313,19 +313,34 @@ test "the rules panel keeps the prior workspace out while the new rules are load
   tap "menu-workspace-ws-other"
   clock until state scopeId == "ws:ws-other" within 15000
   clock until state live.status == "live" within 15000
+  request POST "/test/workspace-reply/hold/ws-other/approval-rules/GET"
   tap "settings-button"
   clock settle
-  request POST "/test/workspace-reply/hold/ws-other/approval-rules/GET"
+  request POST "/test/workspace-reply/wait/ws-other/approval-rules/GET"
   tap "settings-rules"
   expect tree has "rules-screen"
   expect tree missing "rule-when-1"
+  expect state rulesReady == false
   expect text "rules-add-when" == ""
   expect text "rules-add-tool" == ""
   request POST "/test/workspace-reply/release/ws-other/approval-rules/GET"
-  clock settle
-  clock data
+  clock until state rulesReady == true within 15000
   expect text "rules-auto-state" == "On: outward actions ask first"
   expect tree has "rules-asks-empty"
+  type "rules-add-when" "The other workspace has its own draft"
+  back
+  back
+  tap "header-title"
+  tap "menu-workspace-ws-rules"
+  clock until state scopeId == "ws:ws-rules" within 15000
+  clock until state live.status == "live" within 15000
+  tap "settings-button"
+  clock settle
+  tap "settings-rules"
+  clock until state rulesReady == true within 15000
+  expect text "rule-when-1" == "Ask before a draft"
+  expect text "rules-add-when" == "The source workspace has an unsaved draft"
+  expect text "rules-add-tool" == "synthetic_source_tool"
 
 test "reloading the Approval Rules sheet reads the workspace's saved rules"
   at "/repo"

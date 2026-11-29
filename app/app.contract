@@ -419,19 +419,13 @@ component App
     routineOpen
     routineTestError
     routineTesting
-    ruleContains
-    ruleEffect
+    ruleDraft
     ruleLimits
-    ruleMore
-    ruleOperation
     rulesAllows
     rulesAsks
     rulesAuto
     rulesChangedPending
     rulesError
-    ruleTarget
-    ruleTool
-    ruleWhen
     runLine
     runningLine
     runSearch
