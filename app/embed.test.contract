@@ -1,4 +1,4 @@
-// covers: chat library
+// covers: chat library transcript
 // A page a bot published with embed: its message shows the page, and what the page posts waits under it until the
 // person sends it, as a message to the bot that made the page, marked as from the page.
 test "an embedded page's post proposes one message, which goes to its bot marked as from the page only on Send"

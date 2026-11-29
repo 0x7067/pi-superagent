@@ -1,4 +1,4 @@
-// covers: chat home
+// covers: chat home transcript
 
 test "switching chats clears the search highlight before it can light another message"
   at "/repo"
