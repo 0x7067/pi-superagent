@@ -6,7 +6,7 @@ The reference for how a workspace, its bots and their tools behave. [README](../
 
 Run `pnpm architecture:graph` to print the static dependency graph of the current commit as JSON. Pass a revision to
 inspect earlier code, for example `pnpm architecture:graph origin/main`. The graph records local and external
-imports, re-exports, literal dynamic imports and Exact component imports. It lists cycles both with and without
+imports, re-exports, inline TypeScript import types, literal dynamic imports and Exact component imports. It lists cycles both with and without
 type-only edges. The browser CI selector uses the same import reader and follows the source mounts in
 [`app/app.json`](../app/app.json). Runtime-computed imports, Durable Object bindings and service calls are described in
 the sections below and in [Operations](operations.md).
@@ -14,8 +14,8 @@ the sections below and in [Operations](operations.md).
 The app runtime accesses code under `src/` through the host-independent shared
 modules (`identity.ts`, `image.ts`, `protocol.ts` and `said.ts`) or `src/client/`. The shared modules stay independent of
 client state and the Worker. Lint checks static imports, re-exports and literal dynamic imports, resolves Exact's
-source mounts, and allows TypeScript type-only references. The same graph algorithm rejects runtime dependency
-cycles among modules under `src/` and `app/` during lint. The Worker, app fixture server and Exact build launcher
+source mounts, and allows one-way TypeScript type-only references across the runtime boundary. The same graph
+algorithm rejects dependency cycles among modules under `src/` and `app/`, including cycles through type-only imports. The Worker, app fixture server and Exact build launcher
 have their own runtime dependencies.
 
 ## Workspaces

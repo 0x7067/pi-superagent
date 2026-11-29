@@ -34,11 +34,10 @@ for (const file of files) {
 
   const source = readFileSync(join(root, file), "utf8");
   for (const { specifier, kind } of importsOf(file, source)) {
-    if (kind === "type") continue;
     const targets = localImportTargets(file, specifier, mounts);
     const resolved = targets.find((path) => files.has(path));
     if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
-    if (!clientRuntime) continue;
+    if (kind === "type" || !clientRuntime) continue;
     const target = resolved ?? targets[0];
     if (target === undefined) {
       if (!isHostModule(specifier)) continue;
@@ -54,7 +53,7 @@ for (const file of files) {
   }
 }
 
-for (const cycle of dependencyCycles(files, edges)) {
-  console.error(`source boundary: runtime dependency cycle among ${cycle.join(", ")}.`);
+for (const cycle of dependencyCycles(files, edges, true)) {
+  console.error(`source boundary: dependency cycle among ${cycle.join(", ")}.`);
   process.exitCode = 1;
 }

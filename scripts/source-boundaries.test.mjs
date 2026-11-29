@@ -34,9 +34,6 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("src/image.ts", 'import type { View } from "./worker.ts"; export const image = 1;');
   write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
 
-  write("src/type-a.ts", 'import type { B } from "./type-b.ts"; export type A = { b: B };');
-  write("src/type-b.ts", 'import type { A } from "./type-a.ts"; export type B = { a: A };');
-
   mkdirSync(resolve(root, "scripts"));
   for (const file of ["source-boundaries.mjs", "source-imports.mjs", "source-cycles.mjs"])
     copyFileSync(resolve(import.meta.dirname, file), resolve(root, "scripts", file));
@@ -56,9 +53,23 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("src/runtime-b.ts", 'export const later = () => import("./runtime-a.ts");');
   const cyclic = check();
   assert.equal(cyclic.status, 1, cyclic.stderr);
-  assert.match(cyclic.stderr, /runtime dependency cycle.*src\/runtime-a\.ts.*src\/runtime-b\.ts/);
+  assert.match(cyclic.stderr, /dependency cycle.*src\/runtime-a\.ts.*src\/runtime-b\.ts/);
   rmSync(resolve(root, "src/runtime-a.ts"));
   rmSync(resolve(root, "src/runtime-b.ts"));
+
+  write("src/type-a.ts", 'import type { B } from "./type-b.ts"; export type A = { b: B };');
+  write("src/type-b.ts", 'import type { A } from "./type-a.ts"; export type B = { a: A };');
+  write(
+    "src/worker.ts",
+    'export type View = string; export type Report = typeof import("../app/server/fixture.ts");',
+  );
+  const typeCycles = check();
+  assert.equal(typeCycles.status, 1, typeCycles.stderr);
+  assert.match(typeCycles.stderr, /dependency cycle.*src\/type-a\.ts.*src\/type-b\.ts/);
+  assert.match(typeCycles.stderr, /dependency cycle.*app\/server\/fixture\.ts.*src\/worker\.ts/);
+  rmSync(resolve(root, "src/type-a.ts"));
+  rmSync(resolve(root, "src/type-b.ts"));
+  write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
 
   write("app/helper.ts", 'import "./server/fixture.ts";');
   write("app/data/settings.ts", 'import "../shared/worker";');
