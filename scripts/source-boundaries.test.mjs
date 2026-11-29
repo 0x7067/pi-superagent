@@ -27,7 +27,8 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   };
   write(".gitignore", "/node_modules\n");
   write("app/app.json", JSON.stringify({ typescript: { sources: { shared: "../src" } } }));
-  write("app/app.ts", 'import "./shared/client/view";');
+  write("app/app.ts", 'import "./shared/client/view"; import "./session.ts";');
+  write("app/session.ts", "export const sessionSources = () => ({});");
   write("app/server/fixture.ts", 'import "../shared/worker.ts";');
   write("app/data/computer.ts", 'import "../shared/teaching-policy.ts";');
   write("src/teaching-policy.ts", "export const durationMs = 600_000;");
@@ -122,6 +123,8 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   rmSync(resolve(root, "scripts/tool-b.mjs"));
 
   write("app/helper.ts", 'import "./server/fixture.ts";');
+  write("app/data/machine.ts", 'export { sessionSources } from "../session.ts";');
+  write("app/data/search.ts", 'export type Session = typeof import("../session.ts");');
   write("app/data/settings.ts", 'import "../shared/worker";');
   write("src/client/view.ts", 'export const view = () => import("../worker.ts");');
   write("src/protocol.ts", 'export * from "./client/view.ts";');
@@ -133,6 +136,8 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   const invalid = check();
   assert.equal(invalid.status, 1, invalid.stderr);
   assert.match(invalid.stderr, /app\/helper\.ts.*app\/server\/fixture\.ts/);
+  assert.match(invalid.stderr, /app\/data\/machine\.ts.*app\/session\.ts/);
+  assert.match(invalid.stderr, /app\/data\/search\.ts.*app\/session\.ts/);
   assert.match(invalid.stderr, /app\/data\/settings\.ts.*src\/worker\.ts/);
   assert.match(invalid.stderr, /src\/client\/view\.ts.*src\/worker\.ts/);
   assert.match(invalid.stderr, /src\/protocol\.ts.*src\/client\/view\.ts/);

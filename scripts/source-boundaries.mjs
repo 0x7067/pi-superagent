@@ -43,6 +43,13 @@ for (const file of files) {
     const resolved = targets.find((path) => files.has(path));
     if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
     const target = resolved ?? targets[0];
+    if (target === "app/session.ts" && file !== "app/app.ts") {
+      console.error(
+        `source boundary: ${file} imports ${target}. Only app/app.ts composes the workspace session.`,
+      );
+      process.exitCode = 1;
+      continue;
+    }
     if (!file.startsWith("app/") && target?.startsWith("app/")) {
       console.error(
         `source boundary: ${file} imports ${target}. App modules belong to Exact and its fixture.`,

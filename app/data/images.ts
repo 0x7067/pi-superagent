@@ -15,6 +15,8 @@ import {
 } from "../shared/protocol.ts";
 import type { Args, Result, Sources, Storage, Store } from "../app.contract.d.ts";
 
+import { base64Of } from "./http.ts";
+
 // ---- Image preparation (picker, paste, and drag-and-drop).
 
 const MAX_IMAGE_DIMENSION = 1280;
@@ -23,14 +25,6 @@ export const imageType = (type: string): ImageType | undefined =>
   IMAGE_TYPES.find((each) => each === type);
 
 const basenameOf = (path: string): string => path.split("/").at(-1) ?? "image";
-
-export const toBase64 = (bytes: Uint8Array): string => {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  }
-  return btoa(binary);
-};
 
 /**
  * Where a prepared image lives: the app's durable store, not the temporary one. A message's image is read once, when it
@@ -64,7 +58,7 @@ const prepareSingleImage = async (
   } catch {
     return refusedShot("That file could not be read.");
   }
-  const data = toBase64(bytes);
+  const data = base64Of(bytes);
   const kind = sniffImageBytes(data);
   if (kind === undefined) return refusedShot(IMAGE_PROBLEMS.unreadable.refusal);
   const whole = completeImageBytes(data, kind);

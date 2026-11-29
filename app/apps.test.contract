@@ -1,4 +1,4 @@
-// covers: approvals
+// covers: approvals composer
 // Connect apps (docs/adr/0002-connectors.md): the Plugins sheet, where a person adds a catalog app or a custom
 // connector and signs in with the app itself; an app's page, with its accounts, tools and Remove; Settings → Vault,
 // for the browser's logins; and a Secure Form a bot asks the person to fill above the composer, whose value goes to
