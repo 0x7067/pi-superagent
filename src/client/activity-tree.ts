@@ -100,7 +100,9 @@ export const buildActivity = (graph: ActivityGraph | undefined): Activity => {
   const byConversation = new Map<number, ActivityTask[]>();
   for (const task of Object.values(graph?.tasks ?? {})) {
     const conversationId = task.subject ?? task.conversationId;
-    byConversation.set(conversationId, [...(byConversation.get(conversationId) ?? []), task]);
+    const tasks = byConversation.get(conversationId);
+    if (tasks === undefined) byConversation.set(conversationId, [task]);
+    else tasks.push(task);
   }
   const units: ActivityUnit[] = [];
   for (const [conversationId, tasks] of byConversation) {

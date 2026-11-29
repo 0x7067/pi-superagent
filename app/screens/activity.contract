@@ -1,7 +1,44 @@
 use SheetHeader, Icon, Spin, Stamp from "./parts.contract"
-use Live, Sched, Time, Work, scopePath from "./shapes.contract"
+use Live, Sched, Time, Work, scopePath, routineCadence from "./shapes.contract"
+
+shape HeldActivity
+  scope: string
+  key: string
+  work: Work[]
+  scheduled: Sched[]
+
+fn emptyHeldActivity(): HeldActivity = HeldActivity(scope="", key="", work=[], scheduled=[])
 
 members App
+  // The last rows remain visible through a short gap within their own workspace.
+  state heldActivity: HeldActivity = emptyHeldActivity()
+  // A graph that empties for a moment keeps the rows the sheet showed, so nothing blanks and the reader keeps their
+  // place; the empty line comes only once the session has stayed empty past its grace.
+  derive workKey = live.work.map(w => `${w.id}:${w.section}:${w.doing}:${w.wakeAt}`).join("|") + "#" + live.scheduled.map(s => `${s.id}:${s.nextAt}`).join("|")
+  derive ownsActivity = live.scope == openId
+  derive activityToHold = ownsActivity and live.status == "live" and live.activityLoaded and live.work.length + live.scheduled.length > 0
+  derive holding = ownsActivity and heldActivity.scope == openId and live.work.length + live.scheduled.length == 0 and heldActivity.work.length + heldActivity.scheduled.length > 0
+  derive sheetWork = not ownsActivity ? [] : (holding ? heldActivity.work : live.work)
+  derive sheetScheduled = not ownsActivity ? [] : (holding ? heldActivity.scheduled : live.scheduled)
+  derive stuckWork = sheetWork.filter(w => w.section == "stuck")
+  derive workingWork = sheetWork.filter(w => w.section == "working")
+  // A busy session's graph empties for a moment while tasks hand over; the sheet keeps its rows and the foot of the
+  // sidebar keeps its line, and both let go only once the gap outlasts the grace, so neither ever flashes.
+  task holdingRows when activityToHold and (heldActivity.scope != openId or workKey != heldActivity.key) key=`work ${openId}|${workKey}`
+    after(1, holdRows)
+  task releasingHeld when live.activityLoaded and holding key=`held ${openId}|${heldActivity.key}`
+    after(1500, releaseHeld)
+  task leavingActivityWorkspace when true key=openId
+    change(discardInactiveActivity)
+  action holdRows
+    if activityToHold
+      heldActivity = HeldActivity(scope=live.scope, key=workKey, work=live.work, scheduled=live.scheduled)
+  action releaseHeld
+    if holding
+      heldActivity = emptyHeldActivity()
+  action discardInactiveActivity
+    if heldActivity.scope != "" and heldActivity.scope != openId
+      heldActivity = emptyHeldActivity()
   state scheduleAimed = ""
   state scheduleAimedRoutine = ""
   state scheduleAimedScope = ""
@@ -86,7 +123,7 @@ component ActivityScreen
                   column flex=1 min-width=0 gap=2
                     text s.title font-weight=500 testId=`scheduled-title-${s.id}`
                     // Its time is the routine's own; the zone is named when it is not the viewer's, by IANA name, as two zones can share an offset today and part at a DST change.
-                    text (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence) font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
+                    text routineCadence(s, time.timeZone) font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                   row font-size=12 color="text.secondary"
                     if s.paused
                       text "Paused" testId=`scheduled-paused-${s.id}`

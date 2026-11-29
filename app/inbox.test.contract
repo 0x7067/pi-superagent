@@ -1,4 +1,4 @@
-// covers: home switcher
+// covers: home switcher approvals
 // What waits for a person is one section: Needs you holds each bot with a question asked with `ask`, a call parked at
 // the approvals gate or a Secure Form waiting, and the person's workspaces show how much waits in each.
 test "a question puts its bot under Needs you, and its card is answered in its own field, which Send carries"

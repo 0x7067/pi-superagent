@@ -1,4 +1,4 @@
-// covers: chat computer dialogs home hooks triggers workspaces
+// covers: chat computer dialogs home hooks triggers workspaces routines
 // A chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): the bot's name, label,
 // picture and Share, its routines opened as details, its Library, and its computer — a still that opens the live
 // screen, where the person takes control and hands it back with I'm done. Beside the chat on a wide window, remembered

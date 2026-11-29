@@ -238,6 +238,8 @@ export const activity: Feature = {
     if (id === "s-busy")
       return { activity: busyGraph(1), scheduled: scheduledTwo(schedulesIn(workspace)) };
     if (id === "s-details") return { scheduled: scheduledLeft(schedulesIn(workspace)) };
+    // A newly connected workspace sends its current activity, even when every task finished while it was closed.
+    if (id === "s-new") return { activity: { tasks: {} } };
     return {};
   },
   commands: {
