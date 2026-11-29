@@ -29,6 +29,32 @@ test("documentation and browser weights do not widen a related Worker test selec
   );
 });
 
+test("Exact contracts, app sources and fixture sources have their own test job", () => {
+  assert.deepEqual(
+    planVitest(
+      diff(
+        ["M", "app/app.contract"],
+        ["A", "app/approval-scope.test.contract"],
+        ["M", "app/app.forma"],
+        ["M", "app/app.ts"],
+        ["A", "app/session.ts"],
+        ["D", "app/data/old-source.ts"],
+        ["M", "app/screens/approval.contract"],
+        ["M", "app/server/workspace-replies.ts"],
+        ["M", "app/server/features/approvals.ts"],
+      ),
+    ),
+    { kind: "skip" },
+  );
+});
+
+test("an App change preserves Worker tests for changed shared sources", () => {
+  assert.deepEqual(
+    planVitest(diff(["M", "app/screens/approval.contract"], ["M", "src/protocol.ts"])),
+    { kind: "related", paths: ["src/protocol.ts"] },
+  );
+});
+
 test("uncertain changes, declarations and source deletions select the full Worker suite", () => {
   for (const changes of [
     "",
@@ -36,6 +62,9 @@ test("uncertain changes, declarations and source deletions select the full Worke
     "M\0",
     diff(["D", "src/old-feature.ts"], ["A", "src/new-feature.ts"], ["M", "README.md"]),
     diff(["M", "src/config.d.ts"]),
+    diff(["M", "app/package.json"]),
+    diff(["M", "app/app.json"]),
+    diff(["T", "app/app.ts"]),
     diff(["M", "wrangler.jsonc"], ["M", "docs/operations.md"]),
   ]) {
     assert.deepEqual(planVitest(changes), { kind: "full" });

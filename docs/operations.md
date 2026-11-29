@@ -379,8 +379,10 @@ up Exact when `sandbox/EXACT_COMMIT` names a different version. To try a Dockerf
 
 For pull requests that add or modify TypeScript source or test files, CI uses Vitest's import graph to select tests.
 An empty selection, an unavailable base, a removed or renamed Worker input, or an unknown input runs the full suite.
-Documentation and browser shard weights stay out of Worker test selection on a pull request, including when those
-files are removed or renamed. A pull request confined to those files skips Vitest. Main always runs the full suite.
+Documentation and browser shard weights stay out of Worker test selection. So do added, modified and deleted App
+contracts, styles, App entry and session sources, data sources, and fixture TypeScript. Exact runs their checks. The
+source-boundary lint rejects imports into `app/` from outside it, including type imports. Changes to shared files
+under `src/` still select Worker tests even if the pull request also changes the App. Main always runs the full suite.
 The web app's tests run only when `scripts/app-changed.mjs` finds an app input changed, split over three jobs (`pnpm app:test --shard <i>/3`) that
 balance the recorded case times in `app/test-times.json`. The longest tests go first, each to the emptiest shard.
 A new test counts as the average until `node scripts/app-test-times.mjs --missing` records its time. The recorder

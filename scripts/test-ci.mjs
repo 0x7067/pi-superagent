@@ -1,10 +1,14 @@
 // On a PR, use Vitest's dependency graph for source and test changes it can own.
-// Everything else may be an input the graph cannot see, so run the full suite.
+// App-only sources are covered by Exact. Unknown inputs may affect all Worker tests.
 import { spawnSync } from "node:child_process";
 
 const documentation = /^(?:(?:AGENTS|CLAUDE|PHILOSOPHY|PRODUCT|README)\.md|docs\/[^\n]+\.md)$/;
 const source = /^(?:src|test)\/(?:[\w-]+\/)*[\w.-]+\.ts$/;
 const browserTimings = "app/test-times.json";
+// Source-boundary lint keeps App modules out of the Worker and its tests.
+const appContract = /^app\/(?:[\w-]+(?:\.test)?|screens\/[\w-]+)\.contract$/;
+const appSource =
+  /^app\/(?:(?:app|session)\.ts|[\w-]+\.forma|(?:data|server)\/(?:[\w-]+\/)*[\w-]+\.ts)$/;
 
 /** Select Worker tests from git's NUL-delimited, no-renames diff. Unknown inputs require the full suite. */
 export function planVitest(diff) {
@@ -15,6 +19,11 @@ export function planVitest(diff) {
   for (let i = 0; i < fields.length; i += 2) {
     const [status, path] = [fields[i], fields[i + 1]];
     if (documentation.test(path) || path === browserTimings) continue;
+    if (
+      (status === "A" || status === "M" || status === "D") &&
+      (appContract.test(path) || appSource.test(path))
+    )
+      continue;
     if ((status !== "A" && status !== "M") || !source.test(path) || path.endsWith(".d.ts"))
       return { kind: "full" };
     paths.push(path);
@@ -32,7 +41,7 @@ if (import.meta.main) {
   const plan = planVitest(diff?.status === 0 ? diff.stdout : "");
   switch (plan.kind) {
     case "skip":
-      console.log("Vitest: only documentation or browser shard weights changed");
+      console.log("Vitest: no Worker test inputs changed");
       break;
     case "related":
       console.log("Vitest: selecting tests for changed TypeScript files");
