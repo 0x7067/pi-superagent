@@ -410,8 +410,6 @@ type ScheduleDeliveriesState = {
     conversationId: ConversationId;
     instruction: string;
     runAt: number;
-    /** A stopped run can finish, but cannot schedule more work or restore history. */
-    stopped?: true;
     recurrence?: ScheduleRecurrence;
     /** The routine this delivery is an occurrence of, when it is not its first: its successor keeps it. */
     routine?: string;
@@ -460,7 +458,10 @@ export const PausedSchedules = defineDoc<{ paused: ScheduledInstruction[] }>({
   checkpointWhen: (value) => value.paused.length === 0,
 });
 
-/** The person may cancel while a due occurrence and the Harness abort mark are both still in flight. */
+/**
+ * The stop takes effect before the Harness can mark a due occurrence for abort.
+ * A started task also keeps the decision until it ends, after its active entry is gone.
+ */
 const ScheduleCancellation = defineDoc<{ requested: boolean }>({
   kind: "app.schedule-cancellation",
   version: 1,
@@ -676,7 +677,7 @@ export const DeliverScheduledInstruction = defineTask<
             const deliveries = await tx.doc(ScheduleDeliveries);
             // A cancel during the run removed the entry: the routine is gone, and its history went with it.
             const routineLives = deliveries.active.some(
-              ({ scheduleId, stopped }) => scheduleId === task.input.id && !stopped,
+              ({ scheduleId }) => scheduleId === task.input.id,
             );
             removeDelivery(deliveries, task.input.id);
             if (routineLives && ended !== undefined) {
@@ -844,9 +845,7 @@ export async function liveDeliveries(
   includeTrials = false,
 ): Promise<LiveDelivery[]> {
   const active = new Set(
-    (await tx.doc(ScheduleDeliveries)).active
-      .filter(({ stopped }) => !stopped)
-      .map(({ scheduleId }) => scheduleId),
+    (await tx.doc(ScheduleDeliveries)).active.map(({ scheduleId }) => scheduleId),
   );
   const found: LiveDelivery[] = [];
   for await (const record of liveDeliveryRecords(tx, conversationId)) {
@@ -860,8 +859,8 @@ export async function liveDeliveries(
         record.state.status === "completing" ||
         (record.state.checkpoint as DeliveryState | undefined)?.phase === "deliver",
       active: active.has(instruction.id),
-      // Abort-marked: on its way out, so nothing cancels or changes it again.
-      cancelled: record.abortRequested === true,
+      cancelled:
+        record.abortRequested === true || (await tx.doc(ScheduleCancellation, record.id)).requested,
     });
   }
   return found;
@@ -1039,13 +1038,10 @@ async function requestDeliveryStop(tx: Tx, selected: readonly LiveDelivery[]): P
   const deliveries = await tx.doc(ScheduleDeliveries);
   const waiting: TaskId[] = [];
   for (const { instruction, active, started, cancelled, taskId } of selected) {
-    if (active) {
-      const delivery = deliveries.active.find(({ scheduleId }) => scheduleId === instruction.id);
-      if (delivery !== undefined) delivery.stopped = true;
-    }
-    if (started || cancelled) continue;
+    if (active) removeDelivery(deliveries, instruction.id);
+    if (cancelled) continue;
     (await tx.doc(ScheduleCancellation, taskId)).requested = true;
-    waiting.push(taskId);
+    if (!started) waiting.push(taskId);
   }
   return waiting;
 }

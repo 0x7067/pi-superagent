@@ -1607,6 +1607,70 @@ describe("the schedule tools", () => {
     }
   });
 
+  it("a person's turn can cancel a queued routine and schedule its replacement", async () => {
+    const { faux, session, main, deliver, ask, results, live, setClock } =
+      await openScheduleTools();
+    const original = "schedule:oven";
+    const due = NOW + 60_000;
+    const queued = Promise.withResolvers<void>();
+    const watching = session.observeCommits({
+      advance: ({ changes }) => {
+        if (
+          changes.some(
+            (change) =>
+              change.type === "submission" &&
+              change.value.status === "queued" &&
+              change.value.requestId === original,
+          )
+        )
+          queued.resolve();
+      },
+      end: () => {},
+    });
+    faux.setResponses([
+      async () => {
+        setClock(due);
+        session.resume();
+        await queued.promise;
+        const successor = (await main.commit((tx) => liveDeliveries(tx, main.id), context)).find(
+          ({ instruction }) => instruction.from === original,
+        );
+        if (successor === undefined) throw new Error("The routine did not arm its successor");
+        return fauxAssistantMessage(
+          [fauxToolCall("cancel_schedule", { id: successor.instruction.id })],
+          { stopReason: "toolUse" },
+        );
+      },
+      fauxAssistantMessage(
+        [fauxToolCall("schedule", { instruction: "Check the new oven", delaySeconds: 3600 })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Replaced the reminder.")]),
+      fauxAssistantMessage([fauxText("The earlier run finished.")]),
+    ]);
+    try {
+      const delivery = await deliver({
+        id: original,
+        instruction: "Check the oven",
+        runAt: due,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await drain(session);
+      await ask("Replace the daily oven check with a one-time reminder.");
+      await session.waitForTask(delivery, context);
+      expect(await results()).toEqual([
+        expect.objectContaining({ isError: false }),
+        expect.objectContaining({ isError: false }),
+      ]);
+      expect(
+        (await live()).map(({ input }) => (input as ScheduledInstruction).instruction),
+      ).toEqual(["Check the new oven"]);
+    } finally {
+      watching.detach();
+      await session.close(context);
+    }
+  });
+
   it("deleting a routine drops the successor and keeps its history gone after the current run finishes", async () => {
     const { faux, session, main, deliver, answers, live } = await openScheduleTools();
     const routine = "schedule:oven";

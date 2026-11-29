@@ -236,15 +236,23 @@ async function scheduleFollowUp(
     const mine = deliveries.active.filter(
       ({ conversationId }) => conversationId === api.conversationId,
     );
-    if (mine.length === 0) return undefined;
-    // A routine's workflow runs without a model run: its calls carry the id of the delivery they run for.
+    // Workflow calls carry their delivery ID. Model turns take their identity from the placed inputs.
     const workflowRun = workflowSource(api.callId);
-    const source =
-      workflowRun === undefined
-        ? await scheduledRunSource(tx, api.conversationId, mine)
-        : mine.find(({ scheduleId }) => scheduleId === workflowRun);
+    const requested =
+      workflowRun === undefined ? await scheduledRunIds(tx, api.conversationId) : [workflowRun];
+    const source = mine.find(({ scheduleId }) => requested.includes(scheduleId));
+    if (
+      requested.length > 0 &&
+      !requested.every((id) => mine.some(({ scheduleId }) => id === scheduleId))
+    ) {
+      const stopped = (await liveDeliveries(tx, api.conversationId, true)).some(
+        ({ instruction, cancelled, started }) =>
+          cancelled && started && requested.includes(instruction.id),
+      );
+      if (stopped) throw new Error("A cancelled scheduled run cannot schedule a follow-up");
+      return undefined;
+    }
     if (source === undefined) return undefined;
-    if (source.stopped) throw new Error("A cancelled scheduled run cannot schedule a follow-up");
     if (recurrence !== undefined) {
       throw new Error(
         "A follow-up runs once, so it has no recurrence; a recurring instruction arms its own next occurrence when it runs",
@@ -289,28 +297,16 @@ async function scheduleFollowUp(
   }, context);
 }
 
-/**
- * The active delivery whose run this is, read from the run's own inputs; undefined when the run is no scheduled
- * instruction's alone.
- */
-async function scheduledRunSource<T extends { readonly scheduleId: string }>(
-  tx: Tx,
-  conversationId: ConversationId,
-  mine: readonly T[],
-): Promise<T | undefined> {
+/** The placed request IDs of a scheduled turn, or none if a person's input started or joined it. */
+async function scheduledRunIds(tx: Tx, conversationId: ConversationId): Promise<string[]> {
   const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
-  if (inputs.length === 0) return undefined;
   const requestIds: string[] = [];
   for (const submissionId of inputs) {
     const requestId = (await tx.submission(submissionId))?.requestId;
-    if (requestId === undefined) return undefined;
+    if (requestId === undefined || !requestId.startsWith(HOST_REQUEST_PREFIX.schedule)) return [];
     requestIds.push(requestId);
   }
-  // Every input of the run has to be a scheduled instruction's, never one a person's message started or joined.
-  if (!requestIds.every((requestId) => mine.some(({ scheduleId }) => scheduleId === requestId))) {
-    return undefined;
-  }
-  return mine.find(({ scheduleId }) => requestIds.includes(scheduleId));
+  return requestIds;
 }
 
 /**
@@ -384,8 +380,7 @@ export const scheduleTool: ToolRegistration = {
         const source = deliveries.active.find(
           (delivery) =>
             delivery.conversationId === api.conversationId &&
-            delivery.scheduleId === args.sourceScheduleId &&
-            !delivery.stopped,
+            delivery.scheduleId === args.sourceScheduleId,
         );
         if (source === undefined) {
           throw new Error("sourceScheduleId does not identify an active scheduled delivery");
