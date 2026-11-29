@@ -41,8 +41,15 @@ for (const file of files) {
     const targets = localImportTargets(file, specifier, mounts, kind);
     const resolved = targets.find((path) => files.has(path));
     if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
-    if (kind === "type" || !clientRuntime) continue;
     const target = resolved ?? targets[0];
+    if (!file.startsWith("app/") && target?.startsWith("app/")) {
+      console.error(
+        `source boundary: ${file} imports ${target}. App modules belong to Exact and its fixture.`,
+      );
+      process.exitCode = 1;
+      continue;
+    }
+    if (kind === "type" || !clientRuntime) continue;
     if (target === undefined) {
       if (!isHostModule(specifier)) continue;
       console.error(`source boundary: ${file} imports host module ${JSON.stringify(specifier)}.`);
