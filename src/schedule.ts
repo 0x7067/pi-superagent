@@ -1014,23 +1014,33 @@ function findDelivery(
 }
 
 /**
- * A person's cancel, by routine or occurrence, across the session: true when something was stopped. A paused instruction is
- * cancelled by dropping it from the paused ones, and its delivery, if one still waits, ends as any other.
+ * A person's cancel ends the routine and retires its history. Runs that already started may finish without writing
+ * back to the history. A paused instruction is removed even when its delivery has already ended.
  */
 export async function cancelInstruction(
   harness: Harness,
   target: InstructionTarget,
   context: Context,
 ): Promise<boolean> {
-  const [wasPaused, found] = await harness.commit(async (tx) => {
-    const unpaused = removePaused(await tx.doc(PausedSchedules), target);
-    const live = findDelivery(await liveDeliveries(tx), unpaused?.id ?? target);
-    const cancelled = live?.instruction ?? unpaused;
-    if (cancelled !== undefined) await forgetRoutine(tx, cancelled);
-    return [unpaused !== undefined, live] as const;
+  const waiting = await harness.commit(async (tx) => {
+    const paused = removePaused(await tx.doc(PausedSchedules), target);
+    const live = await liveDeliveries(tx);
+    const cancelled = findDelivery(live, paused?.id ?? target)?.instruction ?? paused;
+    if (cancelled === undefined) return undefined;
+
+    const routine = routineOf(cancelled);
+    const chain = live.filter(({ instruction }) => routineOf(instruction) === routine);
+    const deliveries = await tx.doc(ScheduleDeliveries);
+    // Detach runs in the same commit that retires their history, so a completion cannot write it back.
+    for (const { instruction, active } of chain) {
+      if (active) removeDelivery(deliveries, instruction.id);
+    }
+    await forgetRoutine(tx, cancelled);
+    return chain.filter(({ delivering, cancelled }) => !delivering && !cancelled);
   }, context);
-  if (found === undefined) return wasPaused;
-  await stopDelivery(harness, found, context);
+
+  if (waiting === undefined) return false;
+  for (const delivery of waiting) await harness.abortTask(delivery.taskId, context);
   return true;
 }
 

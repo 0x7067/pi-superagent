@@ -20,6 +20,7 @@ import { MUTE_CHECK_MS } from "../src/model-spend.ts";
 import { daysLabel, formatScheduledInstruction, type Weekday } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
 import {
+  cancelInstruction,
   DeliverScheduledInstruction,
   firstRunAt,
   nextRecurrenceRunAt,
@@ -1494,6 +1495,46 @@ describe("the schedule tools", () => {
       expect(await answers()).toContain("Stopped the daily check.");
       expect(await live()).toEqual([]);
       expect(await session.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+    } finally {
+      await session.close(context);
+    }
+  });
+
+  it("deleting a routine drops the successor and keeps its history gone after the current run finishes", async () => {
+    const { faux, session, main, deliver, answers, live } = await openScheduleTools();
+    const routine = "schedule:oven";
+    const history = () => session.snapshot(RoutineRuns, main.id, routine, context);
+    let whenCancelled;
+    faux.setResponses([
+      async () => {
+        const deliveries = (await live()).length;
+        const before = await history();
+        const cancelled = await cancelInstruction(session, { routineId: routine }, context);
+        whenCancelled = { deliveries, before, cancelled, after: await history() };
+        // The person can send the cancellation again while the current run still finishes.
+        await cancelInstruction(session, { routineId: routine }, context);
+        return fauxAssistantMessage([fauxText("The oven is off.")]);
+      },
+    ]);
+    try {
+      const delivery = await deliver({
+        id: routine,
+        instruction: "Check the oven",
+        runAt: NOW - 1,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await session.waitForTask(delivery, context);
+      await drain(session);
+
+      expect(whenCancelled).toEqual({
+        deliveries: 2,
+        before: { runs: [expect.objectContaining({ id: routine, outcome: "running" })] },
+        cancelled: true,
+        after: undefined,
+      });
+      expect(await answers()).toContain("The oven is off.");
+      expect(await live()).toEqual([]);
+      expect(await history()).toBeUndefined();
     } finally {
       await session.close(context);
     }
