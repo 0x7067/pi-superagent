@@ -285,21 +285,30 @@ export class SessionIndex extends DurableObject<Env> {
    */
   async deleteWorkspace(owner: WorkspaceOwner, id: WorkspaceId): Promise<WorkspaceDeletion> {
     const sql = this.#workspaceDirectory();
-    const row = sql
-      .exec<{ deleting_at: number | null }>(
-        "SELECT deleting_at FROM workspaces WHERE owner = ? AND id = ?",
-        owner,
-        id,
-      )
-      .toArray()[0];
-    if (row === undefined) return "absent";
-    if (row.deleting_at === null) {
-      sql.exec("UPDATE workspaces SET deleting_at = ? WHERE id = ?", Date.now(), id);
-      // Armed before the erasure starts: a failure, or this object's own restart, leaves it to the alarm.
-      const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null) await this.ctx.storage.setAlarm(Date.now() + DELETION_RETRY_MS);
-    }
+    const marked = await this.ctx.storage.transaction(async () => {
+      const row = sql
+        .exec<{ deleting_at: number | null }>(
+          "SELECT deleting_at FROM workspaces WHERE owner = ? AND id = ?",
+          owner,
+          id,
+        )
+        .toArray()[0];
+      if (row === undefined) return false;
+      // The alarm and marker commit together. A repeat can also recover an older marker without an alarm.
+      await this.#armErasure();
+      if (row.deleting_at === null)
+        sql.exec("UPDATE workspaces SET deleting_at = ? WHERE id = ?", Date.now(), id);
+      return true;
+    });
+    if (!marked) return "absent";
     return (await this.#finishDeletion(id)) ? "deleted" : "pending";
+  }
+
+  /** Schedule the next attempt, preserving an earlier wake for other erasures. */
+  async #armErasure(delay = DELETION_RETRY_MS): Promise<void> {
+    const at = Date.now() + delay;
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > at) await this.ctx.storage.setAlarm(at);
   }
 
   /** Erases a marked workspace and removes its row; false when the erasure failed, to be tried again. */
@@ -345,21 +354,21 @@ export class SessionIndex extends DurableObject<Env> {
         .toArray();
       for (const { id } of marked) if (!(await this.#finishDeletion(id))) left = true;
     }
-    if (left) await this.ctx.storage.setAlarm(Date.now() + DELETION_RETRY_MS);
+    if (left) await this.#armErasure();
   }
 
   /** Queue erasure only for the legacy instances an operator explicitly selected. */
   async retireInstances(ids: readonly string[]): Promise<number> {
-    const available = new Set(this.instanceIds());
-    let queued = 0;
-    for (const id of new Set(ids)) {
-      if (!available.has(id)) continue;
-      await this.ctx.storage.put(`${RETIRE_INSTANCE}${id}`, true);
-      queued++;
-    }
-    if (queued !== 0 && (await this.ctx.storage.getAlarm()) === null)
-      await this.ctx.storage.setAlarm(Date.now() + 1000);
-    return queued;
+    return this.ctx.storage.transaction(async () => {
+      const available = new Set(this.instanceIds());
+      const queued = [...new Set(ids)].filter((id) => available.has(id));
+      if (queued.length === 0) return 0;
+      await this.#armErasure(1000);
+      await this.ctx.storage.put(
+        Object.fromEntries(queued.map((id) => [`${RETIRE_INSTANCE}${id}`, true])),
+      );
+      return queued.length;
+    });
   }
 
   /** The ids of the retired shared instances still to be erased: what an operator's read across all sessions walks. */
