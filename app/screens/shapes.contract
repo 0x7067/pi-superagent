@@ -112,6 +112,7 @@ shape Shot
 
 shape ComposerDraft
   key: string
+  needsSaving: bool
   scope: string
   conversation: number
   text: string

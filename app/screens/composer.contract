@@ -4,6 +4,10 @@ use MediaRecorderInfo, RecordedMedia, mediaRecorderState, startMediaRecorder, st
 use Icon from "./parts.contract"
 use Ack, BatchPrepared, ComposerDraft, Forked, Live, RestoredShots, Shot, VoiceSent, fadein, quoteExcerpt, routeView, scopePath from "./shapes.contract"
 
+shape AttachmentPreparation
+  scope: string
+  chat: number
+
 shape VoiceProblem
   scope: string
   conversation: number
@@ -25,7 +29,7 @@ members App
   state shots: Shot[] = []
   state shotError = ""
   state pickerOwner = ""
-  state preparationOwner = ""
+  state attachmentPreparation: option<AttachmentPreparation> = none
   state savedDraftKey = ""
   state dragging = false
   state typingOn = false
@@ -91,8 +95,9 @@ members App
   derive draftKey = draftKeyFor(composerScope, composerChat, message, quoteAuthor, quoteText, shots)
   derive attachmentOwner = `${openId}|${live.active}|${live.workspaceResetSeq}`
   derive attachmentPending = pending(batchPrepared)
+  derive preparingHere = match attachmentPreparation { case some(p) => p.scope == openId and p.chat == live.active, case none => false }
   derive composerHere = composerScope == openId and composerChat == live.active
-  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted) and not (attachmentPending and preparationOwner == attachmentOwner)
+  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted) and not (attachmentPending and preparingHere)
   derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
   // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
   // clears it in the same breath, which is why a sent message leaves no draft behind.
@@ -168,25 +173,46 @@ members App
     dragging = false
   action composerDrop(e: DragEvent)
     dragging = false
-    if e.files.length > 0 and canSend
+    if e.files.length > 0 and canSend and composerHere
       preventDefault()
       prepareAttachments(e.files, "")
   action prepareAttachments(paths: string[], name: string)
-    if canSend and composerHere and not attachmentPending and live.workspaceResetSeq <= handledWorkspaceReset
-      preparationOwner = attachmentOwner
-      shotError = ""
-      send batchPrepared = prepareFiles(paths, shots.length, name)
+    if canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset
+      if attachmentPending
+        shotError = "An attachment is still being prepared. Try again when it finishes."
+      else
+        attachmentPreparation = some(AttachmentPreparation(scope=composerScope, chat=composerChat))
+        shotError = ""
+        send batchPrepared = prepareFiles(paths, shots.length, name)
   action afterBatchPrepared
-    match batchPrepared
-      case some(r)
-        if composerHere and preparationOwner == attachmentOwner
-          shots = shots.concat(r.shots)
-          shotError = r.error
-        else if r.shots.length > 0
-          send forgottenShots = forgetShots(r.shots.map(s => s.path))
+    let prepared = match batchPrepared { case some(r) => r.shots, case none => [] }
+    let error = match batchPrepared { case some(r) => r.error, case none => "" }
+    match attachmentPreparation
+      case some(p)
+        if p.scope == openId and live.workspaceResetSeq > handledWorkspaceReset
+          discardPreparedShots(prepared)
+        else if p.scope == composerScope and p.chat == composerChat
+          shots = shots.concat(prepared)
+          if error != ""
+            shotError = error
+        else if prepared.length > 0
+          parkPreparedShots(p, prepared)
       case none
-        if composerHere and preparationOwner == attachmentOwner
-          shotError = ""
+        discardPreparedShots(prepared)
+    attachmentPreparation = none
+  action discardPreparedShots(prepared: Shot[])
+    if prepared.length > 0
+      send forgottenShots = forgetShots(prepared.map(s => s.path))
+  action parkPreparedShots(p: AttachmentPreparation, prepared: Shot[])
+    let prior = parkedDrafts.filter(d => d.scope == p.scope and d.conversation == p.chat).at(0)
+    let text = match prior { case some(d) => d.text, case none => "" }
+    let author = match prior { case some(d) => d.quoteAuthor, case none => "" }
+    let quote = match prior { case some(d) => d.quoteText, case none => "" }
+    let existing = match prior { case some(d) => d.shots, case none => [] }
+    // The session saves one draft per person, so deferred images are saved when this draft is opened again.
+    let images = existing.concat(prepared)
+    let key = draftKeyFor(p.scope, p.chat, text, author, quote, images)
+    parkedDrafts = parkedDrafts.filter(d => d.scope != p.scope or d.conversation != p.chat).concat([ComposerDraft(key=key, needsSaving=true, scope=p.scope, conversation=p.chat, text=text, quoteAuthor=author, quoteText=quote, shots=images)])
   action clearQuote
     quoteAuthor = ""
     quoteText = ""
@@ -334,7 +360,7 @@ members App
       let previous = parkedDrafts.filter(d => d.scope == destinationScope and d.conversation == destinationChat).at(0)
       let otherDrafts = parkedDrafts.filter(d => d.scope != destinationScope or d.conversation != destinationChat)
       if composerChat != 0 and draftContent
-        parkedDrafts = otherDrafts.concat([ComposerDraft(key=draftKey, scope=composerScope, conversation=composerChat, text=message, quoteAuthor=quoteAuthor, quoteText=quoteText, shots=shots)])
+        parkedDrafts = otherDrafts.concat([ComposerDraft(key=draftKey, needsSaving=(draftKey != savedDraftKey), scope=composerScope, conversation=composerChat, text=message, quoteAuthor=quoteAuthor, quoteText=quoteText, shots=shots)])
       else
         parkedDrafts = otherDrafts
       if composerChat != 0 and draftKey != savedDraftKey and not pending(submitted)
@@ -351,9 +377,11 @@ members App
       quoteText = match previous { case some(d) => d.quoteText, case none => "" }
       shots = match previous { case some(d) => d.shots, case none => [] }
       shotError = ""
-      savedDraftKey = match previous { case some(d) => d.key, case none => draftKeyFor(destinationScope, destinationChat, "", "", "", []) }
+      savedDraftKey = match previous { case some(d) => (d.needsSaving ? "" : d.key), case none => draftKeyFor(destinationScope, destinationChat, "", "", "", []) }
   action clearWorkspaceAfterReset
     handledWorkspaceReset = live.workspaceResetSeq
+    if match attachmentPreparation { case some(p) => p.scope == openId, case none => false }
+      attachmentPreparation = none
     recoveringShotDraft = ""
     parkedDrafts = parkedDrafts.filter(d => d.scope != openId)
     voiceProblems = voiceProblems.filter(p => p.scope != openId)
@@ -420,7 +448,7 @@ members App
       shotError = ""
     pickerOwner = ""
   action composerPaste(e: ClipboardEvent)
-    if e.files.length > 0 and canSend
+    if e.files.length > 0 and canSend and composerHere
       preventDefault()
       prepareAttachments(e.files, "")
   action removeShot(path: string)
