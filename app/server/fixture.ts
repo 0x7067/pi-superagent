@@ -43,7 +43,7 @@
 // s-chats holds the same rows, so only the name differs.
 // s-deaf keeps its socket open and reads nothing a client sends, as a half-open connection does.
 // What each feature serves, and the scenarios it holds, is written at the top of its module:
-//     server/features/transcripts.ts    the scenarios' conversations, POST /test/stage and /test/finish
+//     server/features/transcripts.ts    the scenarios' conversations, POST /test/finish
 //     server/features/conversations.ts  the rows, conversation.open and .entries, session.search, GET /test/opened
 //     server/features/chats.ts          a person's chats and groups: conversation.create and .manage
 //     server/features/messages.ts       prompt.submit, GET /test/prompt and /test/prompt-images
@@ -63,6 +63,7 @@
 //     server/features/many.ts           s-many's thirty bots in every state, POST /test/said {"id", "said"}
 //   and what they share in server/core.ts and server/entries.ts. This file keeps the server, its sign-in and router,
 //   and the session socket.
+import { conversationState } from "./conversation-state.ts";
 import {
   PORT,
   TOKEN,
@@ -92,7 +93,7 @@ import { clearDrafts, draftsFeature } from "./features/drafts.ts";
 import { fork } from "./features/fork.ts";
 import { pages } from "./features/library.ts";
 import { many } from "./features/many.ts";
-import { machine, machineFeature } from "./features/machine.ts";
+import { machineFeature, setMachineRunning } from "./features/machine.ts";
 import { messages } from "./features/messages.ts";
 import { transcripts, view } from "./features/transcripts.ts";
 import { triggers } from "./features/triggers.ts";
@@ -127,11 +128,17 @@ features.push(
   devicesFeature,
   workspacesFeature,
   workspaceReplies,
-  // Last: s-many's chats and calls are answered here, in front of chats.ts and approvals.ts, which answer the rest.
   many,
 );
 /** Each command's handler, by its type. */
-const commands: CommandHandlers = Object.assign({}, ...features.map((feature) => feature.commands));
+const commands: CommandHandlers = {};
+for (const feature of features) {
+  if (feature.commands === undefined) continue;
+  for (const command of Object.keys(feature.commands)) {
+    if (Object.hasOwn(commands, command)) throw new Error(`Duplicate fixture command: ${command}`);
+  }
+  Object.assign(commands, feature.commands);
+}
 
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */
 const SESSION_TITLE = "Fix the deploy's rollback";
@@ -141,8 +148,6 @@ const LONG_REPO = "0x7067/pi-superagent";
 let lastTyping: boolean | undefined;
 const usernames = new Set<string>();
 let credentials = 0;
-// How many sockets each session opened since the reset, so s-gap can differ between its first and its next.
-const connections = new Map<string, number>();
 
 function selectScenario(scenario: string) {
   // s-undelivered is a phone whose network stopped delivering: the connection opens and never says anything, which no
@@ -264,7 +269,7 @@ const server = Bun.serve<Data>({
             if (body.computer === "ok" || body.computer === "asleep") mode.computer = body.computer;
             // The computer's action under way ends, or starts, as another person's would.
             if (body.machine === "" || body.machine === "recover" || body.machine === "reset")
-              machine.running = body.machine;
+              setMachineRunning(body.machine);
             if (body.resetId !== undefined) {
               mode.resetId = body.resetId;
               clearDrafts();
@@ -380,13 +385,14 @@ const server = Bun.serve<Data>({
       if (match[1] !== "repo" || (!mode.served && space === null))
         return json({ error: "No such session" }, 404);
       const username = url.searchParams.get("username") ?? "";
-      const connection = (connections.get(mode.scenario) ?? 0) + 1;
-      connections.set(mode.scenario, connection);
+      const workspace = space?.[1] ?? "";
+      const session = conversationState(workspace);
+      const connection = ++session.connections;
       if (
         srv.upgrade(request, {
           data: {
             id: mode.scenario,
-            workspace: space?.[1] ?? "",
+            workspace,
             username,
             fromEntryId: Number(url.searchParams.get("fromEntryId")) || undefined,
             entries: new Map(),

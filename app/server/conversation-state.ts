@@ -1,9 +1,11 @@
-import { mode } from "./core.ts";
+import { mode, type FixtureReceipt } from "./core.ts";
+import { manyBots, MANY_SCENARIO } from "./features/many-bots.ts";
 
 type FixtureChat = {
   id: number;
   title: string;
   rename?: string;
+  said?: string;
   archived?: boolean;
   pinnedAt?: number;
   picture?: string;
@@ -12,6 +14,8 @@ type FixtureChat = {
 };
 
 type FixtureConversations = {
+  connections: number;
+  heldHistory?: { connection: number; receipt: FixtureReceipt<"conversation.entries"> };
   personChats: FixtureChat[];
   deletedChats: Set<number>;
   forks: Map<number, { title: string; parent: number; entries: unknown[] }>;
@@ -36,7 +40,7 @@ export function conversationState(
   }
   let state = scenarios.get(scenario);
   if (state === undefined) {
-    const personChats: FixtureChat[] = [];
+    const personChats: FixtureChat[] = scenario === MANY_SCENARIO ? manyBots() : [];
     if (scenario === "s-group-chat") {
       personChats.push(
         { id: 40, title: "Researcher", picture: "🔭" },
@@ -49,7 +53,7 @@ export function conversationState(
         { id: 41, title: "", rename: "Planning", members: [1, 40] },
       );
     }
-    state = { personChats, deletedChats: new Set(), forks: new Map() };
+    state = { connections: 0, personChats, deletedChats: new Set(), forks: new Map() };
     scenarios.set(scenario, state);
   }
   return state;

@@ -1,12 +1,12 @@
+import { defaultBotPicture, MAIN_BOT_PICTURE } from "../../../src/protocol.ts";
 // A person's message: prompt.submit, as the Worker takes one into a conversation, a group or a page's bot.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.
 import { conversationState } from "../conversation-state.ts";
 import { json, send, sayInRow, sendWorkspaceSnapshot, type Feature } from "../core.ts";
 import { append, assistant, image, stamp, user } from "../entries.ts";
-import { defaultBotPicture } from "./chats.ts";
+
 import { embeddedPage } from "./library.ts";
-import { setSendStage, view } from "./transcripts.ts";
 
 let lastPrompt: string | undefined;
 let lastPromptImages = 0;
@@ -77,12 +77,6 @@ export const messages: Feature = {
       }
       lastPrompt = `${command.conversationId}/${command.content}`;
       lastPromptImages = Array.isArray(command.images) ? command.images.length : 0;
-      if (socket.data.id === "s-send") {
-        setSendStage(1);
-        send(socket, { type: "conversation.view", conversationId: 1, view: view(socket, 1) });
-        send(socket, { ...result, ok: true, submissionId: 1 });
-        return;
-      }
       socket.data.next += 1;
       const photos = Array.isArray(command.images) ? command.images : [];
       // An entry carries an image the way the Worker stores one: the person's words, then the image parts.
@@ -113,11 +107,15 @@ export const messages: Feature = {
         send(socket, { ...result, ok: true, submissionId: 1 });
         return;
       }
-      // A group chat runs no agent: its first bot answers in the group in its own name and picture, as post_to_group
+      // A group chat runs no agent: its first remaining bot answers in the group in its own name and picture, as post_to_group
       // writes it.
       const grouped = personChats.find(({ id }) => id === command.conversationId)?.members;
       if (grouped !== undefined) {
-        const first = grouped[0] ?? 1;
+        const first = grouped.find((member) => !deletedChats.has(member));
+        if (first === undefined) {
+          send(socket, { ...result, ok: true, conversationId: command.conversationId });
+          return;
+        }
         const own = personChats.find(({ id }) => id === first);
         append(socket, command.conversationId, {
           id: 300 + socket.data.next,
@@ -126,7 +124,7 @@ export const messages: Feature = {
           data: {
             from: first,
             name: first === 1 ? "Main" : (own?.rename ?? own?.title ?? `Bot ${first}`),
-            picture: first === 1 ? "🤖" : (own?.picture ?? defaultBotPicture(first)),
+            picture: first === 1 ? MAIN_BOT_PICTURE : (own?.picture ?? defaultBotPicture(first)),
             text: "I can take this one.",
             at: stamp(300),
           },

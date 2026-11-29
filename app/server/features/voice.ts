@@ -1,20 +1,27 @@
 // Voice notes: a recording the Worker transcribes into the person's message.
 //   POST /api/voice-notes?conversationId=&requestId=&durationMs=&username=  a voice note, as the Worker takes one: the
 //        transcript of every voice note is VOICE_TRANSCRIPT, and the person's message carrying it, marked as a voice note,
-//        reaches the conversation on every socket. POST /test/mode {"voice": "unavailable"} refuses it as the Worker
+//        reaches the conversation on the workspace's sockets. POST /test/mode {"voice": "unavailable"} refuses it as the Worker
 //        does without its AI binding.
 //   GET /test/voice/<type>                            200 only when the last voice note was sent as that media type with
 //                                                     a body, under a request id.
-import { json, mode, received, sockets, type Feature } from "../core.ts";
+import { json, mode, received, workspaceSockets, type Feature } from "../core.ts";
 import { append } from "../entries.ts";
 
 /** What every voice note says, as the stand-in for Workers AI's transcriber hears it. */
 const VOICE_TRANSCRIPT = "Remind me to call Ana at five.";
 /** The last voice note the app sent: its media type, size and request id. */
 let lastVoice = { type: "", bytes: 0, requestId: "" };
-let voiceNotes = 0;
+const noteCounts = new Map<string, number>();
 
 export const voice: Feature = {
+  select() {
+    noteCounts.clear();
+    lastVoice = { type: "", bytes: 0, requestId: "" };
+  },
+  workspaceDeleted(workspace) {
+    noteCounts.delete(workspace);
+  },
   open: [
     (request, { url }) => {
       const voiced = /^\/test\/voice\/(.+)$/.exec(url.pathname);
@@ -29,7 +36,7 @@ export const voice: Feature = {
     },
   ],
   api: [
-    (request, { url, path: apiPath }) => {
+    (request, { url, path: apiPath, workspace = "" }) => {
       if (apiPath === "/api/voice-notes" && request.method === "POST") {
         received.set("voice-notes", (received.get("voice-notes") ?? 0) + 1);
         return request.arrayBuffer().then((body) => {
@@ -46,13 +53,14 @@ export const voice: Feature = {
             );
           if (body.byteLength === 0)
             return json({ ok: false, error: "That recording is empty." }, 422);
-          voiceNotes += 1;
+          const voiceNotes = (noteCounts.get(workspace) ?? 0) + 1;
+          noteCounts.set(workspace, voiceNotes);
           const author = url.searchParams.get("username") ?? "kim";
           const seconds =
             Math.max(1, Math.round(Number(url.searchParams.get("durationMs")) / 1000)) || 42;
           // The Worker's entry for a voice note: the person's words, the note's length, and where the recording is kept.
           const at = Date.now();
-          for (const socket of sockets) {
+          for (const socket of workspaceSockets(workspace, mode.scenario)) {
             socket.data.next += 1;
             append(socket, conversationId, {
               id: 700 + voiceNotes,

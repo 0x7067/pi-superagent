@@ -8,17 +8,20 @@
 import { cors, json, mode, type Feature } from "../core.ts";
 import { CHART } from "../entries.ts";
 
-/** The last call the app made to the browser, and the recording under way. */
+/** The last call the app made to the browser, as /test/computer reads it. */
 let lastComputer = "";
 let lastTaught = "";
-let recordingAt = 0;
-let recordingBot = 0;
+const recordings = new Map<string, { startedAt: number; bot: number }>();
 
 /** A still of a bot's screen: the chart s-images attaches, as a page the bot has open. */
 const STILL = Uint8Array.from(atob(CHART), (character) => character.charCodeAt(0));
 
 /** The workspace's browser as src/browser.ts answers it: a bot's still, the live screen and Teach a task. */
-async function computerAnswer(request: Request, path: string): Promise<Response> {
+async function computerAnswer(
+  request: Request,
+  path: string,
+  workspace: string,
+): Promise<Response> {
   const rest = path.slice("/api/computer/".length);
   const body = async (): Promise<Record<string, unknown>> =>
     ((await request.json().catch(() => ({}))) as Record<string, unknown>) ?? {};
@@ -30,13 +33,13 @@ async function computerAnswer(request: Request, path: string): Promise<Response>
     return new Response("<!doctype html><title>Screen</title><p>The bot's screen</p>", {
       headers: { ...cors, "Content-Type": "text/html; charset=utf-8" },
     });
-  if (rest === "status" && request.method === "GET")
+  if (rest === "status" && request.method === "GET") {
+    const recording = recordings.get(workspace);
     return json({
       running: mode.computer !== "asleep",
-      ...(recordingAt === 0
-        ? {}
-        : { recording: { startedAt: recordingAt, steps: 0, bot: recordingBot } }),
+      ...(recording === undefined ? {} : { recording: { ...recording, steps: 0 } }),
     });
+  }
   if (request.method !== "POST") return json({ error: "Not found" }, 404);
   const sent = await body();
   const chat = typeof sent.chat === "number" ? sent.chat : 1;
@@ -46,22 +49,24 @@ async function computerAnswer(request: Request, path: string): Promise<Response>
   }
   if (rest === "record") {
     lastComputer = `record-${chat}`;
-    recordingAt = Date.now();
-    recordingBot = chat;
-    return json({ startedAt: recordingAt });
+    const startedAt = Date.now();
+    recordings.set(workspace, { startedAt, bot: chat });
+    return json({ startedAt });
   }
+  const recording = recordings.get(workspace);
   if (rest === "record/stop") {
-    if (recordingAt === 0 || sent.startedAt !== recordingAt)
+    if (recording === undefined || sent.startedAt !== recording.startedAt)
       return json({ ok: false, error: "That recording is no longer there to save" }, 404);
     lastComputer = `record-stop-${chat}`;
     lastTaught = typeof sent.description === "string" ? sent.description : "";
-    recordingAt = 0;
+    recordings.delete(workspace);
     return json({ ok: true, conversationId: chat, steps: 4 });
   }
   if (rest === "record/cancel") {
-    if (sent.startedAt !== recordingAt) return json({ ok: true });
+    if (recording === undefined || sent.startedAt !== recording.startedAt)
+      return json({ ok: true });
     lastComputer = `record-cancel-${chat}`;
-    recordingAt = 0;
+    recordings.delete(workspace);
     return json({ ok: true });
   }
   return json({ error: "Not found" }, 404);
@@ -71,8 +76,11 @@ export const computer: Feature = {
   select() {
     lastComputer = "";
     lastTaught = "";
-    recordingAt = 0;
+    recordings.clear();
     mode.computer = "ok";
+  },
+  workspaceDeleted(workspace) {
+    recordings.delete(workspace);
   },
   open: [
     (request, { url }) => {
@@ -88,8 +96,8 @@ export const computer: Feature = {
     },
   ],
   api: [
-    (request, { path: apiPath }) => {
-      if (apiPath.startsWith("/api/computer/")) return computerAnswer(request, apiPath);
+    (request, { path: apiPath, workspace = "" }) => {
+      if (apiPath.startsWith("/api/computer/")) return computerAnswer(request, apiPath, workspace);
       return undefined;
     },
   ],

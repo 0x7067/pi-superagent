@@ -6,15 +6,9 @@
 // two, Planning (chat 41). Main and Research each have a
 // routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
 // s-library, and Main's turn that hands the person the browser's screen. Its browser answers as the Worker's does:
+import { defaultBotPicture, isBotPicture } from "../../../src/protocol.ts";
 import { clearConversationState, conversationState } from "../conversation-state.ts";
 import { send, sendWorkspaceSnapshot, type Feature } from "../core.ts";
-
-// The pictures a bot may wear and the one it wears until a person picks another, as src/protocol.ts gives them.
-const BOT_PICTURES = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"];
-const isBotPicture = (value: unknown): value is string =>
-  typeof value === "string" && BOT_PICTURES.includes(value);
-export const defaultBotPicture = (id: number): string =>
-  BOT_PICTURES[1 + (id % (BOT_PICTURES.length - 1))]!;
 
 export const chats: Feature = {
   select() {
@@ -32,6 +26,7 @@ export const chats: Feature = {
         return {
           id: chat.id,
           ...(name === "" ? {} : { title: name }),
+          ...(chat.said === undefined ? {} : { said: chat.said }),
           ...(chat.archived === true ? { archived: true } : {}),
           ...(chat.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
           ...(chat.label === undefined ? {} : { label: chat.label }),

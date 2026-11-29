@@ -6,12 +6,13 @@
 //                                    and a command server that did not answer.
 import { json, mode, received, type Feature } from "../core.ts";
 
-/** The workspace's computer as the Worker answers /api/machine: its disk, and a reset under way in s-machine-busy. */
-export const machine: { used: number; total: number; running: "" | "recover" | "reset" } = {
-  used: 2_400_000_000,
-  total: 10_000_000_000,
-  running: "",
-};
+const resetWorkspaces = new Set<string>();
+let running: "" | "recover" | "reset" = "";
+
+/** A test can simulate a recovery or reset in progress across all of its fixture workspaces. */
+export function setMachineRunning(action: typeof running): void {
+  running = action;
+}
 
 /** Two machines a person connected (src/laptop/connector.mjs), as their hellos named them. */
 const LAPTOPS = [
@@ -32,19 +33,24 @@ const LAPTOPS = [
 ];
 
 /** The Worker's /api/machine, from memory: a recovery ends two commands, a reset empties the disk. */
-async function machineAnswer(request: Request, path: string): Promise<Response> {
+async function machineAnswer(request: Request, path: string, workspace: string): Promise<Response> {
   const action = path === "/api/machine" ? "" : path.slice("/api/machine/".length);
   if (action === "") {
     if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
     // s-laptop-no-disk: the cloud computer does not answer, and the person's machines are connected all the same.
     if (mode.scenario === "s-laptop-no-disk")
       return json({ error: "The computer did not answer.", laptops: LAPTOPS });
+    const used = resetWorkspaces.has(workspace)
+      ? 200_000_000
+      : mode.scenario === "s-machine-full"
+        ? 9_300_000_000
+        : 2_400_000_000;
     return json(
-      machine.running === "reset"
+      running === "reset"
         ? { running: "reset" }
         : {
-            disk: { used: machine.used, total: machine.total },
-            ...(machine.running === "" ? {} : { running: machine.running }),
+            disk: { used, total: 10_000_000_000 },
+            ...(running === "" ? {} : { running: running }),
             // s-laptop: the person's own machines connected now, as src/laptop/hub.ts lists them.
             laptops: mode.scenario === "s-laptop" ? LAPTOPS : [],
           },
@@ -54,17 +60,17 @@ async function machineAnswer(request: Request, path: string): Promise<Response> 
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
   // Counted as GET /test/received/machine.<action>/<n> reads it: a cancelled confirmation sends nothing.
   received.set(`machine.${action}`, (received.get(`machine.${action}`) ?? 0) + 1);
-  if (machine.running !== "")
+  if (running !== "")
     return json(
       {
         ok: false,
         busy: true,
-        error: `The computer's ${machine.running === "reset" ? "reset" : "recovery"} is still running; wait for it to finish`,
+        error: `The computer's ${running === "reset" ? "reset" : "recovery"} is still running; wait for it to finish`,
       },
       409,
     );
   if (action === "reset") {
-    machine.used = 200_000_000;
+    resetWorkspaces.add(workspace);
     // s-machine-partial: the reset could not write one saved skill back, and one command server did not answer.
     return json(
       mode.scenario === "s-machine-partial"
@@ -77,13 +83,16 @@ async function machineAnswer(request: Request, path: string): Promise<Response> 
 
 export const machineFeature: Feature = {
   select() {
-    machine.used = mode.scenario === "s-machine-full" ? 9_300_000_000 : 2_400_000_000;
-    machine.running = mode.scenario === "s-machine-busy" ? "reset" : "";
+    resetWorkspaces.clear();
+    running = mode.scenario === "s-machine-busy" ? "reset" : "";
+  },
+  workspaceDeleted(workspace) {
+    resetWorkspaces.delete(workspace);
   },
   api: [
-    (request, { path: apiPath }) => {
+    (request, { path: apiPath, workspace = "" }) => {
       if (apiPath === "/api/machine" || apiPath.startsWith("/api/machine/"))
-        return machineAnswer(request, apiPath);
+        return machineAnswer(request, apiPath, workspace);
       return undefined;
     },
   ],
