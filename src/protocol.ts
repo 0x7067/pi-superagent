@@ -793,6 +793,8 @@ export interface LibraryItemSummary {
 /** What a person does to a Library item: share it by link, stop sharing it, or remove it. */
 export const LIBRARY_ACTIONS = ["share", "unshare", "remove"] as const;
 export type LibraryAction = (typeof LIBRARY_ACTIONS)[number];
+export const isLibraryAction = (value: unknown): value is LibraryAction =>
+  LIBRARY_ACTIONS.some((action) => action === value);
 
 /** The longest item id `library.manage` takes. */
 export const MAX_LIBRARY_ID_CHARACTERS = 100;
@@ -1946,14 +1948,14 @@ export function parseClientCommand(message: string): ClientCommand {
       ) {
         throw new InvalidClientCommand("itemId must name a Library item");
       }
-      if (!LIBRARY_ACTIONS.some((action) => action === value.action)) {
+      if (!isLibraryAction(value.action)) {
         throw new InvalidClientCommand(`action must be one of ${LIBRARY_ACTIONS.join(", ")}`);
       }
       return {
         type: value.type,
         requestId,
         itemId: value.itemId,
-        action: value.action as LibraryAction,
+        action: value.action,
       };
     }
     case "library.grant": {
