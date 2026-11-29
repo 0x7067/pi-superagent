@@ -5,6 +5,7 @@ import {
   type ApprovalRulesSummary,
   MAX_APPROVAL_RULE_CHARACTERS,
 } from "./approval-rules.ts";
+import type { SettingsSummary } from "./settings.ts";
 import {
   checkPromptImage,
   imageDroppedNote,
@@ -1016,14 +1017,7 @@ export type ServerEvent =
          */
         readonly version?: string;
         /** The workspace's settings a person set; absent while there are none. */
-        readonly config?: {
-          /** The keys it sets. */
-          readonly keys: readonly string[];
-          /** Who set it. */
-          readonly by: string;
-          /** When, in Unix milliseconds. */
-          readonly at: number;
-        };
+        readonly config?: SettingsSummary;
         /** What this person was writing last; absent while they have written nothing, or sent it. */
         readonly draft?: Draft;
       };

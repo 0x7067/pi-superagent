@@ -5,9 +5,10 @@ import type { SpendUsage } from "../model-spend.ts";
 import {
   parseSettings,
   readSettings,
-  SETTINGS_KEYS,
   type SettingsDocument,
-  settingsKeysOf,
+  type SettingsSaveResult,
+  type SettingsView,
+  settingsView,
   weeklyPoolProblem,
 } from "../settings.ts";
 import type { SessionHost } from "./host.ts";
@@ -75,44 +76,19 @@ export async function setSpendPool(
  * The workspace's settings, as the app shows and edits them: the keys it may hold, and the document in force. The keys
  * stand where a repository's file keys stood, so the app reads both shapes one way.
  */
-export async function configView(host: SessionHost): Promise<{
-  readonly file: { readonly keys: readonly string[] };
-  readonly override?: {
-    readonly text: string;
-    readonly by: string;
-    readonly at: number;
-    readonly keys: readonly string[];
-  };
-}> {
+export async function configView(host: SessionHost): Promise<SettingsView> {
   host.refuseErased();
-  const stored = await storedSettings(host.storage);
-  return {
-    file: { keys: SETTINGS_KEYS },
-    ...(stored === undefined
-      ? {}
-      : {
-          override: {
-            text: stored.text,
-            by: stored.by,
-            at: stored.at,
-            keys: settingsKeysOf(stored.text),
-          },
-        }),
-  };
+  return settingsView(await storedSettings(host.storage));
 }
 
 /** Sets the workspace's settings, refusing a document that names anything but a setting or a value it cannot be. */
 export async function setConfigOverride(
   host: SessionHost,
   input: { readonly text: string; readonly by: string },
-): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
+): Promise<SettingsSaveResult> {
   host.refuseErased();
-  let parsed: ReturnType<typeof parseSettings>;
-  try {
-    parsed = parseSettings(input.text);
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
-  }
+  const parsed = parseSettings(input.text);
+  if (!parsed.ok) return parsed;
   await host.storage.put(SETTINGS, {
     text: input.text,
     by: input.by,

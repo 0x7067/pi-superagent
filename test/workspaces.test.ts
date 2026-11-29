@@ -363,6 +363,55 @@ describe("workspaces without a repository", () => {
     });
   });
 
+  it("projects a stored legacy settings document the same way over HTTP and on the session socket", async () => {
+    const ana = as(person());
+    const { id } = await create(ana);
+    const base = `/api/workspaces/${id}`;
+    const document = {
+      text: "record: true\nrepo: acme/app\nmaxDailySpend: 4",
+      by: "earlier owner",
+      at: 1_700_000_000_000,
+    };
+    const session = env.SESSIONS.getByName(workspaceSessionName(id as WorkspaceId));
+    expect((await ana(`${base}/config`)).status).toBe(200);
+    await runInDurableObject(session, async (_instance, state) => {
+      await state.storage.put("config-override", { ...document, retired: true });
+    });
+
+    const summary = { by: document.by, at: document.at, keys: ["maxDailySpend", "record"] };
+    const view = await ana(`${base}/config`);
+    expect(view.status).toBe(200);
+    expect(await view.json()).toEqual({
+      file: { keys: [...SETTINGS_KEYS] },
+      override: { text: document.text, ...summary },
+    });
+
+    const response = await ana(`${base}/sessions/repo?username=Ana`, {
+      headers: { Upgrade: "websocket" },
+    });
+    expect(response.status).toBe(101);
+    const socket = response.webSocket!;
+    const snapshot = new Promise<unknown>((resolve) => {
+      socket.addEventListener("message", (message) => {
+        const event: unknown = JSON.parse(String(message.data));
+        if (
+          event &&
+          typeof event === "object" &&
+          "type" in event &&
+          event.type === "session.snapshot"
+        )
+          resolve(event);
+      });
+    });
+    socket.accept();
+    try {
+      // Check the wire frame before the app decoder can discard extra fields.
+      expect(await snapshot).toHaveProperty("session.config", summary);
+    } finally {
+      socket.close(1000, "test complete");
+    }
+  });
+
   it("keeps its weekly spend pool in the workspace: set, read back with its reset, shown in the snapshot, and cleared", async () => {
     const ana = as(person());
     const { id } = await create(ana);
