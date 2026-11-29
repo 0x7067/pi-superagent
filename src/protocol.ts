@@ -146,6 +146,11 @@ export type ApprovalOperation = {
   readonly code?: { readonly text: string; readonly diff: boolean };
 };
 
+export type ApprovalAnswer = "allow" | "always" | "deny";
+
+export const isApprovalAnswer = (value: unknown): value is ApprovalAnswer =>
+  value === "allow" || value === "always" || value === "deny";
+
 /** The card of a parked call: what it would do, and what the person may answer. */
 export type ApprovalCard = ApprovalOperation & {
   readonly tool: string;
@@ -948,7 +953,7 @@ export type ClientCommand =
       readonly type: "approval.decide";
       readonly requestId: string;
       readonly taskId: number;
-      readonly decision: "allow" | "always" | "deny";
+      readonly decision: ApprovalAnswer;
       readonly body?: string;
     }
   | ({
@@ -1940,7 +1945,7 @@ export function parseClientCommand(message: string): ClientCommand {
       };
     case "approval.decide": {
       const decision = value.decision;
-      if (decision !== "allow" && decision !== "always" && decision !== "deny") {
+      if (!isApprovalAnswer(decision)) {
         throw new InvalidClientCommand("decision must be allow, always or deny");
       }
       if (value.body !== undefined && typeof value.body !== "string") {
