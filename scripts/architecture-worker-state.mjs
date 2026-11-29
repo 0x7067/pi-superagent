@@ -77,10 +77,13 @@ function recordBinding(pattern, names) {
     for (const entry of pattern.properties) recordBinding(entry.value ?? entry.argument, names);
 }
 
-function possibleShadows(program) {
+function possibleShadows(program, fileDeclarations) {
   const names = new Set();
   for (const { node } of nodes(program)) {
-    if (node.type === "VariableDeclarator" || node.type.endsWith("Declaration"))
+    if (
+      !fileDeclarations.has(node) &&
+      (node.type === "VariableDeclarator" || node.type.endsWith("Declaration"))
+    )
       recordBinding(node.id, names);
     if (node.type === "ClassExpression" || node.type === "FunctionExpression")
       recordBinding(node.id, names);
@@ -102,6 +105,7 @@ for (const [file, { source, program }] of modules) {
   const constants = new Map();
   const imports = new Map();
   const topLevelInitializers = new Set();
+  const fileDeclarations = new Set();
 
   for (const top of program.body) {
     if (top.type === "ImportDeclaration" && top.source.value === "@earendil-works/pi-durable") {
@@ -122,6 +126,7 @@ for (const [file, { source, program }] of modules) {
     const statement = top.type === "ExportNamedDeclaration" ? top.declaration : top;
     if (statement?.type !== "VariableDeclaration") continue;
     for (const declaration of statement.declarations) {
+      fileDeclarations.add(declaration);
       if (declaration.id.type !== "Identifier") continue;
       topLevelInitializers.add(declaration.init);
       if (statement.kind === "const" && declaration.init?.type === "Literal")
@@ -129,15 +134,17 @@ for (const [file, { source, program }] of modules) {
     }
   }
 
-  const value = (node) =>
-    node?.type === "Identifier" && constants.has(node.name)
+  const shadows =
+    imports.size + factoryNames.size + constants.size === 0
+      ? new Set()
+      : possibleShadows(program, fileDeclarations);
+  const usesFileBinding = (name, topLevel) => topLevel || !shadows.has(name);
+  const value = (node, topLevel) =>
+    node?.type === "Identifier" && constants.has(node.name) && usesFileBinding(node.name, topLevel)
       ? constants.get(node.name)
       : expression(node);
-
-  const shadows = imports.size + factoryNames.size === 0 ? new Set() : possibleShadows(program);
-  const canUseImport = (name, topLevel) => topLevel || !shadows.has(name);
   const importedValue = (name, topLevel) =>
-    canUseImport(name, topLevel) ? imports.get(name) : undefined;
+    usesFileBinding(name, topLevel) ? imports.get(name) : undefined;
   const declaredValue = (node, topLevel) => {
     if (node?.type === "Identifier") {
       const imported = importedValue(node.name, topLevel);
@@ -150,7 +157,7 @@ for (const [file, { source, program }] of modules) {
         : node.property.name;
       if (imported instanceof Map && imported.has(key)) return imported.get(key);
     }
-    return value(node);
+    return value(node, topLevel);
   };
 
   for (const { node, parent } of nodes(program)) {
@@ -158,7 +165,7 @@ for (const [file, { source, program }] of modules) {
     const topLevel = topLevelInitializers.has(node);
     const factory =
       node.callee.type === "Identifier" &&
-      canUseImport(node.callee.name, topLevel) &&
+      usesFileBinding(node.callee.name, topLevel) &&
       factoryNames.get(node.callee.name);
     if (factory) {
       const binding =
@@ -194,7 +201,7 @@ for (const [file, { source, program }] of modules) {
           line: line(node),
           receiver,
           operation,
-          key: value(node.arguments[0]),
+          key: value(node.arguments[0], topLevel),
         });
     }
   }

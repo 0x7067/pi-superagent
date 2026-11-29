@@ -40,6 +40,13 @@ function registerUnrelated(durableDoc: (input: unknown) => unknown) {
   return durableDoc({ kind: "test.shadowed-factory", scope: "session" });
 }
 const delivery = (notice: string) => defineTask({ name: \`test.delivery-\${notice}\` });
+const LOCAL_KEY = "test.local";
+export const Local = defineTask({ name: LOCAL_KEY });
+function registerLocal(LOCAL_KEY: string, storage: DurableObjectStorage) {
+  const Shadowed = defineTask({ name: LOCAL_KEY });
+  storage.put(LOCAL_KEY, true);
+  return Shadowed;
+}
 `,
   );
   git("add", "src");
@@ -82,10 +89,13 @@ const delivery = (notice: string) => defineTask({ name: \`test.delivery-\${notic
       { name: "Deliver", kind: "test.deliver" },
       { name: "Other", kind: "names.deliver" },
       { name: undefined, kind: "`test.delivery-${notice}`" },
+      { name: "Local", kind: "test.local" },
+      { name: "Shadowed", kind: "LOCAL_KEY" },
     ],
   );
   assert.deepEqual(result.storageWrites, [
     { file: "src/worker.ts", line: 9, receiver: "storage", operation: "put", key: "account" },
+    { file: "src/worker.ts", line: 26, receiver: "storage", operation: "put", key: "LOCAL_KEY" },
   ]);
   assert.deepEqual(result.sqliteTables, [{ file: "src/worker.ts", line: 10, table: "accounts" }]);
 });
