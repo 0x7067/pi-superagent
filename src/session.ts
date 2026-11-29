@@ -58,7 +58,7 @@ import {
   retiredInstanceFromSessionName,
   workspaceFromSessionName,
 } from "./workspaces.ts";
-import { readSettings, settingsKeysOf } from "./settings.ts";
+import { readSettings, settingsSummary } from "./settings.ts";
 import { purgeRetiredWorkBeforeOpen, retireWorkItems } from "./retired-work.ts";
 import {
   enqueueConversationDeletion,
@@ -1448,15 +1448,7 @@ export class Session extends DurableObject<SessionEnv> {
         ...(library.length === 0 ? {} : { library }),
         ...(forms.length === 0 ? {} : { forms }),
         // The settings in force, so the app says so wherever a person looks: their keys, who set them and since when.
-        ...(override === undefined
-          ? {}
-          : {
-              config: {
-                keys: settingsKeysOf(override.text),
-                by: override.by,
-                at: override.at,
-              },
-            }),
+        ...(override === undefined ? {} : { config: settingsSummary(override) }),
         ...(this.env.VERSION.tag === undefined || this.env.VERSION.tag === ""
           ? {}
           : { version: this.env.VERSION.tag }),

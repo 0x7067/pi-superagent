@@ -24,8 +24,6 @@ export type SettingsDocument = {
 /** Every key a workspace's settings document may hold. */
 export const SETTINGS_KEYS = ["maxDailySpend", "record"] as const;
 
-export class SettingsError extends Error {}
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -35,9 +33,9 @@ function mapping(text: string): Record<string, unknown> {
   try {
     raw = parse(text, { schema: "failsafe" });
   } catch (error) {
-    throw new SettingsError(`settings: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`settings: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!isRecord(raw)) throw new SettingsError("settings: a mapping of settings is expected");
+  if (!isRecord(raw)) throw new Error("settings: a mapping of settings is expected");
   return raw;
 }
 
@@ -45,12 +43,10 @@ function mapping(text: string): Record<string, unknown> {
 function values(raw: Record<string, unknown>): WorkspaceSettings {
   const record = raw.record === true || raw.record === "true";
   if (raw.record !== undefined && !record && raw.record !== false && raw.record !== "false")
-    throw new SettingsError("settings: `record` must be true or false");
+    throw new Error("settings: `record` must be true or false");
   const maxDailySpend = raw.maxDailySpend === undefined ? undefined : Number(raw.maxDailySpend);
   if (maxDailySpend !== undefined && (!Number.isFinite(maxDailySpend) || maxDailySpend < 0))
-    throw new SettingsError(
-      "settings: `maxDailySpend` must be a number of US dollars per day, or absent",
-    );
+    throw new Error("settings: `maxDailySpend` must be a number of US dollars per day, or absent");
   return { record, ...(maxDailySpend === undefined ? {} : { maxDailySpend }) };
 }
 
@@ -58,19 +54,24 @@ function values(raw: Record<string, unknown>): WorkspaceSettings {
  * A settings document as a person writes it: a mapping of at least one of `SETTINGS_KEYS`, refusing any other key, so
  * a typo is said rather than silently ignored.
  */
-export function parseSettings(text: string): {
-  readonly settings: WorkspaceSettings;
-  readonly keys: readonly string[];
-} {
-  const raw = mapping(text);
-  const keys = Object.keys(raw).sort();
-  if (keys.length === 0) throw new SettingsError("settings: name at least one setting");
-  const unknown = keys.filter((key) => !(SETTINGS_KEYS as readonly string[]).includes(key));
-  if (unknown.length > 0)
-    throw new SettingsError(
-      `settings: ${unknown.map((key) => `\`${key}\``).join(", ")} is not a setting; the settings are ${SETTINGS_KEYS.join(", ")}`,
-    );
-  return { settings: values(raw), keys };
+export function parseSettings(
+  text: string,
+):
+  | { readonly ok: true; readonly settings: WorkspaceSettings; readonly keys: readonly string[] }
+  | { readonly ok: false; readonly error: string } {
+  try {
+    const raw = mapping(text);
+    const keys = Object.keys(raw).sort();
+    if (keys.length === 0) throw new Error("settings: name at least one setting");
+    const unknown = keys.filter((key) => !(SETTINGS_KEYS as readonly string[]).includes(key));
+    if (unknown.length > 0)
+      throw new Error(
+        `settings: ${unknown.map((key) => `\`${key}\``).join(", ")} is not a setting; the settings are ${SETTINGS_KEYS.join(", ")}`,
+      );
+    return { ok: true, settings: values(raw), keys };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**
@@ -93,15 +94,35 @@ export function readSettings(text: string | undefined): {
   }
 }
 
-/** The keys a stored document names that are settings, for the line that says what is in force. */
-export function settingsKeysOf(text: string): readonly string[] {
+/** The settings in force, as published in a session snapshot. */
+export type SettingsSummary = Pick<SettingsDocument, "by" | "at"> & {
+  /** Only the workspace settings, even when an earlier version stored other keys alongside them. */
+  readonly keys: readonly string[];
+};
+
+export function settingsSummary({ text, by, at }: SettingsDocument): SettingsSummary {
+  let keys: readonly string[] = [];
   try {
-    return Object.keys(mapping(text))
+    keys = Object.keys(mapping(text))
       .filter((key) => (SETTINGS_KEYS as readonly string[]).includes(key))
       .sort();
   } catch {
-    return [];
+    // An unreadable stored document retains its authorship, with no known keys.
   }
+  return { keys, by, at };
+}
+
+/** The settings editor reads the saved text, its summary, and the keys it may edit. */
+export function settingsView(document?: SettingsDocument): {
+  readonly file: { readonly keys: readonly string[] };
+  readonly override?: SettingsDocument & SettingsSummary;
+} {
+  return {
+    file: { keys: SETTINGS_KEYS },
+    ...(document === undefined
+      ? {}
+      : { override: { text: document.text, ...settingsSummary(document) } }),
+  };
 }
 
 /** A workspace's weekly spend pool is a finite number of US dollars from 0 to 100,000. */

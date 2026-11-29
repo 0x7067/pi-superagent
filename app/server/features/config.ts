@@ -2,20 +2,14 @@
 import { configRoute } from "../../../src/config-route.ts";
 import {
   parseSettings,
-  SETTINGS_KEYS,
   type SettingsDocument,
-  settingsKeysOf,
+  settingsSummary,
+  settingsView,
   weeklyPoolProblem,
 } from "../../../src/settings.ts";
 import { spendRoute } from "../../../src/spend-route.ts";
 import { json, mode, send, sessionOf, workspaceSockets, type Feature } from "../core.ts";
 import { workspaceReply } from "../workspace-replies.ts";
-
-const configSummary = (stored: SettingsDocument) => ({
-  keys: settingsKeysOf(stored.text),
-  by: stored.by,
-  at: stored.at,
-});
 
 function workspaceSettings(scope: string, configOverride?: SettingsDocument, spendPool?: number) {
   const spendUsage = () => ({
@@ -31,16 +25,11 @@ function workspaceSettings(scope: string, configOverride?: SettingsDocument, spe
 
   return {
     snapshot: () => ({
-      ...(configOverride === undefined ? {} : { config: configSummary(configOverride) }),
+      ...(configOverride === undefined ? {} : { config: settingsSummary(configOverride) }),
       ...(spendPool === undefined ? {} : { spend: spendUsage() }),
     }),
     async configView() {
-      return {
-        file: { keys: SETTINGS_KEYS },
-        ...(configOverride === undefined
-          ? {}
-          : { override: { ...configOverride, ...configSummary(configOverride) } }),
-      };
+      return settingsView(configOverride);
     },
     async clearConfigOverride() {
       configOverride = undefined;
@@ -48,12 +37,8 @@ function workspaceSettings(scope: string, configOverride?: SettingsDocument, spe
       return { ok: true };
     },
     async setConfigOverride({ text, by }: { readonly text: string; readonly by: string }) {
-      let parsed: ReturnType<typeof parseSettings>;
-      try {
-        parsed = parseSettings(text);
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) };
-      }
+      const parsed = parseSettings(text);
+      if (!parsed.ok) return parsed;
       configOverride = { text, by, at: 1_700_000_100_000 };
       publishConfig();
       return { ok: true, keys: parsed.keys };
