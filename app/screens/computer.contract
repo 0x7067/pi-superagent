@@ -64,10 +64,10 @@ members App
           screenError = r.ok ? "" : r.error
           screenReady = r.ok
           let ownsRecording = r.recordingAt != 0 and r.recordingBot == live.active
-          inControl = r.ok and (controlWanted or ownsRecording) and (not ownsRecording or not r.recordingFinished)
+          inControl = r.ok and (controlWanted or (ownsRecording and not r.recordingFinished))
           controlWanted = false
           if r.ok
-            syncRecording(r.recordingAt, r.recordingBot, r.recordingFinished, r.elapsedMs)
+            syncRecording(r.recordingAt, r.recordingBot, r.recordingFinished, r.elapsedMs, r.recordingOwned)
       case none
         if computerLive
           screenError = ""
@@ -81,18 +81,18 @@ members App
     else
       teachAsking = false
       teachDraft = ""
-  action rememberRecording(scope: string, bot: number, startedAt: number, description: string, finished: bool, elapsedMs: number)
+  action rememberRecording(scope: string, bot: number, startedAt: number, description: string, finished: bool, elapsedMs: number, autoSave: bool)
     let now = performanceNow()
     teachClockAt = now
-    recordings = recordings.filter(r => r.scope != scope).concat([TeachRecording(scope=scope, bot=bot, startedAt=startedAt, beganAt=now - elapsedMs, description=description, finished=finished)])
+    recordings = recordings.filter(r => r.scope != scope).concat([TeachRecording(scope=scope, bot=bot, startedAt=startedAt, beganAt=now - elapsedMs, description=description, finished=finished, autoSave=autoSave)])
   action forgetRecording(scope: string, startedAt: number)
     recordings = recordings.filter(r => r.scope != scope or r.startedAt != startedAt)
-  action syncRecording(startedAt: number, bot: number, finished: bool, elapsedMs: number)
+  action syncRecording(startedAt: number, bot: number, finished: bool, elapsedMs: number, autoSave: bool)
     if startedAt == 0
       recordings = recordings.filter(r => r.scope != scopeId)
     else if startedAt != teachAt or bot != teachBot or finished != recordingFinished
       let description = match teachRecording { case some(r) => r.startedAt == startedAt ? r.description : "", case none => "" }
-      rememberRecording(scopeId, bot, startedAt, description, finished, elapsedMs)
+      rememberRecording(scopeId, bot, startedAt, description, finished, elapsedMs, autoSave)
   action afterTaught
     match taught
       case some(r)
@@ -106,7 +106,7 @@ members App
             let refused = recordings.filter(item => item.scope == r.scope and item.startedAt == r.recordingAt)
             recordings = recordings.filter(item => item.scope != r.scope or item.startedAt != r.recordingAt).concat(refused)
         else if r.operation == "start" and r.startedAt != 0
-          rememberRecording(r.scope, r.bot, r.startedAt, r.description, false, r.elapsedMs)
+          rememberRecording(r.scope, r.bot, r.startedAt, r.description, false, r.elapsedMs, true)
         else
           forgetRecording(r.scope, r.recordingAt)
           if r.scope == scopeId
@@ -178,7 +178,7 @@ members App
     let now = performanceNow()
     teachClockAt = now
     if not pending(taught)
-      match recordings.filter(r => not r.finished and now >= r.beganAt + teachLimit).at(0)
+      match recordings.filter(r => r.autoSave and not r.finished and now >= r.beganAt + teachLimit).at(0)
         case some(r)
           saveRecording(r)
         case none
@@ -231,7 +231,7 @@ component ComputerView
               :hover
                 background-color="surface.hover"
               text "Teach a task"
-          if inControl and not teaching
+          if inControl and (not teaching or teachFinished)
             button press=handBack disabled=(live.status != "live" or handedBackPending or submittedPending) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
               text "I'm done"
           if not inControl and not teachFinished

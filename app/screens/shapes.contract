@@ -440,6 +440,7 @@ shape Screen
   recordingAt: number
   recordingBot: number
   recordingFinished: bool
+  recordingOwned: bool
   elapsedMs: number
 
 shape TeachingPolicy
@@ -454,6 +455,7 @@ shape TeachRecording
   beganAt: number
   description: string
   finished: bool
+  autoSave: bool
 
 // What Teach a task answered: when a recording started, how many steps a stopped one handed over, or why it refused.
 shape Taught

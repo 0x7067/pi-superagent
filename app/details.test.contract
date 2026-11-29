@@ -671,7 +671,7 @@ test "a recording's deadline follows its own workspace"
   clock data
   request GET "/test/computer/record-stop-40?description=Compare%20the%20inventory"
 
-test "reopening Computer can save a finished legacy recording that has not reached its bot"
+test "a legacy recording can be recovered only from Main"
   at "/ws/ws-unsaved/chat/40"
   size 1280x840
   prefer prefers-reduced-motion reduce
@@ -690,12 +690,21 @@ test "reopening Computer can save a finished legacy recording that has not reach
   clock until state screenReady == true within 15000
   clock +601000
   clock data
+  expect tree has "teach-elsewhere"
+  expect tree missing "teach-stop"
+  tap "computer-close"
+  type "root" "/ws/ws-unsaved/chat/1"
+  clock +1
+  clock until state live.active == 1 within 15000
+  clock settle
+  tap "computer-open"
+  clock until state screenReady == true within 15000
   expect text "computer-state" == "Recording finished"
   expect tree missing "computer-take-control"
   expect text "teach-stop" == "Save"
   tap "teach-stop"
   clock data
-  request GET "/test/computer/record-stop-40"
+  request GET "/test/computer/record-stop-1"
 
 test "a fast device clock does not shorten a new recording"
   at "/repo/chat/40"

@@ -1,5 +1,6 @@
 // The workspace's browser screen: its stills, the live screen and Teach.
 import type { Result, Sources } from "../app.contract.d.ts";
+import { ROOT_CONVERSATION_ID } from "../shared/protocol.ts";
 import { MAX_DEMONSTRATION_DESCRIPTION, MAX_DEMONSTRATION_MS } from "../shared/teaching-policy.ts";
 import { authorized, base64Of, origin, scopeApi, textOf } from "./http.ts";
 
@@ -75,6 +76,7 @@ const openScreen = async (
     recordingAt: 0,
     recordingBot: 0,
     recordingFinished: false,
+    recordingOwned: false,
     elapsedMs: 0,
   });
   try {
@@ -90,7 +92,7 @@ const openScreen = async (
       | undefined;
     const recording = browser?.recording ?? browser?.unsaved;
     const startedAt = typeof recording?.startedAt === "number" ? recording.startedAt : 0;
-    const bot = typeof recording?.bot === "number" ? recording.bot : chat;
+    const bot = typeof recording?.bot === "number" ? recording.bot : ROOT_CONVERSATION_ID;
     return {
       request,
       ok: true,
@@ -98,6 +100,7 @@ const openScreen = async (
       recordingAt: startedAt,
       recordingBot: startedAt === 0 ? 0 : bot,
       recordingFinished: browser?.recording == null && browser?.unsaved != null,
+      recordingOwned: typeof recording?.bot === "number",
       elapsedMs: recordedElapsed(browser?.elapsedMs),
     };
   } catch {
