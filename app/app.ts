@@ -96,7 +96,7 @@ const socketGrant = import.meta.env.FIXTURE_SOCKET_URL ?? "wss://backend.invalid
 const BUILD: string = import.meta.env.APP_BUILD ?? "unnamed";
 // The microphone records a voice note into app:/tmp, which the upload reads from disk (src/voice-route.ts). On a Mac the
 // app starts the laptop connector under Node from the person's PATH (`connectLaptop`).
-export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data\ndevice.microphone purpose.microphone\nprocess.spawn path:node`;
+export const grants = `net.fetch ${origin}\nnet.websocket ${socketGrant}\nfs.read doc:/\nfs.read app:/tmp\nfs.write app:/tmp\nfs.read app:/data\nfs.write app:/data\ndevice.microphone purpose.microphone\nprocess.spawn path:node`;
 
 type PendingPage = { readonly conversationId: number; readonly read: TranscriptRead };
 
