@@ -101,12 +101,8 @@ import { voice } from "./features/voice.ts";
 import { hasWorkspace, setPrimaryMode, workspacesFeature } from "./features/workspaces.ts";
 import { workspaceReplies } from "./workspace-replies.ts";
 
-import {
-  InvalidClientCommand,
-  parseClientCommand,
-  type ClientCommand,
-  type ResultCommand,
-} from "../../src/protocol.ts";
+import { decodeClientFrame } from "../../src/client-frame.ts";
+import type { ResultCommand } from "../../src/protocol.ts";
 
 // The session's conversations list the scenario's rows before the chats a person started.
 features.push(
@@ -177,16 +173,14 @@ function dispatch<K extends ResultCommand["type"]>(socket: Socket, command: Fixt
   });
 }
 
-const handle = (socket: Socket, raw: string): void => {
-  let command: ClientCommand;
-  try {
-    command = parseClientCommand(raw);
-  } catch (error) {
-    if (!(error instanceof InvalidClientCommand)) throw error;
-    send(socket, { type: "error", error: { code: "invalid_command", message: error.message } });
-    socket.close(1002, "Invalid command frame");
+const handle = (socket: Socket, raw: unknown): void => {
+  const frame = decodeClientFrame(raw);
+  if ("event" in frame) {
+    send(socket, frame.event);
+    socket.close(frame.close.code, frame.close.reason);
     return;
   }
+  const { command } = frame;
   if (command.type === "presence.typing") {
     lastTyping = command.typing;
     return;
@@ -423,7 +417,7 @@ const server = Bun.serve<Data>({
     },
     message(socket, raw) {
       if (socket.data.silent) return;
-      handle(socket, String(raw));
+      handle(socket, raw);
     },
     close(socket) {
       sockets.delete(socket);
