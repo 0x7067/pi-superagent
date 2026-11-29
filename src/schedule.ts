@@ -462,7 +462,7 @@ export const PausedSchedules = defineDoc<{ paused: ScheduledInstruction[] }>({
  * The stop takes effect before the Harness can mark a due occurrence for abort.
  * A started task also keeps the decision until it ends, after its active entry is gone.
  */
-const ScheduleCancellation = defineDoc<{ requested: boolean }>({
+const ScheduleCancellation = defineDoc<{ requested: boolean; finishHistory?: true }>({
   kind: "app.schedule-cancellation",
   version: 1,
   scope: "task",
@@ -498,7 +498,12 @@ export const RoutineRuns = defineDocFamily<{ runs: StoredRun[] }, null>({
  * Notes one run of a recurring instruction in its routine's history: a run that starts once, a run that ended over its
  * running entry. A one-off is no routine a person can look back at, so it keeps none.
  */
-async function recordRun(tx: Tx, instruction: ScheduledInstruction, run: StoredRun): Promise<void> {
+async function recordRun(
+  tx: Tx,
+  instruction: ScheduledInstruction,
+  run: StoredRun,
+  updateOnly = false,
+): Promise<void> {
   if (instruction.recurrence === undefined && !instruction.trial) return;
   if (
     instruction.trial &&
@@ -513,14 +518,36 @@ async function recordRun(tx: Tx, instruction: ScheduledInstruction, run: StoredR
     null,
   );
   const index = history.runs.findIndex(({ id }) => id === run.id);
-  if (index === -1) history.runs.unshift(run);
-  else if (run.outcome !== "running") history.runs[index] = run;
+  if (index === -1) {
+    if (updateOnly) return;
+    history.runs.unshift(run);
+  } else if (run.outcome !== "running" && history.runs[index]?.outcome === "running") {
+    history.runs[index] = run;
+  }
   if (history.runs.length > MAX_SCHEDULED_RUNS) history.runs.splice(MAX_SCHEDULED_RUNS);
 }
 
 /** Drops a routine's run history, as a cancel ends the routine. */
 const forgetRoutine = (tx: Tx, instruction: ScheduledInstruction): Promise<void> =>
   tx.retireDoc(RoutineRuns, instruction.conversationId, routineOf(instruction));
+
+const recurrenceId = (previous: TaskId): string => `${HOST_REQUEST_PREFIX.schedule}${previous}`;
+
+/** Recover the occurrence that armed this one from the task number built into its ID. */
+async function recurrenceParent(
+  tx: Tx,
+  child: ScheduledInstruction,
+  expectedId: string,
+): Promise<ScheduledInstruction | undefined> {
+  const value = Number(child.id.slice(HOST_REQUEST_PREFIX.schedule.length));
+  if (!Number.isSafeInteger(value) || value < 1) return;
+  const taskId = value as TaskId;
+  if (recurrenceId(taskId) !== child.id) return;
+  const record = await tx.task(taskId);
+  if (record?.kind !== deliveryKind()) return;
+  const parent = record.input as ScheduledInstruction;
+  if (parent.id === expectedId && parent.conversationId === child.conversationId) return parent;
+}
 
 export const DeliverScheduledInstruction = defineTask<
   ScheduledInstruction,
@@ -587,7 +614,7 @@ export const DeliverScheduledInstruction = defineTask<
         // it once and a chain cannot break because a run forgot to hand over.
         if (delivery.recurrence !== undefined && delivery.successor === undefined) {
           const successor: ScheduledInstruction = {
-            id: `${HOST_REQUEST_PREFIX.schedule}${task.id}`,
+            id: recurrenceId(task.id),
             conversationId: delivery.conversationId,
             instruction: delivery.instruction,
             runAt: nextRecurrenceRunAt(delivery.runAt, delivery.recurrence, runtime.now()),
@@ -675,13 +702,19 @@ export const DeliverScheduledInstruction = defineTask<
         if (!waiting) {
           await runtime.commit(async (tx) => {
             const deliveries = await tx.doc(ScheduleDeliveries);
-            // A cancel during the run removed the entry: the routine is gone, and its history went with it.
-            const routineLives = deliveries.active.some(
-              ({ scheduleId }) => scheduleId === task.input.id,
-            );
+            const active = deliveries.active.some(({ scheduleId }) => scheduleId === task.input.id);
             removeDelivery(deliveries, task.input.id);
-            if (routineLives && ended !== undefined) {
-              await recordRun(tx, task.input, { id: task.input.id, at: runtime.now(), ...ended });
+            // A stopped run can finish a retained history row. A cancellation that retired it clears this permission.
+            if (
+              ended !== undefined &&
+              (active || (await tx.doc(ScheduleCancellation, task.id)).finishHistory)
+            ) {
+              await recordRun(
+                tx,
+                task.input,
+                { id: task.input.id, at: runtime.now(), ...ended },
+                !active,
+              );
             }
             return { status: "running", checkpoint: { phase: "deliver" } };
           }, context);
@@ -991,32 +1024,56 @@ export async function stopDuplicateDelivery(
   instruction: ScheduledInstruction,
   context: Context,
 ): Promise<void> {
-  const waiting = await harness.commit(async (tx) => {
-    const live = await liveDeliveries(tx, instruction.conversationId);
-    const routine = routineOf(instruction);
-    const nextOf = new Map<string, string>();
-    for (const { instruction: each } of live) {
-      if (each.from !== undefined && each.recurrence !== undefined && routineOf(each) === routine)
-        nextOf.set(each.from, each.id);
-    }
-    // A successor created by the older sourceScheduleId protocol can lack its parent in the task input.
-    for (const active of (await tx.doc(ScheduleDeliveries)).active) {
-      if (active.conversationId === instruction.conversationId && active.successor !== undefined)
-        nextOf.set(active.scheduleId, active.successor.id);
-    }
-    const selected = new Set<string>();
-    for (
-      let id: string | undefined = instruction.id;
-      id !== undefined && !selected.has(id);
-      id = nextOf.get(id)
-    )
-      selected.add(id);
-    return requestDeliveryStop(
-      tx,
-      live.filter(({ instruction: each }) => selected.has(each.id)),
-    );
-  }, context);
+  const waiting = await harness.commit(
+    async (tx) =>
+      requestDeliveryBranchStop(
+        tx,
+        instruction,
+        await liveDeliveries(tx, instruction.conversationId),
+      ),
+    context,
+  );
   for (const id of waiting) await harness.abortTask(id, context);
+}
+
+/** Stop the chosen occurrence and only its successors, preserving another branch of the same routine. */
+export async function requestDeliveryBranchStop(
+  tx: Tx,
+  instruction: Pick<ScheduledInstruction, "id" | "routine" | "conversationId">,
+  live: readonly LiveDelivery[],
+): Promise<TaskId[]> {
+  const routine = routineOf(instruction);
+  const known = new Map(live.map(({ instruction: each }) => [each.id, each]));
+  const legacyParents = new Map<string, string>();
+  // A successor created by the older sourceScheduleId protocol can lack its parent in the task input.
+  for (const active of (await tx.doc(ScheduleDeliveries)).active) {
+    if (active.conversationId === instruction.conversationId && active.successor !== undefined)
+      legacyParents.set(active.successor.id, active.scheduleId);
+  }
+
+  const selected: LiveDelivery[] = [];
+  for (const delivery of live) {
+    const seen = new Set<string>();
+    let each: ScheduledInstruction | undefined = delivery.instruction;
+    while (each !== undefined && !seen.has(each.id)) {
+      if (each.conversationId !== instruction.conversationId || routineOf(each) !== routine) break;
+      if (each.id === instruction.id) {
+        selected.push(delivery);
+        break;
+      }
+      if (each.recurrence === undefined) break;
+      const parentId: string | undefined = each.from ?? legacyParents.get(each.id);
+      if (parentId === undefined) break;
+      if (parentId === instruction.id) {
+        selected.push(delivery);
+        break;
+      }
+      seen.add(each.id);
+      each = known.get(parentId) ?? (await recurrenceParent(tx, each, parentId));
+      if (each !== undefined) known.set(each.id, each);
+    }
+  }
+  return requestDeliveryStop(tx, selected);
 }
 
 /** Stops all scheduled work of a deleted bot and removes paused instructions that would otherwise outlive it. */
@@ -1034,16 +1091,38 @@ export async function stopConversationSchedules(
 }
 
 /** Detach started runs and record the stop before a due task can race Harness.abortTask to the Session line. */
-async function requestDeliveryStop(tx: Tx, selected: readonly LiveDelivery[]): Promise<TaskId[]> {
+async function requestDeliveryStop(
+  tx: Tx,
+  selected: readonly LiveDelivery[],
+  history: "retain" | "retire" = "retain",
+): Promise<TaskId[]> {
   const deliveries = await tx.doc(ScheduleDeliveries);
   const waiting: TaskId[] = [];
   for (const { instruction, active, started, cancelled, taskId } of selected) {
     if (active) removeDelivery(deliveries, instruction.id);
+    if (cancelled && history === "retain") continue;
+    const stop = await tx.doc(ScheduleCancellation, taskId);
+    if (history === "retire") delete stop.finishHistory;
+    else if (active && started) stop.finishHistory = true;
     if (cancelled) continue;
-    (await tx.doc(ScheduleCancellation, taskId)).requested = true;
+    stop.requested = true;
     if (!started) waiting.push(taskId);
   }
   return waiting;
+}
+
+/** Replace a waiting delivery and stop its old deadline in the same commit. */
+export async function replaceWaitingDelivery(
+  tx: Tx,
+  previous: LiveDelivery,
+  replacement: ScheduledInstruction,
+): Promise<TaskId[]> {
+  await tx.createTask(DeliverScheduledInstruction, replacement, {
+    ownership: { kind: "conversation" },
+    conversationId: replacement.conversationId,
+    background: true,
+  });
+  return requestDeliveryStop(tx, [previous]);
 }
 
 type InstructionTarget = string | { readonly routineId: string };
@@ -1105,7 +1184,7 @@ export async function cancelInstruction(
         each.conversationId === instruction.conversationId && routineOf(each) === routine,
     );
     // Detach runs in the same commit that retires their history, so a completion cannot write it back.
-    const beforeStart = await requestDeliveryStop(tx, chain);
+    const beforeStart = await requestDeliveryStop(tx, chain, "retire");
     await forgetRoutine(tx, instruction);
     return { kind: "cancelled", delivering: selected?.started ?? false, beforeStart } as const;
   }, context);

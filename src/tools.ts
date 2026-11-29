@@ -4,6 +4,7 @@ import {
   type ConversationId,
   defineDoc,
   type Harness,
+  type TaskId,
   LiveDoc,
   type ToolExecutionApi,
   type ToolRegistration,
@@ -19,11 +20,12 @@ import {
   endedDelivery,
   anchorRecurrence,
   firstRunAt,
-  type LiveDelivery,
   liveDeliveries,
   nextRecurrenceRunAt,
   PausedSchedules,
   pauseInstruction,
+  replaceWaitingDelivery,
+  requestDeliveryBranchStop,
   routineOf,
   resumeInstruction,
   type ScheduleRecurrence,
@@ -94,7 +96,7 @@ export const MAX_SCHEDULED_PER_CONVERSATION = 50;
 const TIMEZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/i;
 
 /** The schedule a tool task created, so a safe replay returns it instead of creating another. */
-const ScheduleIntent = defineDoc<{ scheduled?: ScheduledInstruction }>({
+const ScheduleIntent = defineDoc<{ scheduled?: ScheduledInstruction; replacedTasks?: TaskId[] }>({
   kind: "app.schedule-intent",
   version: 1,
   scope: "task",
@@ -530,16 +532,6 @@ export const CHANGE_SCHEDULE_TOOL_NAME = "change_schedule";
  */
 export type HarnessAccess = () => Harness | undefined;
 
-/** The live delivery of that instruction id, as a cancel or a change acts on it; a cancelled one is gone. */
-const liveInstruction = (
-  tx: Tx,
-  conversationId: ConversationId,
-  id: string,
-): Promise<LiveDelivery | undefined> =>
-  liveDeliveries(tx, conversationId).then((live) =>
-    live.find(({ instruction, cancelled }) => instruction.id === id && !cancelled),
-  );
-
 /** How that id ended, counting a delivery already abort-marked and on its way out as cancelled. */
 const endedInstruction = async (
   tx: Tx,
@@ -622,6 +614,39 @@ const changeResult = (scheduled: ScheduledInstruction, now: number) => ({
   },
 });
 
+function changedInstruction(
+  previous: ScheduledInstruction,
+  id: string,
+  args: ChangeArguments,
+  now: number,
+): ScheduledInstruction {
+  const cadence =
+    args.recurrence === undefined ? previous.recurrence : validateRecurrence(args.recurrence);
+  const moved = args.delaySeconds !== undefined || args.at !== undefined;
+  const deadline = moved ? resolveRunAt(args, now) : previous.runAt;
+  // A deadline change keeps the cadence. A recurrence change keeps the local time unless a new deadline sets it.
+  let recurrence: ScheduleRecurrence | undefined;
+  if (cadence !== undefined) {
+    const { time: _time, ...untimed } = cadence;
+    const kept = moved ? undefined : previous.recurrence?.time;
+    recurrence = anchorRecurrence(
+      kept === undefined ? untimed : { ...untimed, time: kept },
+      deadline,
+    );
+  }
+  const runAt = firstRunAt(deadline, recurrence, now);
+  if (runAt <= now) throw new Error("the new deadline must be in the future");
+  return {
+    id,
+    conversationId: previous.conversationId,
+    instruction: previous.instruction,
+    runAt,
+    ...(recurrence === undefined ? {} : { recurrence }),
+    routine: routineOf(previous),
+    ...(previous.workflow === undefined ? {} : { workflow: previous.workflow }),
+  };
+}
+
 /** Moves one instruction's deadline or recurrence, keeping its words. */
 export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistration => ({
   name: CHANGE_SCHEDULE_TOOL_NAME,
@@ -653,93 +678,80 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
     const session = harness();
     if (session === undefined)
       throw new Error("This session has no Harness to change a schedule with");
-    // The id this change gives the instruction: the tool call's own task, so a rerun finds what it made and starts no
-    // second delivery.
     const changedId = `${HOST_REQUEST_PREFIX.schedule}${api.taskId}`;
-    const [found, made] = await api.commit(async (tx) => {
-      const live = await liveDeliveries(tx, api.conversationId);
-      return [
-        live.find(({ instruction }) => instruction.id === args.id),
-        live.find(({ instruction }) => instruction.id === changedId),
-      ] as const;
-    }, context);
-    if (found === undefined) {
-      // A rerun after the change was made finds the new delivery under the id this call gave it.
-      if (made !== undefined) return changeResult(made.instruction, api.now());
-      const ended = await api.commit(
-        async (tx) => endedInstruction(tx, api.conversationId, args.id),
-        context,
-      );
-      throw endedError(args.id, ended);
-    }
-    if (args.delaySeconds !== undefined && args.at !== undefined) {
-      throw new Error("Provide at most one of delaySeconds or at");
-    }
-    if (args.delaySeconds === undefined && args.at === undefined && args.recurrence === undefined) {
-      throw new Error(
-        "Provide the new deadline as at or delaySeconds, the new recurrence, or both",
-      );
-    }
-    if (found.delivering) {
-      throw new Error(
-        `${JSON.stringify(args.id)} is being delivered right now; change it once that delivery finishes`,
-      );
-    }
-    const paused = await api.snapshot(PausedSchedules, context);
-    if (paused?.paused.some(({ id }) => id === args.id) === true) {
-      throw new Error(
-        `${JSON.stringify(args.id)} is paused; resume it with ${RESUME_SCHEDULE_TOOL_NAME} before changing when it runs`,
-      );
-    }
-    const previous = found.instruction.recurrence;
-    // A change of deadline alone keeps the cadence the instruction already had.
-    const cadence = args.recurrence === undefined ? previous : validateRecurrence(args.recurrence);
     const now = api.now();
-    const moved = args.delaySeconds !== undefined || args.at !== undefined;
-    const deadline = moved ? resolveRunAt(args, now) : found.instruction.runAt;
-    // A routine on chosen days runs at the local time of a new deadline; without one it keeps the time it had.
-    let recurrence: ScheduleRecurrence | undefined;
-    if (cadence !== undefined) {
-      const { time: _time, ...untimed } = cadence;
-      const kept = moved ? undefined : previous?.time;
-      recurrence = anchorRecurrence(
-        kept === undefined ? untimed : { ...untimed, time: kept },
-        deadline,
+    const { scheduled, replacedTasks } = await api.commit(async (tx) => {
+      const intent = await tx.doc(ScheduleIntent, api.taskId);
+      if (intent.scheduled !== undefined) {
+        return {
+          scheduled: copyScheduledInstruction(intent.scheduled),
+          replacedTasks: [...(intent.replacedTasks ?? [])],
+        };
+      }
+      const live = await liveDeliveries(tx, api.conversationId);
+      // A prior version could publish the replacement before stopping the old deadline. Finish that committed move
+      // even when recovery let the old occurrence start and hand off a successor in the meantime.
+      const made = live.find(
+        ({ instruction, cancelled }) => instruction.id === changedId && !cancelled,
       );
-    }
-    // A routine on chosen days next runs on one of them at its own time, in its timezone as changed.
-    const runAt = firstRunAt(deadline, recurrence, now);
-    if (runAt <= now) throw new Error("the new deadline must be in the future");
-    // A change moves the routine to a new id; its history stays under the routine's own.
-    const scheduled: ScheduledInstruction = {
-      id: changedId,
-      conversationId: api.conversationId,
-      instruction: found.instruction.instruction,
-      runAt,
-      ...(recurrence === undefined ? {} : { recurrence }),
-      routine: routineOf(found.instruction),
-      ...(found.instruction.workflow === undefined ? {} : { workflow: found.instruction.workflow }),
-    };
-    // The new delivery first, then the old one ends: a rerun after a crash finds both and finishes the same way,
-    // rather than leaving the instruction unscheduled.
-    if (made === undefined) {
-      await api.commit(async (tx) => {
-        const taken = await liveInstruction(tx, api.conversationId, changedId);
-        if (taken !== undefined) return;
-        await tx.createTask(DeliverScheduledInstruction, scheduled, {
-          ownership: { kind: "conversation" },
-          conversationId: api.conversationId,
-          background: true,
-        });
-      }, context);
-    }
-    const stillWaiting = await api.commit(
-      async (tx) => liveInstruction(tx, api.conversationId, args.id),
-      context,
-    );
-    if (stillWaiting !== undefined && !stillWaiting.delivering) {
-      await session.abortTask(stillWaiting.taskId, context);
-    }
+      if (made !== undefined) {
+        const scheduled = made.instruction;
+        const replacedTasks = await requestDeliveryBranchStop(
+          tx,
+          {
+            id: args.id,
+            routine: routineOf(scheduled),
+            conversationId: api.conversationId,
+          },
+          live,
+        );
+        intent.scheduled = scheduled;
+        intent.replacedTasks = replacedTasks;
+        return { scheduled, replacedTasks };
+      }
+      const found = live.find(
+        ({ instruction, cancelled, started }) =>
+          instruction.id === args.id && (!cancelled || started),
+      );
+      if (found === undefined) {
+        const ended = await endedDelivery(tx, api.conversationId, args.id);
+        throw endedError(args.id, ended);
+      }
+      if (args.delaySeconds !== undefined && args.at !== undefined) {
+        throw new Error("Provide at most one of delaySeconds or at");
+      }
+      if (
+        args.delaySeconds === undefined &&
+        args.at === undefined &&
+        args.recurrence === undefined
+      ) {
+        throw new Error(
+          "Provide the new deadline as at or delaySeconds, the new recurrence, or both",
+        );
+      }
+      if (found.delivering) {
+        throw new Error(
+          `${JSON.stringify(args.id)} is being delivered right now; change it once that delivery finishes`,
+        );
+      }
+      const paused = await tx.doc(PausedSchedules);
+      if (
+        paused.paused.some(
+          ({ id, conversationId }) => id === args.id && conversationId === api.conversationId,
+        )
+      ) {
+        throw new Error(
+          `${JSON.stringify(args.id)} is paused; resume it with ${RESUME_SCHEDULE_TOOL_NAME} before changing when it runs`,
+        );
+      }
+
+      const scheduled = changedInstruction(found.instruction, changedId, args, now);
+      const replacedTasks = await replaceWaitingDelivery(tx, found, scheduled);
+      intent.scheduled = scheduled;
+      intent.replacedTasks = replacedTasks;
+      return { scheduled, replacedTasks };
+    }, context);
+    for (const id of replacedTasks) await session.abortTask(id, context);
     return changeResult(scheduled, now);
   },
 });

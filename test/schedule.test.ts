@@ -1560,6 +1560,47 @@ describe("the schedule tools", () => {
     }
   });
 
+  it("stops a selected branch across finished handoffs and keeps a replacement of the same routine", async () => {
+    const { faux, session, main, deliver, live, setClock } = await openScheduleTools();
+    const original = {
+      id: "schedule:original",
+      instruction: "Check the oven",
+      conversationId: main.id,
+      runAt: NOW + 60_000,
+      recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" } as const,
+    };
+    const replacement = {
+      ...original,
+      id: "schedule:replacement",
+      routine: original.id,
+      runAt: NOW + 8 * 60 * 60_000,
+    };
+    faux.setResponses([
+      fauxAssistantMessage([fauxText("First check finished.")]),
+      fauxAssistantMessage([fauxText("Second check finished.")]),
+    ]);
+    try {
+      await deliver(original);
+      await deliver(replacement);
+      await drain(session);
+      for (const at of [original.runAt, original.runAt + 2 * 60 * 60_000]) {
+        setClock(at);
+        session.resume();
+        await drain(session);
+      }
+      const before = await live();
+      expect(before).toHaveLength(2);
+      expect(before.map(({ input }) => (input as ScheduledInstruction).id)).not.toContain(
+        original.id,
+      );
+      await stopDuplicateDelivery(session, original, context);
+      await drain(session);
+      expect((await live()).map(({ input }) => input)).toEqual([replacement]);
+    } finally {
+      await session.close(context);
+    }
+  });
+
   it("cancelling a listed successor leaves the current run free to finish without restoring history", async () => {
     const { faux, session, main, deliver, results, answers, live } = await openScheduleTools();
     const routine = "schedule:oven";
@@ -1797,6 +1838,58 @@ describe("the schedule tools", () => {
       expect(await answers()).toEqual([]);
       expect(await session.snapshot(RoutineRuns, main.id, routine, context)).toBeUndefined();
     } finally {
+      await session.close(context);
+    }
+  });
+
+  it("replaces a recurring delivery whose old deadline arrives as the change is published", async () => {
+    const { faux, session, deliver, ask, results, live, setClock } = await openScheduleTools();
+    const original = "schedule:oven";
+    const due = NOW + 60_000;
+    faux.setResponses([
+      fauxAssistantMessage(
+        [fauxToolCall("change_schedule", { id: original, delaySeconds: 3600 })],
+        { stopReason: "toolUse" },
+      ),
+      fauxAssistantMessage([fauxText("Moved the oven check.")]),
+      fauxAssistantMessage([fauxText("The old oven check fired.")]),
+    ]);
+    const publication = session.observeCommits({
+      advance: ({ changes }) => {
+        if (
+          !changes.some((change) => {
+            if (
+              change.type !== "task" ||
+              change.value.kind !== DeliverScheduledInstruction.definition.name
+            )
+              return false;
+            const input = change.value.input as ScheduledInstruction;
+            return input.routine === original && input.runAt === NOW + 3_600_000;
+          })
+        )
+          return;
+        setClock(due);
+        queueMicrotask(() => session.resume());
+      },
+      end: () => {},
+    });
+    try {
+      await deliver({
+        id: original,
+        instruction: "Check the oven.",
+        runAt: due,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await drain(session);
+      await ask("Move the oven check back by an hour.");
+      await drain(session);
+
+      expect((await results()).at(-1)).toMatchObject({ isError: false });
+      expect((await live()).map(({ input }) => (input as ScheduledInstruction).runAt)).toEqual([
+        NOW + 3_600_000,
+      ]);
+    } finally {
+      publication.detach();
       await session.close(context);
     }
   });
