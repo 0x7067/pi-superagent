@@ -2,7 +2,7 @@ import type { Result, Sources } from "../app.contract.d.ts";
 import {
   disconnected,
   type SocketReceipt,
-  type UnsentCommand,
+  type ReceiptCommand,
 } from "../shared/client/command-acknowledgements.ts";
 import {
   type ApprovalRuleSummary,
@@ -13,7 +13,7 @@ import {
 } from "../shared/approval-rules.ts";
 
 type RulesView = Omit<Result<"readRules">, "scope">;
-type RulesCommand = Extract<UnsentCommand, { type: "approval.rules" }>;
+type RulesCommand = Extract<ReceiptCommand, { type: "approval.rules" }>;
 type RuleEdit = {
   readonly action: string;
   readonly effect: string;
@@ -100,7 +100,7 @@ const rulesChange = ({
 export const approvalRulesSources = (
   session: (scope: string) =>
     | {
-        readonly request: (command: RulesCommand) => Promise<SocketReceipt>;
+        readonly request: (command: RulesCommand) => Promise<SocketReceipt<"approval.rules">>;
         readonly error: () => string | undefined;
       }
     | undefined,
@@ -114,11 +114,7 @@ export const approvalRulesSources = (
         return { scope, ...rulesRefused(workspace.error() ?? receipt.error.message) };
       return { scope, ...rulesRefused(receipt.error.message, receipt.error.code === "confirm") };
     }
-    const view =
-      receipt.command === "approval.rules"
-        ? rulesViewOf(receipt.rules)
-        : rulesRefused("The session returned an unexpected approval rules reply.");
-    return { scope, ...view };
+    return { scope, ...rulesViewOf(receipt.rules) };
   };
 
   return {

@@ -1,8 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import { CommandAcknowledgements } from "../src/client/command-acknowledgements.ts";
-import type { CommandResult, ResultCommand } from "../src/protocol.ts";
+import type { CommandResult, ResultCommand, SearchMatch } from "../src/protocol.ts";
 
 describe("socket command acknowledgements", () => {
+  it("gives each command one receipt path", () => {
+    type Send = Parameters<CommandAcknowledgements["send"]>[0];
+    type Request = Parameters<CommandAcknowledgements["request"]>;
+    expectTypeOf<Extract<Send, Request[0]>>().toBeNever();
+    expectTypeOf<Request["length"]>().toEqualTypeOf<1>();
+  });
+
   it("reports a send immediately and preserves unrelated results for the rest of the app", () => {
     const sent: ResultCommand[] = [];
     const commands = new CommandAcknowledgements((command) => {
@@ -93,10 +100,12 @@ describe("socket command acknowledgements", () => {
       sent.push(command);
       return true;
     });
-    const options = { replacePending: true };
-    const older = commands.request({ type: "session.search", term: "before" }, options);
+    const older = commands.request({ type: "session.search", term: "before" });
     const routine = commands.confirm({ type: "schedule.test", scheduleId: "weekday" });
-    const latest = commands.request({ type: "session.search", term: "after" }, options);
+    const latest = commands.request({ type: "session.search", term: "after" });
+    type SearchSuccess = Extract<Awaited<typeof latest>, { ok: true }>;
+    expectTypeOf<SearchSuccess["command"]>().toEqualTypeOf<"session.search">();
+    expectTypeOf<SearchSuccess["matches"]>().toEqualTypeOf<readonly SearchMatch[]>();
     const searchResult = {
       type: "command.result",
       command: "session.search",

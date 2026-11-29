@@ -3,12 +3,12 @@ import {
   type CommandAcknowledgements,
   disconnected,
   type SocketReceipt,
-  type UnsentCommand,
+  type ReceiptCommand,
 } from "../shared/client/command-acknowledgements.ts";
 import { isBotPicture, MAX_PROMPT_CHARACTERS, type ChatManageAction } from "../shared/protocol.ts";
 
 type Made = Result<"forkMessage">;
-type CreateCommand = Extract<UnsentCommand, { type: "conversation.create" }>;
+type CreateCommand = Extract<ReceiptCommand, { type: "conversation.create" }>;
 type ConversationSession = {
   readonly acknowledgements: Pick<CommandAcknowledgements, "confirm" | "request">;
   readonly error: () => string | undefined;
@@ -16,14 +16,15 @@ type ConversationSession = {
 
 const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
 
-const madeOf = (receipt: SocketReceipt, sendError: () => string): Made => {
+const madeOf = (
+  receipt: SocketReceipt<"conversation.create" | "fork.submit">,
+  sendError: () => string,
+): Made => {
   if (!receipt.ok) {
     if ("reason" in receipt && receipt.reason === "not-sent") return failed(sendError());
     return failed(receipt.error.message);
   }
-  if (receipt.command === "conversation.create" || receipt.command === "fork.submit")
-    return { ok: true, conversationId: receipt.conversationId ?? 0, error: "" };
-  return failed("The session returned an unexpected conversation reply.");
+  return { ok: true, conversationId: receipt.conversationId ?? 0, error: "" };
 };
 
 /** Conversation operations wait for the Worker to confirm the change or assign a new conversation ID. */

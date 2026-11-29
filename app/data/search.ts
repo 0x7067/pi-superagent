@@ -68,17 +68,15 @@ export const searchSources = (
     if (workspace === undefined) return failed(disconnected().error);
     const asked = query.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS);
     if (asked === "") return failed("");
-    const receipt = await workspace.acknowledgements.request(
-      { type: "session.search", term: asked },
-      { replacePending: true },
-    );
+    const receipt = await workspace.acknowledgements.request({
+      type: "session.search",
+      term: asked,
+    });
     if (!receipt.ok) {
       if ("reason" in receipt && receipt.reason === "not-sent")
         return failed(workspace.error() ?? receipt.error.message);
       return failed(receipt.error.message, asked);
     }
-    if (receipt.command !== "session.search")
-      return failed("The session returned an unexpected search reply.", asked);
     return {
       ...envelope,
       ...foundOf(workspace.rows(), asked, receipt.matches, receipt.truncated === true),

@@ -7,7 +7,7 @@ import {
   CommandAcknowledgements,
   disconnected,
   type ConfirmedCommand,
-  type UnsentCommand,
+  type SendCommand,
 } from "./shared/client/command-acknowledgements.ts";
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { buildActivity, type ActivityUnit } from "./shared/client/activity-tree.ts";
@@ -1548,7 +1548,7 @@ const follow = (
 };
 
 const commands = {
-  send: (workspace: string, command: UnsentCommand) =>
+  send: (workspace: string, command: SendCommand) =>
     runtimes.get(workspace)?.acknowledgements.send(command) ?? disconnected(),
   confirm: (workspace: string, command: ConfirmedCommand) =>
     runtimes.get(workspace)?.acknowledgements.confirm(command) ?? Promise.resolve(disconnected()),
