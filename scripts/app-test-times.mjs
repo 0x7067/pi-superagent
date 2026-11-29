@@ -9,10 +9,10 @@
 // in one run, and a test's weight is the time from the previous test's result to its own, its browser launch
 // included: the app build and runner start that a whole shard shares stay out of it.
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { appDir, appTests, linkShardFixtures, timesFile } from "./app-tests.mjs";
+import { appTests, timesFile, writeTestSelection } from "./app-tests.mjs";
 
 const available = appTests();
 const times = existsSync(timesFile) ? JSON.parse(readFileSync(timesFile, "utf8")) : {};
@@ -133,13 +133,15 @@ async function measureLocally() {
   const measured = new Set();
   let status = 0;
   if (tests.length > 0) {
-    linkShardFixtures();
-    const file = `.shards/timing-${process.pid}.test.contract`;
+    const selection = writeTestSelection("timing", tests);
     try {
-      writeFileSync(resolve(appDir, file), tests.map((test) => test.text).join("\n"));
-      const run = spawn("node", [resolve(import.meta.dirname, "exact-build.mjs"), "test", file], {
-        stdio: ["ignore", "pipe", "pipe"],
-      });
+      const run = spawn(
+        "node",
+        [resolve(import.meta.dirname, "exact-build.mjs"), "test", selection.file],
+        {
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
       const timeCase = caseTimer();
       let done = 0;
       const read = (line) => {
@@ -157,7 +159,7 @@ async function measureLocally() {
         createInterface({ input: stream }).on("line", read);
       status = await new Promise((resolve) => run.on("close", (code) => resolve(code ?? 1)));
     } finally {
-      rmSync(resolve(appDir, file), { force: true });
+      selection.remove();
     }
   }
   writeTimes();

@@ -2,51 +2,83 @@
 // Exact starts a fresh browser and fixture process per test. Shards are filled from app/test-times.json, each test's recorded execution time
 // (scripts/app-test-times.mjs writes it): the longest test goes to the emptiest shard, then the next longest. A test
 // the record lacks counts as the recorded average.
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { relative, resolve } from "node:path";
 
 export const appDir = resolve(import.meta.dirname, "..", "app");
 export const timesFile = resolve(appDir, "test-times.json");
 
-/**
- * A test's picked files are named from the file that holds it: a shard lives in app/.shards, so a link beside it reaches
- * the app's own fixtures (`fixtures/photo.png` is the same file in a shard and in app/*.test.contract).
- */
-export const linkShardFixtures = () => {
-  mkdirSync(resolve(appDir, ".shards"), { recursive: true });
-  const link = resolve(appDir, ".shards", "fixtures");
-  if (!existsSync(link)) symlinkSync(resolve(appDir, "fixtures"), link, "dir");
-};
+/** Assemble a selection beside the normal fixtures, in a directory owned by this run. */
+export function writeTestSelection(label, tests) {
+  const selections = resolve(appDir, ".shards");
+  mkdirSync(selections, { recursive: true });
+  const directory = mkdtempSync(resolve(selections, `${label}-`));
+  const remove = () => rmSync(directory, { recursive: true, force: true });
+  try {
+    symlinkSync(resolve(appDir, "fixtures"), resolve(directory, "fixtures"), "dir");
+    const file = resolve(directory, "selection.test.contract");
+    writeFileSync(file, tests.map((test) => test.text).join("\n"));
+    return { file: relative(appDir, file), remove };
+  } catch (error) {
+    remove();
+    throw error;
+  }
+}
 
-/**
- * Every test of app/*.test.contract, in file order: its name and its text from its `test "` line to the next. A shard
- * mixes tests of many files, so a file's own settings before its first test (such as `prefer permission.microphone
- * granted`) go into each of its tests, as the test's first lines; the file's comments stay behind. A test that sets the
- * same thing itself (`prefer permission.microphone denied`) keeps its own: Exact refuses a setting declared twice.
- */
-/** What a settings line sets, without its value: `prefer permission.microphone granted` sets `prefer permission.microphone`. */
+const testHeader = /^test[ \t]+"((?:[^"\\]|\\.)*)"/u;
+const titleEscapes = { n: "\n", t: "\t", '"': '"', "\\": "\\", "`": "`", $: "$" };
+
+/** Decode the title spelling that Exact's compiler reports as the case name. */
+function caseName(header) {
+  const [, title] = testHeader.exec(header);
+  return title.replace(
+    /\\(?:u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))|(.))/gu,
+    (sequence, braced, bare, escaped) => {
+      const code = braced ?? bare;
+      if (code !== undefined) return String.fromCodePoint(parseInt(code, 16));
+      const value = titleEscapes[escaped];
+      if (value === undefined) throw new Error(`Unknown Exact test title escape ${sequence}`);
+      return value;
+    },
+  );
+}
+
+/** What a settings line sets, without its value. */
 const setting = (line) => line.replace(/\s+\S+$/u, "");
 
-export const appTests = () =>
-  readdirSync(appDir)
+/**
+ * Every test of app/*.test.contract, with its name and source in file order. A shard mixes tests of many files, so
+ * a file's settings are copied into its tests. A test that sets the same thing itself keeps its own value.
+ */
+export const appTests = (directory = appDir) =>
+  readdirSync(directory)
     .filter((file) => file.endsWith(".test.contract"))
     .sort()
     .flatMap((file) => {
-      const [preamble, ...blocks] = readFileSync(resolve(appDir, file), "utf8").split(
-        /^(?=test ")/m,
+      const [preamble, ...blocks] = readFileSync(resolve(directory, file), "utf8").split(
+        /^(?=test[ \t]+")/m,
       );
-      const settings = (preamble.startsWith('test "') ? "" : preamble)
+      const settings = (testHeader.test(preamble) ? "" : preamble)
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line !== "" && !line.startsWith("//"));
       return [preamble, ...blocks]
-        .filter((block) => block.startsWith('test "'))
+        .filter((block) => testHeader.test(block))
         .map((block) => {
           const [first, ...rest] = block.trimEnd().split("\n");
           const own = new Set(rest.map((line) => setting(line.trim())));
           const carried = settings.filter((line) => !own.has(setting(line)));
           const text = [first, ...carried.map((line) => `  ${line}`), ...rest].join("\n");
-          return { name: /^test "([^"]*)"/.exec(block)[1], text: `${text}\n` };
+          return { name: caseName(first), text: `${text}\n` };
         });
     });
 
