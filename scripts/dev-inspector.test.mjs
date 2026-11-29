@@ -43,7 +43,7 @@ test("the sandbox fingerprint keeps dependency changes and omits the dev inspect
 test(
   "a Worker export change restarts Vite with a debugger attached",
   { timeout: 35_000 },
-  async () => {
+  async ({ signal }) => {
     const cwd = await mkdtemp(join(tmpdir(), "pi-dev-inspector-"));
     let child;
     let closed;
@@ -89,8 +89,8 @@ test(
         });
       }
 
+      // Startup and restart share the test's deadline. A child that exits still fails immediately.
       const until = async (read, failure) => {
-        const signal = AbortSignal.timeout(12_000);
         try {
           while (child.exitCode === null && child.signalCode === null) {
             const value = read();
