@@ -1,5 +1,6 @@
 import {
   type ApprovalRulesChange,
+  type ApprovalRulesRequest,
   type ApprovalRulesSummary,
   MAX_APPROVAL_RULE_CHARACTERS,
 } from "./approval-rules.ts";
@@ -985,7 +986,7 @@ export type ClientCommand =
       readonly decision: "allow" | "always" | "deny";
       readonly body?: string;
     }
-  | {
+  | ({
       /**
        * A person reads the workspace's Auto Review rules, or changes them, from the app. A change that lets more run
        * without asking (an Allow rule, a removal, Auto Review off) is refused with code `confirm` unless `confirmed`
@@ -993,9 +994,7 @@ export type ClientCommand =
        */
       readonly type: "approval.rules";
       readonly requestId: string;
-      readonly change?: ApprovalRulesChange;
-      readonly confirmed?: true;
-    };
+    } & ApprovalRulesRequest);
 /** Commands with a request id receive a result. Notifications have no receipt. */
 export type ResultCommand = Extract<ClientCommand, { readonly requestId: string }>;
 type ResultCommandType = ResultCommand["type"];

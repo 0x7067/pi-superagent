@@ -15,12 +15,9 @@
 // approval (docs/adr/0003-extensions-and-laptops.md): a new extension, its code whole (task 37), and a changed one, its
 // change since the person last approved it (task 38). approval.decide drops the call it answers, as in s-approvals.
 import {
-  APPROVAL_RULE_CONFIRMATION,
-  approvalRuleConfirmation,
   type ApprovalRulesState,
-  changeRules,
   emptyApprovalRules,
-  rulesSummary,
+  prepareApprovalRulesRequest,
 } from "../../../src/approval-rules.ts";
 import { json, send, workspaceSockets, type Feature } from "../core.ts";
 import { task } from "./activity.ts";
@@ -292,24 +289,13 @@ export const approvals: Feature = {
           send(peer, { type: "session.activity", activity });
     },
     "approval.rules"(socket, command, result) {
-      const { change } = command;
-      if (approvalRuleConfirmation(change) !== undefined && command.confirmed !== true) {
-        send(socket, {
-          ...result,
-          ok: false,
-          error: { code: "confirm", message: APPROVAL_RULE_CONFIRMATION },
-        });
-        return;
-      }
+      const request = prepareApprovalRulesRequest(command);
       const { workspace, username } = socket.data;
-      const { rules } = approvalsIn(workspace);
-      const refused =
-        change === undefined ? undefined : changeRules(rules, change, Date.now(), username);
-      if (refused !== undefined) {
-        send(socket, { ...result, ok: false, error: { code: "refused", message: refused } });
-        return;
-      }
-      send(socket, { ...result, ok: true, rules: rulesSummary(rules) });
+      const outcome =
+        typeof request === "function"
+          ? request(approvalsIn(workspace).rules, Date.now(), username)
+          : request;
+      send(socket, { ...result, ...outcome });
     },
   },
   open: [

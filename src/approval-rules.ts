@@ -29,6 +29,21 @@ export type ApprovalRulesChange =
   | { readonly action: "remove"; readonly id: string }
   | { readonly action: "auto_review"; readonly on: boolean };
 
+/** A read or confirmed edit of workspace rules from the app. */
+export interface ApprovalRulesRequest {
+  readonly change?: ApprovalRulesChange;
+  readonly confirmed?: true;
+}
+
+type ApprovalRulesRefusal = {
+  readonly ok: false;
+  readonly error: { readonly code: "confirm" | "refused"; readonly message: string };
+};
+
+type ApprovalRulesReply =
+  | ApprovalRulesRefusal
+  | { readonly ok: true; readonly rules: ApprovalRulesSummary };
+
 export type RuleEffect = ApprovalRuleSummary["effect"];
 
 /**
@@ -49,8 +64,6 @@ export type ApprovalRulesState = {
 };
 
 export const emptyApprovalRules = (): ApprovalRulesState => ({ rules: [], next: 1 });
-
-export const APPROVAL_RULE_CONFIRMATION = "This lets more run without asking: confirm it first.";
 
 /** The changes that need confirmation in the app or an approval card when called by a bot. */
 export function approvalRuleConfirmation(
@@ -134,7 +147,7 @@ export function changeRules(
 }
 
 /** The rules as a person reads them in the app: Auto Review's state and each rule, in the order kept. */
-export const rulesSummary = (state: ApprovalRulesState): ApprovalRulesSummary => ({
+const rulesSummary = (state: ApprovalRulesState): ApprovalRulesSummary => ({
   autoReview: state.autoReview !== false,
   rules: state.rules.map((rule) => ({
     id: rule.id,
@@ -146,3 +159,24 @@ export const rulesSummary = (state: ApprovalRulesState): ApprovalRulesSummary =>
     ...(rule.contains === undefined ? {} : { contains: rule.contains }),
   })),
 });
+
+/** Refuse a request that needs confirmation before either host opens its workspace state. */
+export function prepareApprovalRulesRequest({
+  change,
+  confirmed,
+}: ApprovalRulesRequest):
+  | ApprovalRulesRefusal
+  | ((state: ApprovalRulesState, now: number, by?: string) => ApprovalRulesReply) {
+  if (approvalRuleConfirmation(change) !== undefined && confirmed !== true) {
+    return {
+      ok: false,
+      error: { code: "confirm", message: "This lets more run without asking: confirm it first." },
+    };
+  }
+  return (state, now, by) => {
+    const refused = change === undefined ? undefined : changeRules(state, change, now, by);
+    return refused === undefined
+      ? { ok: true, rules: rulesSummary(state) }
+      : { ok: false, error: { code: "refused", message: refused } };
+  };
+}
