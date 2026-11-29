@@ -1,4 +1,4 @@
-// covers: approval chat switcher workspaces
+// covers: approval approvals chat switcher workspaces
 
 test "answering one workspace's call leaves the other workspace's call available"
   at "/ws/ws-approval-a/chat/1"
