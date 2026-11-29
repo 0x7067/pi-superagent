@@ -109,10 +109,9 @@ function appMembers(text) {
   for (const [at, line] of text.split("\n").entries()) {
     const content = line.trimStart();
     if (content === "" || content.startsWith("//")) continue;
-    if (brackets > 0) {
-      brackets += bracketDelta(content);
-      continue;
-    }
+    const continued = brackets > 0;
+    brackets += bracketDelta(content);
+    if (continued) continue;
     const indent = line.length - content.length;
     if (indent === 0) {
       // Exact permits line comments after these keyword-and-name headers.
@@ -128,13 +127,11 @@ function appMembers(text) {
         const slot = slotDeclaration.exec(content);
         if (slot) slots.push({ kind: slot[1], name: slot[2], line: at + 1 });
         member = /^action\s/u.test(content) ? "action" : slot?.[1];
-        if (member === "action") brackets = bracketDelta(content);
         if (member === "mutation") {
           const shape = mutationShape.exec(content);
           if (shape) writes.push(...refreshedByMutation(content.slice(shape[0].length), at + 1));
         }
       } else if (indent > memberIndent && member === "action") {
-        brackets = bracketDelta(content);
         const write = writeAction.exec(content);
         if (write) writes.push({ name: write[1], line: at + 1 });
         const refresh = refreshAction.exec(beforeComment(content));

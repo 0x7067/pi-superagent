@@ -46,7 +46,9 @@ members App // Owns the draft
   action sendMessage
     send submitted = submitPrompt(message)
   resource draftCache = loadDraft() as shape Cache
-  resource history-cache = loadHistory() as shape Cache
+  resource history-cache = loadHistory(
+    message,
+) as shape Cache
   state draft-title = ""
 `,
   );
@@ -105,7 +107,7 @@ routes nav // App history
     { kind: "mutation", name: "submitted", path: "app/screens/composer.contract", line: 4 },
     { kind: "resource", name: "draftCache", path: "app/screens/composer.contract", line: 9 },
     { kind: "resource", name: "history-cache", path: "app/screens/composer.contract", line: 10 },
-    { kind: "state", name: "draft-title", path: "app/screens/composer.contract", line: 11 },
+    { kind: "state", name: "draft-title", path: "app/screens/composer.contract", line: 13 },
   ]);
   assert.deepEqual(inventory.crossFileWrites, []);
 

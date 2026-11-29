@@ -8,6 +8,7 @@ members App
   state rulesAuto = true
   state rulesAsks: Rule[] = []
   state rulesAllows: Rule[] = []
+  derive approvalRuleCount = rulesAsks.length + rulesAllows.length
   state ruleEffect = "ask"
   state ruleWhen = ""
   state ruleTool = ""

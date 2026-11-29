@@ -182,6 +182,7 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   tap "settings-button"
   clock settle
   clock settle
+  expect tree missing "settings-rules-detail"
   tap "settings-rules"
   clock settle
   clock data
@@ -240,6 +241,9 @@ test "the approval rules sheet adds an Ask first rule at once, and confirms an A
   tap "rules-auto-toggle"
   clock data
   expect text "rules-auto-state" == "On: outward actions ask first"
+  tap "rules-close"
+  clock data
+  expect text "settings-rules-detail" == "1"
 
 // An answered card leaves the conversation as a quiet stamp where the call was asked: Allowed or Denied, what was
 // decided, and when. It stays when the turn folds its work away.
