@@ -1,0 +1,48 @@
+// covers: approval chat switcher workspaces
+
+test "answering one workspace's call leaves the other workspace's call available"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/api/workspaces" {"id": "ws-approval-b"}
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  tap "approval-allow"
+  request GET "/test/decided/31/allow"
+  clock until state live.decisions.length == 1 within 15000
+  expect text "approval-title" == "Post in #releases"
+  type "root" "/ws/ws-approval-b/chat/1"
+  clock until state scopeId == "ws:ws-approval-b" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  expect text "deck-count" == "2 waiting"
+
+test "a refused answer stays with the workspace that sent it"
+  at "/ws/ws-approval-a/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-approvals"}
+  request POST "/api/workspaces" {"id": "ws-approval-a"}
+  request POST "/api/workspaces" {"id": "ws-approval-b"}
+  request POST "/test/approvals/refuse-next/ws-approval-a"
+  reload
+  clock settle
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  tap "approval-allow"
+  clock until state approvalError == "This approval was refused." within 15000
+  expect text "approval-error" == "This approval was refused."
+  type "root" "/ws/ws-approval-b/chat/1"
+  clock until state scopeId == "ws:ws-approval-b" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-title" == "Comment on pull request #12"
+  expect tree missing "approval-error"
+  type "root" "/ws/ws-approval-a/chat/1"
+  clock until state scopeId == "ws:ws-approval-a" within 15000
+  clock until state live.decisions.length == 2 within 15000
+  expect text "approval-error" == "This approval was refused."

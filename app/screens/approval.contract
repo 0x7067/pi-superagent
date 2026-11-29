@@ -1,11 +1,20 @@
 use Icon, Stamp from "./parts.contract"
 use Ack, Decision, Live, Mono, Time, fadein from "./shapes.contract"
 
+shape ApprovalTarget
+  scope: string
+  identity: string
+  conversation: number
+
+shape ApprovalRefusal
+  target: ApprovalTarget
+  message: string
+
 members App
-  state answered: string[] = []
+  state answered: ApprovalTarget[] = []
   state decisionCursor = 0
-  state approvalAnswering = ""
-  state approvalError = ""
+  state approvalAnswering: option<ApprovalTarget> = none
+  state approvalRefusal: option<ApprovalRefusal> = none
   // The message of the approval card a person is editing, and which card it is.
   state approvalEdit = ""
   state approvalEditFor = ""
@@ -15,10 +24,12 @@ members App
   derive decidedPending = pending(decided)
   // What waits for the person, less a call they just answered from the list or its card: it leaves at once, and comes
   // back with the Worker's words if the answer is refused.
+  derive answeredHere = answered.filter(a => a.scope == openId).map(a => a.identity)
   derive wanted = searchParam(top(nav), "decision")
-  derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not answered.includes(d.identity))
+  derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not answeredHere.includes(d.identity))
   derive decisionIndex = availableDecisions.length == 0 ? 0 : min(decisionCursor, availableDecisions.length - 1)
   derive pinned = availableDecisions.slice(decisionIndex, decisionIndex + 1)
+  derive approvalError = match approvalRefusal { case some(r) => r.target.scope == openId and pinned.filter(d => d.identity == r.target.identity).length > 0 ? r.message : "", case none => "" }
   task recalling when wanted != "" key=`${top(nav).id}`
     after(1, recall)
   action recall
@@ -50,10 +61,11 @@ members App
     if live.status == "live" and not pending(decided)
       let edited = approvalEditFor == d.identity and approvalEdit != d.body
       haptic("impact-light")
-      approvalError = ""
-      approvalAnswering = d.identity
+      approvalRefusal = none
+      let sent = ApprovalTarget(scope=openId, identity=d.identity, conversation=live.active)
+      approvalAnswering = some(sent)
       let last = availableDecisions.length <= 1
-      answered = answered.concat([d.identity])
+      answered = answered.concat([sent])
       send decided = decideApproval(openId, d.taskId, decision, edited ? approvalEdit : d.body, edited)
       // The card goes with its last answer, and the focus with it: to the composer on a wide window, to the open bot's
       // pill under the chips, which raises no keyboard.
@@ -64,15 +76,15 @@ members App
   action afterDecided
     let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
     if refused != ""
-      answered = answered.filter(a => a != approvalAnswering)
-      approvalError = refused
-    else
+      approvalRefusal = match approvalAnswering { case some(sent) => some(ApprovalRefusal(target=sent, message=refused)), case none => none }
+      answered = answered.filter(a => match approvalAnswering { case some(sent) => a.scope != sent.scope or a.identity != sent.identity, case none => true })
+    else if match approvalAnswering { case some(sent) => sent.scope == openId and sent.conversation == live.active, case none => false }
       let next = match pinned.at(0) { case some(d) => d.question ? "approval-body" : "approval-allow", case none => "" }
       if next != ""
         focus(next)
       else
         focus(chipsOn ? "open-chip" : "composer")
-    approvalAnswering = ""
+    approvalAnswering = none
 
 // An approval card over the composer: the call the gate parked, and the person's answer.
 component ApprovalCard
