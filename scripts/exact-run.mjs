@@ -1,12 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { appDir } from "./app-tests.mjs";
 import { EXACT_BUN_VERSION } from "./exact-bun.mjs";
+import { detachPackageFiles } from "./exact-file-packages.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const setup = spawnSync("node", [resolve(root, "sandbox/exact-setup.mjs")], {
@@ -52,17 +53,10 @@ async function launch() {
       JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf8")).dependencies ?? {},
     );
     const packages = declared.map(([name, spec]) => ({
+      directory: resolve(appDir, "node_modules", name),
       spec,
-      installed: statSync(resolve(appDir, "node_modules", name, "package.json"), {
-        throwIfNoEntry: false,
-      }),
     }));
-    // The native receipt records file metadata. A hard link created in another worktree changes that
-    // metadata in this one, so keep these packages in private copies and convert existing links once.
-    const shared = packages.some(
-      ({ spec, installed }) => spec.startsWith("file:") && (installed?.nlink ?? 0) > 1,
-    );
-    if (shared || packages.some(({ installed }) => installed === undefined)) {
+    if (packages.some(({ directory }) => !existsSync(resolve(directory, "package.json")))) {
       // Without the machine's global virtual store: these are `file:` directories, which the store cannot hash (pnpm
       // 11.15.1 throws "Cannot read properties of undefined (reading 'split')" in formatGlobalVirtualStorePath), and a
       // local directory gains nothing from sharing. Workaround for that pnpm bug; drop it once pnpm hashes directories.
@@ -74,7 +68,6 @@ async function launch() {
           "--frozen-lockfile",
           "--config.enable-global-virtual-store=false",
           "--config.package-import-method=copy",
-          ...(shared ? ["--force"] : []),
         ],
         { cwd: appDir, stdio: ["inherit", "inherit", "inherit"] },
       );
@@ -87,6 +80,12 @@ async function launch() {
       const { installedFileDependencies } = await sdk("file-dependencies.mjs");
       installedFileDependencies(appDir);
     }
+    const { installLock, withInstallLock } = await sdk("filesystem.mjs");
+    withInstallLock(installLock(appDir), () => {
+      for (const { directory, spec } of packages) {
+        if (spec.startsWith("file:")) detachPackageFiles(directory);
+      }
+    });
     const { run } = await sdk("app-cli.mjs");
     await delay(0);
     if (interrupted !== undefined) return interrupted;

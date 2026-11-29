@@ -4,10 +4,12 @@ import { once } from "node:events";
 import {
   cpSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -16,8 +18,36 @@ import { delimiter, dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { appDir, appTests, writeTestSelection } from "./app-tests.mjs";
 import { exactBunCommand } from "./exact-bun.mjs";
+import { detachPackageFiles } from "./exact-file-packages.mjs";
 
 const launcher = resolve(import.meta.dirname, "exact-build.mjs");
+
+test("an existing Exact install keeps its native files private after another worktree links them", (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "exact-file-packages-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pkg = resolve(root, "node_modules", "capture");
+  mkdirSync(resolve(pkg, "ios"), { recursive: true });
+  const source = resolve(root, "capture.swift");
+  const input = resolve(pkg, "ios", "capture.swift");
+  writeFileSync(source, "native input");
+  writeFileSync(resolve(pkg, "package.json"), "{}");
+  linkSync(source, input);
+  const manifest = statSync(resolve(pkg, "package.json"));
+
+  detachPackageFiles(pkg);
+  const privateInput = statSync(input);
+  assert.equal(privateInput.nlink, 1);
+  assert.notEqual(privateInput.ino, statSync(source).ino);
+  assert.equal(readFileSync(input, "utf8"), "native input");
+  assert.equal(privateInput.mode, statSync(source).mode);
+
+  linkSync(source, resolve(root, "other-install.swift"));
+  detachPackageFiles(pkg);
+  const reused = statSync(input);
+  assert.equal(reused.ino, privateInput.ino);
+  assert.equal(reused.ctimeMs, privateInput.ctimeMs);
+  assert.equal(statSync(resolve(pkg, "package.json")).ino, manifest.ino);
+});
 
 test("named browser cases reject incomplete, unknown and mixed selections before starting Exact", () => {
   const selections = [
