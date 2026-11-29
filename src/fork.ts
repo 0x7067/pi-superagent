@@ -2,6 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import {
   AgentDoc,
   type ConversationId,
+  type Cursor,
   defineDoc,
   defineDocFamily,
   type EntryId,
@@ -12,6 +13,24 @@ import {
 import { inheritComputer } from "./computer.ts";
 import { BotExtensions, extensionToolsOf } from "./extensions.ts";
 import { Anchor, BACKGROUND } from "./subagents.ts";
+
+/** The first fork that still reads this chat's history, optionally before another known dependency. */
+export async function firstForkFrom(
+  tx: Tx,
+  parent: ConversationId,
+  before?: ConversationId,
+): Promise<ConversationId | undefined> {
+  let cursor: Cursor | undefined;
+  do {
+    const page = await tx.scanConversations({ order: "ascending" }, 100, cursor);
+    for (const record of page.items) {
+      if (before !== undefined && record.id >= before) return undefined;
+      if (record.parent?.conversationId === parent) return record.id;
+    }
+    cursor = page.next;
+  } while (cursor !== undefined);
+  return undefined;
+}
 
 /**
  * Where a conversation a fork made came from, keyed by the request that made it: a repeat of that request finds the

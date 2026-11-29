@@ -3,11 +3,10 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   type ConversationId,
-  type Cursor,
   type EntryId,
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
-import { forkFromApp } from "../fork.ts";
+import { firstForkFrom, forkFromApp } from "../fork.ts";
 import { forgetSharedNotesOf } from "../memory.ts";
 import {
   applyChatChange,
@@ -21,20 +20,7 @@ import type { ChatManageAction } from "../protocol.ts";
 import { liveDeliveries, stopDelivery } from "../schedule.ts";
 import { searchConversations } from "../search.ts";
 import { stopRunningSubagents } from "../subagents.ts";
-import { CONVERSATION_PAGE_SIZE, type CommandHandlers, refuse, type SessionHost } from "./host.ts";
-
-/** A conversation that was forked from `id`: what a chat's removal cannot take with it. */
-async function forkedFrom(host: SessionHost, id: ConversationId): Promise<number | undefined> {
-  return host.harness.commit(async (tx) => {
-    let cursor: Cursor | undefined;
-    do {
-      const page = await tx.scanConversations({}, CONVERSATION_PAGE_SIZE, cursor);
-      for (const record of page.items) if (record.parent?.conversationId === id) return record.id;
-      cursor = page.next;
-    } while (cursor !== undefined);
-    return undefined;
-  }, BACKGROUND_CONTEXT);
-}
+import { type CommandHandlers, refuse, type SessionHost } from "./host.ts";
 
 /**
  * A person manages a chat they started: the name it shows, the two attributes of its row in the list, or its removal.
@@ -97,7 +83,7 @@ async function manageChat(
   }
   // Deletion is permanent, so it is refused where it cannot be done rather than promised: a conversation forked from
   // this chat reads the history it would take away.
-  const fork = await forkedFrom(host, id);
+  const fork = await host.harness.commit((tx) => firstForkFrom(tx, id), BACKGROUND_CONTEXT);
   if (fork !== undefined) {
     refuse(
       `A conversation forked from this chat (chat ${fork}) keeps reading its history, so this chat cannot be removed.`,

@@ -12,6 +12,7 @@ import { Harness, MemoryStorage, type ConversationId } from "@earendil-works/pi-
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
+import { createChat } from "../src/person-chat.ts";
 import { admitPrompt } from "../src/prompt-identity.ts";
 import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { uniqueName } from "./names.ts";
@@ -105,6 +106,42 @@ it("closes only the named chat, retains its transcript, and requires explicit pe
     expect(await ask(`Delete chat ${target}.`, "delete", target)).toContain(
       "Queued permanent deletion",
     );
+
+    for (const forkFirst of [true, false]) {
+      const { parent, entry, anchor } = await harness.commit(async (tx) => {
+        const parent = await createChat(tx);
+        const entry = await tx.appendEntry(parent.id, {
+          kind: "app.test-entry",
+          data: "fork point",
+        });
+        const anchor = await tx.createTask(Anchor, null, {
+          ownership: { kind: "conversation" },
+          conversationId: root.id,
+        });
+        return { parent: parent.id, entry: entry.id, anchor };
+      }, context);
+      const { child, first } = await harness.commit(async (tx) => {
+        const ownedTask = await tx.createTask(Anchor, null, {
+          ownership: { kind: "conversation" },
+          conversationId: parent,
+        });
+        const forkChat = () =>
+          tx.forkConversation(parent, entry, { ownership: { kind: "task", taskId: anchor } });
+        const ownChat = () =>
+          tx.createConversation({ ownership: { kind: "task", taskId: ownedTask } });
+        const [createFirst, createSecond] = forkFirst ? [forkChat, ownChat] : [ownChat, forkChat];
+        const first = await createFirst();
+        const second = await createSecond();
+        return { child: (forkFirst ? second : first).id, first: first.id };
+      }, context);
+      expect(await ask(`Close chat ${parent}`, "close", parent)).toContain(
+        `Conversation ${child} depends on this chat`,
+      );
+      expect(await ask(`Delete chat ${parent}`, "delete", parent)).toContain(
+        `Conversation ${first} depends on this chat`,
+      );
+    }
+    expect(closed).toEqual([target]);
     expect(queued).toEqual([target]);
   } finally {
     await harness.close(context);
