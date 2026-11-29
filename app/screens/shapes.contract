@@ -58,11 +58,6 @@ shape Ack
   ok: bool
   error: string
 
-shape EnsureResult
-  ok: bool
-  exhausted: bool
-  error: string
-
 shape Name
   name: string
 

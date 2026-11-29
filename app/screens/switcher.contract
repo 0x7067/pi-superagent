@@ -88,8 +88,7 @@ members App
     scrollIntoView(`page-${live.active}`, block="nearest", inline="start", behavior="instant")
   action openChip(id: number)
     swiping = false
-    nearEnd = true
-    targetEntry = 0
+    resetTranscriptNavigation()
     let url = scopePath(scopeId, `/chat/${id}`)
     nav = routeView(top(nav).name) == "chat" ? replace(nav, url) : go(nav, url)
   action pagesDragged

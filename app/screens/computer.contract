@@ -26,7 +26,7 @@ members App
     // A send of its own: the composer's draft, its quote and its images are the person's, and stay where they are. The
     // person keeps control until the bot has the message, so a refused send can be tried again.
     if live.status == "live" and not pending(handedBack) and not submittedPending
-      nearEnd = true
+      followTranscriptEnd()
       haptic("impact-light")
       send handedBack = submitPrompt(openId, live.active, "I'm done on your screen. Please continue.", noShots, "", "")
   action afterHandBack

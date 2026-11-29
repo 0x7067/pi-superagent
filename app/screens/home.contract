@@ -1,11 +1,9 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Ack, Bot, EnsureResult, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, sheeted, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
+use Ack, Bot, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, sheeted, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
 
 members App
-  state targetConv = 0
   mutation pinnedChat as shape Ack then afterChatPin
   mutation archivedChat as shape Ack then afterChatArchive
-  mutation entryAsked as shape EnsureResult then afterEnsureEntry
   mutation rulesRead as shape Rules then afterRulesRead
   state searchDraft = ""
   state searchSent = ""
@@ -85,16 +83,6 @@ members App
   derive mainBots = roster.filter(b => b.r.id == mainId and not pinSet.includes(b.r.id) and recentBots.filter(r => r.r.id == mainId).length == 0)
   derive matchBots = bots.filter(b => b.r.searchText.includes(searchLower))
   derive azBots = sortBy(roster, b => b.r.title.toLowerCase())
-  derive matchedTarget = match live.entries.filter(m => m.id == targetEntry or m.entryIds.includes(targetEntry)).at(0) { case some(m) => m.id, case none => 0 }
-  derive resolvedTarget = targetEntry != 0 and live.active == targetConv ? matchedTarget : 0
-  derive targetMounted = resolvedTarget != 0
-  // Jump to and highlight a searched message once its conversation and entry are loaded (paging across 50-entry windows).
-  task loadingTarget when live.loaded and canSend and live.error == "" and targetEntry != 0 and live.active == targetConv and not targetMounted key=`load-${targetConv}-${targetEntry}-${live.entries.length}-${live.earlier}-${live.gaps}`
-    after(1, requestTargetEntry)
-  task stoppingTarget when targetEntry != 0 and live.error != "" key=`err-${targetConv}-${targetEntry}-${live.error}`
-    after(1, abandonTargetEntry)
-  task focusingTarget when live.loaded and targetMounted key=`focus-${targetConv}-${targetEntry}`
-    after(20, focusTargetEntry)
   // Live full-session message search 250 ms after typing 2+ characters.
   task searching when canSend and searchTerm.length >= 2 key=searchKey
     after(250, runSearch)
@@ -103,20 +91,6 @@ members App
     after(60, jumpSection)
   action jumpSection
     scrollIntoView(`section-${searchParam(top(nav), "at")}`, block="start", behavior="instant")
-  action requestTargetEntry
-    if canSend and targetEntry != 0
-      send entryAsked = ensureEntry(openId, targetConv, targetEntry)
-  action afterEnsureEntry
-    if match entryAsked { case some(r) => not r.ok or r.exhausted, case none => false }
-      targetEntry = 0
-  action abandonTargetEntry
-    targetEntry = 0
-  action focusTargetEntry
-    let id = resolvedTarget
-    if id != 0
-      highlighted = id
-      targetEntry = 0
-      scrollIntoView(`message-${id}`, block="center", behavior="smooth")
   action openActivity
     nav = push(nav, scopePath(scopeId, "/activity"))
   action openLibrary
@@ -156,11 +130,8 @@ members App
     let url = scopePath(scopeId, route)
     nav = paneDest != "" ? replace(nav, url) : push(nav, url)
   action openHit(h: Hit)
-    // `follow` pops the sheet and forgets any earlier target; the hit's own target is set after it.
     follow(scopePath(scopeId, `/chat/${h.conversationId}`))
-    nearEnd = false
-    targetConv = h.conversationId
-    targetEntry = h.entryId
+    seekTranscript(h.conversationId, h.entryId)
   action editSearch(v: string)
     searchDraft = v
   action clearSearch

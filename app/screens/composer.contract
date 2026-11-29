@@ -17,6 +17,15 @@ shape ComposerSave
   ok: bool
   key: string
 
+shape ForkDraft
+  scope: string
+  conversation: number
+  reset: number
+  entry: number
+  excerpt: string
+  direction: string
+  generation: number
+
 shape VoiceProblem
   scope: string
   conversation: number
@@ -64,6 +73,9 @@ members App
   state restoredDraftSeq = 0
   state handledWorkspaceReset = 0
   state composing = false
+  state forkDrafts: ForkDraft[] = []
+  state forkGeneration = 0
+  state submittedForkGeneration = 0
   mutation submitted as shape Ack then afterSubmit
   derive submittedPending = pending(submitted)
   mutation clearedDraft as shape Ack
@@ -97,7 +109,17 @@ members App
   derive finePointer = viewport.pointer == "fine"
   derive composerPlaceholder = activeRows.length > 0 and live.activeTitle != "" ? `Message ${live.activeTitle}` : "Message the agent"
   // A fork: the message it is taken from, and the direction its field wants before anything runs.
-  derive forking = forkAt != 0
+  derive forkDraft = forkDrafts.filter(d => d.scope == openId and d.conversation == live.active and d.reset == live.workspaceResetSeq).at(0)
+  derive forkDraftId = match forkDraft { case some(d) => d.generation, case none => 0 }
+  derive forkAt = match forkDraft { case some(d) => d.entry, case none => 0 }
+  derive forkExcerpt = match forkDraft { case some(d) => d.excerpt, case none => "" }
+  derive forkDirection = match forkDraft { case some(d) => d.direction, case none => "" }
+  // Routed links may spell the current conversation with leading zeroes. Compare their spelling against the ID already opened.
+  derive forkRouteId = `${live.active}`
+  derive forkRouteMatches = routed == "" or (routed.endsWith(forkRouteId) and routed.slice(0, routed.length - forkRouteId.length).split("").filter(c => c != "0").length == 0)
+  derive forking = forkDraftId != 0 and forkRouteMatches
+  derive currentForkReceipt = forking and submittedForkGeneration == forkDraftId
+  derive forkError = not currentForkReceipt or pending(forked) ? "" : match forked { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive forkHeading = `Fork from message ${forkAt}`
   derive forkSendable = forking and forkDirection.trim() != "" and canSend and not pending(forked)
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
@@ -237,7 +259,7 @@ members App
   action post
     if sendable
       stopTyping()
-      nearEnd = true
+      followTranscriptEnd()
       sending = draftKey
       sendingScope = composerScope
       sendingChat = composerChat
@@ -330,7 +352,7 @@ members App
         releaseVoice()
         if voiceSending
           if voiceHere
-            nearEnd = true
+            followTranscriptEnd()
           let workspace = voiceScope == "repo" ? "" : voiceScope
           send voiceSent = sendVoiceNote(voiceScope, voiceToken, workspace, voiceConversation, voiceAuthor, m.path, m.mimeType, m.duration, m.size)
       case none
@@ -346,23 +368,24 @@ members App
         finishVoice(r.ok ? "" : r.error)
       case none
         voiceUploadFailed()
+  action beginFork(entry: number, excerpt: string)
+    let next = forkGeneration + 1
+    forkDrafts = forkDrafts.filter(d => d.generation != forkDraftId).concat([ForkDraft(scope=openId, conversation=live.active, reset=live.workspaceResetSeq, entry=entry, excerpt=excerpt, direction="", generation=next)])
+    forkGeneration = next
   action editForkDirection(v: string)
-    forkDirection = v
+    if forking
+      forkDrafts = forkDrafts.map(d => d.generation == forkDraftId ? ForkDraft(scope=d.scope, conversation=d.conversation, reset=d.reset, entry=d.entry, excerpt=d.excerpt, direction=v, generation=d.generation) : d)
   action cancelFork
-    forkAt = 0
-    forkDirection = ""
-    forkExcerpt = ""
+    forkDrafts = forkDrafts.filter(d => d.generation != forkDraftId)
   action submitFork
     if forkSendable
+      submittedForkGeneration = forkDraftId
       haptic("impact-light")
-      // A fork opens a conversation of its own, whose first request is the direction.
       send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim())
   action afterForked
     if forkedOk
-      forkAt = 0
-      forkDirection = ""
-      forkExcerpt = ""
-      if forkedConversation != 0 and forkedConversation != live.active
+      forkDrafts = forkDrafts.filter(d => d.generation != submittedForkGeneration)
+      if currentForkReceipt and forkedConversation != 0 and forkedConversation != live.active
         send opened = openConversation(openId, forkedConversation)
         let onDetail = routeView(top(nav).name) == "chat"
         if routed != `${forkedConversation}`
@@ -399,6 +422,7 @@ members App
     if match draftImageRead { case some(r) => r.scope == openId, case none => false }
       draftImageRead = none
     parkedDrafts = parkedDrafts.filter(d => d.scope != openId)
+    forkDrafts = forkDrafts.filter(d => d.scope != openId)
     voiceProblems = voiceProblems.filter(p => p.scope != openId)
     let paths = shots.map(s => s.path)
     message = ""
