@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { appDir, appTests, writeTestSelection } from "./app-tests.mjs";
+import { exactBunCommand } from "./exact-bun.mjs";
 
 const launcher = resolve(import.meta.dirname, "exact-build.mjs");
 
@@ -61,6 +62,24 @@ test("a named selection uses the decoded title Exact reports", (t) => {
   assert.deepEqual(appTests(directory), [
     { name: 'quoted "word", path \\logs, and 🔑', text: authored },
   ]);
+});
+
+test("Bun discovery respects the app environment and an explicit override", (t) => {
+  const directory = mkdtempSync(resolve(tmpdir(), "app-test-bun-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const env = { ...process.env, NODE_ENV: "development" };
+  delete env.BUN;
+  writeFileSync(resolve(directory, ".env"), 'BUN="/example/base-bun"\n');
+  writeFileSync(
+    resolve(directory, ".env.local"),
+    'APP_BUN_ROOT="/example"\nBUN="$APP_BUN_ROOT/local-bun"\n',
+  );
+
+  assert.equal(exactBunCommand(env, directory), "/example/local-bun");
+  assert.equal(
+    exactBunCommand({ ...env, BUN: "/example/explicit" }, directory),
+    "/example/explicit",
+  );
 });
 
 test(
