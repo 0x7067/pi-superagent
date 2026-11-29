@@ -13,7 +13,7 @@
 //        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
 //        primary: how /api/workspaces/<id>/primary-bot answers before opening a workspace or replacing its primary bot:
 //          "ok", or "hold" (it waits until "ok" again, as a slow Worker would).
-//          "refuse-write" refuses the update with the test-supplied primaryRefusal.
+//          "refuse-write" refuses the update and can return the test-supplied primaryRefusal.
 //        workspaceDelete: how DELETE /api/workspaces/<id> answers: "ok" (the workspace leaves the list) or "refused"
 //          (500 with the Worker's error).
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
