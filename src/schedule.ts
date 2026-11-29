@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
+  type CommitChange,
   type ConversationId,
   type Cursor,
   defineDoc,
@@ -793,6 +794,27 @@ type DeliveryTaskRecord = {
 
 const deliveryKind = (): string => DeliverScheduledInstruction.definition.name;
 
+/** Scan the durable record of each delivery that has not ended. */
+async function* liveDeliveryRecords(tx: Tx, conversationId?: ConversationId) {
+  const kind = deliveryKind();
+  for (const status of LIVE_DELIVERY_STATUSES) {
+    let cursor: Cursor | undefined;
+    do {
+      const page = await tx.scanTasks(
+        {
+          kind,
+          status,
+          ...(conversationId === undefined ? {} : { conversationId }),
+        },
+        DELIVERY_SCAN_PAGE,
+        cursor,
+      );
+      for (const record of page.items) if (record.kind === kind) yield record;
+      cursor = page.next;
+    } while (cursor !== undefined);
+  }
+}
+
 /**
  * The deliveries that have not ended, from the task records the session keeps: with `conversationId` only that
  * conversation's. A task is read the way the list reads it, so this costs no store of its own.
@@ -804,33 +826,17 @@ export async function liveDeliveries(
 ): Promise<LiveDelivery[]> {
   const active = new Set((await tx.doc(ScheduleDeliveries)).active.map((each) => each.scheduleId));
   const found: LiveDelivery[] = [];
-  for (const status of LIVE_DELIVERY_STATUSES) {
-    let cursor: Cursor | undefined;
-    do {
-      const page = await tx.scanTasks(
-        {
-          kind: deliveryKind(),
-          status,
-          ...(conversationId === undefined ? {} : { conversationId }),
-        },
-        DELIVERY_SCAN_PAGE,
-        cursor,
-      );
-      for (const record of page.items) {
-        if (record.kind !== deliveryKind()) continue;
-        const instruction = record.input as ScheduledInstruction;
-        if (instruction.trial && !includeTrials) continue;
-        found.push({
-          taskId: record.id,
-          instruction,
-          delivering: scheduledSummary(record as DeliveryTaskRecord) === undefined,
-          active: active.has(instruction.id),
-          // Abort-marked: on its way out, so nothing cancels or changes it again.
-          cancelled: record.abortRequested === true,
-        });
-      }
-      cursor = page.next;
-    } while (cursor !== undefined);
+  for await (const record of liveDeliveryRecords(tx, conversationId)) {
+    const instruction = record.input as ScheduledInstruction;
+    if (instruction.trial && !includeTrials) continue;
+    found.push({
+      taskId: record.id,
+      instruction,
+      delivering: scheduledSummary(record) === undefined,
+      active: active.has(instruction.id),
+      // Abort-marked: on its way out, so nothing cancels or changes it again.
+      cancelled: record.abortRequested === true,
+    });
   }
   return found;
 }
@@ -1135,7 +1141,7 @@ export async function scheduledCount(tx: Tx, conversationId: ConversationId): Pr
 }
 
 /** The paused instructions, with those of a conversation that is gone dropped, as the session reads them on open. */
-export async function pausedInstructions(tx: Tx): Promise<ScheduledInstruction[]> {
+async function pausedInstructions(tx: Tx): Promise<ScheduledInstruction[]> {
   const paused = await tx.doc(PausedSchedules);
   for (const each of [...paused.paused]) {
     if ((await tx.conversation(each.conversationId)) === undefined) removePaused(paused, each.id);
@@ -1191,6 +1197,42 @@ export class ScheduledList {
   #paused = new Map<string, ScheduledSummary>();
   /** Each routine's runs, newest first, by its stable id. */
   readonly #runs = new Map<string, readonly ScheduledRun[]>();
+
+  /** Load the visible routines and their histories from durable state when the Session opens. */
+  async restore(harness: Harness, context: Context): Promise<void> {
+    const routines = new Map<string, ConversationId>();
+    const note = (instruction: ScheduledInstruction): void => {
+      routines.set(routineOf(instruction), instruction.conversationId);
+    };
+    await harness.commit(async (tx) => {
+      const paused = await pausedInstructions(tx);
+      this.pause(paused);
+      paused.forEach(note);
+      for await (const task of liveDeliveryRecords(tx)) {
+        this.track(task);
+        note(task.input as ScheduledInstruction);
+      }
+    }, context);
+    for (const [routine, conversation] of routines) {
+      const history = await harness.snapshot(RoutineRuns, conversation, routine, context);
+      if (history !== undefined) this.runs(routine, history.runs);
+    }
+  }
+
+  /** Apply a committed change to the list, returning whether its projection changed. */
+  observe(change: CommitChange): boolean {
+    if (change.type === "task" && change.value.kind === deliveryKind())
+      return this.track(change.value);
+    if (change.type !== "document") return false;
+    if (change.record.kind === RoutineRuns.definition.kind && change.record.key !== undefined) {
+      const runs =
+        change.kind === "change" ? (change.value as unknown as { runs: ScheduledRun[] }).runs : [];
+      return this.runs(change.record.key, runs);
+    }
+    if (change.kind === "change" && change.record.kind === PausedSchedules.definition.kind)
+      return this.pause((change.value as unknown as { paused: ScheduledInstruction[] }).paused);
+    return false;
+  }
 
   /** Notes a delivery task's new state; true when the list a person sees changed. */
   track(task: Parameters<typeof scheduledSummary>[0]): boolean {
