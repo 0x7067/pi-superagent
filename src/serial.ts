@@ -2,6 +2,10 @@
 export class KeyedSerialQueue<Key> {
   readonly #tails = new Map<Key, Promise<void>>();
 
+  get busy(): boolean {
+    return this.#tails.size > 0;
+  }
+
   run<Result>(key: Key, operation: () => Result | Promise<Result>): Promise<Result> {
     const previous = this.#tails.get(key) ?? Promise.resolve();
     const current = previous.then(operation, operation);

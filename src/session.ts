@@ -296,6 +296,9 @@ export class Session extends DurableObject<SessionEnv> {
     findConversation: (id) => this.#sessionConversation(id),
     requireConversation: (id) => this.#requireConversation(id),
     dispatch: (socket, command) => this.#handleCommand(socket, command),
+    onIdle: async () => {
+      if (this.#pendingDeletion) await this.#arm(this.#harness.wake());
+    },
   });
 
   /** What the feature modules under src/session/ need of this object. */
@@ -1283,13 +1286,18 @@ export class Session extends DurableObject<SessionEnv> {
     );
   }
 
+  /** Raw deletion must wait for both the durable tasks and the socket command that sends the receipt. */
+  #canApplyPendingDeletion(wake: Wake): boolean {
+    return this.#pendingDeletion && !wake.active && !this.#sockets.busy;
+  }
+
   override async alarm(): Promise<void> {
     if (this.#reopenAfterReset) this.ctx.abort("Reopen the reset repository workspace");
     if (this.#erased || this.#deletionBegun) return;
-    if (this.#pendingDeletion && !this.#harness.wake().active) {
+    if (this.#canApplyPendingDeletion(this.#harness.wake())) {
       // Raw conversation removal runs only before opening a Harness. Do not interrupt unrelated running work.
       await this.ctx.blockConcurrencyWhile(async () => {
-        if (this.#harness.wake().active) return;
+        if (!this.#canApplyPendingDeletion(this.#harness.wake())) return;
         await this.ctx.storage.setAlarm(Date.now() + 1_000);
         this.ctx.abort("Apply requested conversation deletions while idle");
       });
@@ -1501,7 +1509,7 @@ export class Session extends DurableObject<SessionEnv> {
     const write = this.#alarmWrites.then(async () => {
       const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;
       // `wake.at` is on the Harness clock, which is the default `Date.now`.
-      const deletion = this.#pendingDeletion && !wake.active ? Date.now() + 1_000 : undefined;
+      const deletion = this.#canApplyPendingDeletion(wake) ? Date.now() + 1_000 : undefined;
       const at = [heartbeat, wake.at, deletion]
         .filter((candidate): candidate is number => candidate !== undefined)
         .reduce<number | undefined>(
