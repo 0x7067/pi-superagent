@@ -12,7 +12,6 @@ import {
 import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
 import { conversationFromLink } from "./shared/client/conversation-link.ts";
 import { PageFrames } from "./shared/client/page-frame.ts";
-import { quotedReply } from "./shared/client/quote.ts";
 import {
   initialSessionState,
   sessionReducer,
@@ -21,37 +20,28 @@ import {
 } from "./shared/client/session-state.ts";
 import { TranscriptRanges, type TranscriptRead } from "@earendil-works/pi-durable/transcript";
 import {
-  IMAGE_REFUSALS,
   MAX_ENTRY_PAGE,
-  MAX_IMAGES_PER_MESSAGE,
-  MAX_IMAGE_BYTES,
-  MAX_MESSAGE_IMAGE_BYTES,
   MAX_PAGE_MESSAGE_CHARACTERS,
-  MAX_PROMPT_CHARACTERS,
-  MAX_VOICE_SECONDS,
-  MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
   DEVICE_SIGNED_OUT,
   REPOSITORY_RESET_CLOSE,
   MAIN_BOT_NAME,
-  VOICE_REFUSALS,
-  voiceType,
   parseServerEventEnvelope,
   type ClientCommand,
-  type PromptImage,
 } from "./shared/protocol.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
 import { activitySources, activityView } from "./data/activity.ts";
 import { approvalSources, approvalView } from "./data/approvals.ts";
 import { approvalRulesSources } from "./data/approval-rules.ts";
 import { appsSources } from "./data/apps.ts";
-import { authorized, scopeApi, useOrigin } from "./data/http.ts";
+import { scopeApi, useOrigin } from "./data/http.ts";
+import { composerLimits, composerSources } from "./data/composer.ts";
 import { computerSources, computerBase, computerUrl } from "./data/computer.ts";
 import { configSources, settingsView } from "./data/config.ts";
 import { conversationLabel, conversationRows, conversationSources } from "./data/conversations.ts";
 import { devicesSources } from "./data/devices.ts";
 import { hooksSources } from "./data/hooks.ts";
-import { imagesSources, imageType, toBase64 } from "./data/images.ts";
+import { imagesSources } from "./data/images.ts";
 import { librarySources, libraryView } from "./data/library.ts";
 import { machineSources } from "./data/machine.ts";
 import { routineSources, scheduledView } from "./data/routines.ts";
@@ -410,11 +400,6 @@ const connectionOf = ({ connection, heard }: Runtime): string => {
   }
 };
 
-const composerLimits = {
-  promptCharacterLimit: MAX_PROMPT_CHARACTERS,
-  voiceDurationLimitMs: MAX_VOICE_SECONDS * 1000,
-};
-
 const emptyLive = (status: string): Result<"follow"> => ({
   scope: "",
   ...composerLimits,
@@ -650,6 +635,24 @@ const commands = {
 
 const sources: Sources = {
   ...activitySources,
+  ...composerSources({
+    session: (scope) => {
+      const runtime = runtimes.get(scope);
+      return (
+        runtime && {
+          submit: (message) => submitMessage(runtime, message),
+          isSubmitting: () => runtime.outbox.has("prompt.submit"),
+          reportError: (message) => dispatch(runtime, { type: "error", message }),
+        }
+      );
+    },
+    send: commands.send,
+    presence: (scope, command) => {
+      const runtime = runtimes.get(scope);
+      const socket = runtime === undefined ? undefined : openSocket(runtime);
+      if (socket !== undefined) socket.send(JSON.stringify(command));
+    },
+  }),
   ...approvalSources((scope) => runtimes.get(scope)?.acknowledgements),
   ...workspacesSources,
   ...configSources,
@@ -716,133 +719,6 @@ const sources: Sources = {
   },
   follow: ([id, token, username, attempt, deepLink]) =>
     follow(id, token, username, attempt, deepLink),
-  submitPrompt: async (
-    [id, conversationId, content, shots, quoteAuthor, quoteText],
-    _store,
-    storage,
-  ) => {
-    const runtime = runtimes.get(id);
-    if (runtime === undefined) return ack(false, "The session is not connected");
-    const refuse = (message: string): Result<"submitPrompt"> => {
-      dispatch(runtime, { type: "error", message });
-      return ack(false, message);
-    };
-    if (content.trim().length === 0 && shots.length === 0)
-      return refuse("A message must contain text or an image");
-    // A quoted reply is one message: the marked quote opens the person's words, so the entry, its queue and the agent's
-    // turn carry it with them and it needs no store of its own.
-    const prompt =
-      quoteAuthor === "" || quoteText === ""
-        ? content
-        : quotedReply({ author: quoteAuthor, text: quoteText }, content);
-    if (prompt.length > MAX_PROMPT_CHARACTERS)
-      return refuse(`A prompt cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`);
-    if (shots.length > MAX_IMAGES_PER_MESSAGE) return refuse(IMAGE_REFUSALS.count);
-    const images: PromptImage[] = [];
-    let total = 0;
-    for (const shot of shots) {
-      const kind = imageType(shot.type);
-      if (kind === undefined) return refuse(IMAGE_REFUSALS.type);
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(await storage.fs.readFile(shot.path));
-      } catch {
-        return refuse("That image could not be read.");
-      }
-      if (bytes.length > MAX_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.size);
-      total += bytes.length;
-      if (total > MAX_MESSAGE_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.total);
-      images.push({ type: kind, data: toBase64(bytes) });
-    }
-    if (runtime.outbox.has("prompt.submit"))
-      return ack(false, "A prompt submission is already pending");
-    return submitMessage(runtime, {
-      conversationId,
-      content: prompt,
-      ...(images.length === 0 ? {} : { images }),
-    });
-  },
-  /**
-   * Sends a recorded voice note: the file goes from disk as the request's body, never through JavaScript, to the
-   * Worker, which transcribes it and admits the transcript as the person's message. Its request id is made here once,
-   * so the Worker admits it once. The answer is the Worker's own words when it refuses.
-   */
-  sendVoiceNote: async ([
-    ,
-    token,
-    scope,
-    conversationId,
-    username,
-    path,
-    mimeType,
-    duration,
-    size,
-  ]) => {
-    const type = voiceType(mimeType);
-    if (type === undefined) return { ok: false, error: VOICE_REFUSALS.type };
-    // Refused here rather than after an upload the Worker would refuse anyway.
-    if (size > MAX_VOICE_BYTES) return { ok: false, error: VOICE_REFUSALS.size };
-    const query = new URLSearchParams({
-      conversationId: String(conversationId),
-      requestId: crypto.randomUUID(),
-      durationMs: String(Math.max(0, Math.round(duration))),
-      username,
-    });
-    try {
-      const response = await fetch(`${origin}${scopeApi(scope)}/voice-notes?${query.toString()}`, {
-        method: "POST",
-        headers: { ...authorized(token), "Content-Type": type },
-        redirect: "error",
-        exactBodyFrom: path,
-      } as RequestInit);
-      const body: unknown = await response.json().catch(() => null);
-      const error =
-        typeof body === "object" &&
-        body !== null &&
-        "error" in body &&
-        typeof body.error === "string"
-          ? body.error
-          : "";
-      if (response.status === 413) return { ok: false, error: VOICE_REFUSALS.size };
-      return response.ok
-        ? { ok: true, error: "" }
-        : { ok: false, error: error || VOICE_REFUSALS.failed };
-    } catch {
-      return { ok: false, error: "The voice note was not sent: the connection failed." };
-    }
-  },
-  /**
-   * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
-   * only that the frame left: the draft itself comes back in that person's own snapshot.
-   */
-  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots, key]) => ({
-    ok: commands.send(id, {
-      type: "draft.save",
-      draft: {
-        text,
-        quoteAuthor,
-        quoteText,
-        conversationId,
-        images: shots.map(({ path, type, name, bytes }) => ({ path, type, name, bytes })),
-      },
-    }).ok,
-    key,
-  }),
-  clearDraft: ([id, conversationId]) => commands.send(id, { type: "draft.clear", conversationId }),
-  setTyping: ([id, conversationId, typing]) => {
-    const runtime = runtimes.get(id);
-    const socket = runtime === undefined ? undefined : openSocket(runtime);
-    if (socket !== undefined) {
-      socket.send(
-        JSON.stringify({
-          type: "presence.typing",
-          conversationId,
-          typing,
-        } satisfies ClientCommand),
-      );
-    }
-    return ack(true);
-  },
   openConversation: ([id, conversationId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
