@@ -74,3 +74,51 @@ test "a microphone the person refused is named, and the composer stays"
   expect tree missing "voice-recording"
   expect tree has "composer"
   request GET "/test/received/voice-notes/0"
+
+test "a voice take started in one workspace is discarded when opening another workspace's composer"
+  at "/"
+  size 1280x840
+  time-zone "UTC"
+  locale "en-US"
+  request POST "/test/mode" {"scenario": "s-chats"}
+  request POST "/api/workspaces" {"id": "ws-recording"}
+  request POST "/api/workspaces" {"id": "ws-destination"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect state scopeId == "ws:ws-destination"
+  tap "voice-record"
+  clock until state recordingVoice == true within 15000
+  clock +1000
+  tap "header-title"
+  tap "menu-workspace-ws-recording"
+  clock until state scopeId == "ws:ws-recording" within 15000
+  clock until state live.status == "live" within 15000
+  clock settle
+  expect tree missing "voice-recording"
+  expect enabled "voice-record"
+  request GET "/test/received/voice-notes/0"
+  tap "voice-record"
+  clock until state recordingVoice == true within 15000
+  tap "voice-discard"
+  clock until state recordingVoice == false within 15000
+  request GET "/test/received/voice-notes/0"
+
+test "a voice take does not follow navigation to another bot in the same workspace"
+  at "/repo/chat/1"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "voice-record"
+  clock until state recordingVoice == true within 15000
+  tap "all-bots"
+  clock settle
+  tap "az-40"
+  clock settle
+  clock until state live.active == 40 within 15000
+  clock settle
+  expect tree missing "voice-recording"
+  expect enabled "voice-record"
+  request GET "/test/received/voice-notes/0"
