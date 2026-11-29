@@ -17,6 +17,13 @@ shape ComposerSave
   ok: bool
   key: string
 
+shape ForkDraft
+  scope: string
+  conversation: number
+  reset: number
+  entry: number
+  excerpt: string
+
 shape VoiceProblem
   scope: string
   conversation: number
@@ -64,6 +71,10 @@ members App
   state restoredDraftSeq = 0
   state handledWorkspaceReset = 0
   state composing = false
+  state forkDraft: option<ForkDraft> = none
+  state forkDirection = ""
+  state forkGeneration = 0
+  state submittedForkGeneration = 0
   mutation submitted as shape Ack then afterSubmit
   derive submittedPending = pending(submitted)
   mutation clearedDraft as shape Ack
@@ -97,7 +108,11 @@ members App
   derive finePointer = viewport.pointer == "fine"
   derive composerPlaceholder = activeRows.length > 0 and live.activeTitle != "" ? `Message ${live.activeTitle}` : "Message the agent"
   // A fork: the message it is taken from, and the direction its field wants before anything runs.
-  derive forking = forkAt != 0
+  derive forkAt = match forkDraft { case some(d) => d.entry, case none => 0 }
+  derive forkExcerpt = match forkDraft { case some(d) => d.excerpt, case none => "" }
+  derive forking = match forkDraft { case some(d) => d.scope == openId and d.conversation == live.active and d.reset == live.workspaceResetSeq and (routed == "" or routed == `${d.conversation}`), case none => false }
+  derive currentForkReceipt = forking and submittedForkGeneration == forkGeneration
+  derive forkError = not currentForkReceipt or pending(forked) ? "" : match forked { case some(r) => r.ok ? "" : r.error, case none => "" }
   derive forkHeading = `Fork from message ${forkAt}`
   derive forkSendable = forking and forkDirection.trim() != "" and canSend and not pending(forked)
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
@@ -119,6 +134,8 @@ members App
     after(1500, stopTyping)
   task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
     after(1, clearWorkspaceAfterReset)
+  task leavingFork when forkAt != 0 and not forking key=`${openId}|${live.active}|${routed}|${live.workspaceResetSeq}`
+    after(1, cancelFork)
   task leavingVoice when voiceScope != "" and not voiceSending and (not voiceVisible or voiceScope != openId or (live.active != 0 and voiceConversation != live.active)) key=`${top(nav).id}|${live.active}`
     after(1, leaveVoice)
   task changingComposer when live.active != 0 and not composerHere key=`${openId}|${live.active}`
@@ -346,22 +363,24 @@ members App
         finishVoice(r.ok ? "" : r.error)
       case none
         voiceUploadFailed()
-  action editForkDirection(v: string)
-    forkDirection = v
-  action cancelFork
-    forkAt = 0
+  action beginFork(entry: number, excerpt: string)
+    forkDraft = some(ForkDraft(scope=openId, conversation=live.active, reset=live.workspaceResetSeq, entry=entry, excerpt=excerpt))
     forkDirection = ""
-    forkExcerpt = ""
+    forkGeneration = forkGeneration + 1
+  action editForkDirection(v: string)
+    if forking
+      forkDirection = v
+  action cancelFork
+    forkDraft = none
+    forkDirection = ""
   action submitFork
     if forkSendable
+      submittedForkGeneration = forkGeneration
       haptic("impact-light")
-      // A fork opens a conversation of its own, whose first request is the direction.
       send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim())
   action afterForked
-    if forkedOk
-      forkAt = 0
-      forkDirection = ""
-      forkExcerpt = ""
+    if forkedOk and currentForkReceipt
+      cancelFork()
       if forkedConversation != 0 and forkedConversation != live.active
         send opened = openConversation(openId, forkedConversation)
         let onDetail = routeView(top(nav).name) == "chat"

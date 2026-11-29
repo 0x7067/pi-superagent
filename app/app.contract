@@ -258,6 +258,7 @@ component App
     folded
     foldsOpen
     forkDirection
+    forkError
     forkExcerpt
     forkHeading
     forking
@@ -611,9 +612,6 @@ component App
   state heldWork: Work[] = []
   state heldScheduled: Sched[] = []
   state rememberedKey = ""
-  state forkAt = 0
-  state forkDirection = ""
-  state forkExcerpt = ""
   // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
   // on a wide window, open or closed as this device last left it; a full-height sheet on a narrower one, which each
   // chat opens closed. The tab it shows is remembered too.

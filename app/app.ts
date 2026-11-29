@@ -410,8 +410,6 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     runtime.forks.delete(parsed.requestId);
     if (settle === undefined) return;
     if (!parsed.ok) {
-      // The server's refusal is the app's own error line: a fork that cannot be made says why.
-      dispatch(runtime, { type: "error", message: parsed.error.message });
       settle({ ok: false, conversationId: 0, error: parsed.error.message });
       return;
     }
@@ -1977,10 +1975,11 @@ const sources: Sources = {
    */
   forkMessage: ([id, conversationId, entryId, direction]) => {
     const runtime = runtimes.get(id);
-    const refuse = (message: string): Result<"forkMessage"> => {
-      if (runtime !== undefined) dispatch(runtime, { type: "error", message });
-      return { ok: false, conversationId: 0, error: message };
-    };
+    const refuse = (message: string): Result<"forkMessage"> => ({
+      ok: false,
+      conversationId: 0,
+      error: message,
+    });
     if (runtime === undefined) return refuse("The session is not connected");
     const wanted = direction.trim();
     if (wanted === "") return refuse("Say what should be different before forking");

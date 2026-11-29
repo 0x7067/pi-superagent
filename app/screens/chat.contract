@@ -253,9 +253,7 @@ members App
       focusMsg = 0
   action startFork(id: number, text: string)
     revealed = 0
-    forkAt = id
-    forkDirection = ""
-    forkExcerpt = text
+    beginFork(id, text)
   action loadEarlier
     if canSend
       send earlierAsked = loadEarlier(openId, live.active)
@@ -322,6 +320,7 @@ component ChatScreen
     focusStarterComposer: action
     folded: bool
     foldsOpen: string
+    forkError: string
     formError: string
     formFirst: string
     formSecond: string
@@ -442,9 +441,9 @@ component ChatScreen
               scroll id="transcript" scroll=onTranscriptScroll testId="transcript" position="absolute" inset=0 padding=(phone ? "12px 16px 0" : "20px 24px 0") scroll-padding-bottom=(scrollRoom)
                 // One reading column: the person's words in a soft bubble on the right, the bot's on the page.
                 column gap=(phone ? 20 : 24) width="100%" min-height="100%" max-width=(phone ? "100%" : 680) margin="0 auto" font-size=(phone ? 17 : 15)
-                  if live.error != ""
+                  if forkError != "" or live.error != ""
                     row padding="10px 14px" border-radius="radius.card" background-color="surface.proof"
-                      text live.error color="text.primary" font-size=13 testId="live-error"
+                      text (forkError == "" ? live.error : forkError) color="text.primary" font-size=13 testId="live-error"
                   if live.status != "" and not live.loaded
                     text "Loading conversation…" color="text.secondary" testId="loading-conversation"
                   if live.earlier

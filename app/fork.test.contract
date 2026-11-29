@@ -93,7 +93,7 @@ test "a fork the server refuses says why in the app's own error line and keeps t
   clock until state forkAt == 3 within 15000
   type "fork-direction" "fail"
   tap "fork-go"
-  clock until state live.error == "That message cannot be forked." within 15000
+  clock until state forkError == "That message cannot be forked." within 15000
   expect text "live-error" == "That message cannot be forked."
   expect tree has "fork-box"
   expect text "fork-direction" == "fail"
@@ -135,3 +135,24 @@ test "nested forks stay under the original bot on desktop and in the phone roste
   tap "az-42"
   clock settle
   clock until state live.active == 42 within 15000
+
+test "an unsent fork stays out of a different conversation"
+  at "/repo/chat/4"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  clock until state live.loaded == true within 15000
+  tap "message-3" hover
+  tap "message-actions-3"
+  tap "fork-message-3"
+  type "fork-direction" "Keep this direction with the billing discussion."
+  expect enabled "fork-go"
+  tap "conversation-1"
+  clock settle
+  clock until state live.active == 1 within 15000
+  clock settle
+  expect tree missing "fork-box"
+  expect tree has "composer-bar"
+  request GET "/test/received/fork.submit/0"
