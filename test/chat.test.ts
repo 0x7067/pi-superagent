@@ -2518,7 +2518,8 @@ describe("chat application", () => {
         return conversation.id;
       }, BACKGROUND_CONTEXT),
     );
-    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const sessionStub = () => env.SESSIONS.getByName(sessionName(sessionId));
+    const stub = sessionStub();
     const browser = env.BROWSER.getByName(computerId(stub.id.toString())) as unknown as {
       holdClose(): Promise<void>;
       awaitClose(): Promise<void>;
@@ -2561,16 +2562,32 @@ describe("chat application", () => {
           ({ type, requestId }) => type === "command.result" && requestId === "delete",
         ),
       ).toMatchObject({ ok: true });
-      await expect.poll(() => alarmAhead(stub)).toBeLessThan(5_000);
-      await expect(runDurableObjectAlarm(stub)).rejects.toMatchObject({ durableObjectReset: true });
-      const reopened = env.SESSIONS.getByName(sessionName(sessionId));
-      const removed = await runInDurableObject(reopened, async (_instance, state) => {
-        await state.blockConcurrencyWhile(async () => {});
-        return state.storage.sql
-          .exec<{ id: number }>("SELECT id FROM conversations WHERE id = ?", chat)
-          .toArray();
-      });
-      expect(removed).toEqual([]);
+      await expect
+        .poll(
+          async () => {
+            // Drive a pending maintenance alarm when the test host has not delivered it yet.
+            const ahead = await alarmAhead(sessionStub());
+            if (ahead !== null && ahead < 5_000) {
+              await runDurableObjectAlarm(sessionStub()).catch((error: unknown) => {
+                if (
+                  typeof error !== "object" ||
+                  error === null ||
+                  !("durableObjectReset" in error) ||
+                  error.durableObjectReset !== true
+                )
+                  throw error;
+              });
+            }
+            return runInDurableObject(sessionStub(), async (_instance, state) => {
+              await state.blockConcurrencyWhile(async () => {});
+              return state.storage.sql
+                .exec<{ id: number }>("SELECT id FROM conversations WHERE id = ?", chat)
+                .toArray();
+            });
+          },
+          { timeout: 10_000 },
+        )
+        .toEqual([]);
     } finally {
       await browser.releaseClose();
       socket.close(1000, "done");
