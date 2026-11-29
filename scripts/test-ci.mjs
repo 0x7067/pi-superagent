@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 
 const documentation = /^(?:(?:AGENTS|CLAUDE|PHILOSOPHY|PRODUCT|README)\.md|docs\/[^\n]+\.md)$/;
 const source = /^(?:src|test)\/(?:[\w-]+\/)*[\w.-]+\.ts$/;
-const browserTimings = "app/test-times.json";
+const nonWorkerInputs = new Set(["app/test-times.json", "scripts/size-limits.json"]);
 // Source-boundary lint keeps App modules out of the Worker and its tests.
 const appContract = /^app\/(?:[\w-]+(?:\.test)?|screens\/[\w-]+)\.contract$/;
 const appSource =
@@ -18,7 +18,7 @@ export function planVitest(diff) {
   const paths = [];
   for (let i = 0; i < fields.length; i += 2) {
     const [status, path] = [fields[i], fields[i + 1]];
-    if (documentation.test(path) || path === browserTimings) continue;
+    if (documentation.test(path) || nonWorkerInputs.has(path)) continue;
     if (
       (status === "A" || status === "M" || status === "D") &&
       (appContract.test(path) || appSource.test(path))
