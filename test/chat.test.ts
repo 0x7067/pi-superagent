@@ -2562,32 +2562,37 @@ describe("chat application", () => {
           ({ type, requestId }) => type === "command.result" && requestId === "delete",
         ),
       ).toMatchObject({ ok: true });
+      const readRows = () =>
+        runInDurableObject(sessionStub(), async (_instance, state) => {
+          await state.blockConcurrencyWhile(async () => {});
+          return state.storage.sql
+            .exec<{ id: number }>("SELECT id FROM conversations WHERE id = ?", chat)
+            .toArray();
+        });
+      let maintenancePending = false;
       await expect
         .poll(
           async () => {
-            // Drive a pending maintenance alarm when the test host has not delivered it yet.
             const ahead = await alarmAhead(sessionStub());
-            if (ahead !== null && ahead < 5_000) {
-              await runDurableObjectAlarm(sessionStub()).catch((error: unknown) => {
-                if (
-                  typeof error !== "object" ||
-                  error === null ||
-                  !("durableObjectReset" in error) ||
-                  error.durableObjectReset !== true
-                )
-                  throw error;
-              });
-            }
-            return runInDurableObject(sessionStub(), async (_instance, state) => {
-              await state.blockConcurrencyWhile(async () => {});
-              return state.storage.sql
-                .exec<{ id: number }>("SELECT id FROM conversations WHERE id = ?", chat)
-                .toArray();
-            });
+            maintenancePending = ahead !== null && ahead < 5_000;
+            return maintenancePending || (await readRows()).length === 0;
           },
           { timeout: 10_000 },
         )
-        .toEqual([]);
+        .toBe(true);
+      // The test host may need to deliver the alarm. Keep its errors outside the polling assertion.
+      if (maintenancePending) {
+        await runDurableObjectAlarm(sessionStub()).catch((error: unknown) => {
+          if (
+            typeof error !== "object" ||
+            error === null ||
+            !("durableObjectReset" in error) ||
+            error.durableObjectReset !== true
+          )
+            throw error;
+        });
+      }
+      await expect.poll(readRows, { timeout: 10_000 }).toEqual([]);
     } finally {
       await browser.releaseClose();
       socket.close(1000, "done");
