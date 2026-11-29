@@ -3027,37 +3027,29 @@ describe("chat application", () => {
     });
   });
 
-  it("closes the WebSocket after a malformed command frame", async () => {
-    const response = await fetchSession(
-      "malformed-frame",
-      "https://example.com/api/sessions/repo",
-      { headers: { Upgrade: "websocket" } },
-    );
-    const socket = response.webSocket!;
-    const messages = jsonMessages(socket);
-    socket.accept();
-    await messages.skipConnectFrames();
-    const closed = new Promise<CloseEvent>((resolve) =>
-      socket.addEventListener("close", resolve, { once: true }),
-    );
-
-    socket.send("{");
-
-    await expect(
-      messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
-    ).resolves.toEqual({
-      type: "error",
+  it.each([
+    {
+      frame: "binary",
+      data: () => new Uint8Array([123]).buffer,
+      error: { code: "invalid_message", message: "Binary messages are not supported" },
+      close: { code: 1002, reason: "Binary protocol frame" },
+    },
+    {
+      frame: "malformed",
+      data: () => "{",
       error: { code: "invalid_command", message: "Message must contain valid JSON" },
+      close: { code: 1002, reason: "Invalid command frame" },
+    },
+    {
+      frame: "oversized",
+      data: () => "x".repeat(MAX_CLIENT_FRAME_CHARACTERS + 1),
+      error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
+      close: { code: 1009, reason: "Command frame too large" },
+    },
+  ])("refuses and closes on a $frame command frame", async ({ frame, data, error, close }) => {
+    const response = await fetchSession(`${frame}-frame`, "https://example.com/api/sessions/repo", {
+      headers: { Upgrade: "websocket" },
     });
-    await expect(closed).resolves.toMatchObject({ code: 1002 });
-  });
-
-  it("rejects oversized command frames before parsing", async () => {
-    const response = await fetchSession(
-      "oversized-frame",
-      "https://example.com/api/sessions/repo",
-      { headers: { Upgrade: "websocket" } },
-    );
     const socket = response.webSocket!;
     const messages = jsonMessages(socket);
     socket.accept();
@@ -3066,15 +3058,12 @@ describe("chat application", () => {
       socket.addEventListener("close", resolve, { once: true }),
     );
 
-    socket.send("x".repeat(MAX_CLIENT_FRAME_CHARACTERS + 1));
+    socket.send(data());
 
     await expect(
       messages.nextMatching<{ type: string }>(({ type }) => type === "error"),
-    ).resolves.toEqual({
-      type: "error",
-      error: { code: "frame_too_large", message: "Command frame exceeds the size limit" },
-    });
-    await expect(closed).resolves.toMatchObject({ code: 1009 });
+    ).resolves.toEqual({ type: "error", error });
+    await expect(closed).resolves.toMatchObject(close);
   });
 
   it("opens the served repository's session under the id `repo`", async () => {
