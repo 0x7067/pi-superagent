@@ -1,6 +1,11 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import {
+  defineDocFamily,
+  Harness,
+  type JsonObject,
+  MemoryStorage,
+} from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { clearDraft, DRAFT_KIND, readDraft, writeDraft } from "../src/drafts.ts";
@@ -97,6 +102,39 @@ describe("the draft a person leaves", () => {
       await harness.commit((tx) => writeDraft(tx, "kim", draft("An older draft")), context);
       await harness.commit((tx) => clearDraft(tx, "kim", 7), context);
       expect(await readDraft(harness, "kim", context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("restores usable parts of stored drafts and omits a draft with no usable content", async () => {
+    const storedDraft = defineDocFamily<JsonObject, null>({
+      kind: DRAFT_KIND,
+      family: true,
+      version: 1,
+      scope: "session",
+      initial: () => ({}),
+      checkpointWhen: () => false,
+    });
+    const harness = await session();
+    try {
+      const image = { path: "/data/one.png", type: "image/png", name: "one.png", bytes: 12 };
+      await harness.commit(async (tx) => {
+        Object.assign(await tx.doc(storedDraft, "kim", null), {
+          text: "Kept words",
+          quoteAuthor: 9,
+          conversationId: "7",
+          images: [{ path: "missing fields" }, image],
+        });
+        Object.assign(await tx.doc(storedDraft, "ana", null), {
+          text: 9,
+          images: [{ path: "missing fields" }],
+        });
+      }, context);
+      expect(await readDraft(harness, "kim", context)).toEqual(
+        draft("Kept words", { images: [image] }),
+      );
+      expect(await readDraft(harness, "ana", context)).toBeUndefined();
     } finally {
       await harness.close(context);
     }
