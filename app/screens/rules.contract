@@ -23,9 +23,11 @@ members App
     rulesIssueScope = openId
     rulesIssueMessage = message
   action openRules
+    prepareRuleDraft()
     setRulesError("")
     openWorkspaceSheet("/rules")
   action readRulesNow
+    prepareRuleDraft()
     if not pending(rulesRead)
       send rulesRead = readRules(openId)
   action afterRulesRead
@@ -37,6 +39,7 @@ members App
             rulesSnapshot = some(r)
       case none
         setRulesError("")
+  state ruleDraftScope = ""
   state ruleEffect = "ask"
   state ruleWhen = ""
   state ruleTool = ""
@@ -57,6 +60,18 @@ members App
   state heldOn = true
   mutation rulesChanged as shape Rules then afterRulesChange
   derive rulesChangedPending = pending(rulesChanged) or pending(rulesRead) or not rulesReady
+  action clearRuleFields
+    ruleWhen = ""
+    ruleTool = ""
+    ruleOperation = ""
+    ruleTarget = ""
+    ruleContains = ""
+    ruleMore = false
+  action prepareRuleDraft
+    if ruleDraftScope != openId
+      ruleDraftScope = openId
+      ruleEffect = "ask"
+      clearRuleFields()
   action chooseRuleEffect(v: string)
     ruleEffect = v
   action editRuleWhen(v: string)
@@ -74,6 +89,7 @@ members App
   // Every change goes as the chat tool's would: one the Worker holds as loosening comes back asking to be confirmed,
   // and the platform's own alert asks the person before it is sent again, confirmed.
   action changeRule(action: string, id: string, turnOn: bool)
+    prepareRuleDraft()
     setRulesError("")
     heldScope = openId
     heldAction = action
@@ -99,12 +115,7 @@ members App
           if r.ok
             rulesSnapshot = some(r)
             if heldAction == "add"
-              ruleWhen = ""
-              ruleTool = ""
-              ruleOperation = ""
-              ruleTarget = ""
-              ruleContains = ""
-              ruleMore = false
+              clearRuleFields()
       case none
         if heldScope == openId
           setRulesError("")

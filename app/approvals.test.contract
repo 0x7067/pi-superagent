@@ -305,6 +305,8 @@ test "the rules panel keeps the prior workspace out while the new rules are load
   tap "rules-add-submit"
   clock data
   expect text "rule-when-1" == "Ask before a draft"
+  type "rules-add-when" "The source workspace has an unsaved draft"
+  type "rules-add-tool" "synthetic_source_tool"
   back
   back
   tap "header-title"
@@ -317,6 +319,8 @@ test "the rules panel keeps the prior workspace out while the new rules are load
   tap "settings-rules"
   expect tree has "rules-screen"
   expect tree missing "rule-when-1"
+  expect text "rules-add-when" == ""
+  expect text "rules-add-tool" == ""
   request POST "/test/workspace-reply/release/ws-other/approval-rules/GET"
   clock settle
   clock data
