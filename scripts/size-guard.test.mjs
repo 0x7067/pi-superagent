@@ -34,11 +34,13 @@ component Preview
     `use Icon from "./parts.contract"
 members App // Owns the draft
   state message = ""
-  mutation submitted as shape Ack
+  mutation submitted as shape Ack refreshes draftCache
   action setMessage(text: string)
     message = text
   action sendMessage
     send submitted = submitPrompt(message)
+  resource draftCache = loadDraft() as shape Cache
+  resource historyCache = loadHistory() as shape Cache
 `,
   );
   write("app/screens/routines.contract", 'use Shapes from "../screens/shapes.contract"\n');
@@ -94,6 +96,8 @@ routes nav // App history
     { kind: "state", name: "nav", path: "app/app.contract", line: 2 },
     { kind: "state", name: "message", path: "app/screens/composer.contract", line: 3 },
     { kind: "mutation", name: "submitted", path: "app/screens/composer.contract", line: 4 },
+    { kind: "resource", name: "draftCache", path: "app/screens/composer.contract", line: 9 },
+    { kind: "resource", name: "historyCache", path: "app/screens/composer.contract", line: 10 },
   ]);
   assert.deepEqual(inventory.crossFileWrites, []);
 
@@ -117,6 +121,10 @@ component App // The root
         if true
             message = "words"
             send submitted = submitPrompt(message)
+            refresh draftCache // Force a read
+    mutation load as shape Ack
+        refreshes draftCache, historyCache // On reply
+    mutation open as shape Ack refreshes historyCache
 `,
   );
   const invalid = check("--ownership");
@@ -128,6 +136,34 @@ component App // The root
       path: "app/app.contract",
       line: 8,
       owner: "app/screens/composer.contract",
+    },
+    {
+      name: "draftCache",
+      path: "app/app.contract",
+      line: 9,
+      owner: "app/screens/composer.contract",
+      effect: "refresh",
+    },
+    {
+      name: "draftCache",
+      path: "app/app.contract",
+      line: 11,
+      owner: "app/screens/composer.contract",
+      effect: "refresh",
+    },
+    {
+      name: "historyCache",
+      path: "app/app.contract",
+      line: 11,
+      owner: "app/screens/composer.contract",
+      effect: "refresh",
+    },
+    {
+      name: "historyCache",
+      path: "app/app.contract",
+      line: 12,
+      owner: "app/screens/composer.contract",
+      effect: "refresh",
     },
     { name: "nav", path: "app/screens/routines.contract", line: 5, owner: "app/app.contract" },
   ]);
@@ -142,6 +178,10 @@ component App // The root
     /app\/app\.contract:8 writes submitted, owned by .*composer\.contract/,
   );
   assert.match(invalid.stderr, /routines\.contract:5 writes nav, owned by app\/app\.contract/);
+  assert.match(
+    invalid.stderr,
+    /app\/app\.contract:11 refreshes historyCache, owned by .*composer\.contract/,
+  );
 
   const afterWrites = commit();
   const historical = check("--ownership", validRevision);

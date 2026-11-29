@@ -20,6 +20,15 @@ const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8"
 const isAppContract = (path) =>
   path.startsWith("app/") && path.endsWith(".contract") && !path.endsWith(".test.contract");
 
+const exactName = String.raw`[\p{ID_Start}_]\p{ID_Continue}*`;
+const refreshClause = new RegExp(
+  String.raw`(?:^|[ \t])refreshes[ \t]+(${exactName}(?:[ \t]*,[ \t]*${exactName})*)`,
+  "u",
+);
+const refreshAction = new RegExp(String.raw`^refresh[ \t]+(${exactName})[ \t]*$`, "u");
+const mutationShape = /^mutation[ \t]+\S+[ \t]+as[ \t]+shape[ \t]+\S+/u;
+const beforeComment = (content) => content.split("//", 1)[0].trimEnd();
+
 const ownershipAt = process.argv.indexOf("--ownership", 2);
 const ref = ownershipAt < 0 ? undefined : process.argv[ownershipAt + 1];
 if (ref !== undefined && !ref.startsWith("--")) {
@@ -47,35 +56,52 @@ const problems = [];
 const rows = [];
 const membersByFile = new Map();
 
-// A members App block lets a feature extend App without giving up file ownership. Exact writes
-// are action statements, and both their targets and declarations occupy the start of a line.
+// A members App block lets a feature extend App without giving up file ownership.
+
+function refreshedByMutation(clauses, line) {
+  const targets = refreshClause.exec(beforeComment(clauses))?.[1];
+  return targets === undefined
+    ? []
+    : targets.split(/[ \t]*,[ \t]*/u).map((name) => ({ name, line, effect: "refresh" }));
+}
+
 function appMembers(text) {
   const slots = [];
   const writes = [];
   let memberIndent;
   let inApp = false;
-  let inAction = false;
+  let member;
   for (const [at, line] of text.split("\n").entries()) {
     const content = line.trimStart();
     if (content === "" || content.startsWith("//")) continue;
     const indent = line.length - content.length;
     if (indent === 0) {
       // Exact permits line comments after these keyword-and-name headers.
-      const header = content.split("//", 1)[0].trimEnd();
+      const header = beforeComment(content);
       const routeStack = /^routes\s+([\p{ID_Start}_]\p{ID_Continue}*)$/u.exec(header);
       if (routeStack) slots.push({ kind: "state", name: routeStack[1], line: at + 1 });
       inApp = /^(?:component|members)[ \t]+App$/u.test(header);
       memberIndent = undefined;
-      inAction = false;
+      member = undefined;
     } else if (inApp) {
       memberIndent ??= indent;
       if (indent === memberIndent) {
-        inAction = /^action\s/u.test(content);
-        const slot = /^(state|mutation)\s+([\p{ID_Start}_]\p{ID_Continue}*)/u.exec(content);
+        const slot = /^(state|mutation|resource)\s+([\p{ID_Start}_]\p{ID_Continue}*)/u.exec(
+          content,
+        );
         if (slot) slots.push({ kind: slot[1], name: slot[2], line: at + 1 });
-      } else if (indent > memberIndent && inAction) {
+        member = /^action\s/u.test(content) ? "action" : slot?.[1];
+        if (member === "mutation") {
+          const shape = mutationShape.exec(content);
+          if (shape) writes.push(...refreshedByMutation(content.slice(shape[0].length), at + 1));
+        }
+      } else if (indent > memberIndent && member === "action") {
         const write = /^(?:send\s+)?([\p{ID_Start}_]\p{ID_Continue}*)[ \t]*=(?!=)/u.exec(content);
         if (write) writes.push({ name: write[1], line: at + 1 });
+        const refresh = refreshAction.exec(beforeComment(content));
+        if (refresh) writes.push({ name: refresh[1], line: at + 1, effect: "refresh" });
+      } else if (indent > memberIndent && member === "mutation") {
+        writes.push(...refreshedByMutation(content, at + 1));
       }
     }
   }
@@ -124,17 +150,19 @@ function appOwnership(membersByFile) {
   const ownedSlots = new Map(declarations.map(({ name, path }) => [name, path]));
   const crossFileWrites = [];
   for (const [path, members] of membersByFile) {
-    for (const { name, line } of members.writes) {
-      const owner = ownedSlots.get(name);
-      if (owner !== undefined && owner !== path) crossFileWrites.push({ name, path, line, owner });
+    for (const write of members.writes) {
+      const owner = ownedSlots.get(write.name);
+      if (owner !== undefined && owner !== path) crossFileWrites.push({ ...write, path, owner });
     }
   }
   return { declarations, crossFileWrites };
 }
 
 const ownership = appOwnership(membersByFile);
-for (const { path, line, name, owner } of ownership.crossFileWrites)
-  problems.push(`${path}:${line} writes ${name}, owned by ${owner}. Call its action instead.`);
+for (const { path, line, name, owner, effect } of ownership.crossFileWrites) {
+  const verb = effect === "refresh" ? "refreshes" : "writes";
+  problems.push(`${path}:${line} ${verb} ${name}, owned by ${owner}. Call its action instead.`);
+}
 
 if (ownershipAt >= 0) console.log(JSON.stringify(ownership, null, 2));
 else if (process.argv.includes("--print"))
