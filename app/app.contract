@@ -563,8 +563,6 @@ component App
   state tokenDraft = ""
   state nameDraft = ""
   state nameError = ""
-  state renameDraft = ""
-  state renameError = ""
   state noShots: Shot[] = []
   state attempt = 0
   state waited = 0
@@ -577,7 +575,6 @@ component App
   state lastSpace = "" persist
   // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
   state deviceAfterMade = false
-  // The waiting call a person last answered from the list, whose refusal the list says; "" once a card answers.
   // The chat a person is managing: its id and the name its row shows, which the platform's own alerts name.
   state chatAimed = 0
   state chatAimedTitle = ""
@@ -599,8 +596,6 @@ component App
   state rulesAuto = true
   state rulesAsks: Rule[] = []
   state rulesAllows: Rule[] = []
-  state answered: string[] = []
-  state decisionCursor = 0
   state stalled = false
   // Attempts in a row that never opened: two say the connection is failing, however short each wait between them.
   state stallCount = 0
@@ -620,8 +615,6 @@ component App
   state forkAt = 0
   state forkDirection = ""
   state forkExcerpt = ""
-  state approvalAnswering = ""
-  state approvalError = ""
   // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
   // on a wide window, open or closed as this device last left it; a full-height sheet on a narrower one, which each
   // chat opens closed. The tab it shows is remembered too.
@@ -658,8 +651,6 @@ component App
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
   mutation checked as shape Watch then afterChecked
-  mutation decided as shape Ack then afterDecided
-  derive decidedPending = pending(decided)
   mutation workspaceMade as shape WorkspaceMade then afterWorkspaceMade
   derive workspaceMadePending = pending(workspaceMade)
   mutation workspaceOpened as shape WorkspaceOpened then afterWorkspaceOpen
@@ -750,12 +741,6 @@ component App
   derive screenHere = wideWeb and token == "" and not activeGroup
   derive teaching = teachAt != 0 and teachBot == live.active
   derive teachBotTitle = match live.rows.concat(live.archivedRows).filter(r => r.id == teachBot).at(0) { case some(r) => r.title, case none => "Your bot" }
-  // What waits for the person, less a call they just answered from the list or its card: it leaves at once, and comes
-  // back with the Worker's words if the answer is refused.
-  derive wanted = searchParam(top(nav), "decision")
-  derive availableDecisions = live.decisions.filter(d => d.key == wanted).concat(live.decisions.filter(d => d.key != wanted)).filter(d => not answered.includes(d.identity))
-  derive decisionIndex = availableDecisions.length == 0 ? 0 : min(decisionCursor, availableDecisions.length - 1)
-  derive pinned = availableDecisions.slice(decisionIndex, decisionIndex + 1)
   task opening mount
     after(1, start)
   // A window with chips has no list of its own: back at the workspace's address, or under a sheet with no conversation
@@ -795,8 +780,10 @@ component App
     after(1, clearStallCount)
   task uncopyingShared when libraryCopied != "" key=`lib-${libraryCopied}`
     after(2000, clearLibraryCopied)
-  task recalling when wanted != "" key=`${top(nav).id}`
-    after(1, recall)
+  // The session closed this device's socket because its token was revoked: the app forgets the token and asks for
+  // another, rather than reconnecting with one that no longer signs in.
+  task signingOut when token != "" and live.status == "failed" and live.error == "This device was signed out" key="signed-out"
+    after(1, disconnectDevice)
   task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` key=`${routed} ${live.active} ${live.status}`
     after(1, openRouted)
   task aliasing when oldLink key=`${top(nav).id}`
@@ -864,8 +851,6 @@ component App
     rememberedKey = ""
     heldWork = []
     heldScheduled = []
-  action recall
-    decisionCursor = 0
   action tick
     clock = performanceNow()
   action retry
@@ -907,6 +892,9 @@ component App
     if tokenDraft.trim() != ""
       token = tokenDraft.trim()
       tokenDraft = ""
+  action disconnectDevice
+    token = ""
+    tokenDraft = ""
   action adoptIdentity
     if username == "" and identity.name != ""
       username = identity.name
@@ -979,20 +967,6 @@ component App
     waited = 0
     stalled = false
     silent = false
-  // The keyboard's focus goes on to what waits next: the next card's own answer, else the composer, or under the chips
-  // the open bot's pill, where it raises no keyboard.
-  action afterDecided
-    let refused = match decided { case some(r) => r.ok ? "" : r.error, case none => "" }
-    if refused != ""
-      answered = answered.filter(a => a != approvalAnswering)
-      approvalError = refused
-    else
-      let next = match pinned.at(0) { case some(d) => d.question ? "approval-body" : "approval-allow", case none => "" }
-      if next != ""
-        focus(next)
-      else
-        focus(chipsOn ? "open-chip" : "composer")
-    approvalAnswering = ""
   // A bot shared as a template, as Grok Bot's Share does: the bot builds the template and posts its code in its own
   // chat (https://docs.x.ai/grok-bot/bots#share-a-bot), so the person sees what it holds before passing it on.
   action shareBot(id: number)
