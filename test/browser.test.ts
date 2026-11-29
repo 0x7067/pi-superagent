@@ -2029,6 +2029,15 @@ describe("teaching a task on a bot's screen", () => {
     const recorded = await route("record", { method: "POST", body: JSON.stringify({ chat: 3 }) });
     const { startedAt } = (await recorded.json()) as { startedAt: number };
     await settle();
+    const serverNow = vi.spyOn(Date, "now").mockReturnValue(startedAt + 2_000);
+    try {
+      expect(await (await route("status")).json()).toMatchObject({
+        elapsedMs: 2_000,
+        recording: { startedAt, bot: 3 },
+      });
+    } finally {
+      serverNow.mockRestore();
+    }
     const cancelled = await route("record/cancel", {
       method: "POST",
       body: JSON.stringify({ startedAt }),

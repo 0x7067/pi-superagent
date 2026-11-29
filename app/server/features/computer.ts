@@ -12,7 +12,7 @@ import { workspaceReply } from "../workspace-replies.ts";
 /** The last call the app made to the browser, as /test/computer reads it. */
 let lastComputer = "";
 let lastTaught = "";
-const recordings = new Map<string, { startedAt: number; bot: number; ended?: true }>();
+const recordings = new Map<string, { startedAt: number; bot?: number; ended?: true }>();
 
 /** A still of a bot's screen: the chart s-images attaches, as a page the bot has open. */
 const STILL = Uint8Array.from(atob(CHART), (character) => character.charCodeAt(0));
@@ -47,10 +47,13 @@ async function computerAnswer(
         running: mode.computer !== "asleep",
         ...(recording === undefined
           ? {}
+          : { elapsedMs: Math.max(0, Date.now() - recording.startedAt) }),
+        ...(recording === undefined
+          ? {}
           : {
               [recording.ended ? "unsaved" : "recording"]: {
                 startedAt: recording.startedAt,
-                bot: recording.bot,
+                ...(recording.bot === undefined ? {} : { bot: recording.bot }),
                 steps: 0,
               },
             }),
@@ -68,7 +71,7 @@ async function computerAnswer(
     lastComputer = `record-${chat}`;
     const startedAt = Date.now();
     recordings.set(workspace, { startedAt, bot: chat });
-    return json({ startedAt });
+    return json({ startedAt, elapsedMs: 0 });
   }
   const recording = recordings.get(workspace);
   if (rest === "record/stop") {
@@ -105,7 +108,12 @@ export const computer: Feature = {
       if (request.method === "POST" && finishing !== null) {
         const current = recordings.get(finishing[1]);
         if (current === undefined) return json({ ok: false }, 404);
-        recordings.set(finishing[1], { ...current, ended: true });
+        recordings.set(
+          finishing[1],
+          url.searchParams.has("legacy")
+            ? { startedAt: current.startedAt, ended: true }
+            : { ...current, ended: true },
+        );
         return json({ ok: true });
       }
       const computerCall = /^\/test\/computer\/(.+)$/u.exec(url.pathname);

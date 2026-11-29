@@ -277,6 +277,9 @@ async function chatOf(request: Request): Promise<{ readonly body: unknown; reado
   return { body, bot: Number.isSafeInteger(chat) && chat >= 1 ? chat : ROOT_CONVERSATION_ID };
 }
 
+// Both timestamps are server measurements. Device wall clocks do not set a recording's deadline.
+const recordingAge = (startedAt: number): number => Math.max(0, Date.now() - startedAt);
+
 /**
  * Serves a workspace's take-over page to a person the caller already signed in: `rest` is the path after the
  * workspace's prefix and `computer/`. `""` is the page, which opens on the screen of the bot its `?chat=` names,
@@ -298,8 +301,10 @@ export async function browserRoute(
 ): Promise<Response> {
   const stub = namespace.getByName(computerId(sessionKey));
   if (rest === "" && request.method === "GET") return takeOverPage();
-  if (rest === "record" && request.method === "POST")
-    return noStoreJson(await stub.record((await chatOf(request)).bot));
+  if (rest === "record" && request.method === "POST") {
+    const recording = await stub.record((await chatOf(request)).bot);
+    return noStoreJson({ ...recording, elapsedMs: recordingAge(recording.startedAt) });
+  }
   if (rest === "screens" && request.method === "GET") return noStoreJson(await stub.screens());
   // The preview a chat's details panel shows: a still of the bot's screen, or 204 while it has none to show. Looking
   // never starts the browser or opens a screen.
@@ -366,7 +371,15 @@ export async function browserRoute(
     await stub.cancelRecording(startedAt);
     return noStoreJson({ ok: true });
   }
-  if (rest === "status" && request.method === "GET") return noStoreJson(await stub.status());
+  if (rest === "status" && request.method === "GET") {
+    const status = await stub.status();
+    const recording = status.recording ?? status.unsaved;
+    return noStoreJson(
+      recording === undefined
+        ? status
+        : { ...status, elapsedMs: recordingAge(recording.startedAt) },
+    );
+  }
   if ((rest === "restart" || rest === "reset" || rest === "stop") && request.method === "POST") {
     await (rest === "restart" ? stub.restart() : rest === "reset" ? stub.reset() : stub.stop());
     return noStoreJson({ ok: true });

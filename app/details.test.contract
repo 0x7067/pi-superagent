@@ -671,14 +671,14 @@ test "a recording's deadline follows its own workspace"
   clock data
   request GET "/test/computer/record-stop-40?description=Compare%20the%20inventory"
 
-test "reopening Computer can save a finished recording that has not reached its bot"
+test "reopening Computer can save a finished legacy recording that has not reached its bot"
   at "/ws/ws-unsaved/chat/40"
   size 1280x840
   prefer prefers-reduced-motion reduce
   request POST "/test/mode" {"scenario": "s-details"}
   request POST "/api/workspaces" {"id": "ws-unsaved"}
   request POST "/api/workspaces/ws-unsaved/computer/record" {"chat": 40}
-  request POST "/test/computer/finish/ws-unsaved"
+  request POST "/test/computer/finish/ws-unsaved?legacy"
   reload
   clock settle
   clock until state live.active == 40 within 15000
@@ -688,10 +688,37 @@ test "reopening Computer can save a finished recording that has not reached its 
   clock settle
   tap "computer-open"
   clock until state screenReady == true within 15000
-  expect tree has "teach-stop"
+  clock +601000
+  clock data
+  expect text "computer-state" == "Recording finished"
+  expect tree missing "computer-take-control"
+  expect text "teach-stop" == "Save"
   tap "teach-stop"
   clock data
   request GET "/test/computer/record-stop-40"
+
+test "a fast device clock does not shorten a new recording"
+  at "/repo/chat/40"
+  size 1280x840
+  epoch "2050-01-01T00:00:00Z"
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-teach"
+  clock until state screenReady == true within 15000
+  type "teach-task" "Export the invoices"
+  tap "teach-start"
+  clock until state teaching == true within 15000
+  clock +2000
+  clock data
+  expect tree has "teach-recording"
+  expect enabled "teach-stop"
 
 test "a deleted workspace leaves no recording to retry after its deadline"
   at "/ws/ws-teach-gone/chat/40"

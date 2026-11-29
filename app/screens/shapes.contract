@@ -440,6 +440,7 @@ shape Screen
   recordingAt: number
   recordingBot: number
   recordingFinished: bool
+  elapsedMs: number
 
 shape TeachingPolicy
   durationMs: number
@@ -464,6 +465,7 @@ shape Taught
   ok: bool
   error: string
   recordingMissing: bool
+  elapsedMs: number
   startedAt: number
   steps: number
 

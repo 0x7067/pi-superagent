@@ -516,6 +516,7 @@ component App
     teachDraft
     teachLimitLabel
     teachElsewhere
+    teachFinished
     teachFromPanel
     teaching
     teachNote

@@ -36,6 +36,8 @@ members App
   derive teachBot = match teachRecording { case some(r) => r.bot, case none => 0 }
   derive teachSeconds = match teachRecording { case some(r) => max(0, floor((teachClockAt - r.beganAt) / 1000)), case none => 0 }
   derive teaching = teachAt != 0 and teachBot == live.active
+  derive recordingFinished = match teachRecording { case some(r) => r.finished, case none => false }
+  derive teachFinished = teaching and recordingFinished
   derive teachLimit = teachingPolicy.durationMs
   derive teachLimitLabel = teachTime(floor(teachLimit / 1000))
   derive teachDescriptionLimit = teachingPolicy.descriptionCharacters
@@ -61,10 +63,11 @@ members App
         if computerLive and r.request == screenRequest
           screenError = r.ok ? "" : r.error
           screenReady = r.ok
-          inControl = r.ok and (controlWanted or (r.recordingAt != 0 and r.recordingBot == live.active))
+          let ownsRecording = r.recordingAt != 0 and r.recordingBot == live.active
+          inControl = r.ok and (controlWanted or ownsRecording) and (not ownsRecording or not r.recordingFinished)
           controlWanted = false
           if r.ok
-            syncRecording(r.recordingAt, r.recordingBot, r.recordingFinished)
+            syncRecording(r.recordingAt, r.recordingBot, r.recordingFinished, r.elapsedMs)
       case none
         if computerLive
           screenError = ""
@@ -78,18 +81,18 @@ members App
     else
       teachAsking = false
       teachDraft = ""
-  action rememberRecording(scope: string, bot: number, startedAt: number, description: string, finished: bool)
+  action rememberRecording(scope: string, bot: number, startedAt: number, description: string, finished: bool, elapsedMs: number)
     let now = performanceNow()
-    let elapsed = max(0, time.epochAtZero + now - startedAt)
     teachClockAt = now
-    recordings = recordings.filter(r => r.scope != scope).concat([TeachRecording(scope=scope, bot=bot, startedAt=startedAt, beganAt=now - elapsed, description=description, finished=finished)])
+    recordings = recordings.filter(r => r.scope != scope).concat([TeachRecording(scope=scope, bot=bot, startedAt=startedAt, beganAt=now - elapsedMs, description=description, finished=finished)])
   action forgetRecording(scope: string, startedAt: number)
     recordings = recordings.filter(r => r.scope != scope or r.startedAt != startedAt)
-  action syncRecording(startedAt: number, bot: number, finished: bool)
+  action syncRecording(startedAt: number, bot: number, finished: bool, elapsedMs: number)
     if startedAt == 0
       recordings = recordings.filter(r => r.scope != scopeId)
-    else if startedAt != teachAt or bot != teachBot
-      rememberRecording(scopeId, bot, startedAt, "", finished)
+    else if startedAt != teachAt or bot != teachBot or finished != recordingFinished
+      let description = match teachRecording { case some(r) => r.startedAt == startedAt ? r.description : "", case none => "" }
+      rememberRecording(scopeId, bot, startedAt, description, finished, elapsedMs)
   action afterTaught
     match taught
       case some(r)
@@ -103,7 +106,7 @@ members App
             let refused = recordings.filter(item => item.scope == r.scope and item.startedAt == r.recordingAt)
             recordings = recordings.filter(item => item.scope != r.scope or item.startedAt != r.recordingAt).concat(refused)
         else if r.operation == "start" and r.startedAt != 0
-          rememberRecording(r.scope, r.bot, r.startedAt, r.description, false)
+          rememberRecording(r.scope, r.bot, r.startedAt, r.description, false, r.elapsedMs)
         else
           forgetRecording(r.scope, r.recordingAt)
           if r.scope == scopeId
@@ -134,7 +137,7 @@ members App
     teachNote = ""
     teachDraft = ""
   action takeControl
-    if screenReady
+    if screenReady and not teachFinished
       inControl = true
       haptic("impact-light")
   // I'm done: the screen goes back to the bot, and the bot is told, in the person's own message, that it may continue
@@ -209,6 +212,7 @@ component ComputerView
     teachDraft: string
     teachLimitLabel: string
     teachElsewhere: bool
+    teachFinished: bool
     teachNote: string
     teaching: bool
   view
@@ -221,7 +225,7 @@ component ComputerView
             if activePicture != ""
               BotMark(picture=activePicture, size=22, ident="computer-live-picture")
             text `${live.activeTitle}'s screen` font-size=15 font-weight=600 line-clamp=1 min-width=0 role="heading" aria-level=2 testId="computer-live-title"
-            text (teaching ? "Recording" : (inControl ? "You're in control" : "Watching")) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
+            text (teachFinished ? "Recording finished" : (teaching ? "Recording" : (inControl ? "You're in control" : "Watching"))) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
           if not teaching and not teachAsking and not teachElsewhere and screenReady
             button press=askTeach appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach-ask"
               :hover
@@ -230,7 +234,7 @@ component ComputerView
           if inControl and not teaching
             button press=handBack disabled=(live.status != "live" or handedBackPending or submittedPending) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
               text "I'm done"
-          if not inControl
+          if not inControl and not teachFinished
             button press=takeControl disabled=(not screenReady) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-take-control"
               text "Take control"
           link href=live.computerUrl target="_blank" display="flex" align-items="center" justify-content="center" width=32 height=32 border-radius="radius.pill" color="text.secondary" aria-label="Open the computer in a new tab" testId="computer-new-tab"
@@ -254,11 +258,12 @@ component ComputerView
         if teaching
           row align-items="center" gap=10 flex-wrap="wrap" padding="8px 12px" background-color="signal.fail-soft" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0 aria-live="polite" testId="teach-recording"
             row width=8 height=8 border-radius="radius.pill" background-color="signal.fail" aria-hidden=true
-            text `${live.activeTitle} is watching and learning` flex=1 min-width=0 font-size=13 font-weight=500 color="text.primary" line-clamp=1
-            text `${teachClock} of ${teachLimitLabel}` font-size=13 font-variant-numeric="tabular-nums" color="signal.fail" testId="teach-clock"
+            text (teachFinished ? "Save or discard the recorded steps." : `${live.activeTitle} is watching and learning`) flex=1 min-width=0 font-size=13 font-weight=500 color="text.primary" line-clamp=1
+            if not teachFinished
+              text `${teachClock} of ${teachLimitLabel}` font-size=13 font-variant-numeric="tabular-nums" color="signal.fail" testId="teach-clock"
             button press=stopTeach disabled=taughtPending appearance="none" min-height=32 padding="0 14px" border-radius="radius.pill" background-color="signal.fail" color="ink.on-fill" font-size=13 font-weight=600 display="flex" align-items="center" gap=6 testId="teach-stop"
               row width=8 height=8 border-radius=2 background-color="ink.on-fill" aria-hidden=true
-              text "Stop & save"
+              text (teachFinished ? "Save" : "Stop & save")
             button press=cancelTeach disabled=taughtPending appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease" testId="teach-discard"
               :hover
                 background-color="surface.hover"
@@ -266,7 +271,7 @@ component ComputerView
         if teachNote != "" or screenError != ""
           text (screenError != "" ? screenError : teachNote) role="status" font-size=13 color=(screenError != "" ? "signal.fail" : "text.secondary") padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="computer-note"
         if teachElsewhere
-          text "A task is being recorded on another bot's screen. Stop or cancel it from that bot's chat." role="status" font-size=13 color="text.secondary" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="teach-elsewhere"
+          text "A recording belongs to another bot’s screen. Save or cancel it from that bot’s chat." role="status" font-size=13 color="text.secondary" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="teach-elsewhere"
         if not screenReady and screenError == ""
           text `Opening ${live.activeTitle}'s screen…` font-size=13 color="text.secondary" padding="16px 12px" testId="computer-opening"
         // Watching, the screen takes no input: Take control hands it the mouse and keys. It is drawn only once

@@ -55,6 +55,9 @@ const browserPost = async (
   };
 };
 
+const recordedElapsed = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 0;
+
 /**
  * The live screen as it opens on a bot: its screen put in front, so the person never acts on another bot's page, and
  * a demonstration under way read back, so Teach a task picks up where it is.
@@ -72,6 +75,7 @@ const openScreen = async (
     recordingAt: 0,
     recordingBot: 0,
     recordingFinished: false,
+    elapsedMs: 0,
   });
   try {
     const shown = await browserPost(token, scope, "show", { chat });
@@ -82,16 +86,19 @@ const openScreen = async (
     });
     type Recording = { startedAt?: unknown; bot?: unknown };
     const browser = (await status.json().catch(() => undefined)) as
-      | { recording?: Recording; unsaved?: Recording }
+      | { recording?: Recording; unsaved?: Recording; elapsedMs?: unknown }
       | undefined;
     const recording = browser?.recording ?? browser?.unsaved;
+    const startedAt = typeof recording?.startedAt === "number" ? recording.startedAt : 0;
+    const bot = typeof recording?.bot === "number" ? recording.bot : chat;
     return {
       request,
       ok: true,
       error: "",
-      recordingAt: typeof recording?.startedAt === "number" ? recording.startedAt : 0,
-      recordingBot: typeof recording?.bot === "number" ? recording.bot : 0,
+      recordingAt: startedAt,
+      recordingBot: startedAt === 0 ? 0 : bot,
       recordingFinished: browser?.recording == null && browser?.unsaved != null,
+      elapsedMs: recordedElapsed(browser?.elapsedMs),
     };
   } catch {
     return failed("Could not reach the computer.");
@@ -121,6 +128,7 @@ const teachTask = async (
     startedAt: 0,
     steps: 0,
     recordingMissing: false,
+    elapsedMs: 0,
     ...fields,
   });
   const path =
@@ -148,6 +156,7 @@ const teachTask = async (
     return answer({
       startedAt: typeof sent.body.startedAt === "number" ? sent.body.startedAt : 0,
       steps: typeof sent.body.steps === "number" ? sent.body.steps : 0,
+      elapsedMs: recordedElapsed(sent.body.elapsedMs),
     });
   } catch {
     return answer({ ok: false, error: "Could not reach the computer." });
