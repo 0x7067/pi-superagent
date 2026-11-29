@@ -51,7 +51,7 @@ test("the app selector follows the mounted sources from feature files and detect
   write("app/reload.test.contract");
   write("src/example.ts", "export const answer = 1;\n");
   write("src/worker-only.ts", "export const answer = 1;\n");
-  write("src/schema.d.ts", "export type Schema = string;\n");
+  write("src/schema.d.ts", 'export { B } from "./type-b.ts";\nexport type Schema = string;\n');
   write("src/type-a.ts", 'import type { B } from "./type-b.ts";\nexport type A = B;\n');
   write("src/type-b.ts", 'import type { A } from "./type-a.ts";\nexport type B = A;\n');
   write("app/app.contract", 'use Test from "./screens/example.contract"\n');
@@ -101,6 +101,12 @@ test("the app selector follows the mounted sources from feature files and detect
         resolution === "local",
     ),
   );
+  assert.ok(
+    graph.edges.some(
+      ({ from, to, kind }) =>
+        from === "src/schema.d.ts" && to === "src/type-b.ts" && kind === "type",
+    ),
+  );
   assert.deepEqual(graph.cyclesIncludingTypes, [["src/type-a.ts", "src/type-b.ts"]]);
   assert.deepEqual(graph.cyclesExcludingTypes, []);
 
@@ -120,6 +126,12 @@ test("the app selector follows the mounted sources from feature files and detect
   assert.equal(selected(), "true");
 
   write("src/schema.d.ts", "export type Schema = number;\n");
+  commit();
+  assert.equal(selected(), "true");
+
+  write("src/schema.ts", "export type Schema = boolean;\n");
+  commit();
+  git("rm", "src/schema.ts");
   commit();
   assert.equal(selected(), "true");
 
