@@ -53,8 +53,8 @@ while (pending.length > 0) {
   const local = join(root, file);
   if (!isFile(file)) continue;
   const source = readFileSync(local, "utf8");
-  for (const { specifier } of importsOf(file, source)) {
-    const targets = localImportTargets(file, specifier, manifest.typescript.sources);
+  for (const { specifier, kind } of importsOf(file, source)) {
+    const targets = localImportTargets(file, specifier, manifest.typescript.sources, kind);
     const existing = targets.find(isFile);
     // Keep the missing candidates so changes that delete the imported file also select the app.
     pending.push(...(existing === undefined ? targets : [existing]));

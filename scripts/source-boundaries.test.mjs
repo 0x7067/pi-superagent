@@ -71,6 +71,31 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   rmSync(resolve(root, "src/type-b.ts"));
   write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
 
+  write("src/schema-user.ts", 'export interface User { schema: import("./schema").Schema }');
+  write(
+    "src/schema.d.ts",
+    'import { User } from "./schema-user.js"; export interface Schema { user?: User }',
+  );
+  const declarationCycle = check();
+  assert.equal(declarationCycle.status, 1, declarationCycle.stderr);
+  assert.match(
+    declarationCycle.stderr,
+    /dependency cycle.*src\/schema-user\.ts.*src\/schema\.d\.ts/,
+  );
+  rmSync(resolve(root, "src/schema.d.ts"));
+  write(
+    "src/schema/index.d.ts",
+    'import { User } from "../schema-user.js"; export interface Schema { user?: User }',
+  );
+  const declarationIndexCycle = check();
+  assert.equal(declarationIndexCycle.status, 1, declarationIndexCycle.stderr);
+  assert.match(
+    declarationIndexCycle.stderr,
+    /dependency cycle.*src\/schema-user\.ts.*src\/schema\/index\.d\.ts/,
+  );
+  rmSync(resolve(root, "src/schema-user.ts"));
+  rmSync(resolve(root, "src/schema"), { recursive: true });
+
   write("scripts/tool-a.mjs", 'export * from "./tool-b.mjs";');
   write("scripts/tool-b.mjs", 'export * from "./tool-a.mjs";');
   const toolCycle = check();

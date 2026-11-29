@@ -13,7 +13,7 @@ const modules = new Set(files);
 const manifest = JSON.parse(git("show", revision + ":app/app.json"));
 const edges = files.flatMap((from) =>
   importsOf(from, git("show", revision + ":" + from)).map(({ specifier, kind }) => {
-    const targets = localImportTargets(from, specifier, manifest.typescript.sources);
+    const targets = localImportTargets(from, specifier, manifest.typescript.sources, kind);
     const to = targets.find((path) => tracked.has(path));
     const resolution =
       to === undefined

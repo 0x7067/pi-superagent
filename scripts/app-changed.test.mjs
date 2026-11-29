@@ -51,7 +51,7 @@ test("the app selector follows the mounted sources from feature files and detect
   write("app/reload.test.contract");
   write("src/example.ts", "export const answer = 1;\n");
   write("src/worker-only.ts", "export const answer = 1;\n");
-  write("src/schema.ts", "export type Schema = string;\n");
+  write("src/schema.d.ts", "export type Schema = string;\n");
   write("src/type-a.ts", 'import type { B } from "./type-b.ts";\nexport type A = B;\n');
   write("src/type-b.ts", 'import type { A } from "./type-a.ts";\nexport type B = A;\n');
   write("app/app.contract", 'use Test from "./screens/example.contract"\n');
@@ -96,7 +96,7 @@ test("the app selector follows the mounted sources from feature files and detect
     graph.edges.some(
       ({ from, to, kind, resolution }) =>
         from === "app/data/example.ts" &&
-        to === "src/schema.ts" &&
+        to === "src/schema.d.ts" &&
         kind === "type" &&
         resolution === "local",
     ),
@@ -119,7 +119,7 @@ test("the app selector follows the mounted sources from feature files and detect
   commit();
   assert.equal(selected(), "true");
 
-  write("src/schema.ts", "export type Schema = number;\n");
+  write("src/schema.d.ts", "export type Schema = number;\n");
   commit();
   assert.equal(selected(), "true");
 

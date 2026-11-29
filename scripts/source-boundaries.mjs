@@ -31,7 +31,7 @@ for (const file of files) {
 
   const source = readFileSync(join(root, file), "utf8");
   for (const { specifier, kind } of importsOf(file, source)) {
-    const targets = localImportTargets(file, specifier, mounts);
+    const targets = localImportTargets(file, specifier, mounts, kind);
     const resolved = targets.find((path) => files.has(path));
     if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
     if (kind === "type" || !clientRuntime) continue;
