@@ -6,6 +6,8 @@ import {
   parseSettings,
   readSettings,
   type SettingsDocument,
+  type SettingsSaveResult,
+  type SettingsView,
   settingsView,
   weeklyPoolProblem,
 } from "../settings.ts";
@@ -74,7 +76,7 @@ export async function setSpendPool(
  * The workspace's settings, as the app shows and edits them: the keys it may hold, and the document in force. The keys
  * stand where a repository's file keys stood, so the app reads both shapes one way.
  */
-export async function configView(host: SessionHost): Promise<ReturnType<typeof settingsView>> {
+export async function configView(host: SessionHost): Promise<SettingsView> {
   host.refuseErased();
   return settingsView(await storedSettings(host.storage));
 }
@@ -83,7 +85,7 @@ export async function configView(host: SessionHost): Promise<ReturnType<typeof s
 export async function setConfigOverride(
   host: SessionHost,
   input: { readonly text: string; readonly by: string },
-): Promise<{ ok: true; keys: readonly string[] } | { ok: false; error: string }> {
+): Promise<SettingsSaveResult> {
   host.refuseErased();
   const parsed = parseSettings(input.text);
   if (!parsed.ok) return parsed;

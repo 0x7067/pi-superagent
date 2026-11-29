@@ -112,11 +112,17 @@ export function settingsSummary({ text, by, at }: SettingsDocument): SettingsSum
   return { keys, by, at };
 }
 
-/** The settings editor reads the saved text, its summary, and the keys it may edit. */
-export function settingsView(document?: SettingsDocument): {
+/** The saved text, its summary, and the keys the settings editor may edit. */
+export type SettingsView = {
   readonly file: { readonly keys: readonly string[] };
   readonly override?: SettingsDocument & SettingsSummary;
-} {
+};
+
+export type SettingsSaveResult =
+  | { readonly ok: true; readonly keys: readonly string[] }
+  | { readonly ok: false; readonly error: string };
+
+export function settingsView(document?: SettingsDocument): SettingsView {
   return {
     file: { keys: SETTINGS_KEYS },
     ...(document === undefined

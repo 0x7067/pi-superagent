@@ -3,6 +3,7 @@ import { configRoute } from "../../../src/config-route.ts";
 import {
   parseSettings,
   type SettingsDocument,
+  type SettingsSaveResult,
   settingsSummary,
   settingsView,
   weeklyPoolProblem,
@@ -34,9 +35,15 @@ function workspaceSettings(scope: string, configOverride?: SettingsDocument, spe
     async clearConfigOverride() {
       configOverride = undefined;
       publishConfig();
-      return { ok: true };
+      return { ok: true as const };
     },
-    async setConfigOverride({ text, by }: { readonly text: string; readonly by: string }) {
+    async setConfigOverride({
+      text,
+      by,
+    }: {
+      readonly text: string;
+      readonly by: string;
+    }): Promise<SettingsSaveResult> {
       const parsed = parseSettings(text);
       if (!parsed.ok) return parsed;
       configOverride = { text, by, at: 1_700_000_100_000 };

@@ -1,12 +1,13 @@
 import type { JsonReply as Reply } from "./http-response.ts";
+import type { SettingsSaveResult, SettingsView } from "./settings.ts";
 
 type ConfigSession = {
-  configView(): Promise<unknown>;
-  clearConfigOverride(by: string): Promise<unknown>;
+  configView(): Promise<SettingsView>;
+  clearConfigOverride(by: string): Promise<{ readonly ok: true }>;
   setConfigOverride(input: {
     readonly text: string;
     readonly by: string;
-  }): Promise<{ readonly ok: boolean }>;
+  }): Promise<SettingsSaveResult>;
 };
 
 /** Read, set or clear a workspace's settings document. */
