@@ -1,4 +1,4 @@
-// covers: home hooks triggers workspaces
+// covers: chat home hooks triggers workspaces
 // A chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): the bot's name, label,
 // picture and Share, its routines opened as details, its Library, and its computer — a still that opens the live
 // screen, where the person takes control and hands it back with I'm done. Beside the chat on a wide window, remembered
@@ -535,6 +535,7 @@ test "Details reloads the destination webhooks after a late source reply"
   clock until state scopeId == "ws:ws-hooks" within 15000
   clock until state live.active == 40 within 15000
   request POST "/test/workspace-reply/hold/ws-hooks/triggers/GET"
+  request POST "/test/workspace-reply/hold/ws-other/triggers/GET"
   tap "details-toggle-name"
   clock +1
   request POST "/test/workspace-reply/wait/ws-hooks/triggers/GET"
@@ -546,7 +547,10 @@ test "Details reloads the destination webhooks after a late source reply"
   clock until state live.active == 40 within 15000
   expect tree missing "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
   request POST "/test/workspace-reply/release/ws-hooks/triggers/GET"
-  clock data
+  clock until state staleHooksRead == true within 15000
+  expect tree missing "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+  expect state hooks.length == 0
+  request POST "/test/workspace-reply/release/ws-other/triggers/GET"
   clock +1
   clock data
   expect tree has "routine-hook-40-0a1b2c3d4e5f60718293a4b5c6d7e8f9"
