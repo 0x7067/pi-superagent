@@ -40,7 +40,8 @@ members App // Owns the draft
   action sendMessage
     send submitted = submitPrompt(message)
   resource draftCache = loadDraft() as shape Cache
-  resource historyCache = loadHistory() as shape Cache
+  resource history-cache = loadHistory() as shape Cache
+  state draft-title = ""
 `,
   );
   write("app/screens/routines.contract", 'use Shapes from "../screens/shapes.contract"\n');
@@ -97,7 +98,8 @@ routes nav // App history
     { kind: "state", name: "message", path: "app/screens/composer.contract", line: 3 },
     { kind: "mutation", name: "submitted", path: "app/screens/composer.contract", line: 4 },
     { kind: "resource", name: "draftCache", path: "app/screens/composer.contract", line: 9 },
-    { kind: "resource", name: "historyCache", path: "app/screens/composer.contract", line: 10 },
+    { kind: "resource", name: "history-cache", path: "app/screens/composer.contract", line: 10 },
+    { kind: "state", name: "draft-title", path: "app/screens/composer.contract", line: 11 },
   ]);
   assert.deepEqual(inventory.crossFileWrites, []);
 
@@ -107,8 +109,16 @@ routes nav // App history
     `use Chat from "../screens/chat.contract"
 use Shapes from "./nested/shapes.contract"
 members App // A screen action
-  action leave
+  action leave(
+    value: enum<")", "//">,
+  ) // parameters may span lines
     nav = back(nav)
+  action leaveQuietly(
+)
+    nav = back(nav)
+  action leaveNow(value: enum<"https://example.invalid">)
+    nav = back(nav)
+    draft-title = "wrong owner"
 `,
   );
   write(
@@ -123,8 +133,8 @@ component App // The root
             send submitted = submitPrompt(message)
             refresh draftCache // Force a read
     mutation load as shape Ack
-        refreshes draftCache, historyCache // On reply
-    mutation open as shape Ack refreshes historyCache
+        refreshes draftCache, history-cache // On reply
+    mutation open as shape Ack refreshes history-cache
 `,
   );
   const invalid = check("--ownership");
@@ -152,20 +162,28 @@ component App // The root
       effect: "refresh",
     },
     {
-      name: "historyCache",
+      name: "history-cache",
       path: "app/app.contract",
       line: 11,
       owner: "app/screens/composer.contract",
       effect: "refresh",
     },
     {
-      name: "historyCache",
+      name: "history-cache",
       path: "app/app.contract",
       line: 12,
       owner: "app/screens/composer.contract",
       effect: "refresh",
     },
-    { name: "nav", path: "app/screens/routines.contract", line: 5, owner: "app/app.contract" },
+    { name: "nav", path: "app/screens/routines.contract", line: 7, owner: "app/app.contract" },
+    { name: "nav", path: "app/screens/routines.contract", line: 10, owner: "app/app.contract" },
+    { name: "nav", path: "app/screens/routines.contract", line: 12, owner: "app/app.contract" },
+    {
+      name: "draft-title",
+      path: "app/screens/routines.contract",
+      line: 13,
+      owner: "app/screens/composer.contract",
+    },
   ]);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/chat\.contract/);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/nested\/shapes\.contract/);
@@ -177,10 +195,10 @@ component App // The root
     invalid.stderr,
     /app\/app\.contract:8 writes submitted, owned by .*composer\.contract/,
   );
-  assert.match(invalid.stderr, /routines\.contract:5 writes nav, owned by app\/app\.contract/);
+  assert.match(invalid.stderr, /routines\.contract:7 writes nav, owned by app\/app\.contract/);
   assert.match(
     invalid.stderr,
-    /app\/app\.contract:11 refreshes historyCache, owned by .*composer\.contract/,
+    /app\/app\.contract:11 refreshes history-cache, owned by .*composer\.contract/,
   );
 
   const afterWrites = commit();

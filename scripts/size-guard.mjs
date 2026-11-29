@@ -20,14 +20,19 @@ const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8"
 const isAppContract = (path) =>
   path.startsWith("app/") && path.endsWith(".contract") && !path.endsWith(".test.contract");
 
-const exactName = String.raw`[\p{ID_Start}_]\p{ID_Continue}*`;
+const exactName = "[A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z][A-Za-z_0-9]*)*";
 const refreshClause = new RegExp(
   String.raw`(?:^|[ \t])refreshes[ \t]+(${exactName}(?:[ \t]*,[ \t]*${exactName})*)`,
   "u",
 );
 const refreshAction = new RegExp(String.raw`^refresh[ \t]+(${exactName})[ \t]*$`, "u");
+const routeDeclaration = new RegExp(String.raw`^routes[ \t]+(${exactName})$`, "u");
+const slotDeclaration = new RegExp(String.raw`^(state|mutation|resource)[ \t]+(${exactName})`, "u");
+const writeAction = new RegExp(String.raw`^(?:send[ \t]+)?(${exactName})[ \t]*=(?!=)`, "u");
 const mutationShape = /^mutation[ \t]+\S+[ \t]+as[ \t]+shape[ \t]+\S+/u;
 const beforeComment = (content) => content.split("//", 1)[0].trimEnd();
+// A parameter type may have quoted enum values containing parentheses or comment markers.
+const signatureTokens = (content) => content.replace(/"(?:\\.|[^"\\])*"|\/\/.*$/gu, "");
 
 const ownershipAt = process.argv.indexOf("--ownership", 2);
 const ref = ownershipAt < 0 ? undefined : process.argv[ownershipAt + 1];
@@ -71,14 +76,20 @@ function appMembers(text) {
   let memberIndent;
   let inApp = false;
   let member;
+  let inActionParameters = false;
   for (const [at, line] of text.split("\n").entries()) {
     const content = line.trimStart();
     if (content === "" || content.startsWith("//")) continue;
+    if (inActionParameters) {
+      // Exact ignores indentation while the signature's parentheses are open.
+      inActionParameters = !signatureTokens(content).includes(")");
+      continue;
+    }
     const indent = line.length - content.length;
     if (indent === 0) {
       // Exact permits line comments after these keyword-and-name headers.
       const header = beforeComment(content);
-      const routeStack = /^routes\s+([\p{ID_Start}_]\p{ID_Continue}*)$/u.exec(header);
+      const routeStack = routeDeclaration.exec(header);
       if (routeStack) slots.push({ kind: "state", name: routeStack[1], line: at + 1 });
       inApp = /^(?:component|members)[ \t]+App$/u.test(header);
       memberIndent = undefined;
@@ -86,17 +97,19 @@ function appMembers(text) {
     } else if (inApp) {
       memberIndent ??= indent;
       if (indent === memberIndent) {
-        const slot = /^(state|mutation|resource)\s+([\p{ID_Start}_]\p{ID_Continue}*)/u.exec(
-          content,
-        );
+        const slot = slotDeclaration.exec(content);
         if (slot) slots.push({ kind: slot[1], name: slot[2], line: at + 1 });
         member = /^action\s/u.test(content) ? "action" : slot?.[1];
+        if (member === "action") {
+          const signature = signatureTokens(content);
+          inActionParameters = signature.includes("(") && !signature.includes(")");
+        }
         if (member === "mutation") {
           const shape = mutationShape.exec(content);
           if (shape) writes.push(...refreshedByMutation(content.slice(shape[0].length), at + 1));
         }
       } else if (indent > memberIndent && member === "action") {
-        const write = /^(?:send\s+)?([\p{ID_Start}_]\p{ID_Continue}*)[ \t]*=(?!=)/u.exec(content);
+        const write = writeAction.exec(content);
         if (write) writes.push({ name: write[1], line: at + 1 });
         const refresh = refreshAction.exec(beforeComment(content));
         if (refresh) writes.push({ name: refresh[1], line: at + 1, effect: "refresh" });
