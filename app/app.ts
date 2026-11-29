@@ -1696,7 +1696,11 @@ const createChat = (
 
 /** The app waits for the Worker's receipt before showing a chat management action as done. */
 const manage = async (scope: string, conversationId: number, action: ChatManageAction) => {
-  const reply = await commands.confirm(scope, { type: "conversation.manage", conversationId, action });
+  const reply = await commands.confirm(scope, {
+    type: "conversation.manage",
+    conversationId,
+    action,
+  });
   return { scope, ...reply };
 };
 
