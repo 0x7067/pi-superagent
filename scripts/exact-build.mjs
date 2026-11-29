@@ -116,25 +116,28 @@ env.FIXTURE_SOCKET_URL = env.FIXTURE_URL.replace(/^http/, "ws");
 if (origin) env.EXACT_BACKEND_ORIGIN = origin;
 if (name !== "shot") delete env.SUPERAGENT_FIXTURE_SCENARIO;
 
-env.PI_EXACT_SUPERVISED_BUN = "1";
-const child = spawn(
-  exactBunCommand(env),
-  [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
-  {
-    cwd: appDir,
-    stdio: "inherit",
-    env,
-  },
-);
-const interrupt = () => child.kill("SIGINT");
-const terminate = () => child.kill("SIGTERM");
-process.on("SIGINT", interrupt);
-process.on("SIGTERM", terminate);
 try {
-  const [status, signal] = await once(child, "close");
-  process.exitCode = status ?? (signal === null ? 1 : 128 + constants.signals[signal]);
+  env.PI_EXACT_SUPERVISED_BUN = "1";
+  const child = spawn(
+    exactBunCommand(env, appDir),
+    [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
+    {
+      cwd: appDir,
+      stdio: "inherit",
+      env,
+    },
+  );
+  const interrupt = () => child.kill("SIGINT");
+  const terminate = () => child.kill("SIGTERM");
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  try {
+    const [status, signal] = await once(child, "close");
+    process.exitCode = status ?? (signal === null ? 1 : 128 + constants.signals[signal]);
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
+  }
 } finally {
-  process.off("SIGINT", interrupt);
-  process.off("SIGTERM", terminate);
   selection?.remove();
 }
