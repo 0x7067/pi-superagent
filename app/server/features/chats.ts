@@ -9,6 +9,7 @@
 import { defaultBotPicture, isBotPicture } from "../../../src/protocol.ts";
 import { clearConversationState, conversationState } from "../conversation-state.ts";
 import { send, sendWorkspaceSnapshot, type Feature } from "../core.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 export const chats: Feature = {
   select() {
@@ -39,7 +40,7 @@ export const chats: Feature = {
       });
   },
   commands: {
-    "conversation.create"(socket, command, result) {
+    async "conversation.create"(socket, command, result) {
       // The Worker makes an ownerless conversation in the active workspace.
       if (!["s-chats", "s-long-repo", "s-new"].includes(socket.data.id)) {
         send(socket, {
@@ -62,7 +63,14 @@ export const chats: Feature = {
         ...(members === undefined ? {} : { members }),
       });
       sendWorkspaceSnapshot(socket);
-      send(socket, { ...result, ok: true, conversationId: id });
+      send(
+        socket,
+        await workspaceReply(socket.data.workspace || "repo", "conversation-create", "POST", {
+          ...result,
+          ok: true,
+          conversationId: id,
+        }),
+      );
     },
     "conversation.manage"(socket, command, result) {
       // The four things a person may do to a chat of their own, as the Worker does them: the name the person's wins,

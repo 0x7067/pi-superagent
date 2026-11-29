@@ -25,8 +25,7 @@ members App
   // A template's code or link a person pastes to add a bot from it.
   state importDraft = ""
   mutation made as shape ChatMade then afterMade
-  state madeScope = ""
-  derive madePending = madeScope == openId and pending(made)
+  derive madePending = pending(made)
   state chatAimed = 0
   state chatAimedScope = ""
   state chatAimedTitle = ""
@@ -163,11 +162,11 @@ members App
   action toggleGroupBot(id: number)
     groupPick = groupPick.includes(`|${id}|`) ? groupPick.replaceAll(`|${id}|`, "|") : `${groupPick}${id}|`
   action createGroup
-    if live.status == "live" and not pending(made) and groupPicked.length >= 2 and groupPicked.length <= 6
+    if live.status == "live" and not madePending and groupPicked.length >= 2 and groupPicked.length <= 6
       send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
       close("new-group")
   action createBot
-    if live.status == "live" and not pending(made)
+    if live.status == "live" and not madePending
       send made = createChat(openId, newBotDraft.trim())
       close("new-bot")
   action askPrimaryBot
@@ -196,7 +195,7 @@ members App
       else
         primaryError = failure
 
-// The dialogs that start, import, name or delete a chat, and replace the primary bot.
+// The dialogs that create, import, name, label and delete chats, and replace the primary bot.
 component BotDialogs
   inject
     chatAimedTitle: string
@@ -207,6 +206,7 @@ component BotDialogs
     editChatName: action
     editGroupName: action
     editImport: action
+    editLabel: action
     editNewBot: action
     focusedBotSetup: bool
     groupCandidates: Row[]
@@ -215,6 +215,7 @@ component BotDialogs
     groupPicked: Row[]
     importBot: action
     importDraft: string
+    labelDraft: string
     live: Live
     submittedPending: bool
     newBotDraft: string
@@ -223,6 +224,7 @@ component BotDialogs
     primaryError: string
     primaryPick: number
     saveChatName: action
+    saveLabel: action
     savePrimaryBot: action
     startGroupFromPicker: action
     startImportFromPicker: action
@@ -230,6 +232,15 @@ component BotDialogs
     toggleGroupBot: action
     groupListRoom: number
   view
+    // The platform's own prompt for a bot's label: its role in a few words. Empty words take the label away.
+    dialog id="bot-label" role="alertdialog" aria-label="Label"
+      input value=labelDraft input=editLabel placeholder="Such as Bookkeeper" aria-label="Label" maxlength=40 autofocus=true testId="bot-label-input"
+      text "A few words for what this bot does, shown under its name. Leave it empty for none." font-size=13 color="text.secondary" testId="bot-label-hint"
+      button press=saveLabel commandfor="bot-label" command="close" testId="bot-label-save"
+        text "Save"
+      button commandfor="bot-label" command="close" testId="bot-label-cancel"
+        text "Cancel"
+
     dialog id="primary-bot" aria-label="Replace primary bot" padding=20 border-radius="radius.float" max-width="26rem" width="calc(100% - 28px)" box-sizing="border-box" testId="primary-picker"
       column gap=12
         text "Replace primary bot" font-size=17 font-weight=600 role="heading" aria-level=2

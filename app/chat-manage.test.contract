@@ -471,3 +471,24 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   tap "new-bot-cancel"
   clock settle
   request GET "/test/received/conversation.create/1"
+
+test "the New bot button waits for the creation already in progress"
+  at "/repo"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario":"s-chats"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "new-bot"
+  type "new-bot-input" "Researcher"
+  request POST "/test/workspace-reply/hold/repo/conversation-create/POST"
+  tap "new-bot-create"
+  request POST "/test/workspace-reply/wait/repo/conversation-create/POST"
+  expect disabled "new-bot"
+  request GET "/test/received/conversation.create/1"
+  request POST "/test/workspace-reply/release/repo/conversation-create/POST"
+  clock until state madePending == false within 15000
+  clock settle
+  clock until state live.active == 40 within 15000
+  expect enabled "new-bot"

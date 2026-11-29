@@ -14,6 +14,7 @@ const resources = [
   "apps",
   "computer-status",
   "computer-still",
+  "conversation-create",
   "config",
   "hand-back",
   "primary-bot",
