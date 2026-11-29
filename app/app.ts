@@ -607,7 +607,7 @@ const eventOf = (
   return { label, tone: "", text: said, url: "" };
 };
 
-type Found = Result<"searchSession">;
+type Found = Omit<Result<"searchSession">, "scope" | "query">;
 
 const failSearches = (runtime: Runtime): void => {
   for (const { term, settle } of runtime.searches.values()) {
@@ -1789,6 +1789,21 @@ const commands = {
     runtimes.get(workspace)?.acknowledgements.confirm(command) ?? Promise.resolve(disconnected()),
 };
 
+function searchInWorkspace(id: string, term: string): Found | Promise<Found> {
+  const runtime = runtimes.get(id);
+  const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });
+  if (runtime === undefined) return failed("The session is not connected");
+  const asked = term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS);
+  if (asked === "") return failed("");
+  failSearches(runtime);
+  const requestId = crypto.randomUUID();
+  return new Promise<Found>((settle) => {
+    const sent = sendFrame(runtime, { type: "session.search", requestId, term: asked });
+    if (sent) runtime.searches.set(requestId, { term: asked, settle });
+    else settle(failed(runtime.state.error ?? "The session is not connected"));
+  });
+}
+
 const sources: Sources = {
   ...workspacesSources,
   ...configSources,
@@ -2177,20 +2192,11 @@ const sources: Sources = {
       ? rulesRefused(change)
       : askRules(runtimes.get(id), change, confirmed);
   },
-  searchSession: ([id, term]) => {
-    const runtime = runtimes.get(id);
-    const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });
-    if (runtime === undefined) return failed("The session is not connected");
-    const asked = term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS);
-    if (asked === "") return failed("");
-    failSearches(runtime);
-    const requestId = crypto.randomUUID();
-    return new Promise<Found>((settle) => {
-      const sent = sendFrame(runtime, { type: "session.search", requestId, term: asked });
-      if (sent) runtime.searches.set(requestId, { term: asked, settle });
-      else settle(failed(runtime.state.error ?? "The session is not connected"));
-    });
-  },
+  searchSession: async ([scope, query]) => ({
+    ...(await searchInWorkspace(scope, query)),
+    scope,
+    query,
+  }),
 };
 
 function currentAttemptCounted(runtime: Runtime, attempt: number): void {

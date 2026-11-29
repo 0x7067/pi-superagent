@@ -92,11 +92,6 @@ members App
     targetEntry = 0
     let url = scopePath(scopeId, `/chat/${id}`)
     nav = routeView(top(nav).name) == "chat" ? replace(nav, url) : go(nav, url)
-  // The sheet of every bot, at a section when the running line opened it.
-  action openAll(at: string)
-    haptic("selection")
-    sheetTall = at != ""
-    nav = push(nav, scopePath(scopeId, "/all") + (at == "" ? "" : `?at=${at}`))
   action pagesDragged
     if not swiping
       heldChips = freshChips

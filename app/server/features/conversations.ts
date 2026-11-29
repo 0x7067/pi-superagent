@@ -90,7 +90,12 @@ const SAID: Readonly<Record<string, Readonly<Record<number, string>>>> = {
   "s-many": { 1: "Started a bot for it, Rate limit." },
 };
 
+const emptySearchWorkspaces = new Set<string>();
+
 export const conversations: Feature = {
+  select() {
+    emptySearchWorkspaces.clear();
+  },
   rows: (socket: Socket) =>
     conversationsOf(socket).map((row) => {
       const said = SAID[socket.data.id]?.[row.id];
@@ -140,6 +145,10 @@ export const conversations: Feature = {
   },
   commands: {
     "session.search"(socket, command, result) {
+      if (emptySearchWorkspaces.has(socket.data.workspace)) {
+        send(socket, { ...result, ok: true, matches: [] });
+        return;
+      }
       // "disk" is found twice, "many" in more messages than are listed, "broken" fails, anything else is in no message.
       const term = String(command.term).toLowerCase();
       if (term === "broken") {
@@ -252,6 +261,11 @@ export const conversations: Feature = {
   },
   open: [
     (request, { url }) => {
+      const emptySearch = /^\/test\/search\/empty\/([^/]+)$/.exec(url.pathname);
+      if (request.method === "POST" && emptySearch?.[1] !== undefined) {
+        emptySearchWorkspaces.add(decodeURIComponent(emptySearch[1]));
+        return json({ ok: true });
+      }
       const opened = /^\/test\/opened\/(\d+)$/.exec(url.pathname);
       if (opened !== null && request.method === "GET") {
         const holds = lastOpened === Number(opened[1]);
