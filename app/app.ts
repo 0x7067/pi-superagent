@@ -54,14 +54,12 @@ import {
   MAIN_BOT_PICTURE,
   daysLabel,
   defaultBotPicture,
-  isBotPicture,
   VOICE_REFUSALS,
   voiceLength,
   voiceType,
   parseServerEventEnvelope,
   type ActivityGraph,
   type ApprovalCard,
-  type ChatManageAction,
   type ClientCommand,
   type ConversationSummary,
   type PromptImage,
@@ -75,6 +73,7 @@ import { appsSources } from "./data/apps.ts";
 import { authorized, recordOf, scopeApi, useOrigin } from "./data/http.ts";
 import { computerSources, computerBase, computerUrl } from "./data/computer.ts";
 import { configSources, dollars } from "./data/config.ts";
+import { conversationSources } from "./data/conversations.ts";
 import { devicesSources } from "./data/devices.ts";
 import { hooksSources } from "./data/hooks.ts";
 import { imagesSources, imageType, photosOf, toBase64 } from "./data/images.ts";
@@ -117,9 +116,7 @@ type Runtime = {
   views: Map<number, ConversationView>;
   windows: Map<number, TranscriptRanges>;
   pages: Map<string, PendingPage>;
-  chats: Map<string, { settle: (made: Made) => void }>;
   readonly acknowledgements: CommandAcknowledgements;
-  forks: Map<string, (forked: Result<"forkMessage">) => void>;
   readonly pageFrames: PageFrames;
   outbox: CommandOutbox;
   /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
@@ -169,9 +166,7 @@ const newRuntime = (conversation: number, username: string, scope: string): Runt
     views: new Map(),
     windows: new Map(),
     pages: new Map(),
-    chats: new Map(),
     acknowledgements: new CommandAcknowledgements((command) => sendFrame(runtime, command)),
-    forks: new Map(),
     pageFrames: new PageFrames(origin),
     outbox: new CommandOutbox(),
     probes: new Set(),
@@ -354,31 +349,9 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
       showView(runtime, parsed.conversationId, applyImmutable(view, parsed.ops));
     return;
   }
-  if (parsed.type === "command.result" && parsed.command === "conversation.create") {
-    const pending = runtime.chats.get(parsed.requestId);
-    runtime.chats.delete(parsed.requestId);
-    if (pending === undefined) return;
-    pending.settle(
-      parsed.ok
-        ? { ok: true, conversationId: parsed.conversationId ?? 0, error: "" }
-        : { ok: false, conversationId: 0, error: parsed.error.message },
-    );
-    return;
-  }
   if (parsed.type === "command.result" && runtime.acknowledgements.receive(parsed)) return;
   if (parsed.type === "command.result" && parsed.command === "library.grant") {
     runtime.pageFrames.accept(parsed.requestId, parsed.ok ? parsed.grant : undefined);
-    return;
-  }
-  if (parsed.type === "command.result" && parsed.command === "fork.submit") {
-    const settle = runtime.forks.get(parsed.requestId);
-    runtime.forks.delete(parsed.requestId);
-    if (settle === undefined) return;
-    if (!parsed.ok) {
-      settle({ ok: false, conversationId: 0, error: parsed.error.message });
-      return;
-    }
-    settle({ ok: true, conversationId: parsed.conversationId ?? 0, error: "" });
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
@@ -569,22 +542,6 @@ const eventOf = (
   if (failed !== null)
     return { label, tone: "failed", text: said.slice(failed[0].length), url: "" };
   return { label, tone: "", text: said, url: "" };
-};
-
-/** A chat asked for on a socket that dropped is not made: the person taps again once it is back. */
-const failChats = (runtime: Runtime): void => {
-  for (const { settle } of runtime.chats.values()) {
-    settle({ ok: false, conversationId: 0, error: "The session is not connected" });
-  }
-  runtime.chats.clear();
-  runtime.acknowledgements.drop();
-};
-
-/** Settles every fork waiting for an answer with the reason it got none: a lost socket answers none of them. */
-const failForks = (runtime: Runtime, reason: string): void => {
-  for (const settle of runtime.forks.values())
-    settle({ ok: false, conversationId: 0, error: reason });
-  runtime.forks.clear();
 };
 
 /** A person's words without the quote they answer: the quote a message opens with, and its remaining paragraphs. */
@@ -1484,41 +1441,6 @@ const BAD_LINK = "not a conversation";
 
 const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
 
-/** A chat the Worker made: its conversation id, or why it made none. */
-type Made = Omit<Result<"createChat">, "scope">;
-
-const createChat = (
-  scope: string,
-  command: Extract<UnsentCommand, { type: "conversation.create" }>,
-): Result<"createChat"> | Promise<Result<"createChat">> => {
-  const runtime = runtimes.get(scope);
-  const failed = (error: string): Result<"createChat"> => ({
-    scope,
-    ok: false,
-    conversationId: 0,
-    error,
-  });
-  if (runtime === undefined) return failed("The session is not connected");
-  const requestId = crypto.randomUUID();
-  return new Promise((resolve) => {
-    if (!sendFrame(runtime, { ...command, requestId })) {
-      resolve(failed(runtime.state.error ?? "The session is not connected"));
-      return;
-    }
-    runtime.chats.set(requestId, { settle: (made) => resolve({ scope, ...made }) });
-  });
-};
-
-/** The app waits for the Worker's receipt before showing a chat management action as done. */
-const manage = async (scope: string, conversationId: number, action: ChatManageAction) => {
-  const reply = await commands.confirm(scope, {
-    type: "conversation.manage",
-    conversationId,
-    action,
-  });
-  return { scope, ...reply };
-};
-
 /**
  * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
  * app sent would wait forever and the composer would stay read-only; dropping it here hands the wait to the reconnect,
@@ -1530,8 +1452,7 @@ const dropConnection = (runtime: Runtime, attempt: number): void => {
   runtime.connection = { kind: "lost" };
   runtime.pages.clear();
   runtime.probes.clear();
-  // A chat asked for on this socket is not made: the person taps again once the connection is back.
-  failChats(runtime);
+  runtime.acknowledgements.drop();
   if (runtime.countedAttempt !== attempt) {
     runtime.failures += 1;
     runtime.countedAttempt = attempt;
@@ -1596,8 +1517,7 @@ const follow = (
         current.pages.clear();
         current.pageFrames.resetConnection();
         current.probes.clear();
-        failChats(current);
-        failForks(current, "The session is not connected");
+        current.acknowledgements.drop();
         const reason = event.type === "close" ? (event.reason ?? "") : "";
         const ended =
           was.kind === "open" && was.ending !== undefined
@@ -1796,40 +1716,6 @@ const sources: Sources = {
     }
   },
   /**
-   * Forks one message into a conversation of its own. The direction is required, so a fork with none starts nothing; the server's refusal is
-   * the app's own error line.
-   */
-  forkMessage: ([id, conversationId, entryId, direction]) => {
-    const runtime = runtimes.get(id);
-    const refuse = (message: string): Result<"forkMessage"> => ({
-      ok: false,
-      conversationId: 0,
-      error: message,
-    });
-    if (runtime === undefined) return refuse("The session is not connected");
-    const wanted = direction.trim();
-    if (wanted === "") return refuse("Say what should be different before forking");
-    if (wanted.length > MAX_PROMPT_CHARACTERS)
-      return refuse(
-        `A direction cannot exceed ${MAX_PROMPT_CHARACTERS.toLocaleString()} characters`,
-      );
-    if (entryId < 1) return refuse("That message cannot be forked");
-    const requestId = crypto.randomUUID();
-    return new Promise((resolve) => {
-      runtime.forks.set(requestId, resolve);
-      const sent = sendFrame(runtime, {
-        type: "fork.submit",
-        requestId,
-        conversationId,
-        entryId,
-        direction: wanted,
-      });
-      if (sent) return;
-      runtime.forks.delete(requestId);
-      resolve({ ok: false, conversationId: 0, error: runtime.state.error ?? "" });
-    });
-  },
-  /**
    * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
    * only that the frame left: the draft itself comes back in that person's own snapshot.
    */
@@ -1877,32 +1763,6 @@ const sources: Sources = {
     }
     return ack(true);
   },
-  /**
-   * A chat of the person's own in this repository's session: the Worker creates a conversation nothing else owns, and
-   * the chat opens on its first message like the main chat does.
-   */
-  /**
-   * The four verbs on a chat of the person's own. Each is one command with its own action: renaming with no words
-   * clears the name, which hands the chat back to the agent, and deleting is permanent and asks the Worker for
-   * everything it needs to check first.
-   */
-  renameChat: ([id, conversationId, title]) =>
-    manage(id, conversationId, { kind: "rename", title }),
-  archiveChat: ([id, conversationId, archived]) =>
-    manage(id, conversationId, { kind: "archive", archived }),
-  pinChat: ([id, conversationId, pinned]) => manage(id, conversationId, { kind: "pin", pinned }),
-  // A bot's label: its role in a few words; empty words take it away.
-  labelChat: ([id, conversationId, label]) => manage(id, conversationId, { kind: "label", label }),
-  // A bot's picture is one of the set the Worker accepts; the menu offers no other.
-  pictureChat: ([id, conversationId, picture]) =>
-    isBotPicture(picture)
-      ? manage(id, conversationId, { kind: "picture", picture })
-      : { scope: id, ok: false, error: "That picture is not one a bot can wear" },
-  // A group chat of the bots the person picked: the Worker refuses any that is not a bot of the workspace.
-  createGroupChat: ([id, name, members]) =>
-    createChat(id, { type: "conversation.create", ...(name === "" ? {} : { name }), members }),
-  deleteChat: ([id, conversationId]) => manage(id, conversationId, { kind: "delete" }),
-  createChat: ([id, name]) => createChat(id, { type: "conversation.create", name }),
   openConversation: ([id, conversationId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
@@ -1975,6 +1835,15 @@ const sources: Sources = {
     }
     return done(true, true);
   },
+  ...conversationSources((scope) => {
+    const runtime = runtimes.get(scope);
+    return (
+      runtime && {
+        acknowledgements: runtime.acknowledgements,
+        error: () => runtime.state.error,
+      }
+    );
+  }),
   ...approvalRulesSources((scope) => {
     const runtime = runtimes.get(scope);
     return (

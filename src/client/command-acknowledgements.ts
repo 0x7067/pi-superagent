@@ -10,6 +10,8 @@ type ConfirmedType = (typeof confirmedTypes)[number];
 const payloadTypes = [
   "session.search",
   "approval.rules",
+  "conversation.create",
+  "fork.submit",
 ] as const satisfies readonly ResultCommand["type"][];
 const receiptTypes = new Set<ResultCommand["type"]>([...confirmedTypes, ...payloadTypes]);
 

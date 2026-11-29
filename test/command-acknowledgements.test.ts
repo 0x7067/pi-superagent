@@ -121,6 +121,33 @@ describe("socket command acknowledgements", () => {
     await expect(routine).resolves.toEqual({ ok: true, error: "" });
   });
 
+  it("keeps chat creation and fork receipts separate on one socket", async () => {
+    const sent: ResultCommand[] = [];
+    const commands = new CommandAcknowledgements((command) => {
+      sent.push(command);
+      return true;
+    });
+    const create = commands.request({ type: "conversation.create", name: "New bot" });
+    const fork = commands.request({
+      type: "fork.submit",
+      conversationId: 1,
+      entryId: 3,
+      direction: "Try again",
+    });
+    const refusal = {
+      type: "command.result",
+      command: "fork.submit",
+      requestId: sent[1].requestId,
+      ok: false,
+      error: { code: "missing", message: "That message cannot be forked." },
+    } satisfies CommandResult;
+    expect(commands.receive({ ...refusal, requestId: sent[0].requestId })).toBe(true);
+    expect(commands.receive(refusal)).toBe(true);
+    commands.drop();
+    await expect(fork).resolves.toEqual(refusal);
+    await expect(create).resolves.toMatchObject({ ok: false, reason: "disconnected" });
+  });
+
   it("can complete a fresh command after a rejected send or a lost connection", async () => {
     let connected = false;
     const sent: ResultCommand[] = [];
