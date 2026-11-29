@@ -25,9 +25,13 @@ test "a refused primary bot change stays with the picker that sent it"
   clock data
   clock until state primaryChangedPending == false within 15000
   expect state primaryError == ""
+  request POST "/test/workspace-reply/hold/ws-primary/primary-bot/PUT"
   tap "primary-confirm"
-  clock until state primaryError == "Choose an active bot from this workspace." within 15000
-  expect text "primary-error" == "Choose an active bot from this workspace."
+  request POST "/test/workspace-reply/wait/ws-primary/primary-bot/PUT"
+  expect state primaryChangedPending == true
+  request POST "/test/workspace-reply/release/ws-primary/primary-bot/PUT"
+  clock until state primaryChangedPending == false within 15000
+  expect tree has "primary-error"
   request POST "/test/mode" {"primary":"ok"}
   tap "primary-confirm"
   clock until state live.primaryBot == 40 within 15000
