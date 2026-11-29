@@ -36,6 +36,7 @@ import {
   type LibraryItemSummary,
   type ScheduledSummary,
   type SpendSummary,
+  type SettingsSummary,
   type SecureFormSummary,
   type QueuedInput,
   type ServerEvent,
@@ -175,11 +176,7 @@ export interface SessionState {
    */
   readonly draft?: Draft;
   /** The workspace's settings a person set; absent while there are none. */
-  readonly config?: {
-    readonly keys: readonly string[];
-    readonly by: string;
-    readonly at: number;
-  };
+  readonly config?: SettingsSummary;
   readonly error?: string;
 }
 

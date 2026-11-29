@@ -725,6 +725,15 @@ export interface ScheduledRun {
 
 /** How many runs a routine's history keeps: its most recent, as Grok Bot keeps 20 run records for each routine. */
 export const MAX_SCHEDULED_RUNS = 20;
+/** The override published in a workspace snapshot. */
+export interface SettingsSummary {
+  /** The keys the override sets. */
+  readonly keys: readonly string[];
+  readonly by: string;
+  /** When the person set it, in Unix milliseconds. */
+  readonly at: number;
+}
+
 /** The week's model spend against the workspace's weekly pool, as the app shows it. */
 export interface SpendSummary {
   /** What the week has spent, in US dollars. */
@@ -2120,9 +2129,7 @@ const isPlainResult = (command: RegisteredResultType): command is PlainResultCom
   resultReaders[command] === null;
 
 /** The config override a snapshot states, or `undefined` when it states none. */
-function parseConfigOverride(
-  value: unknown,
-): { keys: readonly string[]; by: string; at: number } | undefined {
+function parseConfigOverride(value: unknown): SettingsSummary | undefined {
   if (!isRecord(value) || !Array.isArray(value.keys) || typeof value.by !== "string") {
     return undefined;
   }

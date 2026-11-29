@@ -1,6 +1,7 @@
 // Settings → Configuration: the workspace's config override and its weekly spend pool.
 import type { Result, Sources } from "../app.contract.d.ts";
-import { authorized, listOf, origin, recordOf, scopeApi, textOf } from "./http.ts";
+import type { SettingsSummary, SpendSummary } from "../shared/protocol.ts";
+import { authorized, listOf, objectOf, origin, recordOf, scopeApi, textOf } from "./http.ts";
 
 type ConfigView = Result<"readConfig">;
 type WorkspaceReply = Result<"saveConfig">;
@@ -16,15 +17,9 @@ const emptyConfig = (scope: string, error: string): ConfigView => ({
 });
 
 const configOf = (scope: string, body: unknown): ConfigView => {
-  const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-  const file =
-    typeof record.file === "object" && record.file !== null
-      ? (record.file as Record<string, unknown>)
-      : {};
-  const override =
-    typeof record.override === "object" && record.override !== null
-      ? (record.override as Record<string, unknown>)
-      : {};
+  const record = objectOf(body);
+  const file = objectOf(record.file);
+  const override = objectOf(record.override);
   return {
     scope,
     ok: record.ok !== false && record.error === undefined,
@@ -93,13 +88,7 @@ const writeSpend = async (
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (response.ok) return { scope, ok: true, error: "" };
-    const stated =
-      typeof body === "object" && body !== null && "error" in body ? body.error : undefined;
-    return {
-      scope,
-      ok: false,
-      error: typeof stated === "string" && stated !== "" ? stated : "The pool was refused.",
-    };
+    return { scope, ok: false, error: textOf(objectOf(body).error) || "The pool was refused." };
   } catch {
     return { scope, ok: false, error: "Could not reach the session." };
   }
@@ -113,7 +102,36 @@ const dollarsOf = (text: string): number | undefined => {
 };
 
 /** An amount of US dollars as a person reads it: `$12.40`. */
-export const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
+const dollars = (usd: number): string => `$${usd.toFixed(2)}`;
+
+/** Projects the settings and spend the session published to the workspace. */
+export const settingsView = (
+  config: SettingsSummary | undefined,
+  spend: SpendSummary | undefined,
+): Pick<
+  Result<"follow">,
+  | "configKeys"
+  | "configBy"
+  | "configSince"
+  | "spendOn"
+  | "spendUsed"
+  | "spendPool"
+  | "spendLeft"
+  | "spendResetAt"
+> => {
+  const used = spend?.usedUsd ?? 0;
+  const pool = spend?.poolUsd ?? 0;
+  return {
+    configKeys: config?.keys.join(", ") ?? "",
+    configBy: config?.by ?? "",
+    configSince: config?.at ?? 0,
+    spendOn: spend?.poolUsd !== undefined,
+    spendUsed: dollars(used),
+    spendPool: dollars(pool),
+    spendLeft: dollars(Math.max(0, pool - used)),
+    spendResetAt: spend?.resetAt ?? 0,
+  };
+};
 
 export const configSources = {
   readConfig: ([token, scope]) => readConfig(token, scope),

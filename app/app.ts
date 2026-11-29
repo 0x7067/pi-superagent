@@ -47,7 +47,7 @@ import { approvalRulesSources } from "./data/approval-rules.ts";
 import { appsSources } from "./data/apps.ts";
 import { authorized, scopeApi, useOrigin } from "./data/http.ts";
 import { computerSources, computerBase, computerUrl } from "./data/computer.ts";
-import { configSources, dollars } from "./data/config.ts";
+import { configSources, settingsView } from "./data/config.ts";
 import { conversationLabel, conversationRows, conversationSources } from "./data/conversations.ts";
 import { devicesSources } from "./data/devices.ts";
 import { hooksSources } from "./data/hooks.ts";
@@ -523,14 +523,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     })),
     draftSeq: runtime.draftSeq,
     workspaceResetSeq: runtime.workspaceResetSeq,
-    configKeys: state.config?.keys.join(", ") ?? "",
-    configBy: state.config?.by ?? "",
-    configSince: state.config?.at ?? 0,
-    spendOn: state.spend?.poolUsd !== undefined,
-    spendUsed: dollars(state.spend?.usedUsd ?? 0),
-    spendPool: dollars(state.spend?.poolUsd ?? 0),
-    spendLeft: dollars(Math.max(0, (state.spend?.poolUsd ?? 0) - (state.spend?.usedUsd ?? 0))),
-    spendResetAt: state.spend?.resetAt ?? 0,
+    ...settingsView(state.config, state.spend),
     ...activityView(state.activity, state.conversations),
     scheduled: scheduledView(state.scheduled),
     library: libraryView(state.library, origin, runtime.pageFrames),
