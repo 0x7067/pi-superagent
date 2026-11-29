@@ -418,7 +418,18 @@ describe("deleting a workspace", () => {
     expect((await remove(ana, id)).status).toBe(404);
   });
 
-  it("rearms a marked workspace deletion whose alarm was lost", async () => {
+  it.each([
+    {
+      trigger: "repeat DELETE",
+      rearm: async (ana: ReturnType<typeof as>, id: WorkspaceId) => {
+        expect((await remove(ana, id)).status).toBe(202);
+      },
+    },
+    {
+      trigger: "directory startup",
+      rearm: () => evictDurableObject(workspaceDirectory(env)),
+    },
+  ])("rearms a marked workspace deletion whose alarm was lost on $trigger", async ({ rearm }) => {
     const ana = as(person());
     const id = await create(ana);
     const { nimbus } = names(id);
@@ -430,8 +441,7 @@ describe("deleting a workspace", () => {
       await state.storage.deleteAlarm();
     });
 
-    expect((await remove(ana, id)).status).toBe(202);
-    await evictDurableObject(directory);
+    await rearm(ana, id);
     expect(await directory.workspaceState(id)).toBe("deleting");
     await nimbus.unavailable(false);
     expect(await runDurableObjectAlarm(directory)).toBe(true);
