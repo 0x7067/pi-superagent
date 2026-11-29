@@ -19,16 +19,15 @@ const control: CommandHandler<"schedule.cancel" | "schedule.pause" | "schedule.r
   socket,
   command,
 ) => {
+  const target =
+    command.routineId === undefined ? command.scheduleId : { routineId: command.routineId };
   if (command.type === "schedule.cancel") {
-    await cancelInstruction(host.harness, command.scheduleId, BACKGROUND_CONTEXT);
+    await cancelInstruction(host.harness, target, BACKGROUND_CONTEXT);
   } else if (command.type === "schedule.pause") {
-    await host.harness.commit((tx) => pauseInstruction(tx, command.scheduleId), BACKGROUND_CONTEXT);
+    await host.harness.commit((tx) => pauseInstruction(tx, target), BACKGROUND_CONTEXT);
   } else {
     const now = Date.now();
-    await host.harness.commit(
-      (tx) => resumeInstruction(tx, command.scheduleId, now),
-      BACKGROUND_CONTEXT,
-    );
+    await host.harness.commit((tx) => resumeInstruction(tx, target, now), BACKGROUND_CONTEXT);
     await host.arm({ ...host.harness.wake(), active: true });
   }
   answer(host, socket, command);

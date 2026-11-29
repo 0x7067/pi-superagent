@@ -15,13 +15,14 @@ import {
   workspaceSockets,
   type Command,
   type Feature,
+  type FixtureCommand,
   type Socket,
 } from "../core.ts";
 
 /** Two scheduled instructions: one that recurs and one that happens once. */
 const scheduledTwo = (state: ScheduleState) => [
   {
-    id: "sch1",
+    id: state.occurrence,
     title: "Dependency check",
     // A routine on chosen days: Wednesday 15 November 2023, 08:00 in Lisbon, and Monday to Friday at that time.
     nextAt: 1_700_035_200_000,
@@ -50,6 +51,7 @@ const scheduledTwo = (state: ScheduleState) => [
 ];
 
 type ScheduleState = {
+  occurrence: string;
   cancelled: Set<string>;
   paused: Set<string>;
   tested: Set<string>;
@@ -61,7 +63,7 @@ let lastCancelled = "";
 function schedulesIn(workspace: string): ScheduleState {
   let state = schedules.get(workspace);
   if (state === undefined) {
-    state = { cancelled: new Set(), paused: new Set(), tested: new Set() };
+    state = { occurrence: "sch1", cancelled: new Set(), paused: new Set(), tested: new Set() };
     schedules.set(workspace, state);
   }
   return state;
@@ -197,11 +199,25 @@ const busyGraph = (step: number): unknown => {
   };
 };
 
+function occurrenceOf(
+  state: ScheduleState,
+  command: FixtureCommand<"schedule.cancel" | "schedule.pause" | "schedule.resume">,
+): string | undefined {
+  return command.routineId === undefined
+    ? command.scheduleId
+    : scheduledTwo(state).find(
+        (each) => each.routine === command.routineId && !state.cancelled.has(each.id),
+      )?.id;
+}
+
 /** schedule.pause and schedule.resume. */
 const pauseOrResume: Command<"schedule.pause" | "schedule.resume"> = (socket, command, result) => {
   const state = schedulesIn(socket.data.workspace);
-  if (command.type === "schedule.pause") state.paused.add(command.scheduleId);
-  else state.paused.delete(command.scheduleId);
+  const occurrence = occurrenceOf(state, command);
+  if (occurrence !== undefined) {
+    if (command.type === "schedule.pause") state.paused.add(occurrence);
+    else state.paused.delete(occurrence);
+  }
   send(socket, { ...result, ok: true });
   publishSchedules(socket, state);
 };
@@ -232,8 +248,11 @@ export const activity: Feature = {
     },
     "schedule.cancel"(socket, command, result) {
       const state = schedulesIn(socket.data.workspace);
-      lastCancelled = command.scheduleId;
-      state.cancelled.add(lastCancelled);
+      const occurrence = occurrenceOf(state, command);
+      if (occurrence !== undefined) {
+        lastCancelled = occurrence;
+        state.cancelled.add(occurrence);
+      }
       send(socket, { ...result, ok: true });
       publishSchedules(socket, state);
     },
@@ -258,14 +277,18 @@ export const activity: Feature = {
     },
     (request, { url }) => {
       if (url.pathname === "/test/scheduled" && request.method === "POST") {
-        return request.json().then((body: { scheduled: "none" | "two" }) => {
-          for (const socket of sockets) {
-            const scheduled =
-              body.scheduled === "none" ? [] : scheduledLeft(schedulesIn(socket.data.workspace));
-            send(socket, { type: "session.scheduled", scheduled });
-          }
-          return json({ ok: true });
-        });
+        return request
+          .json()
+          .then((body: { scheduled: "none" | "two"; occurrence?: string; publish?: boolean }) => {
+            for (const socket of sockets) {
+              const state = schedulesIn(socket.data.workspace);
+              if (body.occurrence !== undefined) state.occurrence = body.occurrence;
+              if (body.publish === false) continue;
+              const scheduled = body.scheduled === "none" ? [] : scheduledLeft(state);
+              send(socket, { type: "session.scheduled", scheduled });
+            }
+            return json({ ok: true });
+          });
       }
       return undefined;
     },

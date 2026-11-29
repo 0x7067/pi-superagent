@@ -1,0 +1,43 @@
+// covers: activity details routines
+
+test "Cancel in Activity follows a recurring routine after its occurrence advances"
+  at "/repo"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.0.id == "sch1" within 15000
+  tap "nav-activity"
+  clock settle
+  tap "scheduled-sch1" contextmenu
+  expect text "scheduled-menu-cancel" == "Cancel instruction"
+  request POST "/test/scheduled" {"scheduled": "two", "occurrence": "sch-next"}
+  clock until state live.scheduled.0.id == "sch-next" within 15000
+  tap "scheduled-menu-cancel"
+  clock data
+  request GET "/test/cancelled/sch-next"
+  expect tree missing "scheduled-sch-next"
+  expect tree has "scheduled-sch2"
+
+test "Delete in Details follows the routine even while the browser still has the old occurrence"
+  at "/repo/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.scheduled.0.id == "sch1" within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "routine-sch-1"
+  tap "routine-delete"
+  clock settle
+  expect tree has "routine-delete-confirm"
+  request POST "/test/scheduled" {"scheduled": "two", "occurrence": "sch-next", "publish": false}
+  expect state live.scheduled.0.id == "sch1"
+  tap "routine-delete-confirm"
+  clock data
+  request GET "/test/cancelled/sch-next"
+  clock until state live.scheduled.length == 1 within 15000
+  expect tree missing "routine-sch-1"

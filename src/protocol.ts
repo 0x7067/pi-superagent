@@ -895,12 +895,13 @@ export type ClientCommand =
     }
   | {
       /**
-       * Cancel, pause or resume one scheduled instruction of the session, by the id the Activity list shows. A paused
-       * instruction does not run until resumed; a recurring one resumes at its next occurrence after now.
+       * Cancel, pause or resume a routine. Current clients send its stable ID; the occurrence ID remains for older clients.
+       * A paused instruction does not run until resumed; a recurring one resumes at its next occurrence after now.
        */
       readonly type: "schedule.cancel" | "schedule.pause" | "schedule.resume";
       readonly requestId: string;
       readonly scheduleId: string;
+      readonly routineId?: string;
     }
   | {
       /** Run the current instruction once now, by its routine's stable ID. */
@@ -1887,7 +1888,17 @@ export function parseClientCommand(message: string): ClientCommand {
           `scheduleId cannot exceed ${MAX_SCHEDULE_ID_CHARACTERS} characters`,
         );
       }
-      return { type: value.type, requestId, scheduleId: value.scheduleId };
+      const schedule = { requestId, scheduleId: value.scheduleId };
+      if (value.type === "schedule.test" || value.routineId === undefined)
+        return { type: value.type, ...schedule };
+      if (
+        typeof value.routineId !== "string" ||
+        value.routineId.trim().length === 0 ||
+        value.routineId.length > MAX_SCHEDULE_ID_CHARACTERS
+      ) {
+        throw new InvalidClientCommand("routineId must name a scheduled routine");
+      }
+      return { type: value.type, ...schedule, routineId: value.routineId };
     }
     case "library.manage": {
       if (

@@ -599,8 +599,6 @@ component App
   resource list = listSessions(token, scopeId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
-  mutation cancelled as shape Ack
-  mutation pausedSchedule as shape Ack
   mutation opened as shape Ack then afterOpened
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon

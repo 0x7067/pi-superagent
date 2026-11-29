@@ -990,20 +990,41 @@ export async function stopDelivery(
   await harness.abortTask(delivery.taskId, context);
 }
 
+type InstructionTarget = string | { readonly routineId: string };
+
+const matchesInstruction = (
+  instruction: ScheduledInstruction,
+  target: InstructionTarget,
+): boolean =>
+  typeof target === "string"
+    ? instruction.id === target
+    : routineOf(instruction) === target.routineId;
+
+function findDelivery(
+  deliveries: readonly LiveDelivery[],
+  target: InstructionTarget,
+): LiveDelivery | undefined {
+  if (typeof target === "string")
+    return deliveries.find(({ instruction }) => matchesInstruction(instruction, target));
+  // The next occurrence can wait while this one runs. A routine control applies to the waiting one first.
+  const matches = deliveries.filter(
+    ({ instruction, cancelled }) => !cancelled && matchesInstruction(instruction, target),
+  );
+  return matches.find(({ delivering }) => !delivering) ?? matches[0];
+}
+
 /**
- * A person's cancel, by instruction id, across the session: true when something was stopped. A paused instruction is
+ * A person's cancel, by routine or occurrence, across the session: true when something was stopped. A paused instruction is
  * cancelled by dropping it from the paused ones, and its delivery, if one still waits, ends as any other.
  */
 export async function cancelInstruction(
   harness: Harness,
-  scheduleId: string,
+  target: InstructionTarget,
   context: Context,
 ): Promise<boolean> {
   const [wasPaused, found] = await harness.commit(async (tx) => {
-    const unpaused = removePaused(await tx.doc(PausedSchedules), scheduleId);
-    const live = (await liveDeliveries(tx)).find(
-      ({ instruction }) => instruction.id === scheduleId,
-    );
+    const unpaused = removePaused(await tx.doc(PausedSchedules), target);
+    const live = findDelivery(await liveDeliveries(tx), unpaused?.id ?? target);
     const cancelled = live?.instruction ?? unpaused;
     if (cancelled !== undefined) await forgetRoutine(tx, cancelled);
     return [unpaused !== undefined, live] as const;
@@ -1016,12 +1037,12 @@ export async function cancelInstruction(
 /** Drops one paused instruction from the document; the instruction as it was paused, or `undefined`. */
 export const removePaused = (
   paused: { paused: ScheduledInstruction[] },
-  scheduleId: string,
+  target: InstructionTarget,
   conversationId?: ConversationId,
 ): ScheduledInstruction | undefined => {
   const index = paused.paused.findIndex(
     (each) =>
-      each.id === scheduleId &&
+      matchesInstruction(each, target) &&
       (conversationId === undefined || each.conversationId === conversationId),
   );
   if (index === -1) return undefined;
@@ -1047,24 +1068,25 @@ export type PauseOutcome =
  */
 export async function pauseInstruction(
   tx: Tx,
-  scheduleId: string,
+  requested: InstructionTarget,
   conversationId?: ConversationId,
 ): Promise<PauseOutcome> {
   const paused = await tx.doc(PausedSchedules);
-  const mine = (id: string) =>
+  const mine = (target: InstructionTarget) =>
     paused.paused.find(
       (each) =>
-        each.id === id && (conversationId === undefined || each.conversationId === conversationId),
+        matchesInstruction(each, target) &&
+        (conversationId === undefined || each.conversationId === conversationId),
     );
-  const already = mine(scheduleId);
+  const already = mine(requested);
   if (already !== undefined) return { kind: "already", instruction: copyInstruction(already) };
   const live = (await liveDeliveries(tx, conversationId)).filter(({ cancelled }) => !cancelled);
-  const found = live.find(({ instruction }) => instruction.id === scheduleId);
+  const found = findDelivery(live, requested);
   if (found === undefined) return { kind: "missing" };
   let target = found;
   if (found.delivering) {
     const successorId = (await tx.doc(ScheduleDeliveries)).active.find(
-      (entry) => entry.scheduleId === scheduleId,
+      (entry) => entry.scheduleId === found.instruction.id,
     )?.successor?.id;
     const successor = live.find(({ instruction }) => instruction.id === successorId);
     if (successor === undefined || successor.delivering) return { kind: "running-once" };
@@ -1101,14 +1123,15 @@ export type ResumeOutcome =
  */
 export async function resumeInstruction(
   tx: Tx,
-  scheduleId: string,
+  target: InstructionTarget,
   now: number,
   conversationId?: ConversationId,
 ): Promise<ResumeOutcome> {
-  const resumed = removePaused(await tx.doc(PausedSchedules), scheduleId, conversationId);
-  const live = (await liveDeliveries(tx, conversationId)).find(
-    ({ instruction, cancelled }) => instruction.id === scheduleId && !cancelled,
+  const resumed = removePaused(await tx.doc(PausedSchedules), target, conversationId);
+  const deliveries = (await liveDeliveries(tx, conversationId)).filter(
+    ({ cancelled }) => !cancelled,
   );
+  const live = findDelivery(deliveries, resumed?.id ?? target);
   if (resumed === undefined) {
     return live === undefined
       ? { kind: "missing" }
