@@ -10,14 +10,25 @@
 // each time, as the Worker does. A prompt.submit naming an embedded page the Library holds lands in Main's conversation marked as from
 // the page, as the Worker's admitPageMessage writes it, and /test/prompt/<n>/page <id>/<text> then holds.
 //   POST /test/publish {"id": "p50", "post": string, "repeat": n}  publishes the page (again): a new snapshot, which
-//                                           posts `post` repeated n times from then on; every socket gets the Library.
+//                                           posts `post` repeated n times from then on; the repository's sockets get the Library.
 //   GET  /api/pages/<id>                    303 to the page's grant, as src/pages-route.ts answers a signed-in open.
-//   GET  /api/p/repo/<grant>/               the page, under the Worker's sandbox CSP, with no sign-in in any mode. The
+//   GET  /api/p/<workspace>/<grant>/               the page, under the Worker's sandbox CSP, with no sign-in in any mode. The
 //                                           fixture is not the web app's origin, so it leaves out `frame-ancestors`
 //                                           unless POST /test/mode {"frameAncestors"} names one.
 //                                           GET /test/received/page.<id>/<n> counts its loads; an expired grant is 404.
 //   POST /test/grant-clock {"advance": ms}  moves the session's clock on, so the grants minted before run low.
-import { cors, json, mode, received, send, sockets, type Feature, type Socket } from "../core.ts";
+import { PAGE_ROUTE, pagePath, pageWorkspace } from "../../../src/page-paths.ts";
+import { GRANT_TTL_MS } from "../../../src/protocol.ts";
+import {
+  cors,
+  json,
+  mode,
+  received,
+  send,
+  workspaceSockets,
+  type Feature,
+  type Socket,
+} from "../core.ts";
 
 /** The Library of s-library, as the Worker lists it; library.manage changes it for the rest of the test. */
 export type FixtureLibraryItem = {
@@ -60,25 +71,23 @@ export const RELEASE_NOTES_PAGE: FixtureLibraryItem = {
   embed: true,
   version: 1,
 };
-/** What each embedded page's current snapshot posts to its parent; /test/publish changes it with a new snapshot. */
-const embeddedPosts = new Map<string, string>();
-const firstPosts = (): void => {
-  embeddedPosts.clear();
-  embeddedPosts.set(EMBEDDED_PAGE.id, "Mark step 2 done");
-  embeddedPosts.set(RELEASE_NOTES_PAGE.id, "Approve the notes");
+type LibraryState = {
+  items: FixtureLibraryItem[];
+  posts: Map<string, string>;
+  grants: Map<string, { itemId: string; expires: number }>;
+  shares: number;
 };
-/**
- * The grant the app frames an embedded page's snapshot from, as the Worker's library.grant answers it: each answer is a
- * new one, good for twelve hours (GRANT_TTL_MS in src/protocol.ts) on the session's clock, which POST /test/grant-clock
- * moves on.
- */
-const GRANT_TTL = 12 * 60 * 60 * 1000;
-let grantClock = 4_102_444_800_000 - GRANT_TTL;
+
+let grantClock = 4_102_444_800_000 - GRANT_TTL_MS;
 let grantsIssued = 0;
-const embeddedGrant = (item: FixtureLibraryItem): string => {
-  grantsIssued += 1;
-  return `/api/p/repo/${item.id}.${grantClock + GRANT_TTL + grantsIssued}.v${item.version ?? 0}/`;
-};
+
+function embeddedGrant(workspace: string, library: LibraryState, item: FixtureLibraryItem): string {
+  const expires = grantClock + GRANT_TTL_MS + ++grantsIssued;
+  const capability = `${item.id}.${expires}.v${item.version ?? 0}`;
+  library.grants.set(capability, { itemId: item.id, expires });
+  return pagePath(workspace || undefined, capability);
+}
+
 /** A page itself: one button, and a script that posts its message twice as it loads and on each press. */
 const embeddedHtml = (title: string, post: string): string =>
   `<!doctype html><meta charset="utf-8"><title>${title}</title>` +
@@ -86,7 +95,7 @@ const embeddedHtml = (title: string, post: string): string =>
   `<button id="done">${title}</button><script>const text=${JSON.stringify(post)};` +
   'const post=()=>{parent.postMessage(text,"*");parent.postMessage(text,"*")};post();' +
   'document.getElementById("done").addEventListener("click",post)</script>';
-const libraryThree = (): FixtureLibraryItem[] => [
+const libraryThree = (workspace: string): FixtureLibraryItem[] => [
   {
     id: "p31",
     kind: "page",
@@ -95,8 +104,8 @@ const libraryThree = (): FixtureLibraryItem[] => [
     bot: "Main",
     at: 1_700_000_000_000,
     updatedAt: 1_700_040_000_000,
-    open: "/api/pages/p31",
-    shared: "/api/p/repo/sharedtoken31/",
+    open: openPath(workspace, "p31"),
+    shared: pagePath(workspace || undefined, "sharedtoken31"),
   },
   {
     id: "p24",
@@ -106,7 +115,7 @@ const libraryThree = (): FixtureLibraryItem[] => [
     bot: "Research",
     at: 1_699_900_000_000,
     updatedAt: 1_699_950_000_000,
-    open: "/api/pages/p24",
+    open: openPath(workspace, "p24"),
   },
   {
     id: "p12",
@@ -116,35 +125,64 @@ const libraryThree = (): FixtureLibraryItem[] => [
     bot: "Main",
     at: 1_699_800_000_000,
     updatedAt: 1_699_800_000_000,
-    open: "/api/pages/p12",
+    open: openPath(workspace, "p12"),
   },
 ];
 /** A scenario's Library: s-embed's holds its first embedded page before the others. */
-const libraryFor = (scenario: string): FixtureLibraryItem[] =>
-  scenario === "s-embed" ? [{ ...EMBEDDED_PAGE }, ...libraryThree()] : libraryThree();
-/** The scenario's Library, from selectScenario on. */
-export let library: FixtureLibraryItem[] = [];
+const libraries = new Map<string, LibraryState>();
 let lastLibrary = "";
-let libraryShares = 0;
+
+function openPath(workspace: string, id: string): string {
+  return workspace === "" ? `/api/pages/${id}` : `/api/workspaces/${workspace}/pages/${id}`;
+}
+
+function libraryIn(workspace: string): LibraryState {
+  let library = libraries.get(workspace);
+  if (library === undefined) {
+    const items = libraryThree(workspace);
+    if (mode.scenario === "s-embed")
+      items.unshift({ ...EMBEDDED_PAGE, open: openPath(workspace, EMBEDDED_PAGE.id) });
+    library = {
+      items,
+      posts: new Map([
+        [EMBEDDED_PAGE.id, "Mark step 2 done"],
+        [RELEASE_NOTES_PAGE.id, "Approve the notes"],
+      ]),
+      grants: new Map(),
+      shares: 0,
+    };
+    libraries.set(workspace, library);
+  }
+  return library;
+}
+
+export function embeddedPage(socket: Socket, id: string): FixtureLibraryItem | undefined {
+  if (socket.data.id !== "s-embed") return undefined;
+  return libraryIn(socket.data.workspace).items.find(
+    (item) => item.id === id && item.embed === true,
+  );
+}
 
 export const pages: Feature = {
-  select(scenario) {
-    library = libraryFor(scenario);
-    firstPosts();
+  select() {
+    libraries.clear();
     lastLibrary = "";
-    libraryShares = 0;
   },
-  snapshot: (socket: Socket) =>
-    (socket.data.id === "s-library" ||
-      socket.data.id === "s-details" ||
-      socket.data.id === "s-embed") &&
-    library.length > 0
-      ? { library }
-      : {},
+  workspaceDeleted(workspace) {
+    libraries.delete(workspace);
+  },
+  snapshot(socket) {
+    const { id, workspace } = socket.data;
+    if (id !== "s-library" && id !== "s-details" && id !== "s-embed") return {};
+    const { items } = libraryIn(workspace);
+    return items.length > 0 ? { library: items } : {};
+  },
   commands: {
     "library.grant"(socket, command, result) {
       // As the Worker does over the signed-in socket: the grant that frames the page's current snapshot.
-      const item = library.find((each) => each.id === String(command.itemId));
+      const { workspace } = socket.data;
+      const library = libraryIn(workspace);
+      const item = library.items.find((each) => each.id === command.itemId);
       send(
         socket,
         item === undefined
@@ -153,15 +191,15 @@ export const pages: Feature = {
               ok: false,
               error: { code: "not_found", message: `The Library has no item ${command.itemId}` },
             }
-          : { ...result, ok: true, grant: embeddedGrant(item) },
+          : { ...result, ok: true, grant: embeddedGrant(workspace, library, item) },
       );
     },
     "library.manage"(socket, command, result) {
       // As the Worker does: sharing makes a new link, stopping ends it, removing takes the row away.
-      const id = String(command.itemId);
-      const action = String(command.action);
+      const { itemId: id, action } = command;
+      const library = libraryIn(socket.data.workspace);
       lastLibrary = `${id}/${action}`;
-      const item = library.find((each) => each.id === id);
+      const item = library.items.find((each) => each.id === id);
       if (item === undefined) {
         send(socket, {
           ...result,
@@ -171,11 +209,12 @@ export const pages: Feature = {
         return;
       }
       if (action === "share" && item.shared === undefined)
-        item.shared = `/api/p/repo/newtoken${++libraryShares}/`;
+        item.shared = pagePath(socket.data.workspace || undefined, `newtoken${++library.shares}`);
       if (action === "unshare") delete item.shared;
-      if (action === "remove") library = library.filter((each) => each.id !== id);
+      if (action === "remove") library.items = library.items.filter((each) => each.id !== id);
       send(socket, { ...result, ok: true });
-      for (const each of sockets) send(each, { type: "session.library", library });
+      for (const each of workspaceSockets(socket.data.workspace, socket.data.id))
+        send(each, { type: "session.library", library: library.items });
     },
   },
   open: [
@@ -189,20 +228,22 @@ export const pages: Feature = {
     },
     (request, { url }) => {
       // A bot publishes an embedded page, or publishes it again: a new snapshot, whose page posts `post` (`repeat` times
-      // over), and the Library sent to every socket after it, as the Worker's publish_page does.
+      // over), and the Library sent to the repository's sockets after it.
       if (url.pathname === "/test/publish" && request.method === "POST") {
         return request.json().then((body: { id?: string; post?: string; repeat?: number }) => {
           const id = body.id ?? EMBEDDED_PAGE.id;
-          const held = library.find((each) => each.id === id);
+          const library = libraryIn("");
+          const held = library.items.find((each) => each.id === id);
           if (held !== undefined) {
             held.version = (held.version ?? 0) + 1;
             held.updatedAt += 1000;
           } else
-            library.unshift({
+            library.items.unshift({
               ...(id === RELEASE_NOTES_PAGE.id ? RELEASE_NOTES_PAGE : EMBEDDED_PAGE),
             });
-          if (body.post !== undefined) embeddedPosts.set(id, body.post.repeat(body.repeat ?? 1));
-          for (const each of sockets) send(each, { type: "session.library", library });
+          if (body.post !== undefined) library.posts.set(id, body.post.repeat(body.repeat ?? 1));
+          for (const each of workspaceSockets("", mode.scenario))
+            send(each, { type: "session.library", library: library.items });
           return json({ ok: true });
         });
       }
@@ -222,14 +263,19 @@ export const pages: Feature = {
       // A published page opens by its grant alone, before any sign-in, as the Worker's PAGE_ROUTE does, until the grant
       // expires; a grant opens the page's current snapshot. The fixture is not the web app's origin, so it leaves out the
       // Worker's `frame-ancestors` unless POST /test/mode {"frameAncestors"} names one.
-      const granted = /^\/api\/p\/repo\/(p\d+)\.(\d+)\.v\d+\/$/.exec(url.pathname);
-      if (granted !== null && request.method === "GET") {
-        const item = library.find((each) => each.id === granted[1] && each.embed === true);
-        if (item === undefined || Number(granted[2]) <= grantClock)
+      const granted = PAGE_ROUTE.exec(url.pathname);
+      if (granted !== null && granted[3] === "/" && request.method === "GET") {
+        const selector = pageWorkspace(granted[1]!);
+        const workspace = selector?.kind === "repo" ? "" : selector?.id;
+        const library = workspace === undefined ? undefined : libraries.get(workspace);
+        const grant = library?.grants.get(granted[2]!);
+        if (library === undefined || grant === undefined || grant.expires <= grantClock)
           return json({ error: "No such page" }, 404);
+        const item = library.items.find((each) => each.id === grant.itemId && each.embed === true);
+        if (item === undefined) return json({ error: "No such page" }, 404);
         // Counted as GET /test/received/page.<id>/<n> reads it: each load of a frame, so a reload shows.
         received.set(`page.${item.id}`, (received.get(`page.${item.id}`) ?? 0) + 1);
-        return new Response(embeddedHtml(item.title, embeddedPosts.get(item.id) ?? ""), {
+        return new Response(embeddedHtml(item.title, library.posts.get(item.id) ?? ""), {
           headers: {
             "Content-Type": "text/html; charset=utf-8",
             "Content-Security-Policy":
@@ -243,17 +289,16 @@ export const pages: Feature = {
     },
   ],
   api: [
-    (request, { path: apiPath }) => {
+    (request, { path: apiPath, workspace = "" }) => {
       // An embedded page's signed-in open redirects to its grant, as src/pages-route.ts answers it behind the sign-in.
       const pageOpen = /^\/api\/pages\/(p\d+)$/.exec(apiPath);
-      const opening =
-        pageOpen === null
-          ? undefined
-          : library.find((each) => each.id === pageOpen[1] && each.embed === true);
-      if (opening !== undefined && request.method === "GET")
+      if (pageOpen === null || request.method !== "GET") return undefined;
+      const library = libraryIn(workspace);
+      const opening = library.items.find((each) => each.id === pageOpen[1] && each.embed === true);
+      if (opening !== undefined)
         return new Response(null, {
           status: 303,
-          headers: { ...cors, Location: embeddedGrant(opening) },
+          headers: { ...cors, Location: embeddedGrant(workspace, library, opening) },
         });
       return undefined;
     },

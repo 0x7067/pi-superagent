@@ -5,7 +5,7 @@ import { conversationState } from "../conversation-state.ts";
 import { json, send, sayInRow, sendWorkspaceSnapshot, type Feature } from "../core.ts";
 import { append, assistant, image, stamp, user } from "../entries.ts";
 import { defaultBotPicture } from "./chats.ts";
-import { library } from "./library.ts";
+import { embeddedPage } from "./library.ts";
 import { setSendStage, view } from "./transcripts.ts";
 
 let lastPrompt: string | undefined;
@@ -40,10 +40,7 @@ export const messages: Feature = {
       }
       if (typeof command.page === "string") {
         // As the Worker's admitPageMessage: the page's bot gets it, marked as from the page, whatever chat is open.
-        const page =
-          socket.data.id === "s-embed"
-            ? library.find((each) => each.id === command.page && each.embed === true)
-            : undefined;
+        const page = embeddedPage(socket, command.page);
         if (page === undefined) {
           send(socket, {
             ...result,

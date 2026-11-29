@@ -1,5 +1,6 @@
 // The Library: what the bots published and saved, as the app lists it, shares it and opens it (src/pages.ts).
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { pagePath } from "../page-paths.ts";
 import { listContactableBots } from "../person-chat.ts";
 import {
   Library,
@@ -9,15 +10,9 @@ import {
   resolveCapability,
   signGrant,
   snapshotPath,
-  WORKSPACE_PAGE_PREFIX,
 } from "../pages.ts";
 import { InvalidClientCommand, type LibraryAction, type LibraryItemSummary } from "../protocol.ts";
-import { REPO_SESSION_ID } from "../workspaces.ts";
 import { answer, apiBase, type CommandHandlers, type SessionHost } from "./host.ts";
-
-/** The workspace in the paths of its pages: `repo`, or `w-<id>` for a person's workspace. */
-const pageScope = (host: SessionHost): string =>
-  host.workspace === undefined ? REPO_SESSION_ID : `${WORKSPACE_PAGE_PREFIX}${host.workspace}`;
 
 /** The Library as the app lists it: newest first, each item with its bot's name and the paths that open it. */
 export async function librarySummaries(host: SessionHost): Promise<LibraryItemSummary[]> {
@@ -41,7 +36,7 @@ export async function librarySummaries(host: SessionHost): Promise<LibraryItemSu
       at: item.at,
       updatedAt: item.updatedAt,
       open: `${open}/${item.id}`,
-      ...(item.share === undefined ? {} : { shared: `/api/p/${pageScope(host)}/${item.share}/` }),
+      ...(item.share === undefined ? {} : { shared: pagePath(host.workspace, item.share) }),
       ...(item.kind === "page" && item.embed === true ? { embed: true as const } : {}),
       version: item.version,
     }));
@@ -71,7 +66,7 @@ export async function pageGrant(host: SessionHost, id: string): Promise<string |
   const library = await host.harness.snapshot(Library, BACKGROUND_CONTEXT);
   if (library === undefined || library.key === "") return undefined;
   if (!library.items.some((item) => item.id === id)) return undefined;
-  return `/api/p/${pageScope(host)}/${await signGrant(library.key, id, Date.now())}/`;
+  return pagePath(host.workspace, await signGrant(library.key, id, Date.now()));
 }
 
 /** One file of the item a share token or a grant opens, or `undefined` for a link that opens nothing. */

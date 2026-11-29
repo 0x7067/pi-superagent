@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, Harness } from "@earendil-works/pi-durable";
 import { computerId } from "../computer.ts";
 import { PersonChat } from "../person-chat.ts";
+import { WORKSPACE_DELETED_CLOSE } from "../protocol.ts";
 import type { OutsideReach } from "../reach.ts";
 import type { BrowserComputer } from "../sandbox/browser.ts";
 import type { SandboxKind, SandboxProvider } from "../sandbox/port.ts";
@@ -13,9 +14,6 @@ import {
 } from "../session-index.ts";
 import { SandboxAssignment } from "../subagents.ts";
 import { CONVERSATION_PAGE_SIZE } from "./host.ts";
-
-/** A deleted workspace's refusal and socket close reason. */
-export const ERASED = "This workspace was deleted";
 
 /** Kept until the last release succeeds, so a reopened workspace can finish erasure without opening its Harness. */
 const ERASURE = "workspace-erasure";
@@ -97,9 +95,9 @@ export async function finishErasure(erasure: Erasure, host: ErasureHost): Promis
   const sandboxes = host.sandboxes();
   // The former Linux class went away with its storage.
   for (const { id, kind } of erasure.sandboxes)
-    if (kind !== "linux") await sandboxes(id).destroy(ERASED);
+    if (kind !== "linux") await sandboxes(id).destroy(WORKSPACE_DELETED_CLOSE);
   const computer = computerId(host.sessionKey);
-  await sandboxes(computer).destroy(ERASED);
+  await sandboxes(computer).destroy(WORKSPACE_DELETED_CLOSE);
   await env.BROWSER.getByName(computer).reset();
 
   // Write the receipt first. A retry still finishes a reset whose erasure record survived.

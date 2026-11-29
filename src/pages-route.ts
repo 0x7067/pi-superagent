@@ -1,26 +1,12 @@
-import { isShareToken, pageHeaders, WORKSPACE_PAGE_PREFIX } from "./pages.ts";
+import { pageWorkspace } from "./page-paths.ts";
+import { isShareToken, pageHeaders } from "./pages.ts";
 import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-session.ts";
-import { REPO_SESSION_ID, type WorkspaceSelector } from "./workspaces.ts";
-
-/**
- * `/api/p/<workspace>/<capability>/<path>`: a published page's files, opened by a share token or a grant, with no
- * sign-in. Cloudflare Access must let this path through, as it does the webhooks: what a link opens is decided here.
- */
-export const PAGE_ROUTE = /^\/api\/p\/([^/]+)\/([^/]+)(\/.*)?$/u;
 
 const notFound = (): Response =>
   new Response("Not found", {
     status: 404,
     headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
   });
-
-/** Page paths name the repository as `repo` and a personal workspace as `w-<id>`. */
-function pageWorkspace(workspace: string): WorkspaceSelector | undefined {
-  if (workspace === REPO_SESSION_ID) return { kind: "repo" };
-  if (workspace.startsWith(WORKSPACE_PAGE_PREFIX))
-    return { kind: "workspace", id: workspace.slice(WORKSPACE_PAGE_PREFIX.length) };
-  return undefined;
-}
 
 export async function servePage(
   request: Request,

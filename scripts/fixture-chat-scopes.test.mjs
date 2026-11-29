@@ -24,6 +24,7 @@ async function connect(t, port, workspace, username = "kim") {
   await first.promise;
   return {
     frames,
+    closed: new Promise((resolve) => socket.addEventListener("close", resolve, { once: true })),
     async command(fields) {
       const requestId = crypto.randomUUID();
       const reply = Promise.withResolvers();
@@ -52,13 +53,16 @@ async function startFixture(t, scenario) {
   return port;
 }
 
-async function createWorkspace(t, port, id) {
+function request(t, port, path, options) {
   // oxlint-disable-next-line eslint/no-restricted-globals -- Exercise only the fixture child process on loopback.
-  const response = await fetch(`http://127.0.0.1:${port}/api/workspaces`, {
+  return fetch(`http://127.0.0.1:${port}${path}`, { ...options, signal: t.signal });
+}
+
+async function createWorkspace(t, port, id) {
+  const response = await request(t, port, "/api/workspaces", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ id }),
-    signal: t.signal,
   });
   assert.equal(response.status, 200);
 }
@@ -166,5 +170,196 @@ test(
     const empty = { ...otherDraft, text: "", quoteAuthor: "", quoteText: "" };
     assert.equal((await other.command({ type: "draft.save", draft: empty })).ok, true);
     assert.equal(await restoredDraft("ws-other"), undefined);
+  },
+);
+
+test(
+  "fixture libraries and their page grants stay in their workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-embed");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const first = await connect(t, port, "ws-first");
+    const peer = await connect(t, port, "ws-first");
+    const other = await connect(t, port, "ws-other");
+    const itemId = "p50";
+    const grant = () => ({ type: "library.grant", itemId });
+    const firstGrant = await first.command(grant());
+    const otherGrant = await other.command(grant());
+    assert.equal(firstGrant.ok, true);
+    assert.equal(otherGrant.ok, true);
+    for (const path of [firstGrant.grant, otherGrant.grant]) {
+      const response = await request(t, port, path);
+      assert.equal(response.status, 200);
+      assert.match(await response.text(), /Launch checklist/);
+    }
+
+    const firstGrantInOtherWorkspace = firstGrant.grant.replace("/w-ws-first/", "/w-ws-other/");
+    assert.notEqual(firstGrantInOtherWorkspace, firstGrant.grant);
+    assert.equal((await request(t, port, firstGrantInOtherWorkspace)).status, 404);
+
+    assert.equal(
+      (await first.command({ type: "library.manage", itemId, action: "remove" })).ok,
+      true,
+    );
+    assert.equal((await peer.command(grant())).ok, false);
+    assert.equal((await other.command(grant())).ok, true, "another workspace lost its page");
+    assert.equal(
+      peer.frames.some(({ type }) => type === "session.library"),
+      true,
+    );
+    assert.equal(
+      other.frames.some(({ type }) => type === "session.library"),
+      false,
+    );
+    assert.equal((await request(t, port, firstGrant.grant)).status, 404);
+    assert.equal((await request(t, port, otherGrant.grant)).status, 200);
+    assert.equal(
+      (await request(t, port, "/api/workspaces/ws-other/pages/p50", { redirect: "manual" })).status,
+      303,
+    );
+  },
+);
+
+test(
+  "creating a workspace after deletion always opens a fresh workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    const create = async () => {
+      const response = await request(t, port, "/api/workspaces", { method: "POST" });
+      assert.equal(response.status, 200);
+      return (await response.json()).workspace.id;
+    };
+    const first = await create();
+    const middle = await create();
+    const newest = await create();
+    const removed = await request(t, port, `/api/workspaces/${middle}`, { method: "DELETE" });
+    assert.equal(removed.status, 200);
+    const next = await create();
+    assert.ok(![first, middle, newest].includes(next), "new workspace reused an earlier address");
+    const listed = await request(t, port, "/api/workspaces");
+    assert.deepEqual(
+      (await listed.json()).workspaces.map(({ id }) => id),
+      [next, newest, first],
+    );
+  },
+);
+
+test(
+  "deleting a fixture workspace clears its settings and apps and closes its connections",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    await createWorkspace(t, port, "ws-deleted");
+    await createWorkspace(t, port, "ws-kept");
+    const deleted = await connect(t, port, "ws-deleted");
+    const kept = await connect(t, port, "ws-kept");
+    const settings = (workspace, resource, body) =>
+      request(
+        t,
+        port,
+        `/api/workspaces/${workspace}/${resource}`,
+        body === undefined
+          ? undefined
+          : {
+              method: "PUT",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            },
+      );
+    const text = "record: true";
+    assert.equal((await settings("ws-deleted", "config", { text })).status, 200);
+    assert.equal((await settings("ws-deleted", "spend", { usd: 50 })).status, 200);
+    assert.equal((await settings("ws-kept", "spend", { usd: 80 })).status, 200);
+    const enableSlack = (workspace) =>
+      request(t, port, `/api/workspaces/${workspace}/apps/slack`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ signingSecret: "fixture-signing-secret" }),
+      });
+    const slackIsConfigured = async (workspace) => {
+      const response = await request(t, port, `/api/workspaces/${workspace}/apps`);
+      assert.equal(response.status, 200);
+      return (await response.json()).slack.configured;
+    };
+    for (const workspace of ["ws-deleted", "ws-kept"]) {
+      assert.equal((await enableSlack(workspace)).status, 200);
+      assert.equal(await slackIsConfigured(workspace), true);
+    }
+    const deletion = await request(t, port, "/api/workspaces/ws-deleted", { method: "DELETE" });
+    assert.equal(deletion.status, 200);
+    assert.equal((await settings("ws-deleted", "config")).status, 404);
+    await createWorkspace(t, port, "ws-deleted");
+    assert.equal((await (await settings("ws-deleted", "config")).json()).override, undefined);
+    assert.equal((await (await settings("ws-deleted", "spend")).json()).poolUsd, undefined);
+    assert.equal((await (await settings("ws-kept", "spend")).json()).poolUsd, 80);
+    assert.equal(await slackIsConfigured("ws-deleted"), false);
+    assert.equal(await slackIsConfigured("ws-kept"), true);
+    const closed = await deleted.closed;
+    assert.equal(closed.code, 1000);
+    assert.equal(closed.reason, "This workspace was deleted");
+    assert.equal(
+      (
+        await kept.command({
+          type: "conversation.entries",
+          conversationId: 1,
+          order: "ascending",
+          limit: 1,
+        })
+      ).ok,
+      true,
+    );
+  },
+);
+
+test(
+  "fixture schedule and webhook changes stay in their workspace",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-details");
+    await createWorkspace(t, port, "ws-first");
+    await createWorkspace(t, port, "ws-other");
+    const first = await connect(t, port, "ws-first");
+    const peer = await connect(t, port, "ws-first");
+    const other = await connect(t, port, "ws-other");
+    const barrier = {
+      type: "conversation.entries",
+      conversationId: 1,
+      order: "ascending",
+      limit: 1,
+    };
+    const pause = await first.command({ type: "schedule.pause", scheduleId: "sch1" });
+    assert.equal(pause.ok, true);
+    await Promise.all([peer.command(barrier), other.command(barrier)]);
+    const sawPause = (client) =>
+      client.frames.some(({ type, scheduled, session }) =>
+        (type === "session.scheduled" ? scheduled : session?.scheduled)?.some(
+          ({ id, paused }) => id === "sch1" && paused,
+        ),
+      );
+    assert.equal(sawPause(peer), true);
+    assert.equal(sawPause(other), false, "another workspace received the schedule change");
+    assert.equal(sawPause(await connect(t, port, "ws-other")), false);
+
+    const hooks = async (workspace) => {
+      const response = await request(t, port, `/api/workspaces/${workspace}/triggers`);
+      assert.equal(response.status, 200);
+      return (await response.json()).triggers;
+    };
+    const [hook] = await hooks("ws-first");
+    assert.ok(hook);
+    const [otherHook] = await hooks("ws-other");
+    assert.equal(otherHook.id, hook.id);
+    assert.equal(new URL(hook.url).pathname, `/api/hooks/${hook.id}`);
+    assert.equal(new URL(hook.url).searchParams.get("workspace"), "ws-first");
+    assert.equal(new URL(otherHook.url).searchParams.get("workspace"), "ws-other");
+    const deleted = await request(t, port, `/api/workspaces/ws-first/triggers/${hook.id}`, {
+      method: "DELETE",
+    });
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(await hooks("ws-first"), []);
+    assert.equal((await hooks("ws-other"))[0].id, hook.id);
   },
 );

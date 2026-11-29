@@ -1,3 +1,4 @@
+import { triggerPath } from "../src/trigger-path.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -35,7 +36,6 @@ import {
   SendTriggerBatch,
   TriggerBatches,
   Triggers,
-  triggerPath,
 } from "../src/triggers.ts";
 import { createWorkflows, outcomeOf, workflowPath } from "../src/workflows.ts";
 import { TASK_KIND } from "../src/protocol.ts";

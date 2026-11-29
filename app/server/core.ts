@@ -105,6 +105,7 @@ export type Feature = {
   readonly commands?: CommandHandlers;
   /** A scenario was chosen (at start and by POST /test/mode {"scenario"}): the feature starts it afresh. */
   readonly select?: (scenario: string) => void;
+  readonly workspaceDeleted?: (workspace: string) => void;
   /** The rows it adds to the session's conversations, in the order the features are listed. */
   readonly rows?: (socket: Socket) => unknown[];
   /** What it adds to the session's snapshot. */
@@ -128,21 +129,21 @@ export const sessionOf = (socket: Socket): unknown =>
   );
 
 /** The other connections the fixture's workspace can send changes to, including the sender. */
-export function* workspaceSockets(socket: Socket) {
+export function* workspaceSockets(workspace: string, scenario?: string) {
   for (const each of sockets) {
-    if (each.data.workspace === socket.data.workspace && each.data.id === socket.data.id)
+    if (each.data.workspace === workspace && (scenario === undefined || each.data.id === scenario))
       yield each;
   }
 }
 
 export function sendWorkspaceSnapshot(socket: Socket): void {
-  for (const peer of workspaceSockets(socket))
+  for (const peer of workspaceSockets(socket.data.workspace, socket.data.id))
     send(peer, { type: "session.snapshot", session: sessionOf(peer) });
 }
 
 /** A bot said something: send its row with the line to the workspace's connections. */
 export const sayInRow = (socket: Socket, conversationId: number, said: string): void => {
-  for (const each of workspaceSockets(socket)) {
+  for (const each of workspaceSockets(socket.data.workspace, socket.data.id)) {
     const { conversations } = sessionOf(each) as { conversations: { id: number }[] };
     const row = conversations.find(({ id }) => id === conversationId);
     if (row !== undefined)

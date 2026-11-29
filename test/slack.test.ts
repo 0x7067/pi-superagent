@@ -241,25 +241,26 @@ async function openWorkspace() {
   };
 }
 
-/** The reply task once it sleeps, looking again at each commit. */
-async function sleepingReply(harness: Harness): Promise<TaskId> {
+/** Waits for this workspace's reply task, optionally at the rate-limit checkpoint. */
+async function replyTask(harness: Harness, status?: "sleeping"): Promise<TaskId> {
   for (;;) {
-    const next = new Promise<void>((resolve) => {
-      const observation = harness.observeCommits({
-        advance: () => {
-          observation.detach();
-          resolve();
-        },
-        end: () => resolve(),
-      });
+    const changed = Promise.withResolvers<void>();
+    const observation = harness.observeCommits({
+      advance: () => changed.resolve(),
+      end: () => changed.resolve(),
     });
-    const asleep = await harness.commit(
-      (tx) => tx.scanTasks({ kind: "app.slack-reply" }, 10),
-      context,
-    );
-    const found = asleep.items.find((task) => task.state.status === "sleeping");
-    if (found !== undefined) return found.id;
-    await next;
+    try {
+      const page = await harness.commit(
+        (tx) =>
+          tx.scanTasks({ kind: "app.slack-reply", ...(status === undefined ? {} : { status }) }, 1),
+        context,
+      );
+      const reply = page.items[0];
+      if (reply !== undefined) return reply.id;
+      await changed.promise;
+    } finally {
+      observation.detach();
+    }
   }
 }
 
@@ -588,7 +589,7 @@ describe("a bot in Slack", () => {
     );
     await world.receive(await signed(mention("Ev55", "1800000250.000650", "busy channel")));
     // Refused once, and asleep until Slack's wait is over: the thread stays busy with it meanwhile.
-    const reply = await sleepingReply(world.harness);
+    const reply = await replyTask(world.harness, "sleeping");
     expect(world.posted).toHaveLength(1);
     world.advance(7_000);
     await world.harness.waitForTask(reply, context);
@@ -620,7 +621,7 @@ describe("a bot in Slack", () => {
         ),
       );
       await world.receive(await signed(mention("Ev55Delay", "1800000250.000651", "busy channel")));
-      const reply = await sleepingReply(world.harness);
+      const reply = await replyTask(world.harness, "sleeping");
       expect(world.posted).toHaveLength(1);
       const state = await world.harness.commit(
         async (tx) => (await tx.task(reply))?.state,
@@ -645,7 +646,7 @@ describe("a bot in Slack", () => {
       ),
     );
     await world.receive(await signed(mention("Ev56", "1800000260.000660", "two reports please")));
-    const reply = await sleepingReply(world.harness);
+    const reply = await replyTask(world.harness, "sleeping");
     world.advance(3_000);
     await world.harness.waitForTask(reply, context);
     const first = `First. ${"a".repeat(7_000)}`;
@@ -658,13 +659,18 @@ describe("a bot in Slack", () => {
   it("still posts the next reply when Slack refuses one", async () => {
     const world = await openWorkspace();
     world.slackAnswers.push(Response.json({ ok: false, error: "msg_too_long" }));
-    await world.receive(await signed(mention("Ev57", "1800000270.000670", "two reports please")));
-    await drain(world.harness);
-    expect(world.posted.map(({ body }) => String(body.markdown_text).slice(0, 7))).toEqual([
-      "First. ",
-      "Second.",
-    ]);
-    await world.harness.close(context);
+    try {
+      await world.receive(await signed(mention("Ev57", "1800000270.000670", "two reports please")));
+      const reply = await replyTask(world.harness);
+      const settled = await world.harness.waitForTask(reply, context);
+      expect(settled.state.outcome.status).toBe("completed");
+      expect(world.posted.map(({ body }) => body.markdown_text)).toEqual([
+        `First. ${"a".repeat(7_000)}`,
+        `Second. ${"b".repeat(7_000)}`,
+      ]);
+    } finally {
+      await world.harness.close(context);
+    }
   });
 
   it("is kept unread while the workspace may not spend", async () => {
