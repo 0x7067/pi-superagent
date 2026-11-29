@@ -1,10 +1,16 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import {
+  defineDocFamily,
+  Harness,
+  type JsonObject,
+  MemoryStorage,
+} from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { clearDraft, DRAFT_KIND, readDraft, writeDraft } from "../src/drafts.ts";
-import type { Draft } from "../src/protocol.ts";
+import type { Draft } from "../src/draft.ts";
+import { parseClientCommand, parseServerEventEnvelope } from "../src/protocol.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -90,7 +96,85 @@ describe("the draft a person leaves", () => {
     }
   });
 
+  it("lets a scoped clear remove a legacy draft without a conversation", async () => {
+    const harness = await session();
+    try {
+      await harness.commit((tx) => writeDraft(tx, "kim", draft("An older draft")), context);
+      await harness.commit((tx) => clearDraft(tx, "kim", 7), context);
+      expect(await readDraft(harness, "kim", context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("restores usable parts of stored drafts and omits a draft with no usable content", async () => {
+    const storedDraft = defineDocFamily<JsonObject, null>({
+      kind: DRAFT_KIND,
+      family: true,
+      version: 1,
+      scope: "session",
+      initial: () => ({}),
+      checkpointWhen: () => false,
+    });
+    const harness = await session();
+    try {
+      const image = { path: "/data/one.png", type: "image/png", name: "one.png", bytes: 12 };
+      await harness.commit(async (tx) => {
+        Object.assign(await tx.doc(storedDraft, "kim", null), {
+          text: "Kept words",
+          quoteAuthor: 9,
+          conversationId: "7",
+          images: [{ path: "missing fields" }, image],
+        });
+        Object.assign(await tx.doc(storedDraft, "ana", null), {
+          text: 9,
+          images: [{ path: "missing fields" }],
+        });
+      }, context);
+      expect(await readDraft(harness, "kim", context)).toEqual(
+        draft("Kept words", { images: [image] }),
+      );
+      expect(await readDraft(harness, "ana", context)).toBeUndefined();
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("uses a new family so old display-name records cannot be mistaken for private drafts", () => {
     expect(DRAFT_KIND).toBe("app.draft.person");
+  });
+});
+
+describe("drafts crossing the socket", () => {
+  it("restores the readable parts of a saved draft and refuses an invalid new save", () => {
+    const image = {
+      path: "app:/uploads/image.png",
+      type: "image/png",
+      name: "image.png",
+      bytes: 12,
+    };
+    const stored = {
+      text: "Still writing",
+      quoteAuthor: 9,
+      images: [{ path: "missing fields" }, image],
+    };
+
+    expect(
+      parseServerEventEnvelope(
+        JSON.stringify({ type: "session.snapshot", session: { conversations: [], draft: stored } }),
+      ),
+    ).toMatchObject({
+      session: { draft: draft("Still writing", { images: [image] }) },
+    });
+
+    expect(() =>
+      parseClientCommand(JSON.stringify({ type: "draft.save", requestId: "save", draft: stored })),
+    ).toThrow("draft.images must name their files");
+
+    expect(
+      parseClientCommand(
+        JSON.stringify({ type: "draft.save", requestId: "save", draft: { images: [image] } }),
+      ),
+    ).toMatchObject({ draft: draft("", { images: [image] }) });
   });
 });

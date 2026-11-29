@@ -1,4 +1,4 @@
-import { EMPTY_DRAFT, isDraftEmpty, type Draft } from "../../../src/protocol.ts";
+import { EMPTY_DRAFT, planDraftWrite, type Draft } from "../../../src/draft.ts";
 import { json, send, type Feature, type Socket } from "../core.ts";
 
 // The Worker stores a person's draft inside their workspace's session.
@@ -27,9 +27,13 @@ export function clearDrafts(workspace?: string): void {
 function saveDraft(socket: Socket, draft: Draft, onlyConversation?: number): void {
   const { workspace, username } = socket.data;
   const drafts = draftsIn(workspace);
-  const conversation = drafts.get(username)?.conversationId;
-  if (onlyConversation !== undefined && conversation && conversation !== onlyConversation) return;
-  const saved = isDraftEmpty(draft) ? null : draft;
+  const update = planDraftWrite({
+    draft,
+    currentConversation: drafts.get(username)?.conversationId,
+    onlyConversation,
+  });
+  if (update.kind === "keep") return;
+  const saved = update.kind === "save" ? update.draft : null;
   if (saved !== null || socket.data.id === "s-draft") drafts.set(username, saved);
   else drafts.delete(username);
   lastSaved = { of: username, draft: saved };
