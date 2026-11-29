@@ -103,8 +103,6 @@ export function sessionSources(origin: string, build: string) {
 
   const PAGE_SIZE = Math.min(50, MAX_ENTRY_PAGE);
 
-  /** Bytes as base64, a chunk at a time so a large picture does not overflow the call stack. */
-
   // ---- A session's state, through the reducer.
 
   const dispatch = (runtime: Runtime, action: SessionAction): void => {
@@ -387,67 +385,7 @@ export function sessionSources(origin: string, build: string) {
     }
   };
 
-  const emptyLive = (status: string): Result<"follow"> => ({
-    scope: "",
-    ...composerLimits,
-    status,
-    computerUrl: "",
-    retryMs: 0,
-    error: "",
-    active: 0,
-    primaryBot: ROOT_CONVERSATION_ID,
-    activeTitle: "",
-    activeLabel: "Conversation",
-    chat: false,
-    loaded: false,
-    computerBase: "",
-    entries: [],
-    newest: 0,
-    earlier: false,
-    gaps: 0,
-    gapEnd: 0,
-    queued: [],
-    responding: false,
-    runningTurn: 0,
-    runningVerb: "",
-    liveText: "",
-    liveBlocks: [],
-    liveSteps: 0,
-    retrying: "",
-    compacting: "",
-    failure: "",
-    typing: "",
-    needs: [],
-    rows: [],
-    archivedRows: [],
-    archivedCount: 0,
-    forks: [],
-    decisions: [],
-    draftText: "",
-    draftQuoteAuthor: "",
-    draftQuoteText: "",
-    draftConversation: 0,
-    draftImages: [],
-    draftSeq: 0,
-    workspaceResetSeq: 0,
-    configKeys: "",
-    configBy: "",
-    configSince: 0,
-    spendOn: false,
-    spendUsed: "",
-    spendPool: "",
-    spendLeft: "",
-    spendResetAt: 0,
-    activityLoaded: false,
-    work: [],
-    scheduled: [],
-    library: [],
-    pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
-    forms: [],
-  });
-
-  const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
-    if (runtime === undefined) return emptyLive("connecting");
+  const snapshotOf = (runtime: Runtime): Result<"follow"> => {
     const state = runtime.state;
     const activeId = state.activeConversationId ?? 0;
     const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
@@ -671,7 +609,7 @@ export function sessionSources(origin: string, build: string) {
         openSocket(runtime)?.close(3000, "The session said nothing");
       if (runtime.countedAttempt !== attempt) {
         runtime.failures += 1;
-        currentAttemptCounted(runtime, attempt);
+        runtime.countedAttempt = attempt;
       }
       return { retryMs: retryDelay(runtime.failures) };
     },
@@ -801,10 +739,6 @@ export function sessionSources(origin: string, build: string) {
       );
     }),
   } satisfies Partial<Sources>;
-
-  function currentAttemptCounted(runtime: Runtime, attempt: number): void {
-    runtime.countedAttempt = attempt;
-  }
 
   return sources;
 }
