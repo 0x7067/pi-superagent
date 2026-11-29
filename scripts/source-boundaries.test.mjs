@@ -51,15 +51,18 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
 
   write("src/worker-view.ts", 'export const view = () => import("../app/app.ts");');
   write("test/app-fixture.test.ts", 'import type { Test } from "../app/server/fixture.ts";');
+  write("test/absolute-view.test.ts", 'export * from "/app/app.ts";');
   write("scripts/view.mjs", 'export * from "../app/app.ts";');
   const appImports = check();
   assert.equal(appImports.status, 1, appImports.stderr);
   assert.match(appImports.stderr, /src\/worker-view\.ts imports app\/app\.ts/);
   assert.match(appImports.stderr, /test\/app-fixture\.test\.ts imports app\/server\/fixture\.ts/);
+  assert.match(appImports.stderr, /test\/absolute-view\.test\.ts imports app\/app\.ts/);
   assert.match(appImports.stderr, /scripts\/view\.mjs imports app\/app\.ts/);
   rmSync(resolve(root, "src/worker-view.ts"));
   rmSync(resolve(root, "test/app-fixture.test.ts"));
   rmSync(resolve(root, "scripts/view.mjs"));
+  rmSync(resolve(root, "test/absolute-view.test.ts"));
 
   write("src/runtime-a.ts", 'export * from "./runtime-b.ts";');
   write("src/runtime-b.ts", 'export const later = () => import("./runtime-a.ts");');

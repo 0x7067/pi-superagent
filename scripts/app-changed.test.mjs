@@ -43,7 +43,7 @@ test("the app selector follows the mounted sources from feature files and detect
   );
   write("app/app.ts", 'import "./data/example.ts";\n');
   const example =
-    'import "../shared/example";\nexport type Schema = import("../shared/schema").Schema;\n';
+    'import "../shared/example";\nimport "/src/root-source.ts";\nexport type Schema = import("../shared/schema").Schema;\n';
   write("app/data/example.ts", example);
   write("app/server/fixture.ts");
   write("app/example.test.contract");
@@ -51,6 +51,7 @@ test("the app selector follows the mounted sources from feature files and detect
   write("app/reload.test.contract");
   write("src/example.ts", "export const answer = 1;\n");
   write("src/worker-only.ts", "export const answer = 1;\n");
+  write("src/root-source.ts", "export const rooted = true;\n");
   write("src/schema.d.ts", 'export { B } from "./type-b.ts";\nexport type Schema = string;\n');
   write("src/type-a.ts", 'import type { B } from "./type-b.ts";\nexport type A = B;\n');
   write("src/type-b.ts", 'import type { A } from "./type-a.ts";\nexport type B = A;\n');
@@ -107,6 +108,12 @@ test("the app selector follows the mounted sources from feature files and detect
         from === "src/schema.d.ts" && to === "src/type-b.ts" && kind === "type",
     ),
   );
+  assert.ok(
+    graph.edges.some(
+      ({ from, to, resolution }) =>
+        from === "app/data/example.ts" && to === "src/root-source.ts" && resolution === "local",
+    ),
+  );
   assert.deepEqual(graph.cyclesIncludingTypes, [["src/type-a.ts", "src/type-b.ts"]]);
   assert.deepEqual(graph.cyclesExcludingTypes, []);
 
@@ -122,6 +129,10 @@ test("the app selector follows the mounted sources from feature files and detect
   );
 
   write("src/example.ts", "export const answer = 2;\n");
+  commit();
+  assert.equal(selected(), "true");
+
+  write("src/root-source.ts", "export const rooted = false;\n");
   commit();
   assert.equal(selected(), "true");
 
