@@ -1,5 +1,7 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -19,64 +21,86 @@ process.env.PATH = [resolve(exact, ".tools/bin"), process.env.PATH ?? ""].join(d
 const browsers = resolve(exact, ".tools/browsers");
 if (existsSync(browsers)) process.env.PLAYWRIGHT_BROWSERS_PATH = browsers;
 const sdk = (file) => import(pathToFileURL(resolve(exact, "scripts", file)).href);
+// ensureBun may synchronously relaunch this file, so select it before taking a fixture lock.
+const { ensureBun } = await sdk("bun.mjs");
+ensureBun("1.4.2");
+
 async function launch() {
-  const { linkCheckout, preservePaths } = await sdk("paths.mjs");
-  const { physical, spelling, retargeted } = linkCheckout(appDir, undefined, exact);
-  process.env.EXACT = physical;
-  process.env.EXACT_FEEDBACK = "0";
-  process.env.EXACT_CHECKOUT_SPELLING = spelling;
-  preservePaths(appDir, spelling);
-  if (retargeted) process.env.EXACT_REFRESH_FILE_DEPENDENCIES = physical;
-  // The app's own packages are Exact's standard modules (`@exact/recording`, for voice notes), installed from the
-  // checkout the link above names. The repository's install cannot install them: the link does not exist before this
-  // runs. A package the app declares and has not installed is installed here, from app/pnpm-lock.yaml.
-  const declared = Object.keys(
-    JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf8")).dependencies ?? {},
-  );
-  if (declared.some((name) => !existsSync(resolve(appDir, "node_modules", name, "package.json")))) {
-    // Without the machine's global virtual store: these are `file:` directories, which the store cannot hash (pnpm
-    // 11.15.1 throws "Cannot read properties of undefined (reading 'split')" in formatGlobalVirtualStorePath), and a
-    // local directory gains nothing from sharing. Workaround for that pnpm bug; drop it once pnpm hashes directories.
-    const install = spawnSync(
-      "pnpm",
-      [
-        "install",
-        "--ignore-workspace",
-        "--frozen-lockfile",
-        "--config.enable-global-virtual-store=false",
-      ],
-      { cwd: appDir, stdio: ["inherit", "inherit", "inherit"] },
+  let interrupted;
+  const interrupt = () => {
+    interrupted ??= 130;
+  };
+  const terminate = () => {
+    interrupted ??= 143;
+  };
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", terminate);
+  try {
+    const { linkCheckout, preservePaths } = await sdk("paths.mjs");
+    const { physical, spelling, retargeted } = linkCheckout(appDir, undefined, exact);
+    process.env.EXACT = physical;
+    process.env.EXACT_FEEDBACK = "0";
+    process.env.EXACT_CHECKOUT_SPELLING = spelling;
+    preservePaths(appDir, spelling);
+    if (retargeted) process.env.EXACT_REFRESH_FILE_DEPENDENCIES = physical;
+    // The app's own packages are Exact's standard modules (`@exact/recording`, for voice notes), installed from the
+    // checkout the link above names. The repository's install cannot install them: the link does not exist before this
+    // runs. A package the app declares and has not installed is installed here, from app/pnpm-lock.yaml.
+    const declared = Object.keys(
+      JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf8")).dependencies ?? {},
     );
-    if (install.error) throw install.error;
-    if (install.status !== 0) process.exit(install.status ?? 1);
+    if (
+      declared.some((name) => !existsSync(resolve(appDir, "node_modules", name, "package.json")))
+    ) {
+      // Without the machine's global virtual store: these are `file:` directories, which the store cannot hash (pnpm
+      // 11.15.1 throws "Cannot read properties of undefined (reading 'split')" in formatGlobalVirtualStorePath), and a
+      // local directory gains nothing from sharing. Workaround for that pnpm bug; drop it once pnpm hashes directories.
+      const install = spawn(
+        "pnpm",
+        [
+          "install",
+          "--ignore-workspace",
+          "--frozen-lockfile",
+          "--config.enable-global-virtual-store=false",
+        ],
+        { cwd: appDir, stdio: ["inherit", "inherit", "inherit"] },
+      );
+      const [status] = await once(install, "close");
+      if (interrupted !== undefined) return interrupted;
+      if (status !== 0) return status ?? 1;
+    }
+    if (process.env.EXACT_REFRESH_FILE_DEPENDENCIES === physical) {
+      delete process.env.EXACT_REFRESH_FILE_DEPENDENCIES;
+      const { installedFileDependencies } = await sdk("file-dependencies.mjs");
+      installedFileDependencies(appDir);
+    }
+    const { run } = await sdk("app-cli.mjs");
+    await delay(0);
+    if (interrupted !== undefined) return interrupted;
+    return run({
+      dir: appDir,
+      name: "app",
+      exact2: physical,
+      args: process.argv.slice(2),
+    });
+  } finally {
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", terminate);
   }
-  const { ensureBun } = await sdk("bun.mjs");
-  ensureBun("1.4.2");
-  if (process.env.EXACT_REFRESH_FILE_DEPENDENCIES === physical) {
-    delete process.env.EXACT_REFRESH_FILE_DEPENDENCIES;
-    const { installedFileDependencies } = await sdk("file-dependencies.mjs");
-    installedFileDependencies(appDir);
-  }
-  const { run } = await sdk("app-cli.mjs");
-  return run({
-    dir: appDir,
-    name: "app",
-    exact2: physical,
-    args: process.argv.slice(2),
-  });
 }
 
-// The SDK owns its network turn. The launcher only needs exclusivity around the
-// checkout link, dependencies and fixture lifetime, which are local to the app.
-async function launchFixture() {
+// Different checkouts can hash to the same fixture port. Take the turn through
+// setup and teardown without binding another network port.
+async function launchFixture(port) {
   const { filesystemLock } = await sdk("filesystem.mjs");
-  const lock = ".exact/fixture-launch/.lock";
-  mkdirSync(resolve(appDir, ".exact/fixture-launch"), { recursive: true });
+  const lockRoot = resolve(homedir(), ".cache/pi-superagent/fixture-ports");
+  const lock = `${port}/.lock`;
+  mkdirSync(resolve(lockRoot, port), { recursive: true, mode: 0o700 });
   let announced = false;
   for (;;) {
     let acquired = false;
     try {
-      return await filesystemLock(appDir, lock, () => {
+      return await filesystemLock(lockRoot, lock, () => {
         acquired = true;
         return launch();
       });
@@ -85,9 +109,9 @@ async function launchFixture() {
       // The pinned helper can report ENOENT on a contested lock on macOS.
       const busy =
         error.message === "stream is locked by another publisher" ||
-        (error.code === "ENOENT" && existsSync(resolve(appDir, lock)));
+        (error.code === "ENOENT" && existsSync(resolve(lockRoot, lock)));
       if (!busy) throw error;
-      if (!announced) console.error(`Waiting for the app fixture in ${appDir}`);
+      if (!announced) console.error(`Waiting for fixture port ${port}`);
       announced = true;
       await delay(1_000);
     }
@@ -95,4 +119,5 @@ async function launchFixture() {
 }
 
 const fixture = process.env.FIXTURE_URL ? new URL(process.env.FIXTURE_URL) : undefined;
-process.exit(await (fixture?.hostname === "127.0.0.1" ? launchFixture() : launch()));
+const port = fixture?.port || (fixture?.protocol === "https:" ? "443" : "80");
+process.exit(await (fixture?.hostname === "127.0.0.1" ? launchFixture(port) : launch()));
