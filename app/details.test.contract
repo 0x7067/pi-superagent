@@ -706,6 +706,30 @@ test "a legacy recording can be recovered only from Main"
   clock data
   request GET "/test/computer/record-stop-1"
 
+test "an expired legacy recording leaves the Main screen ready to hand back"
+  at "/ws/ws-expired-recording/chat/1"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-expired-recording"}
+  request POST "/api/workspaces/ws-expired-recording/computer/record" {"chat": 1}
+  request POST "/test/computer/finish/ws-expired-recording?legacy&active"
+  reload
+  clock settle
+  clock until state live.active == 1 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-open"
+  clock until state screenReady == true within 15000
+  expect text "computer-state" == "Recording"
+  clock +601000
+  clock data
+  expect text "computer-state" == "Recording finished"
+  expect text "teach-stop" == "Save"
+  expect enabled "computer-done"
+
 test "a fast device clock does not shorten a new recording"
   at "/repo/chat/40"
   size 1280x840

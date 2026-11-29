@@ -476,18 +476,24 @@ function takeOverPage(): Response {
   fetch("status").then((response) => response.json()).then((status) => {
     const elapsed = status.elapsedMs ?? 0;
     const under = status.recording?.bot !== undefined && elapsed < LIMIT ? status.recording : undefined;
-    // Older recordings have no stored bot. Open them in Main and let the person save them there.
+    // Older recordings have no stored bot. Keep their save destination separate from the screen in view.
     const shown = status.unsaved ?? status.recording;
-    const chat = shown ? shown.bot ?? mainBot : Number(params.get("chat") || mainBot);
-    show(chat).then(listScreens, listScreens);
-    if (under) recording(under.startedAt, elapsed, chat);
+    const recordedFor = shown?.bot ?? mainBot;
+    const requested = Number(params.get("chat") || mainBot);
+    show(under ? recordedFor : requested).then(listScreens, listScreens);
+    if (under) recording(under.startedAt, elapsed, recordedFor);
     // A demonstration stopped but never handed over, as a failed Stop & save leaves it, or one whose ten minutes ran
     // out with no page open to stop it: Stop & save hands it over, and Cancel drops it.
     else if (status.unsaved || status.recording) {
       demonstration = shown.startedAt;
-      demonstrationBot = chat;
+      demonstrationBot = recordedFor;
       enter("recording");
-      note.textContent = "A recording was not saved yet. Stop & save hands it to your bot; Cancel drops it.";
+      if (shown.bot === undefined) {
+        save.textContent = "Save to Main";
+        note.textContent = "Save the legacy recording to Main or cancel it.";
+      } else {
+        note.textContent = "A recording was not saved yet. Stop & save hands it to your bot; Cancel drops it.";
+      }
     }
   }, () => show(Number(params.get("chat") || 1)).then(listScreens, listScreens));
   async function act(name, doing, done) {
@@ -538,7 +544,7 @@ function takeOverPage(): Response {
     timer.hidden = next !== "recording" || started === null;
     for (const control of [task, start, save, cancel]) control.disabled = waiting;
     // The demonstration goes to the bot whose screen it is recorded on: the screen stays until it ends.
-    screens.disabled = next === "recording" || waiting;
+    screens.disabled = (next === "recording" && started !== null) || waiting;
     if (next !== "recording") {
       clearInterval(ticking);
       started = null;
@@ -553,6 +559,7 @@ function takeOverPage(): Response {
     started = performance.now() - elapsed;
     demonstration = at;
     demonstrationBot = bot;
+    save.textContent = "Stop & save";
     enter("recording");
     note.textContent = "Recording what you do in the browser. Do the task once, then Stop & save. Keep passwords for the bot's secure forms.";
     tick();

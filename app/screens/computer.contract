@@ -36,7 +36,7 @@ members App
   derive teachBot = match teachRecording { case some(r) => r.bot, case none => 0 }
   derive teachSeconds = match teachRecording { case some(r) => max(0, floor((teachClockAt - r.beganAt) / 1000)), case none => 0 }
   derive teaching = teachAt != 0 and teachBot == live.active
-  derive recordingFinished = match teachRecording { case some(r) => r.finished, case none => false }
+  derive recordingFinished = match teachRecording { case some(r) => r.finished or (not r.autoSave and teachClockAt >= r.beganAt + teachLimit), case none => false }
   derive teachFinished = teaching and recordingFinished
   derive teachLimit = teachingPolicy.durationMs
   derive teachLimitLabel = teachTime(floor(teachLimit / 1000))
@@ -90,7 +90,7 @@ members App
   action syncRecording(startedAt: number, bot: number, finished: bool, elapsedMs: number, autoSave: bool)
     if startedAt == 0
       recordings = recordings.filter(r => r.scope != scopeId)
-    else if startedAt != teachAt or bot != teachBot or finished != recordingFinished
+    else if startedAt != teachAt or bot != teachBot or (finished and not recordingFinished)
       let description = match teachRecording { case some(r) => r.startedAt == startedAt ? r.description : "", case none => "" }
       rememberRecording(scopeId, bot, startedAt, description, finished, elapsedMs, autoSave)
   action afterTaught

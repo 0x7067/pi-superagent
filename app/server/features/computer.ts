@@ -111,7 +111,10 @@ export const computer: Feature = {
         recordings.set(
           finishing[1],
           url.searchParams.has("legacy")
-            ? { startedAt: current.startedAt, ended: true }
+            ? {
+                startedAt: current.startedAt,
+                ...(url.searchParams.has("active") ? {} : { ended: true }),
+              }
             : { ...current, ended: true },
         );
         return json({ ok: true });

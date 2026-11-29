@@ -93,15 +93,18 @@ const openScreen = async (
     const recording = browser?.recording ?? browser?.unsaved;
     const startedAt = typeof recording?.startedAt === "number" ? recording.startedAt : 0;
     const bot = typeof recording?.bot === "number" ? recording.bot : ROOT_CONVERSATION_ID;
+    const elapsedMs = recordedElapsed(browser?.elapsedMs);
     return {
       request,
       ok: true,
       error: "",
       recordingAt: startedAt,
       recordingBot: startedAt === 0 ? 0 : bot,
-      recordingFinished: browser?.recording == null && browser?.unsaved != null,
+      recordingFinished:
+        (browser?.recording == null && browser?.unsaved != null) ||
+        elapsedMs >= MAX_DEMONSTRATION_MS,
       recordingOwned: typeof recording?.bot === "number",
-      elapsedMs: recordedElapsed(browser?.elapsedMs),
+      elapsedMs,
     };
   } catch {
     return failed("Could not reach the computer.");
