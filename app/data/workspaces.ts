@@ -84,6 +84,7 @@ const changePrimaryBot = async (
   token: string,
   scope: string,
   conversationId: number,
+  request: number,
 ): Promise<Result<"changePrimaryBot">> => {
   const fallback = "Could not change the primary bot.";
   try {
@@ -93,11 +94,11 @@ const changePrimaryBot = async (
       body: JSON.stringify({ conversationId }),
       redirect: "error",
     });
-    if (response.ok) return { ok: true, error: "" };
+    if (response.ok) return { request, ok: true, error: "" };
     const stated = recordOf(await response.text().catch(() => "")).error;
-    return { ok: false, error: typeof stated === "string" ? stated : fallback };
+    return { request, ok: false, error: typeof stated === "string" ? stated : fallback };
   } catch {
-    return { ok: false, error: fallback };
+    return { request, ok: false, error: fallback };
   }
 };
 
@@ -239,8 +240,8 @@ export const workspacesSources = {
   listWorkspaces: ([token]) => listWorkspaces(token),
   createWorkspace: ([token]) => createWorkspace(token),
   workspacePrimary: ([token, id]) => workspacePrimary(token, id),
-  changePrimaryBot: ([token, scope, conversationId]) =>
-    changePrimaryBot(token, scope, conversationId),
+  changePrimaryBot: ([token, scope, conversationId, request]) =>
+    changePrimaryBot(token, scope, conversationId, request),
   deleteWorkspace: ([token, scope]) => deleteWorkspace(token, scope),
   loadIdentity: ([token, scope, stored]) => loadIdentity(token, scope, stored),
   normalizeName: ([name]) => ({ name: normalizeUsername(name) }),

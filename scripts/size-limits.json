@@ -14,6 +14,7 @@
     "app/screens/composer.contract",
     "app/screens/computer.contract",
     "app/screens/details.contract",
+    "app/screens/dialogs.contract",
     "app/screens/profile.contract"
   ],
   "regions": {

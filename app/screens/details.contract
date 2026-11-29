@@ -31,14 +31,12 @@ members App
   derive hooksError = hooksIssueScope == scopeId ? hooksIssueMessage : ""
   derive hookCopied = copiedHookScope == scopeId ? copiedHookId : ""
   // The label a person is typing for the open bot, in the platform's own prompt.
-  state labelDraft = ""
   // The Computer tab: the still of the bot's screen, read again while the tab shows, and whether it has been read.
   state stillSnapshot: option<Still> = none
   derive stillSeen = match stillSnapshot { case some(r) => r.scope == scopeId and r.conversation == live.active, case none => false }
   derive stillSrc = match stillSnapshot { case some(r) => stillSeen ? r.src : "", case none => "" }
   mutation testedSchedule as shape Ack then afterTestRoutine
   derive testedSchedulePending = pending(testedSchedule)
-  mutation labelledChat as shape Ack then afterChatLabel
   mutation hooksRead as shape Hooks then afterHooks
   mutation hookDeleted as shape Hooks then afterHookDeleted
   mutation stillRead as shape Still then afterStill
@@ -172,19 +170,6 @@ members App
   action clearHookCopied
     copiedHookId = ""
     copiedHookScope = ""
-  // The bot's label, in the platform's own prompt: its role in a few words, and empty words take it away.
-  action askLabel
-    labelDraft = activeRole
-    showModal("bot-label")
-  action editLabel(v: string)
-    labelDraft = v
-  action saveLabel
-    send labelledChat = labelChat(openId, live.active, labelDraft)
-  action afterChatLabel
-    let refused = match labelledChat { case some(r) => r.ok ? "" : r.error, case none => "" }
-    chatError = refused
-    if refused != ""
-      showModal("chat-error")
   action loadStill
     if not pending(stillRead)
       send stillRead = readStill(token, scopeId, live.active)
@@ -475,24 +460,13 @@ component DetailsPanel
                     Icon(kind="external", size=12)
                 text "Watch the bot work, or take control for a step only you can do: a sign-in, a code, a CAPTCHA." font-size=12 line-height="17px" color="text.tertiary" text-align="center" padding="0 6px"
 
-// The details panel's dialogs: a bot's label, and deleting a routine.
+// The Details confirmation for deleting a routine.
 component DetailsDialogs
   inject
     confirmRoutineDelete: action
-    editLabel: action
-    labelDraft: string
     routineAimed: string
     routineAimedTitle: string
-    saveLabel: action
   view
-    // The platform's own prompt for a bot's label: its role in a few words. Empty words take the label away.
-    dialog id="bot-label" role="alertdialog" aria-label="Label"
-      input value=labelDraft input=editLabel placeholder="Such as Bookkeeper" aria-label="Label" maxlength=40 autofocus=true testId="bot-label-input"
-      text "A few words for what this bot does, shown under its name. Leave it empty for none." font-size=13 color="text.secondary" testId="bot-label-hint"
-      button press=saveLabel commandfor="bot-label" command="close" testId="bot-label-save"
-        text "Save"
-      button commandfor="bot-label" command="close" testId="bot-label-cancel"
-        text "Cancel"
     // The platform's own confirmation for deleting a routine: it stops for good, its history with it.
     dialog id="routine-delete" role="alertdialog" aria-label="Delete this routine?"
       text (routineAimed.startsWith("h:") ? `“${routineAimedTitle}” stops for good: its webhook answers no more calls.` : `“${routineAimedTitle}” stops for good, with its run history. Asking the bot in chat sets it up again.`) testId="routine-delete-message"

@@ -16,8 +16,11 @@ import { workspaceReply } from "../workspace-replies.ts";
 /** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
 const primaryHeld: (() => void)[] = [];
 
-export function setPrimaryMode(primary: string): void {
+let primaryRefusal: string | undefined;
+
+export function setPrimaryMode(primary: string, refusal?: string): void {
   mode.primary = primary;
+  primaryRefusal = primary === "refuse-write" ? refusal : undefined;
   if (primary === "ok") for (const release of primaryHeld.splice(0)) release();
 }
 /** The workspaces the person made in this run, newest first, with what waits for them in each. */
@@ -121,20 +124,25 @@ export const workspacesFeature: Feature = {
           return new Promise<void>((release) => primaryHeld.push(release)).then(answer);
         }
         if (request.method !== "PUT") return json({ error: "Method not allowed" }, 405);
-        return request.json().then(({ conversationId }) => {
+        const answer = request.json().then(({ conversationId }) => {
           const { personChats, deletedChats } = conversationState(scope);
           const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
           if (
-            conversationId !== 1 &&
-            (bot === undefined || bot.archived || bot.members !== undefined)
+            mode.primary === "refuse-write" ||
+            (conversationId !== 1 &&
+              (bot === undefined || bot.archived || bot.members !== undefined))
           )
-            return json({ ok: false, error: "Choose an active bot from this workspace." }, 400);
+            return json(
+              { ok: false, error: primaryRefusal ?? "Choose an active bot from this workspace." },
+              400,
+            );
           if (conversationId === 1) workspacePrimaryBots.delete(scope);
           else workspacePrimaryBots.set(scope, conversationId);
           for (const socket of workspaceSockets(scope, mode.scenario))
             send(socket, { type: "session.snapshot", session: sessionOf(socket) });
           return json({ ok: true, conversationId });
         });
+        return workspaceReply(scope, "primary-bot", request.method, answer);
       }
       return undefined;
     },

@@ -1,17 +1,88 @@
 use BotMark, Icon from "./parts.contract"
-use Ack, Live, Row, scopePath from "./shapes.contract"
+use ChatMade, Live, Row, scopePath from "./shapes.contract"
+
+shape ChatChange
+  scope: string
+  ok: bool
+  error: string
+
+shape PrimaryBotChange
+  request: number
+  ok: bool
+  error: string
 
 members App
-  mutation namedChat as shape Ack then afterChatRename
-  mutation deletedChat as shape Ack then afterChatDelete
-  mutation primaryChanged as shape Ack then afterPrimaryChange
+  state primaryPicker = 0
+  state primaryScope = ""
+  state primaryPick = 1
+  state primaryError = ""
+  // The name a person types for a new bot, in the platform's own prompt.
+  state newBotDraft = ""
+  state focusedBotSetup = false
+  // A new group chat: its name and the bots picked for it, as `|id|` marks.
+  state groupName = ""
+  state groupPick = "|"
+  // A template's code or link a person pastes to add a bot from it.
+  state importDraft = ""
+  mutation made as shape ChatMade then afterMade
+  derive madePending = pending(made)
+  state chatAimed = 0
+  state chatAimedScope = ""
+  state chatAimedTitle = ""
+  state chatNameDraft = ""
+  state labelDraft = ""
+  state chatIssue: option<ChatChange> = none
+  derive chatError = match chatIssue { case some(r) => r.scope == openId ? r.error : "", case none => "" }
+  derive staleChatError = match chatIssue { case some(r) => r.scope != openId, case none => false }
+  task leavingChatError when staleChatError key=openId
+    after(1, closeChatError)
+  mutation namedChat as shape ChatChange then afterChatRename
+  mutation deletedChat as shape ChatChange then afterChatDelete
+  mutation pinnedChat as shape ChatChange then afterChatPin
+  mutation archivedChat as shape ChatChange then afterChatArchive
+  mutation picturedChat as shape ChatChange then afterChatPicture
+  mutation labelledChat as shape ChatChange then afterChatLabel
+  mutation primaryChanged as shape PrimaryBotChange then afterPrimaryChange
   derive primaryChangedPending = pending(primaryChanged)
+  task leavingPrimaryPicker when primaryScope != "" and primaryScope != scopeId key=scopeId
+    after(1, dismissPrimaryPicker)
   // The bots a group can hold: Main and every bot a person keeps, never another group.
   derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
   derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
   // The group sheet's list of bots scrolls in what the window leaves after its name, hint and buttons, so they stay in
   // view however many bots there are.
   derive groupListRoom = max(132, min(352, viewport.height - 300))
+  // A bot from another workspace's template: the platform's own prompt takes its code or link, and Main adds it.
+  action askImport
+    if live.status == "live"
+      importDraft = ""
+      showModal("import-bot")
+  // A bot of the person's own (ADR 0001: a bot is a chat a person keeps): the platform's own prompt asks its name, the
+  // Worker gives it a picture of its own, and its job is given in its first message.
+  action newBot(focused: bool)
+    if live.status == "live" and not madePending
+      focusedBotSetup = focused
+      newBotDraft = ""
+      showModal("new-bot")
+  // A group chat of two to six bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat): a sheet
+  // that picks them, and the person's messages there reach each of them.
+  action askNewGroup
+    if live.status == "live" and not madePending
+      groupName = ""
+      groupPick = "|"
+      showModal("new-group")
+  action afterMade
+    let belongs = match made { case some(r) => r.scope == openId, case none => false }
+    if belongs
+      let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
+      if created != 0
+        let focusComposer = scopeId == "" or live.rows.filter(row => row.id == created and row.group).length > 0
+        follow(scopePath(scopeId, `/chat/${created}`))
+        if focusComposer
+          focus("composer")
+      else
+        let refused = match made { case some(r) => r.error, case none => "" }
+        reportChatChange(some(ChatChange(scope=openId, ok=false, error=refused)))
   action editImport(v: string)
     importDraft = v
   action importBot
@@ -20,26 +91,61 @@ members App
         send opened = openConversation(openId, 1)
       follow(scopePath(scopeId, "/chat/1"))
       submitPlainPrompt(1, `Import the bot template ${importDraft.trim()}.`)
+  action aimChat(id: number, title: string)
+    chatAimed = id
+    chatAimedScope = openId
+    chatAimedTitle = title
+  action askChatName(id: number, title: string)
+    aimChat(id, title)
+    chatNameDraft = title
+    showModal("chat-name")
   action editChatName(v: string)
     chatNameDraft = v
   action saveChatName
-    if chatAimed != 0
-      send namedChat = renameChat(openId, chatAimed, chatNameDraft)
+    if chatAimed != 0 and chatAimedScope == openId
+      send namedChat = renameChat(chatAimedScope, chatAimed, chatNameDraft)
   action afterChatRename
-    let refused = match namedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
-    chatError = refused
-    if refused != ""
-      showModal("chat-error")
+    reportChatChange(namedChat)
+  action askChatDelete(id: number, title: string)
+    aimChat(id, title)
+    showModal("chat-delete")
   action confirmChatDelete
-    if chatAimed != 0
-      send deletedChat = deleteChat(openId, chatAimed)
+    if chatAimed != 0 and chatAimedScope == openId
+      send deletedChat = deleteChat(chatAimedScope, chatAimed)
   action afterChatDelete
-    let refused = match deletedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
-    chatError = refused
-    if refused != ""
+    reportChatChange(deletedChat)
+  action setChatPin(id: number, pinned: bool)
+    haptic("impact-light")
+    send pinnedChat = pinChat(openId, id, pinned)
+  action afterChatPin
+    reportChatChange(pinnedChat)
+  action setChatArchive(id: number, archived: bool)
+    send archivedChat = archiveChat(openId, id, archived)
+  action afterChatArchive
+    reportChatChange(archivedChat)
+  action setChatPicture(id: number, picture: string)
+    send picturedChat = pictureChat(openId, id, picture)
+  action afterChatPicture
+    reportChatChange(picturedChat)
+  // The bot's role in a few words. Empty words take its label away.
+  action askLabel
+    aimChat(live.active, live.activeTitle)
+    labelDraft = activeRole
+    showModal("bot-label")
+  action editLabel(v: string)
+    labelDraft = v
+  action saveLabel
+    if chatAimed != 0 and chatAimedScope == openId
+      send labelledChat = labelChat(chatAimedScope, chatAimed, labelDraft)
+  action afterChatLabel
+    reportChatChange(labelledChat)
+  action reportChatChange(reply: option<ChatChange>)
+    if match reply { case some(r) => not r.ok and r.scope == openId and r.error != "", case none => false }
+      chatIssue = reply
       showModal("chat-error")
   action closeChatError
-    chatError = ""
+    chatIssue = none
+    close("chat-error")
   action startWithBot(id: number)
     close("new-bot")
     follow(scopePath(scopeId, `/chat/${id}`))
@@ -56,30 +162,40 @@ members App
   action toggleGroupBot(id: number)
     groupPick = groupPick.includes(`|${id}|`) ? groupPick.replaceAll(`|${id}|`, "|") : `${groupPick}${id}|`
   action createGroup
-    if live.status == "live" and not pending(made) and groupPicked.length >= 2 and groupPicked.length <= 6
+    if live.status == "live" and not madePending and groupPicked.length >= 2 and groupPicked.length <= 6
       send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
       close("new-group")
   action createBot
-    if live.status == "live" and not pending(made)
+    if live.status == "live" and not madePending
       send made = createChat(openId, newBotDraft.trim())
       close("new-bot")
+  action askPrimaryBot
+    primaryPicker = primaryPicker + 1
+    primaryScope = scopeId
+    primaryPick = live.primaryBot
+    primaryError = ""
+    showModal("primary-bot")
+  action dismissPrimaryPicker
+    if primaryScope != scopeId
+      primaryScope = ""
+      close("primary-bot")
   action pickPrimaryBot(id: number)
     primaryPick = id
   action savePrimaryBot
-    if scopeId != "" and not pending(primaryChanged) and groupCandidates.filter(r => r.id == primaryPick).length > 0
+    if primaryScope != "" and primaryScope == scopeId and not primaryChangedPending and groupCandidates.filter(r => r.id == primaryPick).length > 0
       primaryError = ""
-      send primaryChanged = changePrimaryBot(token, scopeId, primaryPick)
+      send primaryChanged = changePrimaryBot(token, primaryScope, primaryPick, primaryPicker)
   action afterPrimaryChange
-    match primaryChanged
-      case some(r)
-        if r.ok
-          close("primary-bot")
-        else
-          primaryError = r.error
-      case none
-        primaryError = "Could not change the primary bot."
+    let current = match primaryChanged { case some(r) => r.request == primaryPicker, case none => false }
+    if primaryScope != "" and primaryScope == scopeId and current
+      let failure = match primaryChanged { case some(r) => r.error, case none => "" }
+      if match primaryChanged { case some(r) => r.ok, case none => false }
+        primaryScope = ""
+        close("primary-bot")
+      else
+        primaryError = failure
 
-// The dialogs that start, import, name or delete a chat, and replace the primary bot.
+// The dialogs that create, import, name, label and delete chats, and replace the primary bot.
 component BotDialogs
   inject
     chatAimedTitle: string
@@ -90,6 +206,7 @@ component BotDialogs
     editChatName: action
     editGroupName: action
     editImport: action
+    editLabel: action
     editNewBot: action
     focusedBotSetup: bool
     groupCandidates: Row[]
@@ -98,6 +215,7 @@ component BotDialogs
     groupPicked: Row[]
     importBot: action
     importDraft: string
+    labelDraft: string
     live: Live
     submittedPending: bool
     newBotDraft: string
@@ -106,6 +224,7 @@ component BotDialogs
     primaryError: string
     primaryPick: number
     saveChatName: action
+    saveLabel: action
     savePrimaryBot: action
     startGroupFromPicker: action
     startImportFromPicker: action
@@ -113,6 +232,15 @@ component BotDialogs
     toggleGroupBot: action
     groupListRoom: number
   view
+    // The platform's own prompt for a bot's label: its role in a few words. Empty words take the label away.
+    dialog id="bot-label" role="alertdialog" aria-label="Label"
+      input value=labelDraft input=editLabel placeholder="Such as Bookkeeper" aria-label="Label" maxlength=40 autofocus=true testId="bot-label-input"
+      text "A few words for what this bot does, shown under its name. Leave it empty for none." font-size=13 color="text.secondary" testId="bot-label-hint"
+      button press=saveLabel commandfor="bot-label" command="close" testId="bot-label-save"
+        text "Save"
+      button commandfor="bot-label" command="close" testId="bot-label-cancel"
+        text "Cancel"
+
     dialog id="primary-bot" aria-label="Replace primary bot" padding=20 border-radius="radius.float" max-width="26rem" width="calc(100% - 28px)" box-sizing="border-box" testId="primary-picker"
       column gap=12
         text "Replace primary bot" font-size=17 font-weight=600 role="heading" aria-level=2

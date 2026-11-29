@@ -299,6 +299,7 @@ shape Devices
   devices: DeviceItem[]
 
 shape ChatMade
+  scope: string
   ok: bool
   conversationId: number
   error: string
