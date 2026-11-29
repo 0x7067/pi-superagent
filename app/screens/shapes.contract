@@ -412,6 +412,8 @@ shape Sched
   conversation: number
   instruction: string
 
+fn routineCadence(s: Sched, viewerZone: string): string = s.timezone != "" and s.timezone != viewerZone ? `${s.cadence} ${s.zone}` : s.cadence
+
 // A routine that runs when its webhook is called (src/triggers.ts): its bot, its instruction, and the URL a sender
 // POSTs to. Its key was shown once, when it was made, and is never read back.
 shape Hook

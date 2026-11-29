@@ -1,5 +1,5 @@
 use SheetHeader, Icon, Spin, Stamp from "./parts.contract"
-use Live, Sched, Time, Work, scopePath from "./shapes.contract"
+use Live, Sched, Time, Work, scopePath, routineCadence from "./shapes.contract"
 
 members App
   state scheduleAimed = ""
@@ -86,7 +86,7 @@ component ActivityScreen
                   column flex=1 min-width=0 gap=2
                     text s.title font-weight=500 testId=`scheduled-title-${s.id}`
                     // Its time is the routine's own; the zone is named when it is not the viewer's, by IANA name, as two zones can share an offset today and part at a DST change.
-                    text (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence) font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
+                    text routineCadence(s, time.timeZone) font-size=12 color="text.secondary" testId=`scheduled-cadence-${s.id}`
                   row font-size=12 color="text.secondary"
                     if s.paused
                       text "Paused" testId=`scheduled-paused-${s.id}`

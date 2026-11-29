@@ -1,5 +1,5 @@
 use BotGlyph, BotMark, ComputerStill, Icon, Stamp from "./parts.contract"
-use Ack, Hook, Hooks, Lib, Live, Mono, Sched, Still, Time, botPictures, pictureName from "./shapes.contract"
+use Ack, Hook, Hooks, Lib, Live, Mono, Sched, Still, Time, botPictures, pictureName, routineCadence from "./shapes.contract"
 
 // Older Workers use the occurrence ID. Send the latest one the app has seen for those versions.
 fn routineOccurrence(rows: Sched[], id: string, routine: string): string = match rows.filter(s => s.routine == routine).at(0) { case some(s) => s.id, case none => id }
@@ -331,7 +331,7 @@ component DetailsPanel
                       Icon(kind="clock", size=14)
                     column flex=1 min-width=0 gap=1
                       text s.title font-size=13 font-weight=500 color="text.primary" line-clamp=1 testId=`routine-title-${s.routine}`
-                      text (s.paused ? "Paused" : (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence)) font-size=12 color=(s.paused ? "signal.wait" : "text.secondary") line-clamp=1 testId=`routine-when-${s.routine}`
+                      text (s.paused ? "Paused" : routineCadence(s, time.timeZone)) font-size=12 color=(s.paused ? "signal.wait" : "text.secondary") line-clamp=1 testId=`routine-when-${s.routine}`
                     Icon(kind="chevron-right", size=12)
                 for h in botHooks key=h.id
                   button press=openRoutine(`h:${h.id}`) appearance="none" box-sizing="border-box" width="100%" display="flex" align-items="center" gap=10 padding="9px 10px" border-radius="radius.row" background-color="surface.card" text-align="left" transition="background-color 140ms ease" testId=`routine-hook-${h.id}`
@@ -363,7 +363,7 @@ component DetailsPanel
                       text (s.instruction != "" ? s.instruction : s.title) font-size=13 line-height="19px" color="text.primary" white-space="pre-wrap" overflow-wrap="break-word" user-select="text" testId="routine-instruction"
                     column gap=3
                       text "When to run" font-size=11 font-weight=600 color="text.tertiary"
-                      text (s.timezone != "" and s.timezone != time.timeZone ? `${s.cadence} ${s.zone}` : s.cadence) font-size=13 color="text.primary" testId="routine-cadence"
+                      text routineCadence(s, time.timeZone) font-size=13 color="text.primary" testId="routine-cadence"
                       row gap=4 align-items="center" font-size=12 color=(s.paused ? "signal.wait" : "text.secondary") testId="routine-next"
                         if s.paused
                           text "Paused"

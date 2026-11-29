@@ -1,4 +1,4 @@
-// covers: chat transcript
+// covers: chat transcript routines
 // An instant is told in the viewer's zone by the platform, each at its own offset, and "today" follows the clock.
 test "a speaker card's inline time and thread dividers are told in the viewer's zone, at each instant's own offset"
   time-zone "America/Los_Angeles"

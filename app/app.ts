@@ -36,7 +36,6 @@ import {
   REPOSITORY_RESET_CLOSE,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
-  daysLabel,
   defaultBotPicture,
   VOICE_REFUSALS,
   voiceType,
@@ -46,8 +45,6 @@ import {
   type ClientCommand,
   type ConversationSummary,
   type PromptImage,
-  type ScheduledRun,
-  type ScheduledSummary,
   type SecureFormSummary,
 } from "./shared/protocol.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
@@ -62,7 +59,7 @@ import { hooksSources } from "./data/hooks.ts";
 import { imagesSources, imageType, toBase64 } from "./data/images.ts";
 import { librarySources, libraryView } from "./data/library.ts";
 import { machineSources } from "./data/machine.ts";
-import { routineSources } from "./data/routines.ts";
+import { routineSources, scheduledView } from "./data/routines.ts";
 import { searchSources } from "./data/search.ts";
 import { transcriptView } from "./data/transcript.ts";
 import { workspacesSources } from "./data/workspaces.ts";
@@ -825,46 +822,6 @@ const decisionsOf = (
 ): Result<"follow">["decisions"] =>
   parked.filter(({ conversationId }) => conversationId === activeId).map(approvalDecision);
 
-/** A scheduled row's cadence: `Once`, `Every 2 weeks`, or a routine on chosen days, `Weekdays at 08:00`. */
-const cadenceOf = ({ every, days, time }: ScheduledSummary): string =>
-  days !== undefined && time !== undefined
-    ? `${daysLabel(days)} at ${time}`
-    : every === undefined
-      ? "Once"
-      : `Every ${every}`;
-
-/**
- * The words that name a routine's timezone after its time, `Lisbon time` or `New York time`, shown when it is not the
- * viewer's own; empty for an instruction with no such time.
- */
-const zoneOf = (timezone: string | undefined): string =>
-  timezone === undefined
-    ? ""
-    : `${(timezone.split("/").at(-1) ?? timezone).replaceAll("_", " ")} time`;
-
-/**
- * A routine's timezone as this host's own Intl spells it (`Asia/Calcutta` or `Asia/Kolkata`), so it compares with the
- * viewer's `time.timeZone` here rather than as the Worker spelled it; empty for an instruction with none.
- */
-const canonicalZone = (timezone: string | undefined): string => {
-  if (timezone === undefined) return "";
-  try {
-    return new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone;
-  } catch {
-    return timezone;
-  }
-};
-
-/** How a run went, in the words its row shows: a failed run says why. */
-const runLabelOf = (run: ScheduledRun): string =>
-  run.outcome === "running"
-    ? "Running"
-    : run.outcome === "succeeded"
-      ? "Succeeded"
-      : run.reason === undefined || run.reason === ""
-        ? "Failed"
-        : `Failed: ${run.reason}`;
-
 const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
   if (runtime === undefined) return emptyLive("connecting");
   const state = runtime.state;
@@ -926,24 +883,7 @@ const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
     spendResetAt: state.spend?.resetAt ?? 0,
     activityLoaded: activity.loaded,
     work: activity.units.map((unit) => workOf(unit, state.conversations)),
-    scheduled: state.scheduled.map((each) => ({
-      id: each.id,
-      title: each.title,
-      nextAt: each.nextAt,
-      cadence: cadenceOf(each),
-      timezone: canonicalZone(each.timezone),
-      zone: zoneOf(each.timezone === undefined ? undefined : canonicalZone(each.timezone)),
-      paused: each.paused === true,
-      routine: each.routine,
-      conversation: each.conversationId ?? 0,
-      instruction: each.instruction ?? each.title,
-      runs: (each.runs ?? []).map((run) => ({
-        id: run.id,
-        at: run.at,
-        outcome: run.outcome,
-        label: runLabelOf(run),
-      })),
-    })),
+    scheduled: scheduledView(state.scheduled),
     library: libraryView(state.library, origin, runtime.pageFrames),
     pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
     forms: state.forms.map((form) => ({
