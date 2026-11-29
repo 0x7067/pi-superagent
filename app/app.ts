@@ -46,7 +46,6 @@ import {
   MAX_PAGE_MESSAGE_CHARACTERS,
   MAX_PROMPT_CHARACTERS,
   MAX_VOICE_SECONDS,
-  MAX_SEARCH_TERM_CHARACTERS,
   MAX_VOICE_BYTES,
   ROOT_CONVERSATION_ID,
   DEVICE_SIGNED_OUT,
@@ -68,7 +67,6 @@ import {
   type PromptImage,
   type ScheduledRun,
   type ScheduledSummary,
-  type SearchMatch,
   type SecureFormSummary,
 } from "./shared/protocol.ts";
 import type {
@@ -88,6 +86,7 @@ import { librarySources, libraryView } from "./data/library.ts";
 import { machineSources } from "./data/machine.ts";
 import { replyBlocks } from "./data/reply.ts";
 import { routineSources } from "./data/routines.ts";
+import { searchSources } from "./data/search.ts";
 import { workspacesSources } from "./data/workspaces.ts";
 
 const origin = import.meta.env.FIXTURE_URL ?? "https://backend.invalid";
@@ -122,7 +121,6 @@ type Runtime = {
   views: Map<number, ConversationView>;
   windows: Map<number, TranscriptRanges>;
   pages: Map<string, PendingPage>;
-  searches: Map<string, { term: string; settle: (found: Found) => void }>;
   chats: Map<string, { settle: (made: Made) => void }>;
   readonly acknowledgements: CommandAcknowledgements;
   /** Reads and changes of the approval rules a person asked for, by request id, until the Worker answers. */
@@ -177,7 +175,6 @@ const newRuntime = (conversation: number, username: string, scope: string): Runt
     views: new Map(),
     windows: new Map(),
     pages: new Map(),
-    searches: new Map(),
     chats: new Map(),
     acknowledgements: new CommandAcknowledgements((command) => sendFrame(runtime, command)),
     rules: new Map(),
@@ -362,17 +359,6 @@ const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void =>
     const view = runtime.views.get(parsed.conversationId);
     if (view !== undefined)
       showView(runtime, parsed.conversationId, applyImmutable(view, parsed.ops));
-    return;
-  }
-  if (parsed.type === "command.result" && parsed.command === "session.search") {
-    const asked = runtime.searches.get(parsed.requestId);
-    runtime.searches.delete(parsed.requestId);
-    if (asked === undefined) return;
-    asked.settle(
-      parsed.ok
-        ? foundOf(runtime, asked.term, parsed.matches, parsed.truncated === true)
-        : { term: asked.term, error: parsed.error.message, truncated: false, results: [] },
-    );
     return;
   }
   if (parsed.type === "command.result" && parsed.command === "conversation.create") {
@@ -606,15 +592,6 @@ const eventOf = (
   return { label, tone: "", text: said, url: "" };
 };
 
-type Found = Omit<Result<"searchSession">, "scope" | "query">;
-
-const failSearches = (runtime: Runtime): void => {
-  for (const { term, settle } of runtime.searches.values()) {
-    settle({ term, error: "The session is not connected", truncated: false, results: [] });
-  }
-  runtime.searches.clear();
-};
-
 /** A chat asked for on a socket that dropped is not made: the person taps again once it is back. */
 const failChats = (runtime: Runtime): void => {
   for (const { settle } of runtime.chats.values()) {
@@ -631,46 +608,6 @@ const failForks = (runtime: Runtime, reason: string): void => {
   for (const settle of runtime.forks.values())
     settle({ ok: false, conversationId: 0, error: reason });
   runtime.forks.clear();
-};
-
-const plainMarkdown = (text: string): string => text.replace(/[\\`*_{}[\]()#+!|<>~&-]/g, "\\$&");
-
-const boldTerm = (snippet: string, term: string): string => {
-  const needle = term.trim().toLowerCase();
-  const index = needle === "" ? -1 : snippet.toLowerCase().indexOf(needle);
-  if (index === -1) return plainMarkdown(snippet);
-  const end = index + needle.length;
-  return `${plainMarkdown(snippet.slice(0, index))}**${plainMarkdown(snippet.slice(index, end))}**${plainMarkdown(snippet.slice(end))}`;
-};
-
-const foundOf = (
-  runtime: Runtime,
-  term: string,
-  matches: readonly SearchMatch[],
-  truncated: boolean,
-): Found => {
-  const state = runtime.state;
-  const { rows } = homeOf(state);
-  const namedMap = new Map(rows.map((row) => [row.id, row]));
-  return {
-    term,
-    error: "",
-    truncated,
-    results: matches.map((match) => {
-      const row = namedMap.get(match.conversationId);
-      const snippet = boldTerm(match.snippet.replace(/\s+/g, " ").trim(), term);
-      return {
-        key: `${match.conversationId}-${match.entryId}`,
-        conversationId: match.conversationId,
-        entryId: match.entryId,
-        title: row?.title ?? `Conversation ${match.conversationId}`,
-        kind: row?.kind ?? "chat",
-        who: match.role === "assistant" ? "Agent" : (match.author ?? "Agent's work"),
-        snippet,
-        at: match.at,
-      };
-    }),
-  };
 };
 
 /** A person's words without the quote they answer: the quote a message opens with, and its remaining paragraphs. */
@@ -1715,7 +1652,6 @@ const dropConnection = (runtime: Runtime, attempt: number): void => {
   runtime.connection = { kind: "lost" };
   runtime.pages.clear();
   runtime.probes.clear();
-  failSearches(runtime);
   // A chat asked for on this socket is not made: the person taps again once the connection is back.
   failChats(runtime);
   if (runtime.countedAttempt !== attempt) {
@@ -1782,7 +1718,6 @@ const follow = (
         current.pages.clear();
         current.pageFrames.resetConnection();
         current.probes.clear();
-        failSearches(current);
         failChats(current);
         failForks(current, "The session is not connected");
         const reason = event.type === "close" ? (event.reason ?? "") : "";
@@ -1820,21 +1755,6 @@ const commands = {
   confirm: (workspace: string, command: ConfirmedCommand) =>
     runtimes.get(workspace)?.acknowledgements.confirm(command) ?? Promise.resolve(disconnected()),
 };
-
-function searchInWorkspace(id: string, term: string): Found | Promise<Found> {
-  const runtime = runtimes.get(id);
-  const failed = (error: string): Found => ({ term, error, truncated: false, results: [] });
-  if (runtime === undefined) return failed("The session is not connected");
-  const asked = term.trim().slice(0, MAX_SEARCH_TERM_CHARACTERS);
-  if (asked === "") return failed("");
-  failSearches(runtime);
-  const requestId = crypto.randomUUID();
-  return new Promise<Found>((settle) => {
-    const sent = sendFrame(runtime, { type: "session.search", requestId, term: asked });
-    if (sent) runtime.searches.set(requestId, { term: asked, settle });
-    else settle(failed(runtime.state.error ?? "The session is not connected"));
-  });
-}
 
 const sources: Sources = {
   ...workspacesSources,
@@ -2196,10 +2116,15 @@ const sources: Sources = {
       ? rulesRefused(change)
       : askRules(runtimes.get(id), change, confirmed);
   },
-  searchSession: async ([scope, query]) => ({
-    ...(await searchInWorkspace(scope, query)),
-    scope,
-    query,
+  ...searchSources((scope) => {
+    const runtime = runtimes.get(scope);
+    return (
+      runtime && {
+        acknowledgements: runtime.acknowledgements,
+        error: () => runtime.state.error,
+        rows: () => homeOf(runtime.state).rows,
+      }
+    );
   }),
 };
 

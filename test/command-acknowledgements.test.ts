@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CommandAcknowledgements } from "../src/client/command-acknowledgements.ts";
-import type { ResultCommand } from "../src/protocol.ts";
+import type { CommandResult, ResultCommand } from "../src/protocol.ts";
 
 describe("socket command acknowledgements", () => {
   it("reports a send immediately and preserves unrelated results for the rest of the app", () => {
@@ -51,6 +51,40 @@ describe("socket command acknowledgements", () => {
 
     await expect(tested).resolves.toEqual({ ok: false, error: "Routine not found" });
     await expect(approved).resolves.toEqual({ ok: false, error: "The session is not connected" });
+  });
+
+  it("replaces only the older search and ignores its late Worker receipt", async () => {
+    const sent: ResultCommand[] = [];
+    const commands = new CommandAcknowledgements((command) => {
+      sent.push(command);
+      return true;
+    });
+    const options = { replacePending: true };
+    const older = commands.request({ type: "session.search", term: "before" }, options);
+    const routine = commands.confirm({ type: "schedule.test", scheduleId: "weekday" });
+    const latest = commands.request({ type: "session.search", term: "after" }, options);
+    const searchResult = {
+      type: "command.result",
+      command: "session.search",
+      requestId: sent[2].requestId,
+      matches: [],
+      ok: true,
+    } satisfies CommandResult;
+
+    expect(commands.receive({ ...searchResult, requestId: sent[0].requestId })).toBe(true);
+    expect(commands.receive(searchResult)).toBe(true);
+    expect(
+      commands.receive({
+        type: "command.result",
+        command: "schedule.test",
+        requestId: sent[1].requestId,
+        ok: true,
+      }),
+    ).toBe(true);
+
+    await expect(older).resolves.toMatchObject({ ok: false, reason: "replaced" });
+    await expect(latest).resolves.toEqual(searchResult);
+    await expect(routine).resolves.toEqual({ ok: true, error: "" });
   });
 
   it("can complete a fresh command after a rejected send or a lost connection", async () => {
