@@ -3,11 +3,19 @@ use DeviceItem, Devices, Minted, Mono, Time, deviceTitle, deviceUse, routeView f
 
 members App
   state devicesList: DeviceItem[] = []
+  state devicesError = ""
+  state mintRoute = ""
+  state mintResult: option<Minted> = none
+  state tokenCopied = false
   state deviceAimed = ""
   state deviceAimedTitle = ""
   state deviceAimedCurrent = false
   mutation minted as shape Minted then afterMint
   derive mintedPending = pending(minted)
+  derive deviceRoute = routeView(top(nav).name) == "device" and not blocked ? `${top(nav).id}` : ""
+  derive currentMint = mintRoute == deviceRoute ? mintResult : none
+  derive shownToken = match currentMint { case some(r) => r.token, case none => "" }
+  derive mintFailure = match currentMint { case some(r) => r.error, case none => "" }
   mutation devicesRead as shape Devices then afterDevicesRead
   derive devicesReadPending = pending(devicesRead)
   mutation devicesChanged as shape Devices then afterDevicesChange
@@ -15,6 +23,20 @@ members App
   // The Devices sheet reads the person's devices whenever it opens, a reload on its own address included.
   task devicesOpening when routeView(top(nav).name) == "device" and not blocked key=`devices-${token}-${top(nav).id}`
     after(1, loadDevices)
+  task leavingDevice when mintRoute != "" and mintRoute != deviceRoute key=deviceRoute
+    after(1, clearToken)
+  task untokenCopying when tokenCopied key="tok-copy"
+    after(2000, clearTokenCopied)
+  action openDevice
+    clearToken()
+    devicesError = ""
+    nav = push(nav, "/device")
+  action clearToken
+    mintRoute = ""
+    mintResult = none
+    clearTokenCopied()
+  action clearTokenCopied
+    tokenCopied = false
   action copyDeviceToken
     if shownToken != ""
       copyText(shownToken)
@@ -54,17 +76,16 @@ members App
       case none
         devicesError = ""
   action createToken
-    if not pending(minted)
-      shownToken = ""
-      mintFailure = ""
-      tokenCopied = false
+    if deviceRoute != "" and not pending(minted)
+      clearToken()
+      mintRoute = deviceRoute
       send minted = createToken()
   action afterMint
     // The new token is a device of the list from now on.
     if match minted { case some(r) => r.token != "", case none => false } and not pending(devicesRead)
       send devicesRead = readDevices(token)
-    shownToken = match minted { case some(r) => r.token, case none => "" }
-    mintFailure = match minted { case some(r) => r.error, case none => "" }
+    if mintRoute != "" and mintRoute == deviceRoute
+      mintResult = minted
     minted = none
 
 // Devices: the apps and scripts signed in as the person, and another device's token.

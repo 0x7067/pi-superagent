@@ -5,10 +5,12 @@
 //                                    Revoking the iPhone refuses the fixture's token, as POST /test/revoke-phone does.
 //   POST /test/revoke-phone                 revokes the iPhone, the fixture's token's device, from elsewhere: the token is
 //                                           refused from then on and its sockets close with 1008, as the Worker does.
+//   POST /test/devices/release-mint        answers a token request held by the fixture’s "held" tokens mode.
 import { cors, json, mode, received, sockets, type Feature } from "../core.ts";
 
 // Each mint returns a distinct token so a test can tell an old one from a new one.
 let minted = 0;
+let releaseMint: (() => void) | undefined;
 
 /** A device as the Worker's /api/devices lists it (src/devices.ts); `current` is the fixture's own token's device. */
 type FixtureDevice = {
@@ -68,12 +70,19 @@ export const devicesFeature: Feature = {
   select() {
     devices = seededDevices();
     phoneRevoked = false;
+    releaseMint = undefined;
   },
   open: [
     (request, { url }) => {
       // The iPhone revoked from another device: its token is refused and its sockets close, as the Worker does.
       if (url.pathname === "/test/revoke-phone" && request.method === "POST") {
         revokePhone();
+        return json({ ok: true });
+      }
+      if (url.pathname === "/test/devices/release-mint" && request.method === "POST") {
+        if (releaseMint === undefined) return json({ ok: false }, 409);
+        releaseMint();
+        releaseMint = undefined;
         return json({ ok: true });
       }
       return undefined;
@@ -95,11 +104,18 @@ export const devicesFeature: Feature = {
           expiresAt: 1_900_000_000_000,
           older: false,
         });
-        return json({
+        const response = json({
           token: `pst_minted_${minted}`,
           id: `dev_minted_${minted}`,
           expiresAt: 1_900_000_000,
         });
+        if (mode.tokens === "held") {
+          received.set("devices.mint", (received.get("devices.mint") ?? 0) + 1);
+          return new Promise<Response>((resolve) => {
+            releaseMint = () => resolve(response);
+          });
+        }
+        return response;
       }
       return undefined;
     },

@@ -116,13 +116,6 @@ members App
     nav = push(nav, scopePath(scopeId, "/activity"))
   action openLibrary
     nav = push(nav, scopePath(scopeId, "/library"))
-  // The Devices sheet: the person's devices, each revoked on its own, and a token for another one.
-  action openDevice
-    shownToken = ""
-    mintFailure = ""
-    tokenCopied = false
-    devicesError = ""
-    nav = push(nav, "/device")
   action openProfile
     renameDraft = who
     renameError = ""
