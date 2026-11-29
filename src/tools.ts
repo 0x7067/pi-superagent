@@ -12,6 +12,7 @@ import {
 import {
   DeliverScheduledInstruction,
   cadenceWords,
+  cancelInstruction,
   copyRecurrence,
   daysProblem,
   describeScheduled,
@@ -23,15 +24,12 @@ import {
   nextRecurrenceRunAt,
   PausedSchedules,
   pauseInstruction,
-  forgetRoutine,
-  removePaused,
   routineOf,
   resumeInstruction,
   type ScheduleRecurrence,
   type ScheduledInstruction,
   scheduledCount,
   ScheduleDeliveries,
-  stopDelivery,
 } from "./schedule.ts";
 import { MAX_PROMPT_CHARACTERS, WEEKDAYS } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
@@ -571,66 +569,27 @@ export const createCancelScheduleTool = (harness: HarnessAccess): ToolRegistrati
   execute: async ({ id }, api, context) => {
     const session = harness();
     if (session === undefined) throw new Error("This session has no Harness to cancel with");
-    // A paused instruction is cancelled by dropping it from the paused ones; a delivery of it still waiting ends below.
-    const [wasPaused, found] = await api.commit(async (tx) => {
-      const unpaused = removePaused(await tx.doc(PausedSchedules), id, api.conversationId);
-      const live = await liveInstruction(tx, api.conversationId, id);
-      // The routine ends, and its run history with it.
-      const cancelled = live?.instruction ?? unpaused;
-      if (cancelled !== undefined) await forgetRoutine(tx, cancelled);
-      return [unpaused !== undefined, live] as const;
-    }, context);
-    if (found === undefined && wasPaused) {
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: `Cancelled ${JSON.stringify(id)}. It will not run again.`,
-          },
-        ],
-        details: { id, cancelled: true, delivering: false },
-      };
-    }
-    if (found === undefined) {
+    const result = await cancelInstruction(session, id, context, api.conversationId);
+    if (result.kind === "missing") {
       const ended = await api.commit(
         async (tx) => endedInstruction(tx, api.conversationId, id),
         context,
       );
-      // Cancelling twice is not a failure: nothing is scheduled under that id, which is what was asked for.
       if (ended !== "aborted") throw endedError(id, ended);
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: `${JSON.stringify(id)} was already cancelled; nothing is scheduled under it.`,
-          },
-        ],
-        details: { id, cancelled: false, delivering: false },
-      };
     }
-    // Already delivering and no longer active: an earlier call stopped its chain and this one only arrives again.
-    if (found.delivering && !found.active) {
-      return {
-        output: [
-          {
-            type: "text" as const,
-            text: `${JSON.stringify(id)} was already cancelled; the delivery running now is the last`,
-          },
-        ],
-        details: { id, cancelled: false, delivering: true },
-      };
-    }
-    await stopDelivery(session, found, context);
+    const cancelled = result.kind === "cancelled";
+    const delivering = result.kind !== "missing" && result.delivering;
+    const name = JSON.stringify(id);
+    const text = cancelled
+      ? delivering
+        ? `Cancelled ${name}. The delivery running now may finish, and nothing follows it.`
+        : `Cancelled ${name}. It will not run again.`
+      : delivering
+        ? `${name} was already cancelled; the delivery running now is the last`
+        : `${name} was already cancelled; nothing is scheduled under it.`;
     return {
-      output: [
-        {
-          type: "text" as const,
-          text: found.delivering
-            ? `Cancelled ${JSON.stringify(id)}. The delivery running now may finish, and nothing follows it.`
-            : `Cancelled ${JSON.stringify(id)}. It will not run again.`,
-        },
-      ],
-      details: { id, cancelled: true, delivering: found.delivering },
+      output: [{ type: "text" as const, text }],
+      details: { id, cancelled, delivering },
     };
   },
 });

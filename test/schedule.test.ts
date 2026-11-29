@@ -24,6 +24,7 @@ import {
   cancelInstruction,
   DeliverScheduledInstruction,
   firstRunAt,
+  liveDeliveries,
   nextRecurrenceRunAt,
   PausedSchedules,
   pauseInstruction,
@@ -1401,11 +1402,31 @@ describe("the schedule tools", () => {
         text: '"schedule:water" was already cancelled; nothing is scheduled under it.',
       });
 
+      const other = await session.createConversation({ ownership: { kind: "ownerless" } }, context);
+      await other.commit(
+        (tx) =>
+          tx.createTask(
+            DeliverScheduledInstruction,
+            {
+              conversationId: other.id,
+              id: "schedule:unknown",
+              instruction: "Water the bonsai",
+              runAt: NOW + 3_600_000,
+            },
+            { ownership: { kind: "conversation" }, background: true },
+          ),
+        context,
+      );
       await ask("Cancel the unknown one.");
       expect((await results()).at(-1)?.isError).toBe(true);
       expect((await results()).at(-1)?.text).toContain(
         '"schedule:unknown" names no scheduled instruction in this conversation',
       );
+      expect(await session.commit((tx) => liveDeliveries(tx, other.id), context)).toEqual([
+        expect.objectContaining({
+          instruction: expect.objectContaining({ id: "schedule:unknown" }),
+        }),
+      ]);
     } finally {
       await session.close(context);
     }
@@ -1506,6 +1527,41 @@ describe("the schedule tools", () => {
     }
   });
 
+  it("cancelling a listed successor leaves the current run free to finish without restoring history", async () => {
+    const { faux, session, main, deliver, results, answers, live } = await openScheduleTools();
+    const routine = "schedule:oven";
+    faux.setResponses([
+      async () => {
+        const successor = (await main.commit((tx) => liveDeliveries(tx, main.id), context)).find(
+          ({ instruction }) => instruction.from === routine,
+        );
+        if (successor === undefined) throw new Error("The current run armed no successor");
+        return fauxAssistantMessage(
+          [fauxToolCall("cancel_schedule", { id: successor.instruction.id })],
+          { stopReason: "toolUse" },
+        );
+      },
+      fauxAssistantMessage([fauxText("The oven is off.")]),
+    ]);
+    try {
+      const delivery = await deliver({
+        id: routine,
+        instruction: "Check the oven",
+        runAt: NOW - 1,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await session.waitForTask(delivery, context);
+      await drain(session);
+
+      expect(await results()).toEqual([expect.objectContaining({ isError: false })]);
+      expect(await answers()).toContain("The oven is off.");
+      expect(await live()).toEqual([]);
+      expect(await session.snapshot(RoutineRuns, main.id, routine, context)).toBeUndefined();
+    } finally {
+      await session.close(context);
+    }
+  });
+
   it("deleting a routine drops the successor and keeps its history gone after the current run finishes", async () => {
     const { faux, session, main, deliver, answers, live } = await openScheduleTools();
     const routine = "schedule:oven";
@@ -1517,7 +1573,13 @@ describe("the schedule tools", () => {
         const before = await history();
         const cancelled = await cancelInstruction(session, { routineId: routine }, context);
         const test = await session.commit((tx) => testInstruction(tx, routine, NOW), context);
-        whenCancelled = { deliveries, before, cancelled, after: await history(), test };
+        whenCancelled = {
+          deliveries,
+          before,
+          cancelled: cancelled.kind,
+          after: await history(),
+          test,
+        };
         // The person can send the cancellation again while the current run still finishes.
         await cancelInstruction(session, { routineId: routine }, context);
         return fauxAssistantMessage([fauxText("The oven is off.")]);
@@ -1536,7 +1598,7 @@ describe("the schedule tools", () => {
       expect(whenCancelled).toEqual({
         deliveries: 2,
         before: { runs: [expect.objectContaining({ id: routine, outcome: "running" })] },
-        cancelled: true,
+        cancelled: "cancelled",
         after: undefined,
         test: "missing",
       });
@@ -1552,7 +1614,7 @@ describe("the schedule tools", () => {
     "cancels a due routine before delivery starts (gate blocked=%s)",
     async (blocked) => {
       const routine = "schedule:oven";
-      let cancellation: Promise<boolean> | undefined;
+      let cancellation: ReturnType<typeof cancelInstruction> | undefined;
       const { session, deliver, live, main, answers } = await openScheduleTools(() => {
         cancellation ??= cancelInstruction(session, { routineId: routine }, context);
         return blocked ? { until: NOW + DAY_MS } : undefined;
@@ -1565,7 +1627,7 @@ describe("the schedule tools", () => {
           recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
         });
         await drain(session);
-        expect(await cancellation).toBe(true);
+        expect(await cancellation).toMatchObject({ kind: "cancelled" });
         await drain(session);
 
         expect(await live()).toEqual([]);

@@ -516,7 +516,7 @@ async function recordRun(tx: Tx, instruction: ScheduledInstruction, run: StoredR
 }
 
 /** Drops a routine's run history, as a cancel ends the routine. */
-export const forgetRoutine = (tx: Tx, instruction: ScheduledInstruction): Promise<void> =>
+const forgetRoutine = (tx: Tx, instruction: ScheduledInstruction): Promise<void> =>
   tx.retireDoc(RoutineRuns, instruction.conversationId, routineOf(instruction));
 
 export const DeliverScheduledInstruction = defineTask<
@@ -1036,40 +1036,58 @@ function findDelivery(
   return matches.find(({ delivering }) => !delivering) ?? matches[0];
 }
 
+type CancellationOutcome =
+  | { readonly kind: "cancelled" | "already-cancelled"; readonly delivering: boolean }
+  | { readonly kind: "missing" };
+
 /**
- * A person's cancel ends the routine and retires its history. Runs that already started may finish without writing
- * back to the history. A paused instruction is removed even when its delivery has already ended.
+ * Ends a routine and retires its history. Runs that started may finish. With `conversationId`, only that
+ * conversation's routine is eligible, as when the agent cancels one of its own instructions.
  */
 export async function cancelInstruction(
   harness: Harness,
   target: InstructionTarget,
   context: Context,
-): Promise<boolean> {
-  const waiting = await harness.commit(async (tx) => {
-    const paused = removePaused(await tx.doc(PausedSchedules), target);
-    const live = await liveDeliveries(tx);
-    const cancelled = findDelivery(live, paused?.id ?? target)?.instruction ?? paused;
-    if (cancelled === undefined) return undefined;
+  conversationId?: ConversationId,
+): Promise<CancellationOutcome> {
+  const result = await harness.commit(async (tx) => {
+    const paused = removePaused(await tx.doc(PausedSchedules), target, conversationId);
+    const live = await liveDeliveries(tx, conversationId, true);
+    const selected = findDelivery(
+      live.filter(({ instruction }) => !instruction.trial),
+      paused?.id ?? target,
+    );
+    const instruction = selected?.instruction ?? paused;
+    if (instruction === undefined) return { kind: "missing" } as const;
+    if (
+      paused === undefined &&
+      selected !== undefined &&
+      (selected.cancelled || (selected.started && !selected.active))
+    )
+      return { kind: "already-cancelled", delivering: selected.started } as const;
 
-    const routine = routineOf(cancelled);
-    const chain = live.filter(({ instruction }) => routineOf(instruction) === routine);
+    const routine = routineOf(instruction);
+    const chain = live.filter(
+      ({ instruction: each }) =>
+        each.conversationId === instruction.conversationId && routineOf(each) === routine,
+    );
     const deliveries = await tx.doc(ScheduleDeliveries);
     // Detach runs in the same commit that retires their history, so a completion cannot write it back.
-    for (const { instruction, active } of chain) {
-      if (active) removeDelivery(deliveries, instruction.id);
+    for (const { instruction: each, active } of chain) {
+      if (active) removeDelivery(deliveries, each.id);
     }
     const beforeStart = chain.filter(({ started, cancelled }) => !started && !cancelled);
     // The start phase can win the race to the Session line before Harness.abortTask() marks the task.
     // This task-scoped decision takes effect with the history retirement and is retired with the task.
     for (const { taskId } of beforeStart)
       (await tx.doc(ScheduleCancellation, taskId)).requested = true;
-    await forgetRoutine(tx, cancelled);
-    return beforeStart;
+    await forgetRoutine(tx, instruction);
+    return { kind: "cancelled", delivering: selected?.started ?? false, beforeStart } as const;
   }, context);
 
-  if (waiting === undefined) return false;
-  for (const delivery of waiting) await harness.abortTask(delivery.taskId, context);
-  return true;
+  if (result.kind !== "cancelled") return result;
+  for (const delivery of result.beforeStart) await harness.abortTask(delivery.taskId, context);
+  return { kind: "cancelled", delivering: result.delivering };
 }
 
 /** Drops one paused instruction from the document; the instruction as it was paused, or `undefined`. */
