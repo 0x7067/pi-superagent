@@ -689,7 +689,8 @@ export const createChangeScheduleTool = (harness: HarnessAccess): ToolRegistrati
       }
       const live = await liveDeliveries(tx, api.conversationId);
       const found = live.find(
-        ({ instruction, cancelled }) => instruction.id === args.id && !cancelled,
+        ({ instruction, cancelled, started }) =>
+          instruction.id === args.id && (!cancelled || started),
       );
       // A previous version could commit the replacement before recording the old task's stop.
       const made = live.find(
