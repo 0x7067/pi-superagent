@@ -115,6 +115,14 @@ describe("authenticated workspace HTTP paths", () => {
     expect(await own.json()).toEqual({ error: "the settings need a text document" });
   });
 
+  it("keeps method hints on private JSON errors", async () => {
+    const reply = await call("/api/workspaces", { method: "PATCH" });
+    expect(reply.status).toBe(405);
+    expect(reply.headers.get("Allow")).toBe("GET, POST");
+    expect(reply.headers.get("Cache-Control")).toBe("no-store");
+    expect(await reply.json()).toEqual({ error: "Method not allowed" });
+  });
+
   it("retains redirects and method errors when no repository is served", async () => {
     const browser = await call("/api/computer?chat=3", undefined, "");
     expect(browser.status).toBe(308);
