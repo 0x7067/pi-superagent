@@ -2,7 +2,7 @@
 use MediaStream, MediaStreamTrack, getUserMedia, stopTrack from "@exact/media-capture"
 use MediaRecorderInfo, RecordedMedia, mediaRecorderState, startMediaRecorder, stopMediaRecorder from "@exact/recording"
 use Icon from "./parts.contract"
-use Ack, BatchPrepared, ComposerDraft, Forked, Live, Prepared, RestoredShots, Shot, VoiceSent, fadein, routeView, scopePath from "./shapes.contract"
+use Ack, BatchPrepared, ComposerDraft, Forked, Live, RestoredShots, Shot, VoiceSent, fadein, routeView, scopePath from "./shapes.contract"
 
 shape VoiceProblem
   scope: string
@@ -21,6 +21,8 @@ members App
   state parkedDrafts: ComposerDraft[] = []
   state shots: Shot[] = []
   state shotError = ""
+  state pickerOwner = ""
+  state preparationOwner = ""
   state savedDraftKey = ""
   state dragging = false
   state typingOn = false
@@ -56,7 +58,6 @@ members App
   mutation voiceSent as shape VoiceSent then afterVoiceSent
   derive voiceSentPending = voiceHere and pending(voiceSent)
   resource voiceRec = mediaRecorderState(recorder=voiceRecorder, interval=250) as shape MediaRecorderInfo else empty()
-  mutation prepared as shape Prepared then afterPrepared
   // A draft is a write like any other: saved when the composer changes, cleared when it empties or is sent. The images
   // of a restored draft are read and freed through the same seam.
   mutation savedDraft as shape Ack then afterSavedDraft
@@ -85,8 +86,10 @@ members App
   // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
   // and the images are in it because a reload must give them back with the words.
   derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
+  derive attachmentOwner = `${openId}|${live.active}|${live.workspaceResetSeq}`
+  derive attachmentPending = pending(batchPrepared)
   derive composerHere = composerScope == openId and composerChat == live.active
-  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
+  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted) and not (attachmentPending and preparationOwner == attachmentOwner)
   derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
   // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
   // clears it in the same breath, which is why a sent message leaves no draft behind.
@@ -150,16 +153,23 @@ members App
     dragging = false
     if e.files.length > 0 and canSend
       preventDefault()
+      prepareAttachments(e.files, "")
+  action prepareAttachments(paths: string[], name: string)
+    if canSend and composerHere and not attachmentPending and live.workspaceResetSeq <= handledWorkspaceReset
+      preparationOwner = attachmentOwner
       shotError = ""
-      send batchPrepared = prepareFiles(e.files, shots.length)
+      send batchPrepared = prepareFiles(paths, shots.length, name)
   action afterBatchPrepared
     match batchPrepared
       case some(r)
-        if r.shots.length > 0
+        if composerHere and preparationOwner == attachmentOwner
           shots = shots.concat(r.shots)
-        shotError = r.error
+          shotError = r.error
+        else if r.shots.length > 0
+          send forgottenShots = forgetShots(r.shots.map(s => s.path))
       case none
-        shotError = ""
+        if composerHere and preparationOwner == attachmentOwner
+          shotError = ""
   action clearQuote
     quoteAuthor = ""
     quoteText = ""
@@ -377,31 +387,25 @@ members App
         case none
           savedDraftKey = draftKey
   action attachImage
-    showPicker("attach")
+    if canSend and composerHere and not attachmentPending
+      pickerOwner = attachmentOwner
+      showPicker("attach")
   action picked(files: Picked[])
-    match files.at(0)
-      case some(f)
-        shotError = ""
-        send prepared = prepareShot(f.path, f.name, shots.length)
-      case none
-        shotError = ""
-  action attachCancelled
-    shotError = ""
-  action afterPrepared
-    match prepared
-      case some(r)
-        if r.ok
-          shots = shots.concat([Shot(path=r.path, type=r.type, name=r.name, bytes=r.bytes)])
+    if pickerOwner == attachmentOwner and composerHere
+      match files.at(0)
+        case some(f)
+          prepareAttachments([f.path], f.name)
+        case none
           shotError = ""
-        else
-          shotError = r.error
-      case none
-        shotError = ""
+    pickerOwner = ""
+  action attachCancelled
+    if pickerOwner == attachmentOwner and composerHere
+      shotError = ""
+    pickerOwner = ""
   action composerPaste(e: ClipboardEvent)
     if e.files.length > 0 and canSend
       preventDefault()
-      shotError = ""
-      send batchPrepared = prepareFiles(e.files, shots.length)
+      prepareAttachments(e.files, "")
   action removeShot(path: string)
     shots = shots.filter(s => s.path != path)
     shotError = ""
@@ -416,6 +420,7 @@ component Composer
   inject
     attachCancelled: action
     attachImage: action
+    attachmentPending: bool
     canSend: bool
     cancelFork: action
     clearQuote: action
@@ -517,7 +522,7 @@ component Composer
               Icon(kind="up", size=17)
         else
           row gap=8 align-items="flex-end"
-            button press=attachImage disabled=(not canSend) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
+            button press=attachImage disabled=(not canSend or attachmentPending) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Attach an image" testId="attach"
               :hover
                 background-color="surface.hover"
                 color="text.primary"

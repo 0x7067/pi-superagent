@@ -38,14 +38,12 @@ export const toBase64 = (bytes: Uint8Array): string => {
  */
 const UPLOADS = "app:/data/uploads";
 
-const refusedShot = (error: string): Result<"prepareShot"> => ({
-  ok: false,
-  error,
-  path: "",
-  type: "",
-  name: "",
-  bytes: 0,
-});
+type Shot = Result<"prepareFiles">["shots"][number];
+type PreparedImage =
+  | ({ readonly ok: true } & Shot)
+  | { readonly ok: false; readonly error: string };
+
+const refusedShot = (error: string): PreparedImage => ({ ok: false, error });
 
 /**
  * A shot prepared for sending, or why it cannot be sent. The bytes decide the type, never the file's name or the type
@@ -58,7 +56,7 @@ const prepareSingleImage = async (
   name: string,
   count: number,
   storage: Storage,
-): Promise<Result<"prepareShot">> => {
+): Promise<PreparedImage> => {
   if (count >= MAX_IMAGES_PER_MESSAGE) return refusedShot(IMAGE_REFUSALS.count);
   let bytes: Uint8Array;
   try {
@@ -81,10 +79,10 @@ const prepareSingleImage = async (
     try {
       await storage.fs.mkdir(UPLOADS).catch(() => undefined);
       await storage.fs.writeFile(kept, bytes);
-      return { ok: true, error: "", path: kept, type: sendable, name, bytes: bytes.length };
+      return { ok: true, path: kept, type: sendable, name, bytes: bytes.length };
     } catch {
       // A store that cannot hold the copy still sends the message: the person's file is readable where it lies.
-      return { ok: true, error: "", path, type: sendable, name, bytes: bytes.length };
+      return { ok: true, path, type: sendable, name, bytes: bytes.length };
     }
   }
   // The image the model gets is the re-encoded one: a smaller picture, in a type it takes, is what the message stores.
@@ -97,7 +95,7 @@ const prepareSingleImage = async (
       maxBytes: MAX_IMAGE_BYTES,
       ...(png ? { type: "image/png" as const } : {}),
     });
-    return { ok: true, error: "", path: out.path, type: out.type, name, bytes: out.size };
+    return { ok: true, path: out.path, type: out.type, name, bytes: out.size };
   } catch {
     if (!whole || pixels === undefined) return refusedShot(IMAGE_PROBLEMS.broken.refusal);
     if (tooLarge) return refusedShot(IMAGE_PROBLEMS.huge.refusal);
@@ -106,14 +104,8 @@ const prepareSingleImage = async (
   }
 };
 
-const preparePicked = async (
-  [path, name, count]: Args<"prepareShot">,
-  _store: Store,
-  storage: Storage,
-): Promise<Result<"prepareShot">> => prepareSingleImage(path, name, count, storage);
-
 const prepareFiles = async (
-  [paths, existingCount]: Args<"prepareFiles">,
+  [paths, existingCount, pickedName]: Args<"prepareFiles">,
   _store: Store,
   storage: Storage,
 ): Promise<Result<"prepareFiles">> => {
@@ -121,7 +113,7 @@ const prepareFiles = async (
   let error = "";
   let count = existingCount;
   for (const path of paths) {
-    const res = await prepareSingleImage(path, basenameOf(path), count, storage);
+    const res = await prepareSingleImage(path, pickedName || basenameOf(path), count, storage);
     if (res.ok) {
       shots.push({ path: res.path, type: res.type, name: res.name, bytes: res.bytes });
       count += 1;
@@ -143,7 +135,6 @@ export const photosOf = (
   }));
 
 export const imagesSources = {
-  prepareShot: preparePicked,
   prepareFiles,
   /**
    * The images a restored draft names, read back from where they wait. One the store no longer holds is left out, so a
@@ -161,9 +152,14 @@ export const imagesSources = {
     }
     return { shots };
   },
-  /** Frees the bytes of images a draft or a sent message no longer needs; one already gone is nothing to do. */
+  /** Releases the app's copies. A picker file may still be the only readable copy if storing it failed. */
   forgetShots: async ([paths], _store, storage) => {
-    for (const path of paths) await storage.fs.rm(path).catch(() => undefined);
+    const prefix = `${UPLOADS}/`;
+    for (const path of paths) {
+      if (path.startsWith(prefix) && /^[\w-]+\.(png|jpe?g)$/i.test(path.slice(prefix.length))) {
+        await storage.fs.rm(path).catch(() => undefined);
+      }
+    }
     return { ok: true, error: "" };
   },
 } satisfies Partial<Sources>;

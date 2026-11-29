@@ -105,6 +105,7 @@ component App
     askWorkspaceDelete
     attachCancelled
     attachImage
+    attachmentPending
     authenticate
     availableDecisions
     azBots

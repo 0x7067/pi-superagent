@@ -127,14 +127,6 @@ shape SelPart
 shape RestoredShots
   shots: Shot[]
 
-shape Prepared
-  ok: bool
-  error: string
-  path: string
-  type: string
-  name: string
-  bytes: number
-
 shape BatchPrepared
   shots: Shot[]
   error: string
