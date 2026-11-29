@@ -18,7 +18,7 @@ type FixtureConversations = {
   heldHistory?: { connection: number; receipt: FixtureReceipt<"conversation.entries"> };
   personChats: FixtureChat[];
   deletedChats: Set<number>;
-  forks: Map<number, { title: string; parent: number; entries: unknown[] }>;
+  forks: Map<number, { title: string; parent: number; entries: unknown[]; request: string }>;
 };
 
 const workspaces = new Map<string, Map<string, FixtureConversations>>();

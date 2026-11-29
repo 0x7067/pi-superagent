@@ -381,7 +381,7 @@ members App
     if forkSendable
       submittedForkGeneration = forkDraftId
       haptic("impact-light")
-      send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim())
+      send forked = forkMessage(openId, live.active, forkAt, forkDirection.trim(), forkDraftId)
   action afterForked
     if forkedOk
       forkDrafts = forkDrafts.filter(d => d.generation != submittedForkGeneration)

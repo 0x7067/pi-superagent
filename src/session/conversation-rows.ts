@@ -10,7 +10,7 @@ import {
   type Page,
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
-import { MadeForks } from "../fork.ts";
+import { ForkTitles } from "../fork.ts";
 import {
   chatName,
   isRootOrTaskOwned,
@@ -94,7 +94,7 @@ export class ConversationRows {
         records.push(...page.items);
         cursor = page.next;
       } while (cursor !== undefined);
-      const forks = (await tx.doc(MadeForks)).forks;
+      const forks = (await tx.doc(ForkTitles)).forks;
       return {
         records,
         forkTitles: Object.fromEntries(Object.entries(forks).map(([id, fork]) => [id, fork.title])),
@@ -156,7 +156,7 @@ export class ConversationRows {
     const { record, forkTitle } = await host.harness.commit(
       async (tx) => ({
         record: await tx.conversation(id),
-        forkTitle: (await tx.doc(MadeForks)).forks[String(id)]?.title,
+        forkTitle: (await tx.doc(ForkTitles)).forks[String(id)]?.title,
       }),
       BACKGROUND_CONTEXT,
     );

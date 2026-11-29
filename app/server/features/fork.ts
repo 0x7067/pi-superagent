@@ -31,6 +31,21 @@ export const fork: Feature = {
         direction: command.direction,
       };
       const { forks } = conversationState(socket.data.workspace, socket.data.id);
+      const request = JSON.stringify([
+        command.requestId,
+        command.conversationId,
+        command.entryId,
+        command.direction,
+      ]);
+      for (const [conversationId, fork] of forks) {
+        if (fork.request === request) {
+          send(
+            socket,
+            await forkReply(socket.data.workspace, "POST", { ...result, ok: true, conversationId }),
+          );
+          return;
+        }
+      }
       const forkedId = 901 + forks.size;
       const parent = view(socket, command.conversationId) as { entries?: { id: number }[] };
       const history = (parent.entries ?? []).filter((entry) => entry.id <= command.entryId);
@@ -39,6 +54,7 @@ export const fork: Feature = {
       const title = command.direction.split("\n")[0]!.trim() || "Forked conversation";
       forks.set(forkedId, {
         title,
+        request,
         parent: command.conversationId,
         entries: [...history, user(nextEntry, forkedId, `[kim]\n${command.direction}`)],
       });

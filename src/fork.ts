@@ -11,7 +11,8 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { inheritComputer } from "./computer.ts";
-import { BotExtensions, extensionToolsOf } from "./extensions.ts";
+import { BotExtensions, extensionToolsOf, sha256 } from "./extensions.ts";
+import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { Anchor, BACKGROUND } from "./subagents.ts";
 
 /** The first fork that still reads this chat's history, optionally before another known dependency. */
@@ -32,18 +33,8 @@ export async function firstForkFrom(
   return undefined;
 }
 
-/**
- * Where a conversation a fork made came from, keyed by the request that made it: a repeat of that request finds the
- * conversation instead of forking a second one.
- */
-const ConversationForks = defineDocFamily<
-  {
-    conversationId?: ConversationId;
-    parent?: ConversationId;
-    entry?: EntryId;
-  },
-  null
->({
+/** A request's resulting conversation. The Harness conversation record owns its ancestry. */
+const ForkReceipts = defineDocFamily<{ conversationId?: ConversationId }, null>({
   kind: "app.conversation-fork",
   family: true,
   version: 1,
@@ -52,20 +43,16 @@ const ConversationForks = defineDocFamily<
   checkpointWhen: () => false,
 });
 
-/** A conversation a fork made: where it came from, and what its first request names it. */
-export type MadeFork = { readonly parent: number; readonly entry: number; readonly title: string };
-
-/**
- * The conversations a fork made, by id. Kept for the app, which lists them beside the main chat, and names each one so
- * a person who left it can find it again; a conversation no fork made carries no entry.
- */
-export const MadeForks = defineDoc<{ readonly forks: Record<string, MadeFork> }>({
-  kind: "app.made-forks",
-  version: 1,
-  scope: "session",
-  initial: () => ({ forks: {} }),
-  checkpointWhen: () => false,
-});
+/** The direction's first line, kept as the fork's label in the app. */
+export const ForkTitles = defineDoc<{ readonly forks: Record<string, { readonly title: string }> }>(
+  {
+    kind: "app.made-forks",
+    version: 1,
+    scope: "session",
+    initial: () => ({ forks: {} }),
+    checkpointWhen: () => false,
+  },
+);
 
 /**
  * How a fork's first request names it: the first line of what the person asked for, as dated labels in the app read
@@ -88,6 +75,8 @@ export async function forkFromApp(
     readonly entryId: EntryId;
     readonly direction: string;
     readonly by: string;
+    readonly identity?: string;
+    readonly requestId?: string;
   },
   context: Context,
 ): Promise<{ readonly conversationId: ConversationId }> {
@@ -95,7 +84,10 @@ export async function forkFromApp(
   if (said === "") throw new Error("Say what should be different before forking.");
   await harness.root(context);
   harness.resume();
-  const requestId = `app-fork-${input.conversationId}-${input.entryId}`;
+  const receiptKey = await sha256(
+    JSON.stringify([input.identity ?? input.by, input.requestId ?? crypto.randomUUID(), said]),
+  );
+  const requestId = `${HOST_REQUEST_PREFIX.fork}${input.conversationId}:${input.entryId}:${receiptKey}`;
   const conversationId = await harness.commit(async (tx) => {
     const at = await tx.entry(input.entryId);
     if (at === undefined || at.conversationId !== input.conversationId) {
@@ -105,7 +97,12 @@ export async function forkFromApp(
     if (at.kind === "pi.tool-result") {
       throw new Error("A tool result is not a message: fork the message it answers.");
     }
-    return forkInTx(tx, input.conversationId, input.entryId, requestId, said);
+    const receipt = await tx.doc(ForkReceipts, requestId, null);
+    const previous = receipt.conversationId;
+    if (previous !== undefined && (await tx.conversation(previous)) !== undefined) return previous;
+    const id = await forkInTx(tx, input.conversationId, input.entryId, said);
+    receipt.conversationId = id;
+    return id;
   }, context);
   const fork = await harness.conversation(conversationId, context);
   await fork?.submit(
@@ -119,7 +116,6 @@ async function forkInTx(
   tx: Tx,
   parent: ConversationId,
   entry: EntryId,
-  requestId: string,
   direction: string,
 ): Promise<ConversationId> {
   const anchor = await tx.createTask(Anchor, null, {
@@ -139,11 +135,7 @@ async function forkInTx(
   const own = new Set(extensionToolsOf((await tx.doc(BotExtensions)).extensions, parent));
   if (Array.isArray(agent.tools)) agent.tools = agent.tools.filter((tool) => !own.has(tool));
   await inheritComputer(tx, parent, fork.id);
-  const made = await tx.doc(ConversationForks, requestId, null);
-  made.conversationId = fork.id;
-  made.parent = parent;
-  made.entry = entry;
   const title = forkTitle(direction);
-  if (title !== "") (await tx.doc(MadeForks)).forks[String(fork.id)] = { parent, entry, title };
+  if (title !== "") (await tx.doc(ForkTitles)).forks[String(fork.id)] = { title };
   return fork.id;
 }

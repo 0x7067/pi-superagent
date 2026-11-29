@@ -11,6 +11,8 @@ export const HOST_REQUEST_PREFIX = {
   subagentFlush: "subagent-flush:",
   subagentFinal: "subagent-final:",
   searchHistory: "search-history:",
+  /** The first turn in a branch, keyed by its source message and the person's direction. */
+  fork: "fork:",
   /** The session's own monitor: a report to a person of a subagent stranded without its parent. */
   monitorReport: "monitor-report:",
   /** The session's supervisor: a check handed back to a worker, and a fact a person must decide on. */
