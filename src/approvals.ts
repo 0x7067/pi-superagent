@@ -23,9 +23,11 @@ import {
   addRule,
   type ApprovalRule,
   approvalRuleConfirmation,
+  type ApprovalRulesChange,
   type ApprovalRulesState,
   changeRules,
   emptyApprovalRules,
+  MAX_APPROVAL_RULE_CHARACTERS,
   type RuleEffect,
 } from "./approval-rules.ts";
 import { CODING_DIRECT_EXTENSION } from "./coding.ts";
@@ -40,9 +42,7 @@ import {
   type ApprovalDecided,
   type ApprovalKind,
   type ApprovalOperation,
-  type ApprovalRulesChange,
   MAX_APPROVAL_BODY_CHARACTERS,
-  MAX_APPROVAL_RULE_CHARACTERS,
 } from "./protocol.ts";
 
 export type { ApprovalCard };

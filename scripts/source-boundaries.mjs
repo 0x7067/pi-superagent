@@ -7,7 +7,13 @@ import { importsOf, isSourceModule, localImportTargets } from "./source-imports.
 
 const root = resolve(import.meta.dirname, "..");
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
-const shared = new Set(["src/identity.ts", "src/image.ts", "src/protocol.ts", "src/said.ts"]);
+const shared = new Set([
+  "src/approval-rules.ts",
+  "src/identity.ts",
+  "src/image.ts",
+  "src/protocol.ts",
+  "src/said.ts",
+]);
 const isClient = (file) => file.startsWith("src/client/");
 const isAppSource = (file) =>
   file.startsWith("app/") && !file.startsWith("app/server/") && file !== "app/exact.mjs";

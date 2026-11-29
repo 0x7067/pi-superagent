@@ -61,9 +61,6 @@ import {
   parseServerEventEnvelope,
   type ActivityGraph,
   type ApprovalCard,
-  type ApprovalRuleSummary,
-  type ApprovalRulesChange,
-  type ApprovalRulesSummary,
   type ChatManageAction,
   type ClientCommand,
   type ConversationSummary,
@@ -73,6 +70,11 @@ import {
   type SearchMatch,
   type SecureFormSummary,
 } from "./shared/protocol.ts";
+import type {
+  ApprovalRuleSummary,
+  ApprovalRulesChange,
+  ApprovalRulesSummary,
+} from "./shared/approval-rules.ts";
 import type { Answer, Result, Sources, StreamSocket } from "./app.contract.d.ts";
 import { appsSources } from "./data/apps.ts";
 import { authorized, recordOf, scopeApi, useOrigin } from "./data/http.ts";
