@@ -410,6 +410,8 @@ type ScheduleDeliveriesState = {
     conversationId: ConversationId;
     instruction: string;
     runAt: number;
+    /** A stopped run can finish, but cannot schedule more work or restore history. */
+    stopped?: true;
     recurrence?: ScheduleRecurrence;
     /** The routine this delivery is an occurrence of, when it is not its first: its successor keeps it. */
     routine?: string;
@@ -674,7 +676,7 @@ export const DeliverScheduledInstruction = defineTask<
             const deliveries = await tx.doc(ScheduleDeliveries);
             // A cancel during the run removed the entry: the routine is gone, and its history went with it.
             const routineLives = deliveries.active.some(
-              ({ scheduleId }) => scheduleId === task.input.id,
+              ({ scheduleId, stopped }) => scheduleId === task.input.id && !stopped,
             );
             removeDelivery(deliveries, task.input.id);
             if (routineLives && ended !== undefined) {
@@ -841,7 +843,11 @@ export async function liveDeliveries(
   conversationId?: ConversationId,
   includeTrials = false,
 ): Promise<LiveDelivery[]> {
-  const active = new Set((await tx.doc(ScheduleDeliveries)).active.map((each) => each.scheduleId));
+  const active = new Set(
+    (await tx.doc(ScheduleDeliveries)).active
+      .filter(({ stopped }) => !stopped)
+      .map(({ scheduleId }) => scheduleId),
+  );
   const found: LiveDelivery[] = [];
   for await (const record of liveDeliveryRecords(tx, conversationId)) {
     const instruction = record.input as ScheduledInstruction;
@@ -1033,7 +1039,10 @@ async function requestDeliveryStop(tx: Tx, selected: readonly LiveDelivery[]): P
   const deliveries = await tx.doc(ScheduleDeliveries);
   const waiting: TaskId[] = [];
   for (const { instruction, active, started, cancelled, taskId } of selected) {
-    if (active) removeDelivery(deliveries, instruction.id);
+    if (active) {
+      const delivery = deliveries.active.find(({ scheduleId }) => scheduleId === instruction.id);
+      if (delivery !== undefined) delivery.stopped = true;
+    }
     if (started || cancelled) continue;
     (await tx.doc(ScheduleCancellation, taskId)).requested = true;
     waiting.push(taskId);
@@ -1061,7 +1070,7 @@ function findDelivery(
   const matches = deliveries.filter(
     ({ instruction, cancelled }) => !cancelled && matchesInstruction(instruction, target),
   );
-  return matches.find(({ delivering }) => !delivering) ?? matches[0];
+  return matches.find(({ started }) => !started) ?? matches[0];
 }
 
 type CancellationOutcome =
@@ -1160,12 +1169,12 @@ export async function pauseInstruction(
   const found = findDelivery(live, requested);
   if (found === undefined) return { kind: "missing" };
   let target = found;
-  if (found.delivering) {
+  if (found.started) {
     const successorId = (await tx.doc(ScheduleDeliveries)).active.find(
       (entry) => entry.scheduleId === found.instruction.id,
     )?.successor?.id;
     const successor = live.find(({ instruction }) => instruction.id === successorId);
-    if (successor === undefined || successor.delivering) return { kind: "running-once" };
+    if (successor === undefined || successor.started) return { kind: "running-once" };
     const successorPaused = mine(successor.instruction.id);
     if (successorPaused !== undefined) {
       return { kind: "already", instruction: copyInstruction(successorPaused) };

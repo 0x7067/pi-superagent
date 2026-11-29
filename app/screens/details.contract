@@ -1,6 +1,9 @@
 use BotGlyph, BotMark, ComputerStill, Icon, Stamp from "./parts.contract"
 use Ack, Hook, Hooks, Lib, Live, Mono, Sched, Still, Time, botPictures, pictureName from "./shapes.contract"
 
+// Older Workers use the occurrence ID. Send the latest one the app has seen for those versions.
+fn routineOccurrence(rows: Sched[], id: string, routine: string): string = match rows.filter(s => s.routine == routine).at(0) { case some(s) => s.id, case none => id }
+
 members App
   // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
   // on a wide window, open or closed as this device last left it; a full-height sheet on a narrower one, which each
@@ -127,11 +130,9 @@ members App
     routineTesting = ""
   // A pause keeps the routine and its schedule; a resume runs it again at its next time.
   action pauseRoutine(id: string, routine: string, paused: bool)
-    send pausedSchedule = pauseSchedule(openId, id, routine, not paused)
+    send pausedSchedule = pauseSchedule(openId, routineOccurrence(live.scheduled, id, routine), routine, not paused)
   action cancelRoutine(id: string, routine: string)
-    // Older Workers use the occurrence ID. Send the latest one the app has seen for those versions.
-    let occurrence = match live.scheduled.filter(s => s.routine == routine).at(0) { case some(s) => s.id, case none => id }
-    send cancelled = cancelSchedule(openId, occurrence, routine)
+    send cancelled = cancelSchedule(openId, routineOccurrence(live.scheduled, id, routine), routine)
   // Deleting a routine asks first, in the platform's own confirmation, naming the routine.
   action askRoutineDelete(key: string, id: string, title: string)
     routineAimed = key

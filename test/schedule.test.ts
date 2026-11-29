@@ -1574,6 +1574,15 @@ describe("the schedule tools", () => {
           { stopReason: "toolUse" },
         );
       },
+      fauxAssistantMessage(
+        [
+          fauxToolCall("schedule", {
+            instruction: "Restart the cancelled check",
+            delaySeconds: 120,
+          }),
+        ],
+        { stopReason: "toolUse" },
+      ),
       fauxAssistantMessage([fauxText("The oven is off.")]),
     ]);
     try {
@@ -1586,7 +1595,10 @@ describe("the schedule tools", () => {
       await session.waitForTask(delivery, context);
       await drain(session);
 
-      expect(await results()).toEqual([expect.objectContaining({ isError: false })]);
+      expect(await results()).toEqual([
+        expect.objectContaining({ isError: false }),
+        expect.objectContaining({ isError: true }),
+      ]);
       expect(await answers()).toContain("The oven is off.");
       expect(await live()).toEqual([]);
       expect(await session.snapshot(RoutineRuns, main.id, routine, context)).toBeUndefined();
@@ -1671,6 +1683,30 @@ describe("the schedule tools", () => {
       }
     },
   );
+
+  it("pauses a due routine before delivery starts", async () => {
+    const routine = "schedule:oven";
+    let pause: Promise<Awaited<ReturnType<typeof pauseInstruction>>> | undefined;
+    const { session, deliver, live, main, answers } = await openScheduleTools(() => {
+      pause ??= session.commit((tx) => pauseInstruction(tx, { routineId: routine }), context);
+      return undefined;
+    });
+    try {
+      await deliver({
+        id: routine,
+        instruction: "Check the oven",
+        runAt: NOW - 1,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await drain(session);
+      expect(await pause).toMatchObject({ kind: "paused", instruction: { id: routine } });
+      expect(await live()).toEqual([]);
+      expect(await answers()).toEqual([]);
+      expect(await session.snapshot(RoutineRuns, main.id, routine, context)).toBeUndefined();
+    } finally {
+      await session.close(context);
+    }
+  });
 
   it("moves a deadline without losing the instruction, and refuses a past deadline and an id that changed", async () => {
     const { faux, session, deliver, ask, results, live } = await openScheduleTools();

@@ -244,6 +244,7 @@ async function scheduleFollowUp(
         ? await scheduledRunSource(tx, api.conversationId, mine)
         : mine.find(({ scheduleId }) => scheduleId === workflowRun);
     if (source === undefined) return undefined;
+    if (source.stopped) throw new Error("A cancelled scheduled run cannot schedule a follow-up");
     if (recurrence !== undefined) {
       throw new Error(
         "A follow-up runs once, so it has no recurrence; a recurring instruction arms its own next occurrence when it runs",
@@ -383,7 +384,8 @@ export const scheduleTool: ToolRegistration = {
         const source = deliveries.active.find(
           (delivery) =>
             delivery.conversationId === api.conversationId &&
-            delivery.scheduleId === args.sourceScheduleId,
+            delivery.scheduleId === args.sourceScheduleId &&
+            !delivery.stopped,
         );
         if (source === undefined) {
           throw new Error("sourceScheduleId does not identify an active scheduled delivery");

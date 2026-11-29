@@ -63,3 +63,21 @@ test "Delete in Details forwards the latest known occurrence to a previous Worke
   request GET "/test/cancelled/sch-next"
   clock until state live.scheduled.length == 1 within 15000
   expect tree missing "routine-sch-1"
+
+test "Pause in Activity forwards the latest known occurrence to a previous Worker"
+  at "/repo"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-activity"}
+  reload
+  clock settle
+  clock until state live.scheduled.0.id == "sch1" within 15000
+  tap "nav-activity"
+  clock settle
+  tap "scheduled-sch1" contextmenu
+  request POST "/test/scheduled" {"scheduled": "two", "occurrence": "sch-next", "occurrenceOnly": true}
+  clock until state live.scheduled.0.id == "sch-next" within 15000
+  tap "scheduled-menu-pause"
+  clock data
+  clock until state live.scheduled.0.paused == true within 15000
+  expect tree has "scheduled-paused-sch-next"
