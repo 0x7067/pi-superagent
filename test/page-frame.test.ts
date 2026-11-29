@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { frameGrant, frameSource, grantExpiry, renewsFrame } from "../src/client/page-frame.ts";
+import {
+  frameGrant,
+  frameSource,
+  grantExpiry,
+  PageFrames,
+  renewsFrame,
+} from "../src/client/page-frame.ts";
 import { GRANT_TTL_MS } from "../src/protocol.ts";
 
 const HOUR = 60 * 60 * 1000;
@@ -60,5 +66,55 @@ describe("an embedded page's frame across reconnects", () => {
     // A grant it cannot read, or no grants, leave the frame as drawn.
     expect(frameSource([], g(5))).toBe(g(5));
     expect(frameSource([...upTo(5), "/api/pages/p50"], g(0))).toBe(g(0));
+  });
+});
+
+describe("the session's embedded page grants", () => {
+  const origin = "https://workspace.example";
+  const page = { id: "p50", kind: "page", embed: true, version: 1 } as const;
+
+  it("asks once per connection, keeping the open frame until its renewal is due", () => {
+    const frames = new PageFrames(origin);
+    const first = frames.requests([page]);
+    expect(first).toEqual([
+      { type: "library.grant", itemId: page.id, requestId: expect.any(String) },
+    ]);
+    expect(frames.requests([page])).toEqual([]);
+    const mintedFirst = minted(0);
+    frames.accept(first[0]!.requestId, mintedFirst);
+    expect(frames.presentation(page).frame).toBe(origin + mintedFirst);
+
+    frames.resetConnection();
+    const next = frames.requests([page]);
+    expect(next).toHaveLength(1);
+    const mintedNext = minted(HOUR);
+    expect(frames.presentation(page).frame).toBe(origin + mintedFirst);
+    frames.accept(next[0]!.requestId, mintedNext);
+    expect(frames.presentation(page)).toEqual({
+      frame: origin + mintedNext,
+      frameSteps: [
+        { drawn: origin + mintedFirst, src: origin + mintedFirst },
+        { drawn: origin + mintedNext, src: origin + mintedNext },
+      ],
+    });
+  });
+
+  it("ignores old socket replies and replies for revisions the Library retired", () => {
+    const frames = new PageFrames(origin);
+    const [closed] = frames.requests([page]);
+    frames.resetConnection();
+    const [retired] = frames.requests([page]);
+    const replacement = { ...page, version: 2 };
+    const [pending] = frames.requests([replacement]);
+    frames.accept(closed!.requestId, minted(0));
+    frames.accept(retired!.requestId, minted(HOUR));
+    expect(frames.presentation(page).frame).toBe("");
+    expect(frames.presentation(replacement).frame).toBe("");
+
+    frames.accept(pending!.requestId, minted(2 * HOUR));
+    expect(frames.presentation(replacement).frame).toBe(origin + minted(2 * HOUR));
+    expect(frames.requests([])).toEqual([]);
+    expect(frames.presentation(replacement).frame).toBe("");
+    expect(frames.requests([page])).toHaveLength(1);
   });
 });
