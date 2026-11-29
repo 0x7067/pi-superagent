@@ -68,6 +68,8 @@ must match, except for the old SDK exported at `/opt/exact` by the Linux sandbox
   process per case. `pnpm app:shot` lets Exact start that same server with the requested scenario. Both use a
   stable checkout-local port so separate worktrees can run at the same time. The fixture's scenarios, commands and
   routes for each feature live in `app/server/features/`; `fixture.ts` selects a scenario and routes to them.
+  For a focused rerun, use `pnpm app:test --case "<exact test name>"`. Repeat `--case` to run several named
+  cases with their inherited settings and fixture files.
 - `AGENT_URL=<origin> pnpm app:build` writes the web build to `app/dist`, which the Worker serves. An Exact app
   calls absolute addresses only, so each deployment has its own build; `pnpm run deploy` sets the address itself.
 - `AGENT_URL=<origin> pnpm app:dev` runs the web app and rebuilds it on save.

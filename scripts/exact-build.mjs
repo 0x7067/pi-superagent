@@ -2,6 +2,7 @@
 // Runs the Exact app in app/ with the build's settings, so nobody sets two variables by hand.
 //   node scripts/exact-build.mjs build   production web build into app/dist
 //   node scripts/exact-build.mjs test    the web tests, against the fixture backend (app/server/fixture.ts)
+//   node scripts/exact-build.mjs test --case "<name>"...   run named cases with their normal settings
 //   node scripts/exact-build.mjs test --shard <i>/<n>   the i-th of n shards of the tests (scripts/app-tests.mjs)
 //   node scripts/exact-build.mjs dev     the dev loop, rebuilding on save
 //   node scripts/exact-build.mjs agent "<op>"...  drives the app against AGENT_URL
@@ -10,7 +11,8 @@
 // Live commands set Exact's backend override. Only fixture commands inline a loopback address that
 // Exact's app-server resolver can discover and start; a live drive can never start the fake server.
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appDir, appTests, linkShardFixtures, shardTests } from "./app-tests.mjs";
@@ -40,6 +42,34 @@ if (name === "exact" && rest[0] === "update") {
   );
 }
 
+// Both selections run the same test blocks that the full suite uses, with fixtures beside the generated file.
+const writeSelection = (file, tests) => {
+  linkShardFixtures();
+  writeFileSync(resolve(appDir, file), tests.map((test) => test.text).join("\n"));
+};
+
+let caseFile;
+if (name === "test" && rest.includes("--case")) {
+  const usage = 'use pnpm app:test --case "<name>" (repeat --case for more names)';
+  if (rest.length % 2 !== 0) fail(usage);
+  const names = new Set();
+  for (let at = 0; at < rest.length; at += 2) {
+    const title = rest[at + 1];
+    if (rest[at] !== "--case" || title.trim() === "") fail(usage);
+    names.add(title);
+  }
+  const tests = appTests();
+  const selected = [...names].map((title) => {
+    const matches = tests.filter((test) => test.name === title);
+    if (matches.length === 0) fail(`no browser case named ${JSON.stringify(title)}`);
+    if (matches.length > 1) fail(`more than one browser case is named ${JSON.stringify(title)}`);
+    return matches[0];
+  });
+  caseFile = `.shards/cases-${randomUUID()}.test.contract`;
+  writeSelection(caseFile, selected);
+  rest.splice(0, rest.length, caseFile);
+}
+
 // A shard: the tests scripts/app-tests.mjs assigns it, written to one file and run.
 const shardAt = rest.indexOf("--shard");
 if (shardAt !== -1) {
@@ -50,9 +80,8 @@ if (shardAt !== -1) {
     fail(`--shard takes <i>/<n> with 1 <= i <= n, for test only (got "${spec}")`);
   const tests = appTests();
   const mine = shardTests(tests, index, count);
-  linkShardFixtures();
   const file = `.shards/${index}-of-${count}.test.contract`;
-  writeFileSync(resolve(appDir, file), mine.map((test) => test.text).join("\n"));
+  writeSelection(file, mine);
   console.error(
     `exact-build: shard ${index}/${count} runs ${mine.length} of ${tests.length} tests`,
   );
@@ -94,14 +123,19 @@ env.FIXTURE_SOCKET_URL = env.FIXTURE_URL.replace(/^http/, "ws");
 if (origin) env.EXACT_BACKEND_ORIGIN = origin;
 if (name !== "shot") delete env.SUPERAGENT_FIXTURE_SCENARIO;
 
-const result = spawnSync(
-  "bun",
-  [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
-  {
-    cwd: appDir,
-    stdio: "inherit",
-    env,
-  },
-);
+let result;
+try {
+  result = spawnSync(
+    "bun",
+    [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
+    {
+      cwd: appDir,
+      stdio: "inherit",
+      env,
+    },
+  );
+} finally {
+  if (caseFile !== undefined) rmSync(resolve(appDir, caseFile), { force: true });
+}
 if (result.error) throw result.error;
 process.exit(result.status ?? 1);
