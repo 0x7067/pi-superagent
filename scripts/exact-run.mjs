@@ -70,17 +70,23 @@ async function launch() {
 // checkout link, dependencies and fixture lifetime, which are local to the app.
 async function launchFixture() {
   const { filesystemLock } = await sdk("filesystem.mjs");
+  const lock = ".exact/fixture-launch/.lock";
   mkdirSync(resolve(appDir, ".exact/fixture-launch"), { recursive: true });
   let announced = false;
   for (;;) {
     let acquired = false;
     try {
-      return await filesystemLock(appDir, ".exact/fixture-launch/.lock", () => {
+      return await filesystemLock(appDir, lock, () => {
         acquired = true;
         return launch();
       });
     } catch (error) {
-      if (acquired || error.message !== "stream is locked by another publisher") throw error;
+      if (acquired) throw error;
+      // The pinned helper can report ENOENT on a contested lock on macOS.
+      const busy =
+        error.message === "stream is locked by another publisher" ||
+        (error.code === "ENOENT" && existsSync(resolve(appDir, lock)));
+      if (!busy) throw error;
       if (!announced) console.error(`Waiting for the app fixture in ${appDir}`);
       announced = true;
       await delay(1_000);
