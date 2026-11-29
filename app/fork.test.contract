@@ -1,4 +1,4 @@
-// covers: composer
+// covers: composer chat home
 // Forking a message where a person reads it: one Fork action on the message, and the direction is the first request.
 test "a message is forked from here into a conversation of its own, keeping the history up to it"
   at "/repo/chat/4"
@@ -136,18 +136,18 @@ test "nested forks stay under the original bot on desktop and in the phone roste
   clock settle
   clock until state live.active == 42 within 15000
 
-test "an unsent fork stays out of a different conversation"
-  at "/repo/chat/4"
+test "an unsent fork stays with the conversation where it was written"
+  at "/repo/chat/2"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-fork"}
+  request POST "/test/mode" {"scenario": "s-shot"}
   reload
   clock settle
-  clock until state live.active == 4 within 15000
+  clock until state live.active == 2 within 15000
   clock until state live.loaded == true within 15000
   tap "message-3" hover
   tap "message-actions-3"
   tap "fork-message-3"
-  type "fork-direction" "Keep this direction with the billing discussion."
+  type "fork-direction" "Keep this direction with the first chat."
   expect enabled "fork-go"
   tap "conversation-1"
   clock settle
@@ -156,3 +156,29 @@ test "an unsent fork stays out of a different conversation"
   expect tree missing "fork-box"
   expect tree has "composer-bar"
   request GET "/test/received/fork.submit/0"
+  tap "conversation-2"
+  clock settle
+  clock until state live.active == 2 within 15000
+  expect tree has "fork-box"
+  expect text "fork-direction" == "Keep this direction with the first chat."
+  tap "fork-cancel"
+  clock settle
+  expect tree missing "fork-box"
+  request GET "/test/received/fork.submit/0"
+
+test "a zero-padded chat link can fork a message"
+  at "/repo/chat/004"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-fork"}
+  reload
+  clock settle
+  clock until state live.active == 4 within 15000
+  clock until state live.loaded == true within 15000
+  tap "message-3" hover
+  tap "message-actions-3"
+  expect tree has "fork-message-3"
+  tap "fork-message-3"
+  clock settle
+  expect tree has "fork-box"
+  type "fork-direction" "Keep the billing retry."
+  expect enabled "fork-go"
