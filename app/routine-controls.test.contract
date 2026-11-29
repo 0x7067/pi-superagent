@@ -41,3 +41,25 @@ test "Delete in Details follows the routine even while the browser still has the
   request GET "/test/cancelled/sch-next"
   clock until state live.scheduled.length == 1 within 15000
   expect tree missing "routine-sch-1"
+
+test "Delete in Details forwards the latest known occurrence to a previous Worker"
+  at "/repo/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  reload
+  clock settle
+  clock until state live.scheduled.0.id == "sch1" within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "routine-sch-1"
+  tap "routine-delete"
+  clock settle
+  expect tree has "routine-delete-confirm"
+  request POST "/test/scheduled" {"scheduled": "two", "occurrence": "sch-next", "occurrenceOnly": true}
+  clock until state live.scheduled.0.id == "sch-next" within 15000
+  tap "routine-delete-confirm"
+  clock data
+  request GET "/test/cancelled/sch-next"
+  clock until state live.scheduled.length == 1 within 15000
+  expect tree missing "routine-sch-1"

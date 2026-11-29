@@ -52,6 +52,7 @@ const scheduledTwo = (state: ScheduleState) => [
 
 type ScheduleState = {
   occurrence: string;
+  occurrenceOnly?: boolean;
   cancelled: Set<string>;
   paused: Set<string>;
   tested: Set<string>;
@@ -203,7 +204,7 @@ function occurrenceOf(
   state: ScheduleState,
   command: FixtureCommand<"schedule.cancel" | "schedule.pause" | "schedule.resume">,
 ): string | undefined {
-  return command.routineId === undefined
+  return state.occurrenceOnly || command.routineId === undefined
     ? command.scheduleId
     : scheduledTwo(state).find(
         (each) => each.routine === command.routineId && !state.cancelled.has(each.id),
@@ -279,16 +280,24 @@ export const activity: Feature = {
       if (url.pathname === "/test/scheduled" && request.method === "POST") {
         return request
           .json()
-          .then((body: { scheduled: "none" | "two"; occurrence?: string; publish?: boolean }) => {
-            for (const socket of sockets) {
-              const state = schedulesIn(socket.data.workspace);
-              if (body.occurrence !== undefined) state.occurrence = body.occurrence;
-              if (body.publish === false) continue;
-              const scheduled = body.scheduled === "none" ? [] : scheduledLeft(state);
-              send(socket, { type: "session.scheduled", scheduled });
-            }
-            return json({ ok: true });
-          });
+          .then(
+            (body: {
+              scheduled: "none" | "two";
+              occurrence?: string;
+              publish?: boolean;
+              occurrenceOnly?: boolean;
+            }) => {
+              for (const socket of sockets) {
+                const state = schedulesIn(socket.data.workspace);
+                if (body.occurrence !== undefined) state.occurrence = body.occurrence;
+                if (body.occurrenceOnly !== undefined) state.occurrenceOnly = body.occurrenceOnly;
+                if (body.publish === false) continue;
+                const scheduled = body.scheduled === "none" ? [] : scheduledLeft(state);
+                send(socket, { type: "session.scheduled", scheduled });
+              }
+              return json({ ok: true });
+            },
+          );
       }
       return undefined;
     },

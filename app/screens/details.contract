@@ -129,7 +129,9 @@ members App
   action pauseRoutine(id: string, routine: string, paused: bool)
     send pausedSchedule = pauseSchedule(openId, id, routine, not paused)
   action cancelRoutine(id: string, routine: string)
-    send cancelled = cancelSchedule(openId, id, routine)
+    // Older Workers use the occurrence ID. Send the latest one the app has seen for those versions.
+    let occurrence = match live.scheduled.filter(s => s.routine == routine).at(0) { case some(s) => s.id, case none => id }
+    send cancelled = cancelSchedule(openId, occurrence, routine)
   // Deleting a routine asks first, in the platform's own confirmation, naming the routine.
   action askRoutineDelete(key: string, id: string, title: string)
     routineAimed = key
