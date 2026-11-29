@@ -60,9 +60,11 @@ function appMembers(text) {
     if (content === "" || content.startsWith("//")) continue;
     const indent = line.length - content.length;
     if (indent === 0) {
-      const routeStack = /^routes\s+([\p{ID_Start}_]\p{ID_Continue}*)\s*$/u.exec(content);
+      // Exact permits line comments after these keyword-and-name headers.
+      const header = content.split("//", 1)[0].trimEnd();
+      const routeStack = /^routes\s+([\p{ID_Start}_]\p{ID_Continue}*)$/u.exec(header);
       if (routeStack) slots.push({ kind: "state", name: routeStack[1], line: at + 1 });
-      inApp = /^(?:component|members)[ \t]+App\s*$/u.test(content);
+      inApp = /^(?:component|members)[ \t]+App$/u.test(header);
       memberIndent = undefined;
       inAction = false;
     } else if (inApp) {

@@ -32,7 +32,7 @@ component Preview
   write(
     "app/screens/composer.contract",
     `use Icon from "./parts.contract"
-members App
+members App // Owns the draft
   state message = ""
   mutation submitted as shape Ack
   action setMessage(text: string)
@@ -45,7 +45,7 @@ members App
   write(
     "app/app.contract",
     `use Chat from "./screens/chat.contract"
-routes nav
+routes nav // App history
   home "/"
 `,
   );
@@ -102,7 +102,7 @@ routes nav
     "app/screens/routines.contract",
     `use Chat from "../screens/chat.contract"
 use Shapes from "./nested/shapes.contract"
-members App
+members App // A screen action
   action leave
     nav = back(nav)
 `,
@@ -110,9 +110,9 @@ members App
   write(
     "app/app.contract",
     `use Chat from "./screens/chat.contract"
-routes nav
+routes nav // App history
   home "/"
-component App
+component App // The root
     action changeElsewhere
         if true
             message = "words"
