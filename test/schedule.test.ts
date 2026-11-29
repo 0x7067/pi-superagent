@@ -1607,6 +1607,35 @@ describe("the schedule tools", () => {
     }
   });
 
+  it("a cancelled routine can still finish silently", async () => {
+    const { faux, session, main, deliver, results, answers, live } = await openScheduleTools();
+    const routine = "schedule:quiet";
+    faux.setResponses([
+      async () => {
+        await cancelInstruction(session, { routineId: routine }, context);
+        return fauxAssistantMessage([fauxToolCall("nothing_to_report", {})], {
+          stopReason: "toolUse",
+        });
+      },
+      fauxAssistantMessage([fauxText("The cancelled check should have stayed quiet.")]),
+    ]);
+    try {
+      const delivery = await deliver({
+        id: routine,
+        instruction: "Check the oven without reporting if it is off.",
+        runAt: NOW - 1,
+        recurrence: { cadence: { unit: "hour", interval: 2 }, timezone: "UTC" },
+      });
+      await session.waitForTask(delivery, context);
+      expect(await results()).toEqual([expect.objectContaining({ isError: false })]);
+      expect(await answers()).toEqual([]);
+      expect(await live()).toEqual([]);
+      expect(await session.snapshot(RoutineRuns, main.id, routine, context)).toBeUndefined();
+    } finally {
+      await session.close(context);
+    }
+  });
+
   it("a person's turn can cancel a queued routine and schedule its replacement", async () => {
     const { faux, session, main, deliver, ask, results, live, setClock } =
       await openScheduleTools();

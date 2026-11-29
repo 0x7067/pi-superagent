@@ -232,27 +232,10 @@ async function scheduleFollowUp(
   context: Context,
 ): Promise<ScheduledInstruction | undefined> {
   return api.commit(async (tx) => {
-    const deliveries = await tx.doc(ScheduleDeliveries);
-    const mine = deliveries.active.filter(
-      ({ conversationId }) => conversationId === api.conversationId,
-    );
-    // Workflow calls carry their delivery ID. Model turns take their identity from the placed inputs.
     const workflowRun = workflowSource(api.callId);
-    const requested =
-      workflowRun === undefined ? await scheduledRunIds(tx, api.conversationId) : [workflowRun];
-    const source = mine.find(({ scheduleId }) => requested.includes(scheduleId));
-    if (
-      requested.length > 0 &&
-      !requested.every((id) => mine.some(({ scheduleId }) => id === scheduleId))
-    ) {
-      const stopped = (await liveDeliveries(tx, api.conversationId, true)).some(
-        ({ instruction, cancelled, started }) =>
-          cancelled && started && requested.includes(instruction.id),
-      );
-      if (stopped) throw new Error("A cancelled scheduled run cannot schedule a follow-up");
-      return undefined;
-    }
-    if (source === undefined) return undefined;
+    const { source, stopped, ownsTurn } = await scheduledTurn(tx, api.conversationId, workflowRun);
+    if (stopped) throw new Error("A cancelled scheduled run cannot schedule a follow-up");
+    if (!ownsTurn || source === undefined) return undefined;
     if (recurrence !== undefined) {
       throw new Error(
         "A follow-up runs once, so it has no recurrence; a recurring instruction arms its own next occurrence when it runs",
@@ -295,6 +278,32 @@ async function scheduleFollowUp(
     });
     return followUp;
   }, context);
+}
+
+/** Identify the calling turn from its inputs, including runs detached by cancellation. */
+async function scheduledTurn(tx: Tx, conversationId: ConversationId, workflowRun?: string) {
+  const active = (await tx.doc(ScheduleDeliveries)).active.filter(
+    (delivery) => delivery.conversationId === conversationId,
+  );
+  // A workflow has no model turn. Its calls carry the delivery ID in their own request.
+  const requested =
+    workflowRun === undefined ? await scheduledRunIds(tx, conversationId) : [workflowRun];
+  const unmatched = requested.filter((id) => active.every(({ scheduleId }) => id !== scheduleId));
+  const stopped =
+    unmatched.length === 0
+      ? []
+      : (await liveDeliveries(tx, conversationId, true)).filter(
+          ({ instruction, started, cancelled }) =>
+            started && cancelled && unmatched.includes(instruction.id),
+        );
+  return {
+    source: active.find(({ scheduleId }) => requested.includes(scheduleId)),
+    stopped: stopped.length > 0,
+    ownsTurn:
+      requested.length > 0 &&
+      unmatched.every((id) => stopped.some(({ instruction }) => instruction.id === id)),
+    hasDelivery: active.length > 0 || stopped.length > 0,
+  };
 }
 
 /** The placed request IDs of a scheduled turn, or none if a person's input started or joined it. */
@@ -838,7 +847,7 @@ export const NOTHING_TO_REPORT_TOOL_NAME = "nothing_to_report";
  *
  * The run it may end is the one that carries a scheduled instruction's input: a delivery marks itself active before
  * its input runs, and a busy conversation queues that input behind the turn already running, so an active delivery
- * alone would also end an unrelated person's turn. Every input of the current run must belong to an active delivery.
+ * alone would also end an unrelated person's turn. Every input of the current run must belong to a delivery that started.
  */
 export const nothingToReportTool: ToolRegistration = {
   name: NOTHING_TO_REPORT_TOOL_NAME,
@@ -851,27 +860,16 @@ export const nothingToReportTool: ToolRegistration = {
   parameters: obj({}),
   replay: "safe",
   execute: async (_args: Record<string, never>, api, context) => {
-    const active = (await api.snapshot(ScheduleDeliveries, context))?.active.filter(
-      ({ conversationId }) => conversationId === api.conversationId,
+    const { ownsTurn, hasDelivery } = await api.commit(
+      (tx) => scheduledTurn(tx, api.conversationId),
+      context,
     );
-    if (active === undefined || active.length === 0) {
+    if (!hasDelivery) {
       throw new Error(
         "nothing_to_report ends a scheduled instruction's run; no scheduled instruction is being delivered here",
       );
     }
-    const inputs = (await api.snapshot(LiveDoc, api.conversationId, context))?.run?.inputs ?? [];
-    const scheduledRun =
-      inputs.length > 0 &&
-      (await api.commit(async (tx) => {
-        // The delivery submits its input under its schedule id, so the run that may end quietly is the one whose
-        // every placed input is a scheduled instruction's — never a turn a person's message started or joins.
-        for (const submissionId of inputs) {
-          const requestId = (await tx.submission(submissionId))?.requestId;
-          if (active.every(({ scheduleId }) => scheduleId !== requestId)) return false;
-        }
-        return true;
-      }, context));
-    if (scheduledRun !== true) {
+    if (!ownsTurn) {
       throw new Error(
         "nothing_to_report ends a scheduled instruction's run; the turn that called it is not one",
       );
