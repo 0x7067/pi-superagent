@@ -1,6 +1,8 @@
 import { posix } from "node:path";
 import { parseSync } from "vite";
 
+export const isSourceModule = (path) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(path);
+
 /** Inline TypeScript import types are AST nodes and do not appear in the parser's module summary. */
 function inlineTypeImports(program) {
   const imports = [];

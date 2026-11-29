@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
 import { dependencyCycles } from "./source-cycles.mjs";
-import { importsOf, localImportTargets } from "./source-imports.mjs";
+import { importsOf, isSourceModule, localImportTargets } from "./source-imports.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
@@ -16,15 +16,12 @@ const isHostModule = (specifier) =>
   /^(?:node|cloudflare|bun):/u.test(specifier) ||
   /^@earendil-works\/[^/]+(?:\/[^/]+)*\/(?:cloudflare|node)(?:\/|$)/u.test(specifier);
 const files = new Set(
-  execFileSync(
-    "git",
-    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "src", "app"],
-    { cwd: root, encoding: "utf8" },
-  )
+  execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+  })
     .split("\0")
-    .filter(
-      (file) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(file) && existsSync(join(root, file)),
-    ),
+    .filter((file) => isSourceModule(file) && existsSync(join(root, file))),
 );
 
 const edges = [];

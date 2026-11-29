@@ -71,6 +71,14 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   rmSync(resolve(root, "src/type-b.ts"));
   write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
 
+  write("scripts/tool-a.mjs", 'export * from "./tool-b.mjs";');
+  write("scripts/tool-b.mjs", 'export * from "./tool-a.mjs";');
+  const toolCycle = check();
+  assert.equal(toolCycle.status, 1, toolCycle.stderr);
+  assert.match(toolCycle.stderr, /dependency cycle.*scripts\/tool-a\.mjs.*scripts\/tool-b\.mjs/);
+  rmSync(resolve(root, "scripts/tool-a.mjs"));
+  rmSync(resolve(root, "scripts/tool-b.mjs"));
+
   write("app/helper.ts", 'import "./server/fixture.ts";');
   write("app/data/settings.ts", 'import "../shared/worker";');
   write("src/client/view.ts", 'export const view = () => import("../worker.ts");');
