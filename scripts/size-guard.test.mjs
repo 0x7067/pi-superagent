@@ -42,7 +42,13 @@ members App
 `,
   );
   write("app/screens/routines.contract", 'use Shapes from "../screens/shapes.contract"\n');
-  write("app/app.contract", 'use Chat from "./screens/chat.contract"\n');
+  write(
+    "app/app.contract",
+    `use Chat from "./screens/chat.contract"
+routes nav
+  home "/"
+`,
+  );
 
   mkdirSync(resolve(root, "scripts"));
   for (const file of ["size-guard.mjs", "size-limits.json", "source-imports.mjs"])
@@ -52,7 +58,6 @@ members App
     JSON.stringify({
       default: 1500,
       files: {},
-      localWrites: ["app/screens/composer.contract"],
       regions: { "app/screens/chat.contract": ["composer.contract"] },
     }),
   );
@@ -61,11 +66,36 @@ members App
     resolve(root, "node_modules"),
     "dir",
   );
-  assert.equal(spawnSync("git", ["init", "--quiet"], { cwd: root }).status, 0);
-  const check = () =>
-    spawnSync(process.execPath, ["scripts/size-guard.mjs"], { cwd: root, encoding: "utf8" });
-  const valid = check();
+  const git = (...args) => {
+    const result = spawnSync(
+      "git",
+      ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = () => {
+    git("add", "--all");
+    git("commit", "-m", "fixture");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "--quiet");
+  const validRevision = commit();
+  const check = (...args) =>
+    spawnSync(process.execPath, ["scripts/size-guard.mjs", ...args], {
+      cwd: root,
+      encoding: "utf8",
+    });
+  const valid = check("--ownership");
   assert.equal(valid.status, 0, valid.stderr);
+  const inventory = JSON.parse(valid.stdout);
+  assert.deepEqual(inventory.declarations, [
+    { kind: "state", name: "nav", path: "app/app.contract", line: 2 },
+    { kind: "state", name: "message", path: "app/screens/composer.contract", line: 3 },
+    { kind: "mutation", name: "submitted", path: "app/screens/composer.contract", line: 4 },
+  ]);
+  assert.deepEqual(inventory.crossFileWrites, []);
 
   write("app/screens/nested/shapes.contract", "");
   write(
@@ -89,11 +119,20 @@ component App
             send submitted = submitPrompt(message)
 `,
   );
-  const invalid = check();
+  const invalid = check("--ownership");
   assert.equal(invalid.status, 1, invalid.stderr);
+  assert.deepEqual(JSON.parse(invalid.stdout).crossFileWrites, [
+    { name: "message", path: "app/app.contract", line: 7, owner: "app/screens/composer.contract" },
+    {
+      name: "submitted",
+      path: "app/app.contract",
+      line: 8,
+      owner: "app/screens/composer.contract",
+    },
+    { name: "nav", path: "app/screens/routines.contract", line: 5, owner: "app/app.contract" },
+  ]);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/chat\.contract/);
   assert.match(invalid.stderr, /routines\.contract.*app\/screens\/nested\/shapes\.contract/);
-  assert.match(invalid.stderr, /routines\.contract:5 writes nav, owned by app\/app\.contract/);
   assert.match(
     invalid.stderr,
     /app\/app\.contract:7 writes message, owned by .*composer\.contract/,
@@ -102,4 +141,23 @@ component App
     invalid.stderr,
     /app\/app\.contract:8 writes submitted, owned by .*composer\.contract/,
   );
+  assert.match(invalid.stderr, /routines\.contract:5 writes nav, owned by app\/app\.contract/);
+
+  const afterWrites = commit();
+  const historical = check("--ownership", validRevision);
+  assert.equal(historical.status, 0, historical.stderr);
+  assert.deepEqual(JSON.parse(historical.stdout), { revision: validRevision, ...inventory });
+
+  // Uncommitted edits have their own lint behavior. A revision records the saved writes.
+  write("app/screens/routines.contract", "");
+  const snapshot = check("--ownership", "HEAD");
+  assert.equal(snapshot.status, 0, snapshot.stderr);
+  assert.deepEqual(JSON.parse(snapshot.stdout), {
+    revision: afterWrites,
+    ...JSON.parse(invalid.stdout),
+  });
+
+  const missing = check("--ownership", "no-such-revision");
+  assert.notEqual(missing.status, 0);
+  assert.equal(missing.stdout, "");
 });
