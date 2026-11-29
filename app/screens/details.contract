@@ -31,14 +31,12 @@ members App
   derive hooksError = hooksIssueScope == scopeId ? hooksIssueMessage : ""
   derive hookCopied = copiedHookScope == scopeId ? copiedHookId : ""
   // The label a person is typing for the open bot, in the platform's own prompt.
-  state labelDraft = ""
   // The Computer tab: the still of the bot's screen, read again while the tab shows, and whether it has been read.
   state stillSnapshot: option<Still> = none
   derive stillSeen = match stillSnapshot { case some(r) => r.scope == scopeId and r.conversation == live.active, case none => false }
   derive stillSrc = match stillSnapshot { case some(r) => stillSeen ? r.src : "", case none => "" }
   mutation testedSchedule as shape Ack then afterTestRoutine
   derive testedSchedulePending = pending(testedSchedule)
-  mutation labelledChat as shape Ack then afterChatLabel
   mutation hooksRead as shape Hooks then afterHooks
   mutation hookDeleted as shape Hooks then afterHookDeleted
   mutation stillRead as shape Still then afterStill
@@ -172,19 +170,6 @@ members App
   action clearHookCopied
     copiedHookId = ""
     copiedHookScope = ""
-  // The bot's label, in the platform's own prompt: its role in a few words, and empty words take it away.
-  action askLabel
-    labelDraft = activeRole
-    showModal("bot-label")
-  action editLabel(v: string)
-    labelDraft = v
-  action saveLabel
-    send labelledChat = labelChat(openId, live.active, labelDraft)
-  action afterChatLabel
-    let refused = match labelledChat { case some(r) => r.ok ? "" : r.error, case none => "" }
-    chatError = refused
-    if refused != ""
-      showModal("chat-error")
   action loadStill
     if not pending(stillRead)
       send stillRead = readStill(token, scopeId, live.active)

@@ -1,9 +1,7 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Ack, Bot, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
+use Bot, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
 
 members App
-  mutation pinnedChat as shape Ack then afterChatPin
-  mutation archivedChat as shape Ack then afterChatArchive
   mutation rulesRead as shape Rules then afterRulesRead
   state searchDraft = ""
   state searchSent = ""
@@ -138,28 +136,6 @@ members App
     if canSend and searchTerm.length >= 2
       searchSent = searchKey
       send found = searchSession(openId, searchTerm)
-  action setChatPin(id: number, pinned: bool)
-    haptic("impact-light")
-    send pinnedChat = pinChat(openId, id, pinned)
-  action afterChatPin
-    let refused = match pinnedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
-    chatError = refused
-    if refused != ""
-      showModal("chat-error")
-  action setChatArchive(id: number, archived: bool)
-    send archivedChat = archiveChat(openId, id, archived)
-  action afterChatArchive
-    let refused = match archivedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
-    chatError = refused
-    if refused != ""
-      showModal("chat-error")
-  // A long press on a row notes which bot it was before its menu opens.
-  action aimRow(id: number)
-    chatAimed = id
-  action askChatDelete(id: number, title: string)
-    chatAimed = id
-    chatAimedTitle = title
-    showModal("chat-delete")
   action askPrimaryBot
     primaryPick = live.primaryBot
     primaryError = ""
@@ -501,7 +477,6 @@ component BotRow
     first: bool
     big: bool
   inject
-    aimRow: action
     askChatDelete: action
     askChatName: action
     filtering: bool
@@ -520,12 +495,12 @@ component BotRow
   view
     if b.r.manageable
       scroll swipeContent="row" swipeTrailing="pin more" display="flex" overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory" testId=`${tag}-swipe-${b.r.id}`
-        row id="row" width="100%" flex-shrink=0 scroll-snap-align="start" box-sizing="border-box" contextmenu=aimRow(b.r.id) contextPopover=menu
+        row id="row" width="100%" flex-shrink=0 scroll-snap-align="start" box-sizing="border-box" contextPopover=menu
           BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and paneDest == "" and b.r.id == live.active), scope=scopeId)
         button id="pin" press=setChatPin(b.r.id, not b.r.pinned) appearance="none" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 width=76 flex-shrink=0 scroll-snap-align="start" padding=0 background-color="text.secondary" color="surface.page" font-size=12 font-weight=500 aria-label=(b.r.pinned ? "Unpin" : "Pin") testId=`${tag}-pin-${b.r.id}`
           Icon(kind="pin", size=16)
           text (b.r.pinned ? "Unpin" : "Pin")
-        button id="more" press=aimRow(b.r.id) popovertarget=menu appearance="none" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 width=76 flex-shrink=0 scroll-snap-align="start" padding=0 background-color="text.tertiary" color="surface.page" font-size=12 font-weight=500 aria-label="More" testId=`${tag}-more-${b.r.id}`
+        button id="more" popovertarget=menu appearance="none" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 width=76 flex-shrink=0 scroll-snap-align="start" padding=0 background-color="text.tertiary" color="surface.page" font-size=12 font-weight=500 aria-label="More" testId=`${tag}-more-${b.r.id}`
           Icon(kind="ellipsis", size=16)
           text "More"
       // What may be done to a bot of the person's own: the old row menu's verbs, all of them.

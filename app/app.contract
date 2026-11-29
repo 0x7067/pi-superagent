@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, ChatMade, Identity, Live, Name, Page, Rule, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, Identity, Live, Name, Page, Rule, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -71,7 +71,6 @@ component App
     aimChip
     aimedShared
     aimLibrary
-    aimRow
     aimSchedule
     allRows
     approvalBody
@@ -578,21 +577,8 @@ component App
   state lastSpace = "" persist
   // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
   state deviceAfterMade = false
-  // The chat a person is managing: its id and the name its row shows, which the platform's own alerts name.
-  state chatAimed = 0
-  state chatAimedTitle = ""
-  state chatNameDraft = ""
-  state chatError = ""
-  // The name a person types for a new bot, in the platform's own prompt.
-  state newBotDraft = ""
-  state focusedBotSetup = false
   state primaryPick = 1
   state primaryError = ""
-  // A new group chat: its name and the bots picked for it, as `|id|` marks.
-  state groupName = ""
-  state groupPick = "|"
-  // A template's code or link a person pastes to add a bot from it.
-  state importDraft = ""
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""
@@ -615,12 +601,9 @@ component App
   resource list = listSessions(token, scopeId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
-  mutation picturedChat as shape Ack then afterChatPicture
   mutation cancelled as shape Ack
   mutation pausedSchedule as shape Ack
   mutation opened as shape Ack then afterOpened
-  mutation made as shape ChatMade then afterMade
-  derive madePending = pending(made)
   mutation confirmed as shape Ack
   mutation abandoned as shape Stall then afterAbandon
   mutation checked as shape Watch then afterChecked
@@ -946,51 +929,6 @@ component App
         send opened = openConversation(openId, id)
       follow(scopePath(scopeId, `/chat/${id}`))
       submitPlainPrompt(id, "Share yourself as a template.")
-  // A bot from another workspace's template: the platform's own prompt takes its code or link, and Main adds it.
-  action askImport
-    if live.status == "live"
-      importDraft = ""
-      showModal("import-bot")
-  // A chat of the person's own: the four verbs on it live in the row's own menu, and nothing about them shows until
-  // the row's ⋯ is tapped. The name is the platform's own alert with a field in it; deleting is its alert naming what
-  // goes; and each answer from the Worker is the app's own error line when it refuses.
-  action askChatName(id: number, title: string)
-    chatAimed = id
-    chatAimedTitle = title
-    chatNameDraft = title
-    showModal("chat-name")
-  action setChatPicture(id: number, picture: string)
-    send picturedChat = pictureChat(openId, id, picture)
-  action afterChatPicture
-    let refused = match picturedChat { case some(r) => r.ok ? "" : r.error, case none => "" }
-    chatError = refused
-    if refused != ""
-      showModal("chat-error")
-  // A bot of the person's own (ADR 0001: a bot is a chat a person keeps): the platform's own prompt asks its name, the
-  // Worker gives it a picture of its own, and its job is given in its first message.
-  action newBot(focused: bool)
-    if live.status == "live" and not pending(made)
-      focusedBotSetup = focused
-      newBotDraft = ""
-      showModal("new-bot")
-  // A group chat of two to six bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat): a sheet
-  // that picks them, and the person's messages there reach each of them.
-  action askNewGroup
-    if live.status == "live" and not pending(made)
-      groupName = ""
-      groupPick = "|"
-      showModal("new-group")
-  action afterMade
-    let created = match made { case some(r) => (r.ok ? r.conversationId : 0), case none => 0 }
-    if created != 0
-      follow(scopePath(scopeId, `/chat/${created}`))
-      if scopeId == "" or live.rows.filter(r => r.id == created and r.group).length > 0
-        focus("composer")
-    else
-      let refused = match made { case some(r) => r.error, case none => "" }
-      if refused != ""
-        chatError = refused
-        showModal("chat-error")
   // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
   action openWorkspace(id: string)
     if not pending(workspaceOpened)

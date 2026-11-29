@@ -1670,11 +1670,35 @@ const rulesChange = (
 };
 
 /** A chat the Worker made: its conversation id, or why it made none. */
-type Made = Result<"createChat">;
+type Made = Omit<Result<"createChat">, "scope">;
+
+const createChat = (
+  scope: string,
+  command: Extract<UnsentCommand, { type: "conversation.create" }>,
+): Result<"createChat"> | Promise<Result<"createChat">> => {
+  const runtime = runtimes.get(scope);
+  const failed = (error: string): Result<"createChat"> => ({
+    scope,
+    ok: false,
+    conversationId: 0,
+    error,
+  });
+  if (runtime === undefined) return failed("The session is not connected");
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    if (!sendFrame(runtime, { ...command, requestId })) {
+      resolve(failed(runtime.state.error ?? "The session is not connected"));
+      return;
+    }
+    runtime.chats.set(requestId, { settle: (made) => resolve({ scope, ...made }) });
+  });
+};
 
 /** The app waits for the Worker's receipt before showing a chat management action as done. */
-const manage = (id: string, conversationId: number, action: ChatManageAction) =>
-  commands.confirm(id, { type: "conversation.manage", conversationId, action });
+const manage = async (scope: string, conversationId: number, action: ChatManageAction) => {
+  const reply = await commands.confirm(scope, { type: "conversation.manage", conversationId, action });
+  return { scope, ...reply };
+};
 
 /**
  * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
@@ -2071,42 +2095,12 @@ const sources: Sources = {
   pictureChat: ([id, conversationId, picture]) =>
     isBotPicture(picture)
       ? manage(id, conversationId, { kind: "picture", picture })
-      : { ok: false, error: "That picture is not one a bot can wear" },
+      : { scope: id, ok: false, error: "That picture is not one a bot can wear" },
   // A group chat of the bots the person picked: the Worker refuses any that is not a bot of the workspace.
-  createGroupChat: ([id, name, members]) => {
-    const runtime = runtimes.get(id);
-    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
-    if (runtime === undefined) return failed("The session is not connected");
-    const requestId = crypto.randomUUID();
-    return new Promise<Made>((resolve) => {
-      const sent = sendFrame(runtime, {
-        type: "conversation.create",
-        requestId,
-        ...(name === "" ? {} : { name }),
-        members,
-      });
-      if (!sent) {
-        resolve(failed(runtime.state.error ?? "The session is not connected"));
-        return;
-      }
-      runtime.chats.set(requestId, { settle: resolve });
-    });
-  },
+  createGroupChat: ([id, name, members]) =>
+    createChat(id, { type: "conversation.create", ...(name === "" ? {} : { name }), members }),
   deleteChat: ([id, conversationId]) => manage(id, conversationId, { kind: "delete" }),
-  createChat: ([id, name]) => {
-    const runtime = runtimes.get(id);
-    const failed = (error: string): Made => ({ ok: false, conversationId: 0, error });
-    if (runtime === undefined) return failed("The session is not connected");
-    const requestId = crypto.randomUUID();
-    return new Promise<Made>((resolve) => {
-      const sent = sendFrame(runtime, { type: "conversation.create", requestId, name });
-      if (!sent) {
-        resolve(failed(runtime.state.error ?? "The session is not connected"));
-        return;
-      }
-      runtime.chats.set(requestId, { settle: resolve });
-    });
-  },
+  createChat: ([id, name]) => createChat(id, { type: "conversation.create", name }),
   openConversation: ([id, conversationId]) => {
     const runtime = runtimes.get(id);
     if (runtime === undefined) return ack(false, "The session is not connected");
