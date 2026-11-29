@@ -1,4 +1,10 @@
 import {
+  type ApprovalRulesChange,
+  type ApprovalRulesRequest,
+  type ApprovalRulesSummary,
+  MAX_APPROVAL_RULE_CHARACTERS,
+} from "./approval-rules.ts";
+import {
   checkPromptImage,
   imageDroppedNote,
   IMAGE_PROBLEMS,
@@ -164,37 +170,6 @@ export const EMPTY_ANSWER_LINE =
 
 /** The longest message a person's edit on an approval card may carry. */
 export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
-
-/** Grok Bot's limits on Auto Review rules: 20 of each kind, each up to 1,000 characters of the person's words. */
-export const MAX_APPROVAL_RULES = 20;
-export const MAX_APPROVAL_RULE_CHARACTERS = 1_000;
-
-/**
- * One Auto Review rule as a person reads and edits it: Ask first or Allow automatically, the person's words, and the
- * call it matches (a tool, and optionally an operation such as `gh pr comment`, a target such as `#12`, and text the
- * call's arguments contain).
- */
-export interface ApprovalRuleSummary {
-  readonly id: string;
-  readonly effect: "ask" | "allow";
-  readonly when: string;
-  readonly tool: string;
-  readonly operation?: string;
-  readonly target?: string;
-  readonly contains?: string;
-}
-
-/** The workspace's Auto Review: whether it is on, and its rules. */
-export interface ApprovalRulesSummary {
-  readonly autoReview: boolean;
-  readonly rules: readonly ApprovalRuleSummary[];
-}
-
-/** A change a person makes to the rules, the same three the chat's `approval_rules` tool makes. */
-export type ApprovalRulesChange =
-  | ({ readonly action: "add" } & Omit<ApprovalRuleSummary, "id">)
-  | { readonly action: "remove"; readonly id: string }
-  | { readonly action: "auto_review"; readonly on: boolean };
 
 /** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
 export interface ActivityGraph {
@@ -1011,7 +986,7 @@ export type ClientCommand =
       readonly decision: "allow" | "always" | "deny";
       readonly body?: string;
     }
-  | {
+  | ({
       /**
        * A person reads the workspace's Auto Review rules, or changes them, from the app. A change that lets more run
        * without asking (an Allow rule, a removal, Auto Review off) is refused with code `confirm` unless `confirmed`
@@ -1019,9 +994,7 @@ export type ClientCommand =
        */
       readonly type: "approval.rules";
       readonly requestId: string;
-      readonly change?: ApprovalRulesChange;
-      readonly confirmed?: true;
-    };
+    } & ApprovalRulesRequest);
 /** Commands with a request id receive a result. Notifications have no receipt. */
 export type ResultCommand = Extract<ClientCommand, { readonly requestId: string }>;
 type ResultCommandType = ResultCommand["type"];

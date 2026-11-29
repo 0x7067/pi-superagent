@@ -19,6 +19,17 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import {
+  addRule,
+  type ApprovalRule,
+  approvalRuleConfirmation,
+  type ApprovalRulesChange,
+  type ApprovalRulesState,
+  changeRules,
+  emptyApprovalRules,
+  MAX_APPROVAL_RULE_CHARACTERS,
+  type RuleEffect,
+} from "./approval-rules.ts";
 import { CODING_DIRECT_EXTENSION } from "./coding.ts";
 import { shellCommands, simpleCommands } from "./guard.ts";
 import { type Call, describeOutwardCall, type Operation, type Outward } from "./outward.ts";
@@ -31,11 +42,7 @@ import {
   type ApprovalDecided,
   type ApprovalKind,
   type ApprovalOperation,
-  type ApprovalRulesChange,
-  type ApprovalRulesSummary,
   MAX_APPROVAL_BODY_CHARACTERS,
-  MAX_APPROVAL_RULE_CHARACTERS,
-  MAX_APPROVAL_RULES,
 } from "./protocol.ts";
 
 export type { ApprovalCard };
@@ -50,9 +57,6 @@ export type { ApprovalCard };
  * described again from its arguments wherever it is shown.
  */
 
-/** Grok Bot's limits: 20 rules of each kind, each up to 1,000 characters of the person's words. */
-export const MAX_RULES = MAX_APPROVAL_RULES;
-export const MAX_RULE_CHARACTERS = MAX_APPROVAL_RULE_CHARACTERS;
 /** An approval raised by work no person is in expires after 30 minutes. */
 export const BACKGROUND_EXPIRY_MS = 30 * 60_000;
 /** The longest message body a person's edit may carry in a decision; a signal value lives in its task's record. */
@@ -72,39 +76,12 @@ export type Decision = "allow" | "always" | "deny" | "dismissed";
 /** The one key a parked call waits on: a call is decided once. */
 export const DECISION_KEY = "decision";
 
-export type RuleEffect = "ask" | "allow";
-
-/**
- * One rule: the person's words, and the call it matches. `tool` names the tool; `action` and `target` narrow it to an
- * operation the card named (`gh pr comment` on `#12`); `contains` matches text in the call's arguments.
- */
-export type ApprovalRule = {
-  id: string;
-  effect: RuleEffect;
-  when: string;
-  tool: string;
-  action?: string;
-  target?: string;
-  contains?: string;
-  at: number;
-  by?: string;
-};
-
-export type ApprovalRulesState = {
-  /** Auto Review is on unless a person turned it off. */
-  autoReview?: false;
-  rules: ApprovalRule[];
-  next: number;
-};
-
-const emptyRules = (): ApprovalRulesState => ({ rules: [], next: 1 });
-
 /** The workspace's rules: one session document, read by every gate. */
 export const ApprovalRules = defineDoc<ApprovalRulesState>({
   kind: "app.approval-rules",
   version: 1,
   scope: "session",
-  initial: () => emptyRules(),
+  initial: emptyApprovalRules,
   checkpointWhen: () => false,
 });
 
@@ -352,16 +329,10 @@ export function describeCommand(command: string): Operation | undefined {
   };
 }
 
-/**
- * Whether a change of the rules lets more run without asking: an Allow rule, a removal, or Auto Review off. The chat
- * tool's call of such a change parks at the gate, and the app's asks the person to confirm it first.
- */
-export const loosensRules = (change: ApprovalRulesChange): boolean =>
-  describeRuleChange(change as unknown as Call["arguments"]) !== undefined;
-
 /** A change to the rules that lets more run without asking: it asks first itself. */
 function describeRuleChange(args: Call["arguments"]): Operation | undefined {
-  if (args.action === "auto_review" && args.on === false) {
+  const confirmation = approvalRuleConfirmation(args);
+  if (confirmation === "auto_review") {
     return {
       kind: "settings",
       action: "approval_rules",
@@ -369,7 +340,7 @@ function describeRuleChange(args: Call["arguments"]): Operation | undefined {
       inputs: [],
     };
   }
-  if (args.action === "add" && args.effect === "allow") {
+  if (confirmation === "add") {
     return {
       kind: "settings",
       action: "approval_rules",
@@ -385,7 +356,7 @@ function describeRuleChange(args: Call["arguments"]): Operation | undefined {
       ],
     };
   }
-  if (args.action === "remove") {
+  if (confirmation === "remove") {
     return {
       kind: "settings",
       action: "approval_rules",
@@ -463,42 +434,11 @@ export const CARD_MEMO = "approvals.card";
 /** The rule Always allow saves for this card: the same tool, operation and target. */
 export const ruleFromCard = (card: ApprovalCard): Omit<ApprovalRule, "id" | "at" | "by"> => ({
   effect: "allow",
-  when: `${card.title} (from an approval card)`.slice(0, MAX_RULE_CHARACTERS),
+  when: `${card.title} (from an approval card)`.slice(0, MAX_APPROVAL_RULE_CHARACTERS),
   tool: card.tool,
   ...(card.action === card.tool ? {} : { action: card.action }),
   ...(card.target === undefined ? {} : { target: card.target }),
 });
-
-/**
- * Adds a rule. An Ask first rule past the limit is refused; an Allow rule past it replaces the oldest Allow rule, as
- * Grok Bot's Always allow does. The same rule twice is kept once.
- */
-export function addRule(
-  state: ApprovalRulesState,
-  rule: Omit<ApprovalRule, "id">,
-): { readonly added: ApprovalRule } | { readonly error: string } {
-  if (rule.when.length > MAX_RULE_CHARACTERS)
-    return { error: `A rule is at most ${MAX_RULE_CHARACTERS} characters.` };
-  const same = state.rules.find(
-    (each) =>
-      each.effect === rule.effect &&
-      each.tool === rule.tool &&
-      each.action === rule.action &&
-      each.target === rule.target &&
-      each.contains === rule.contains,
-  );
-  if (same !== undefined) return { added: same };
-  const ofKind = state.rules.filter((each) => each.effect === rule.effect);
-  if (ofKind.length >= MAX_RULES) {
-    if (rule.effect === "ask")
-      return { error: `There are already ${MAX_RULES} Ask first rules; remove one first.` };
-    state.rules = state.rules.filter((each) => each !== ofKind[0]);
-  }
-  const added: ApprovalRule = { ...rule, id: String(state.next) };
-  state.next += 1;
-  state.rules.push(added);
-  return { added };
-}
 
 /**
  * What the model knows before it calls: a call that may ask the person waits for their answer only when it is made on
@@ -564,7 +504,7 @@ export function approvalGate(options: ApprovalsOptions) {
           ? undefined
           : { arguments: { ...(call.arguments as JsonObject), [field]: body } };
       }
-      const state = (await api.snapshot(ApprovalRules, context)) ?? emptyRules();
+      const state = (await api.snapshot(ApprovalRules, context)) ?? emptyApprovalRules();
       const reviewed = review(call, state, outward);
       if (reviewed === undefined) return undefined;
       // Background work is work no person is in right now: the run answers no person's message. It is decided once
@@ -624,56 +564,6 @@ export function approvalGate(options: ApprovalsOptions) {
   });
 }
 
-/**
- * Makes one change to the rules, as the chat tool and the app both make it: the refusal in the person's words, or
- * undefined once it is made. A guard on loosening is the caller's (the gate for the tool, a confirmation for the app).
- */
-export function changeRules(
-  state: ApprovalRulesState,
-  change: ApprovalRulesChange,
-  now: number,
-  by?: string,
-): string | undefined {
-  switch (change.action) {
-    case "auto_review":
-      if (change.on) delete state.autoReview;
-      else state.autoReview = false;
-      return undefined;
-    case "remove": {
-      const before = state.rules.length;
-      state.rules = state.rules.filter((rule) => rule.id !== change.id);
-      return state.rules.length === before ? `No rule ${change.id}.` : undefined;
-    }
-    case "add": {
-      const added = addRule(state, {
-        effect: change.effect,
-        when: change.when,
-        tool: change.tool,
-        ...(change.operation === undefined ? {} : { action: change.operation }),
-        ...(change.target === undefined ? {} : { target: change.target }),
-        ...(change.contains === undefined ? {} : { contains: change.contains }),
-        at: now,
-        ...(by === undefined ? {} : { by }),
-      });
-      return "error" in added ? added.error : undefined;
-    }
-  }
-}
-
-/** The rules as a person reads them in the app: Auto Review's state and each rule, in the order kept. */
-export const rulesSummary = (state: ApprovalRulesState | undefined): ApprovalRulesSummary => ({
-  autoReview: state?.autoReview !== false,
-  rules: (state?.rules ?? []).map((rule) => ({
-    id: rule.id,
-    effect: rule.effect,
-    when: rule.when,
-    tool: rule.tool,
-    ...(rule.action === undefined ? {} : { operation: rule.action }),
-    ...(rule.target === undefined ? {} : { target: rule.target }),
-    ...(rule.contains === undefined ? {} : { contains: rule.contains }),
-  })),
-});
-
 const result = (message: string) => ({ output: [{ type: "text" as const, text: message }] });
 
 const describeRule = (rule: ApprovalRule): string =>
@@ -700,7 +590,7 @@ export const approvalRulesTool: ToolRegistration = {
   parameters: obj({
     action: oneOf(["list", "add", "remove", "auto_review"]),
     effect: opt(oneOf(["ask", "allow"])),
-    when: opt(str({ maxLength: MAX_RULE_CHARACTERS })),
+    when: opt(str({ maxLength: MAX_APPROVAL_RULE_CHARACTERS })),
     tool: opt(str()),
     operation: opt(str()),
     target: opt(str()),

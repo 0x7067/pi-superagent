@@ -423,6 +423,54 @@ test(
   },
 );
 
+test(
+  "fixture approval rules retain their conditions and use the Worker mutation contract",
+  { timeout: 10_000 },
+  async (t) => {
+    const port = await startFixture(t, "s-new");
+    await createWorkspace(t, port, "ws-rules");
+    const client = await connect(t, port, "ws-rules");
+    const change = {
+      action: "add",
+      effect: "ask",
+      when: "Before sending the review",
+      tool: "message",
+      operation: "review",
+      target: "design",
+      contains: "draft",
+    };
+    const added = await client.command({ type: "approval.rules", change });
+    assert.equal(added.ok, true);
+    assert.deepEqual(added.rules.rules, [
+      {
+        id: "1",
+        effect: change.effect,
+        when: change.when,
+        tool: change.tool,
+        operation: change.operation,
+        target: change.target,
+        contains: change.contains,
+      },
+    ]);
+    const repeated = await client.command({ type: "approval.rules", change });
+    assert.deepEqual(repeated.rules, added.rules);
+    const refused = await client.command({
+      type: "approval.rules",
+      change: { action: "remove", id: "absent" },
+      confirmed: true,
+    });
+    assert.equal(refused.ok, false);
+    assert.equal(refused.error.code, "refused");
+    const unconfirmed = await client.command({
+      type: "approval.rules",
+      change: { ...change, effect: "allow" },
+    });
+    assert.equal(unconfirmed.ok, false);
+    assert.equal(unconfirmed.error.code, "confirm");
+    assert.deepEqual((await client.command({ type: "approval.rules" })).rules, added.rules);
+  },
+);
+
 test("a fixture computer reset belongs to its workspace", { timeout: 10_000 }, async (t) => {
   const port = await startFixture(t, "s-machine-full");
   await createWorkspace(t, port, "ws-first");

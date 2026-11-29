@@ -2,13 +2,8 @@
 // (src/approvals.ts).
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { TaskId } from "@earendil-works/pi-durable";
-import {
-  ApprovalRules,
-  changeRules,
-  decideApproval,
-  loosensRules,
-  rulesSummary,
-} from "../approvals.ts";
+import { prepareApprovalRulesRequest } from "../approval-rules.ts";
+import { ApprovalRules, decideApproval } from "../approvals.ts";
 import { answer, type CommandHandlers, refuse } from "./host.ts";
 
 export const approvalCommands: Pick<CommandHandlers, "approval.decide" | "approval.rules"> = {
@@ -55,33 +50,20 @@ export const approvalCommands: Pick<CommandHandlers, "approval.decide" | "approv
     const connection = host.connection(socket);
     if (connection?.draftPrincipal === undefined || connection.identity === undefined)
       throw new Error("Sign in as a person to read or change the approval rules");
-    const { change } = command;
-    if (change !== undefined && loosensRules(change) && command.confirmed !== true) {
-      refuse(
-        host,
-        socket,
-        command,
-        "confirm",
-        "This lets more run without asking: confirm it first.",
-      );
-      return;
-    }
+    const request = prepareApprovalRulesRequest(command);
     const by = connection.username || connection.identity;
-    const outcome = await host.harness.commit(async (tx) => {
-      const state = await tx.doc(ApprovalRules);
-      const refused = change === undefined ? undefined : changeRules(state, change, Date.now(), by);
-      return { refused, rules: rulesSummary(state) };
-    }, BACKGROUND_CONTEXT);
-    if (outcome.refused !== undefined) {
-      refuse(host, socket, command, "refused", outcome.refused);
-      return;
-    }
+    const outcome =
+      typeof request === "function"
+        ? await host.harness.commit(
+            async (tx) => request(await tx.doc(ApprovalRules), Date.now(), by),
+            BACKGROUND_CONTEXT,
+          )
+        : request;
     host.send(socket, {
       type: "command.result",
       command: command.type,
       requestId: command.requestId,
-      ok: true,
-      rules: outcome.rules,
+      ...outcome,
     });
   },
 };
