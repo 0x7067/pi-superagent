@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, Harness } from "@earendil-works/pi-durable";
 import { admitPrompt } from "./prompt-identity.ts";
+import { MAX_DEMONSTRATION_DESCRIPTION } from "./teaching-policy.ts";
 import {
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_MESSAGE,
@@ -27,9 +28,6 @@ import type {
 
 /** Where a demonstration's files are kept on the computer, under its home. */
 export const DEMONSTRATIONS_DIRECTORY = "demonstrations";
-
-/** What a person says the demonstration is for, at most. */
-export const MAX_DEMONSTRATION_DESCRIPTION = 1_000;
 
 export type DemonstrationInput = {
   readonly author: string;

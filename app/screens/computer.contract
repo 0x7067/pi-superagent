@@ -1,21 +1,143 @@
 use BotMark, Icon from "./parts.contract"
-use Ack, Live, fadein from "./shapes.contract"
+use Ack, Live, Screen, Taught, TeachRecording, TeachingPolicy, fadein from "./shapes.contract"
+
+fn teachTime(seconds: number): string = `${floor(seconds / 60)}:${seconds % 60 < 10 ? "0" : ""}${seconds % 60}`
 
 members App
+  resource teachingPolicy = readTeachingPolicy() as shape TeachingPolicy
+  // The live screen open over the chat, whether the person has control of it, and what went wrong opening it.
+  state screenFor = ""
+  state screenRequest = 0
+  state inControl = false
+  state screenError = ""
+  // The live screen shows, and takes input, only once the open bot's own screen is in front; a take-over asks for
+  // control, which is given then.
+  state screenReady = false
+  state controlWanted = false
+  // The recorder belongs to its workspace. Leaving its view keeps the description and deadline on that recorder.
+  state teachAsking = false
+  state teachDraft = ""
+  state recordings: TeachRecording[] = []
+  state teachClockAt = 0
+  state teachNote = ""
+
+  mutation screenOpened as shape Screen then afterScreenOpened
+  mutation taught as shape Taught then afterTaught
+  derive taughtPending = pending(taught)
+  derive screenOwner = `${openId}/${live.active}`
+  derive computerLive = screenFor == screenOwner
+  // The live screen is drawn inside the app where the app and the screen share a sign-in: a web page on a window
+  // wide enough to work in it. A phone and a native app open the take-over page instead (src/browser.ts).
+  // A device token reaches the Worker in a header no frame carries, so a person signed in by one, like a group with no
+  // screen of its own, keeps the take-over page.
+  derive screenHere = wideWeb and token == "" and not activeGroup
+  derive teachRecording = recordings.filter(r => r.scope == scopeId).at(0)
+  derive teachAt = match teachRecording { case some(r) => r.startedAt, case none => 0 }
+  derive teachBot = match teachRecording { case some(r) => r.bot, case none => 0 }
+  derive teachSeconds = match teachRecording { case some(r) => max(0, floor((teachClockAt - r.beganAt) / 1000)), case none => 0 }
+  derive teaching = teachAt != 0 and teachBot == live.active
+  derive recordingFinished = match teachRecording { case some(r) => r.finished or (not r.autoSave and teachClockAt >= r.beganAt + teachLimit), case none => false }
+  derive teachFinished = teaching and recordingFinished
+  derive teachLimit = teachingPolicy.durationMs
+  derive teachLimitLabel = teachTime(floor(teachLimit / 1000))
+  derive teachDescriptionLimit = teachingPolicy.descriptionCharacters
+  // The live screen, over the chat: the bot's own screen is put in front first, so the person never acts on another
+  // bot's page. It opens watching; Take control hands the person the mouse and keys.
+  action openComputer
+    showComputer(false)
+  action openComputerForControl
+    showComputer(true)
+  action showComputer(control: bool)
+    let request = screenRequest + 1
+    screenRequest = request
+    screenFor = screenOwner
+    inControl = false
+    screenReady = false
+    controlWanted = control
+    screenError = ""
+    teachNote = ""
+    send screenOpened = openScreen(token, scopeId, live.active, request)
+  action afterScreenOpened
+    match screenOpened
+      case some(r)
+        if computerLive and r.request == screenRequest
+          screenError = r.ok ? "" : r.error
+          screenReady = r.ok
+          let ownsRecording = r.recordingAt != 0 and r.recordingBot == live.active
+          inControl = r.ok and (controlWanted or (ownsRecording and not r.recordingFinished))
+          controlWanted = false
+          if r.ok
+            syncRecording(r.recordingAt, r.recordingBot, r.recordingFinished, r.elapsedMs, r.recordingOwned)
+      case none
+        if computerLive
+          screenError = ""
+  action askTeach
+    teachAsking = true
+    teachDraft = ""
+    teachNote = ""
+  action cancelTeach
+    if teaching and not pending(taught)
+      send taught = teach(token, scopeId, teachBot, "cancel", "", teachAt)
+    else
+      teachAsking = false
+      teachDraft = ""
+  action rememberRecording(scope: string, bot: number, startedAt: number, description: string, finished: bool, elapsedMs: number, autoSave: bool)
+    let now = performanceNow()
+    teachClockAt = now
+    recordings = recordings.filter(r => r.scope != scope).concat([TeachRecording(scope=scope, bot=bot, startedAt=startedAt, beganAt=now - elapsedMs, description=description, finished=finished, autoSave=autoSave)])
+  action forgetRecording(scope: string, startedAt: number)
+    recordings = recordings.filter(r => r.scope != scope or r.startedAt != startedAt)
+  action syncRecording(startedAt: number, bot: number, finished: bool, elapsedMs: number, autoSave: bool)
+    if startedAt == 0
+      recordings = recordings.filter(r => r.scope != scopeId)
+    else if startedAt != teachAt or bot != teachBot or (finished and not recordingFinished)
+      let description = match teachRecording { case some(r) => r.startedAt == startedAt ? r.description : "", case none => "" }
+      rememberRecording(scopeId, bot, startedAt, description, finished, elapsedMs, autoSave)
+  action afterTaught
+    match taught
+      case some(r)
+        if not r.ok
+          if r.scope == scopeId
+            teachNote = r.error
+          // Retry a refused save on a later tick, after any other workspace already due to be saved.
+          if r.recordingMissing
+            forgetRecording(r.scope, r.recordingAt)
+          else if r.operation == "stop"
+            let refused = recordings.filter(item => item.scope == r.scope and item.startedAt == r.recordingAt)
+            recordings = recordings.filter(item => item.scope != r.scope or item.startedAt != r.recordingAt).concat(refused)
+        else if r.operation == "start" and r.startedAt != 0
+          rememberRecording(r.scope, r.bot, r.startedAt, r.description, false, r.elapsedMs, true)
+        else
+          forgetRecording(r.scope, r.recordingAt)
+          if r.scope == scopeId
+            let name = match live.rows.concat(live.archivedRows).filter(bot => bot.id == r.bot).at(0) { case some(bot) => bot.title, case none => "Your bot" }
+            teachNote = r.steps > 0 ? `${name} has the ${r.steps} ${r.steps == 1 ? "step" : "steps"} you showed. It drafts a skill and asks you to approve it in the chat.` : "The recording was discarded."
+            teachAsking = false
+            teachDraft = ""
+      case none
+        teachNote = ""
+  state handBackRequest = 0
   mutation handedBack as shape Ack then afterHandBack
   derive handedBackPending = pending(handedBack)
   derive screenSrc = `${live.computerBase}screen/`
   derive teachElsewhere = teachAt != 0 and teachBot != live.active
-  derive teachClock = `${floor(teachSeconds / 60)}:${teachSeconds % 60 < 10 ? "0" : ""}${teachSeconds % 60}`
+  derive teachClock = teachTime(teachSeconds)
   // A demonstration counts its seconds while it records, and stops itself at ten minutes, as the recorder does.
-  task teachTicking when teachAt != 0 key=`teach-${teachAt}`
+  task teachTicking when recordings.length > 0 key="teach-clock"
     every(1000, teachTick)
   action closeComputer
-    computerLive = false
+    screenFor = ""
     inControl = false
     teachAsking = false
+  action resetComputer
+    closeComputer()
+    screenError = ""
+    screenReady = false
+    controlWanted = false
+    teachNote = ""
+    teachDraft = ""
   action takeControl
-    if screenReady
+    if screenReady and not teachFinished
       inControl = true
       haptic("impact-light")
   // I'm done: the screen goes back to the bot, and the bot is told, in the person's own message, that it may continue
@@ -27,30 +149,40 @@ members App
     // person keeps control until the bot has the message, so a refused send can be tried again.
     if live.status == "live" and not pending(handedBack) and not submittedPending
       followTranscriptEnd()
+      handBackRequest = screenRequest
       haptic("impact-light")
       send handedBack = submitPrompt(openId, live.active, "I'm done on your screen. Please continue.", noShots, "", "")
   action afterHandBack
-    let refused = match handedBack { case some(r) => r.ok ? "" : r.error, case none => "" }
-    screenError = refused == "" ? "" : `Your bot was not told: ${refused}. Choose I'm done again.`
-    if refused == ""
-      inControl = false
+    if computerLive and handBackRequest == screenRequest
+      let refused = match handedBack { case some(r) => r.ok ? "" : r.error, case none => "" }
+      screenError = refused == "" ? "" : `Your bot was not told: ${refused}. Choose I'm done again.`
+      if refused == ""
+        inControl = false
   action editTeachDraft(v: string)
     teachDraft = v
   action startTeach
     if screenReady and teachAt == 0 and not pending(taught)
       inControl = true
-      teachBot = live.active
-      send taught = teach(token, scopeId, live.active, "start", "", 0)
-  // Stop & save, from the recording bot's own controls, or the ten minutes running out in whichever chat is open: either
-  // way the recording goes to the bot it was recorded for.
+      send taught = teach(token, scopeId, live.active, "start", teachDraft.trim(), 0)
+  // Save from the workspace that recorded it, including when its deadline passes in another workspace.
+  action saveRecording(r: TeachRecording)
+    send taught = teach(token, r.scope, r.bot, "stop", r.description, r.startedAt)
   action stopTeach
-    if teachAt != 0 and not pending(taught)
-      send taught = teach(token, scopeId, teachBot, "stop", teachDraft.trim(), teachAt)
+    if not pending(taught)
+      match teachRecording
+        case some(r)
+          saveRecording(r)
+        case none
+          teachAsking = false
   action teachTick
-    let next = teachSeconds + 1
-    teachSeconds = next
-    if next >= 600
-      stopTeach()
+    let now = performanceNow()
+    teachClockAt = now
+    if not pending(taught)
+      match recordings.filter(r => r.autoSave and not r.finished and now >= r.beganAt + teachLimit).at(0)
+        case some(r)
+          saveRecording(r)
+        case none
+          teachClockAt = now
 
 // The workspace's browser screen in the chat: watching it, taking control, and Teach a task.
 component ComputerView
@@ -76,8 +208,11 @@ component ComputerView
     taughtPending: bool
     teachAsking: bool
     teachClock: string
+    teachDescriptionLimit: number
     teachDraft: string
+    teachLimitLabel: string
     teachElsewhere: bool
+    teachFinished: bool
     teachNote: string
     teaching: bool
   view
@@ -90,16 +225,16 @@ component ComputerView
             if activePicture != ""
               BotMark(picture=activePicture, size=22, ident="computer-live-picture")
             text `${live.activeTitle}'s screen` font-size=15 font-weight=600 line-clamp=1 min-width=0 role="heading" aria-level=2 testId="computer-live-title"
-            text (teaching ? "Recording" : (inControl ? "You're in control" : "Watching")) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
+            text (teachFinished ? "Recording finished" : (teaching ? "Recording" : (inControl ? "You're in control" : "Watching"))) font-size=12 font-weight=600 padding="2px 9px" border-radius="radius.pill" background-color=(teaching ? "signal.fail-soft" : (inControl ? "signal.wait-soft" : "surface.chip")) color=(teaching ? "signal.fail" : (inControl ? "signal.wait" : "text.secondary")) flex-shrink=0 testId="computer-state"
           if not teaching and not teachAsking and not teachElsewhere and screenReady
             button press=askTeach appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" border-width=1 border-style="solid" border-color="line.strong" background-color="transparent" font-size=13 font-weight=500 color="text.primary" transition="background-color 140ms ease" testId="computer-teach-ask"
               :hover
                 background-color="surface.hover"
               text "Teach a task"
-          if inControl and not teaching
+          if inControl and (not teaching or teachFinished)
             button press=handBack disabled=(live.status != "live" or handedBackPending or submittedPending) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-done"
               text "I'm done"
-          if not inControl
+          if not inControl and not teachFinished
             button press=takeControl disabled=(not screenReady) appearance="none" min-height=32 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-take-control"
               text "Take control"
           link href=live.computerUrl target="_blank" display="flex" align-items="center" justify-content="center" width=32 height=32 border-radius="radius.pill" color="text.secondary" aria-label="Open the computer in a new tab" testId="computer-new-tab"
@@ -112,7 +247,7 @@ component ComputerView
         // Teach a task: what the person will show, then the recording, with its time, Stop and Cancel.
         if teachAsking and not teaching
           row align-items="center" gap=8 flex-wrap="wrap" padding="8px 12px" background-color="surface.well" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0 testId="teach-ask"
-            input value=teachDraft input=editTeachDraft submit=startTeach maxlength=1000 placeholder="What will you show? Such as: file this week's expenses" aria-label="The task you will show" flex=1 min-width="12rem" min-height=34 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" testId="teach-task"
+            input value=teachDraft input=editTeachDraft submit=startTeach maxlength=teachDescriptionLimit placeholder="What will you show? Such as: file this week's expenses" aria-label="The task you will show" flex=1 min-width="12rem" min-height=34 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" testId="teach-task"
             button press=startTeach disabled=taughtPending appearance="none" min-height=34 padding="0 14px" border-radius="radius.pill" background-color="signal.fail" color="ink.on-fill" font-size=13 font-weight=600 display="flex" align-items="center" gap=6 testId="teach-start"
               row width=8 height=8 border-radius="radius.pill" background-color="ink.on-fill" aria-hidden=true
               text "Start recording"
@@ -123,11 +258,12 @@ component ComputerView
         if teaching
           row align-items="center" gap=10 flex-wrap="wrap" padding="8px 12px" background-color="signal.fail-soft" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" flex-shrink=0 aria-live="polite" testId="teach-recording"
             row width=8 height=8 border-radius="radius.pill" background-color="signal.fail" aria-hidden=true
-            text `${live.activeTitle} is watching and learning` flex=1 min-width=0 font-size=13 font-weight=500 color="text.primary" line-clamp=1
-            text `${teachClock} of 10:00` font-size=13 font-variant-numeric="tabular-nums" color="signal.fail" testId="teach-clock"
+            text (teachFinished ? "Save or discard the recorded steps." : `${live.activeTitle} is watching and learning`) flex=1 min-width=0 font-size=13 font-weight=500 color="text.primary" line-clamp=1
+            if not teachFinished
+              text `${teachClock} of ${teachLimitLabel}` font-size=13 font-variant-numeric="tabular-nums" color="signal.fail" testId="teach-clock"
             button press=stopTeach disabled=taughtPending appearance="none" min-height=32 padding="0 14px" border-radius="radius.pill" background-color="signal.fail" color="ink.on-fill" font-size=13 font-weight=600 display="flex" align-items="center" gap=6 testId="teach-stop"
               row width=8 height=8 border-radius=2 background-color="ink.on-fill" aria-hidden=true
-              text "Stop & save"
+              text (teachFinished ? "Save" : "Stop & save")
             button press=cancelTeach disabled=taughtPending appearance="none" min-height=32 padding="0 12px" border-radius="radius.pill" font-size=13 font-weight=500 color="text.secondary" transition="background-color 140ms ease" testId="teach-discard"
               :hover
                 background-color="surface.hover"
@@ -135,7 +271,7 @@ component ComputerView
         if teachNote != "" or screenError != ""
           text (screenError != "" ? screenError : teachNote) role="status" font-size=13 color=(screenError != "" ? "signal.fail" : "text.secondary") padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="computer-note"
         if teachElsewhere
-          text "A task is being recorded on another bot's screen. Stop or cancel it from that bot's chat." role="status" font-size=13 color="text.secondary" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="teach-elsewhere"
+          text "A recording belongs to another bot’s screen. Save or cancel it from that bot’s chat." role="status" font-size=13 color="text.secondary" padding="8px 12px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="teach-elsewhere"
         if not screenReady and screenError == ""
           text `Opening ${live.activeTitle}'s screen…` font-size=13 color="text.secondary" padding="16px 12px" testId="computer-opening"
         // Watching, the screen takes no input: Take control hands it the mouse and keys. It is drawn only once

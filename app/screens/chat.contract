@@ -313,21 +313,6 @@ members App
   action fillGap(after: number)
     if canSend
       send gapAsked = fillGap(openId, live.active, after)
-  // The chat's details panel, from the bot's name or the ⓘ in the chat's header.
-  action toggleDetails
-    if panelInline
-      detailsOpen = not detailsOpen
-    else
-      detailsSheet = not detailsSheet
-  // A take-over the bot asked for in the chat opens its screen here, in the panel's Computer tab.
-  action takeOverHere
-    detailsTab = "computer"
-    if panelInline
-      detailsOpen = true
-    else
-      detailsSheet = true
-    openComputer()
-    controlWanted = true
 
 // A chat: its transcript, the approval cards and forms it waits on, the composer and the details panel.
 component ChatScreen

@@ -428,20 +428,46 @@ shape Hooks
 
 // A still of a bot's screen for its details panel: a picture the app can show, or "" while the computer shows none.
 shape Still
-  ok: bool
+  scope: string
+  conversation: number
   src: string
 
 // The live screen, put on a bot's screen as it opens: and the demonstration under way, if one is recorded there.
 shape Screen
+  request: number
   ok: bool
   error: string
   recordingAt: number
   recordingBot: number
+  recordingFinished: bool
+  recordingOwned: bool
+  elapsedMs: number
+
+shape TeachingPolicy
+  durationMs: number
+  descriptionCharacters: number
+
+// A recording remains with its workspace and bot while the person moves through the app.
+shape TeachRecording
+  scope: string
+  bot: number
+  startedAt: number
+  beganAt: number
+  description: string
+  finished: bool
+  autoSave: bool
 
 // What Teach a task answered: when a recording started, how many steps a stopped one handed over, or why it refused.
 shape Taught
+  scope: string
+  bot: number
+  operation: string
+  recordingAt: number
+  description: string
   ok: bool
   error: string
+  recordingMissing: bool
+  elapsedMs: number
   startedAt: number
   steps: number
 

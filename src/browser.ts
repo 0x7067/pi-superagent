@@ -10,11 +10,8 @@ import { computerId } from "./computer.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import type { LoginBrowser } from "./vault.ts";
 import { IDENTITY_HEADER } from "./auth.ts";
-import {
-  type DemonstrationInput,
-  type DemonstrationResult,
-  MAX_DEMONSTRATION_DESCRIPTION,
-} from "./teach.ts";
+import type { DemonstrationInput, DemonstrationResult } from "./teach.ts";
+import { MAX_DEMONSTRATION_DESCRIPTION, MAX_DEMONSTRATION_MS } from "./teaching-policy.ts";
 
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
@@ -280,6 +277,9 @@ async function chatOf(request: Request): Promise<{ readonly body: unknown; reado
   return { body, bot: Number.isSafeInteger(chat) && chat >= 1 ? chat : ROOT_CONVERSATION_ID };
 }
 
+// Both timestamps are server measurements. Device wall clocks do not set a recording's deadline.
+const recordingAge = (startedAt: number): number => Math.max(0, Date.now() - startedAt);
+
 /**
  * Serves a workspace's take-over page to a person the caller already signed in: `rest` is the path after the
  * workspace's prefix and `computer/`. `""` is the page, which opens on the screen of the bot its `?chat=` names,
@@ -301,8 +301,10 @@ export async function browserRoute(
 ): Promise<Response> {
   const stub = namespace.getByName(computerId(sessionKey));
   if (rest === "" && request.method === "GET") return takeOverPage();
-  if (rest === "record" && request.method === "POST")
-    return noStoreJson(await stub.record((await chatOf(request)).bot));
+  if (rest === "record" && request.method === "POST") {
+    const recording = await stub.record((await chatOf(request)).bot);
+    return noStoreJson({ ...recording, elapsedMs: recordingAge(recording.startedAt) });
+  }
   if (rest === "screens" && request.method === "GET") return noStoreJson(await stub.screens());
   // The preview a chat's details panel shows: a still of the bot's screen, or 204 while it has none to show. Looking
   // never starts the browser or opens a screen.
@@ -369,7 +371,15 @@ export async function browserRoute(
     await stub.cancelRecording(startedAt);
     return noStoreJson({ ok: true });
   }
-  if (rest === "status" && request.method === "GET") return noStoreJson(await stub.status());
+  if (rest === "status" && request.method === "GET") {
+    const status = await stub.status();
+    const recording = status.recording ?? status.unsaved;
+    return noStoreJson(
+      recording === undefined
+        ? status
+        : { ...status, elapsedMs: recordingAge(recording.startedAt) },
+    );
+  }
   if ((rest === "restart" || rest === "reset" || rest === "stop") && request.method === "POST") {
     await (rest === "restart" ? stub.restart() : rest === "reset" ? stub.reset() : stub.stop());
     return noStoreJson({ ok: true });
@@ -426,7 +436,7 @@ function takeOverPage(): Response {
     <button id="reset" type="button">Sign out of everything</button>
   </span>
   <form id="teaching" class="group" hidden>
-    <input id="task" type="text" maxlength="1000" placeholder="The task you will show, such as: file this week's expenses" aria-label="The task you will show">
+    <input id="task" type="text" maxlength="${MAX_DEMONSTRATION_DESCRIPTION}" placeholder="The task you will show, such as: file this week's expenses" aria-label="The task you will show">
     <span id="clock" class="rec" role="timer" aria-live="off" hidden></span>
     <button id="start" type="submit" class="primary">Start recording</button>
     <button id="save" type="button" class="primary" hidden>Stop &amp; save</button>
@@ -439,6 +449,7 @@ function takeOverPage(): Response {
   // Each bot browses in a window of its own: the page opens on the screen of the bot whose chat it names, and the list
   // brings another bot's to the front. Teach a task goes to the bot whose screen is shown.
   const params = new URLSearchParams(location.search);
+  const mainBot = ${ROOT_CONVERSATION_ID};
   const screens = document.getElementById("screens");
   async function show(chat) {
     await fetch("show", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat }) });
@@ -463,17 +474,26 @@ function takeOverPage(): Response {
   screens.onchange = () => show(Number(screens.value)).then(listScreens);
   // A demonstration under way keeps its own screen in front, whichever chat the link names.
   fetch("status").then((response) => response.json()).then((status) => {
-    const under = status.recording && Date.now() < status.recording.startedAt + LIMIT ? status.recording : undefined;
-    // A demonstration this page shows, under way or kept, puts its own bot's screen in front.
-    const shown = under || status.unsaved || status.recording;
-    show(Number((shown && shown.bot) || params.get("chat") || 1)).then(listScreens, listScreens);
-    if (under) recording(under.startedAt);
+    const elapsed = status.elapsedMs ?? 0;
+    const under = status.recording?.bot !== undefined && elapsed < LIMIT ? status.recording : undefined;
+    // Older recordings have no stored bot. Keep their save destination separate from the screen in view.
+    const shown = status.unsaved ?? status.recording;
+    const recordedFor = shown?.bot ?? mainBot;
+    const requested = Number(params.get("chat") || mainBot);
+    show(under ? recordedFor : requested).then(listScreens, listScreens);
+    if (under) recording(under.startedAt, elapsed, recordedFor);
     // A demonstration stopped but never handed over, as a failed Stop & save leaves it, or one whose ten minutes ran
     // out with no page open to stop it: Stop & save hands it over, and Cancel drops it.
     else if (status.unsaved || status.recording) {
-      demonstration = (status.unsaved || status.recording).startedAt;
+      demonstration = shown.startedAt;
+      demonstrationBot = recordedFor;
       enter("recording");
-      note.textContent = "A recording was not saved yet. Stop & save hands it to your bot; Cancel drops it.";
+      if (shown.bot === undefined) {
+        save.textContent = "Save to Main";
+        note.textContent = "Save the legacy recording to Main or cancel it.";
+      } else {
+        note.textContent = "A recording was not saved yet. Stop & save hands it to your bot; Cancel drops it.";
+      }
     }
   }, () => show(Number(params.get("chat") || 1)).then(listScreens, listScreens));
   async function act(name, doing, done) {
@@ -502,14 +522,15 @@ function takeOverPage(): Response {
   const save = document.getElementById("save");
   const cancel = document.getElementById("cancel");
   const timer = document.getElementById("clock");
-  const LIMIT = 10 * 60 * 1000;
+  const LIMIT = ${MAX_DEMONSTRATION_MS};
   const IDLE = "Your bots' browser. Sign in or answer the page, then tell the bot you are done.";
   let state = "browsing";
   let busy = false;
   // When the clock started, for its ticking; and when the demonstration this page shows started, which names it to a
   // Cancel, so a Cancel never drops one another page started since.
-  let started = 0;
+  let started = null;
   let demonstration = 0;
+  let demonstrationBot = mainBot;
   let ticking = 0;
   const clock = (ms) => Math.floor(ms / 60000) + ":" + String(Math.floor(ms / 1000) % 60).padStart(2, "0");
   function enter(next, waiting = false) {
@@ -520,23 +541,25 @@ function takeOverPage(): Response {
     teaching.hidden = next === "browsing";
     start.hidden = next !== "describing";
     save.hidden = next !== "recording";
-    timer.hidden = next !== "recording" || started === 0;
+    timer.hidden = next !== "recording" || started === null;
     for (const control of [task, start, save, cancel]) control.disabled = waiting;
     // The demonstration goes to the bot whose screen it is recorded on: the screen stays until it ends.
-    screens.disabled = next === "recording" || waiting;
+    screens.disabled = (next === "recording" && started !== null) || waiting;
     if (next !== "recording") {
       clearInterval(ticking);
-      started = 0;
+      started = null;
     }
   }
   function tick() {
-    const elapsed = Date.now() - started;
+    const elapsed = Math.max(0, performance.now() - started);
     if (elapsed >= LIMIT) return stopAndSave();
-    timer.textContent = clock(elapsed) + " of 10:00";
+    timer.textContent = clock(elapsed) + " of " + clock(LIMIT);
   }
-  function recording(at) {
-    started = at;
+  function recording(at, elapsed, bot) {
+    started = performance.now() - elapsed;
     demonstration = at;
+    demonstrationBot = bot;
+    save.textContent = "Stop & save";
     enter("recording");
     note.textContent = "Recording what you do in the browser. Do the task once, then Stop & save. Keep passwords for the bot's secure forms.";
     tick();
@@ -560,7 +583,8 @@ function takeOverPage(): Response {
         body: JSON.stringify(chat ? { chat: Number(chat) } : {}),
       });
       if (!response.ok) throw new Error("HTTP " + response.status);
-      recording((await response.json()).startedAt);
+      const result = await response.json();
+      recording(result.startedAt, result.elapsedMs ?? 0, Number(chat || mainBot));
     } catch (error) {
       enter("describing");
       note.textContent = "The recording did not start: " + error.message;
@@ -572,14 +596,13 @@ function takeOverPage(): Response {
     enter("recording", true);
     note.textContent = "Handing the recording to your bot…";
     try {
-      const chat = params.get("chat");
       const response = await fetch("record/stop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           description: task.value,
           startedAt: demonstration,
-          ...(chat ? { chat: Number(chat) } : {}),
+          chat: demonstrationBot,
         }),
       });
       const answer = await response.json();
@@ -589,7 +612,7 @@ function takeOverPage(): Response {
       note.textContent = "Your bot has the " + answer.steps + " steps you showed: it drafts a skill and asks you to approve it in the chat.";
     } catch (error) {
       // The recording is kept until a bot has it: Stop & save hands the same one over again, and Cancel drops it.
-      started = 0;
+      started = null;
       enter("recording");
       note.textContent = "The recording was not saved: " + error.message + ". Stop & save tries again; Cancel drops it.";
     }
@@ -617,7 +640,7 @@ function takeOverPage(): Response {
       enter("browsing");
       note.textContent = "Recording cancelled. Nothing was sent to your bot.";
     } catch (error) {
-      started = 0;
+      started = null;
       enter("recording");
       note.textContent = "The recording was not cancelled: " + error.message + ". Cancel tries again.";
     }

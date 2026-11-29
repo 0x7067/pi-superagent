@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, ChatMade, Identity, Live, Name, Page, Rule, Sched, Screen, SessionList, Shot, Stall, Taught, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, ChatMade, Identity, Live, Name, Page, Rule, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -512,8 +512,11 @@ component App
     teachAsking
     teachAt
     teachClock
+    teachDescriptionLimit
     teachDraft
+    teachLimitLabel
     teachElsewhere
+    teachFinished
     teachFromPanel
     teaching
     teachNote
@@ -609,30 +612,6 @@ component App
   state heldWork: Work[] = []
   state heldScheduled: Sched[] = []
   state rememberedKey = ""
-  // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
-  // on a wide window, open or closed as this device last left it; a full-height sheet on a narrower one, which each
-  // chat opens closed. The tab it shows is remembered too.
-  state detailsOpen = false persist
-  state detailsSheet = false
-  state detailsTab = "details" persist
-  // The live screen open over the chat, whether the person has control of it, and what went wrong opening it.
-  state computerLive = false
-  state inControl = false
-  state screenError = ""
-  // The live screen shows, and takes input, only once the open bot's own screen is in front; a take-over asks for
-  // control, which is given then.
-  state screenReady = false
-  state controlWanted = false
-  // Teach a task: the person says what they will show, records it, and the bot learns it. While it records, when it
-  // started, and how long this view has watched it; a word on how it went.
-  state teachAsking = false
-  state teachDraft = ""
-  state teachAt = 0
-  // The bot whose screen the recording is on: its controls show in that bot's chat alone, and it is stopped for it.
-  state teachBot = 0
-  state teachSeconds = 0
-  state teachNote = ""
-
   resource list = listSessions(token, scopeId) as shape SessionList else empty()
   mutation again as shape Ack refreshes list
   mutation named as shape Name then afterName
@@ -650,9 +629,6 @@ component App
   mutation workspaceOpened as shape WorkspaceOpened then afterWorkspaceOpen
   derive workspaceOpenedPending = pending(workspaceOpened)
   mutation spacesAgain as shape Ack refreshes spaces
-  mutation screenOpened as shape Screen then afterScreenOpened
-  mutation taught as shape Taught then afterTaught
-  derive taughtPending = pending(taught)
   derive stackEntries = stack(nav)
   derive scopeId = match stackEntries.filter(e => e.name == "workspaceHome").at(-1) { case some(w) => `ws:${w.params.workspace}`, case none => "" }
   // At `/`, in no workspace: the app opens the person's own bots from here.
@@ -718,23 +694,11 @@ component App
   derive sheetScheduled = holding ? heldScheduled : live.scheduled
   derive stuckWork = sheetWork.filter(w => w.section == "stuck")
   derive workingWork = sheetWork.filter(w => w.section == "working")
-  // The details panel: beside the chat where a wide window has the room, over its trailing edge where it has not, and
-  // a full-height sheet on a phone.
-  derive panelInline = wide and viewport.width >= 1180
-  derive panelShown = panelInline ? detailsOpen : detailsSheet
-  derive panelRoom = panelInline and detailsOpen ? 340 : 0
   // The open bot as its row shows it: its picture and label, and whether it is a bot of the person's own to change.
   derive activeRows = live.rows.concat(live.archivedRows).filter(r => r.id == live.active)
   derive activePicture = match activeRows.at(0) { case some(r) => r.picture, case none => "" }
   derive activeOwn = match activeRows.at(0) { case some(r) => r.manageable and not r.group, case none => false }
   derive activeGroup = match activeRows.at(0) { case some(r) => r.group, case none => false }
-  // The live screen is drawn inside the app where the app and the screen share a sign-in: a web page on a window
-  // wide enough to work in it. A phone and a native app open the take-over page instead (src/browser.ts).
-  // A device token reaches the Worker in a header no frame carries, so a person signed in by one, like a group with no
-  // screen of its own, keeps the take-over page.
-  derive screenHere = wideWeb and token == "" and not activeGroup
-  derive teaching = teachAt != 0 and teachBot == live.active
-  derive teachBotTitle = match live.rows.concat(live.archivedRows).filter(r => r.id == teachBot).at(0) { case some(r) => r.title, case none => "Your bot" }
   task opening mount
     after(1, start)
   // A window with chips has no list of its own: back at the workspace's address, or under a sheet with no conversation
@@ -951,8 +915,8 @@ component App
     if k == "Escape" and computerLive and (teachAsking or teaching)
       cancelTeach()
     // Escape closes a phone's details sheet, as its Close does.
-    else if k == "Escape" and detailsSheet and not panelInline
-      detailsSheet = false
+    else if k == "Escape"
+      closeDetailsOnEscape()
   action toggleSidebar
     folded = not folded
   action retryNow
@@ -1044,59 +1008,6 @@ component App
       send spacesAgain = retryList()
     // Made or refused, the sheet's return is spent: a later New workspace opens only the workspace.
     deviceAfterMade = false
-  // The live screen, over the chat: the bot's own screen is put in front first, so the person never acts on another
-  // bot's page. It opens watching; Take control hands the person the mouse and keys.
-  action openComputer
-    computerLive = true
-    inControl = false
-    screenReady = false
-    controlWanted = false
-    screenError = ""
-    teachNote = ""
-    send screenOpened = openScreen(token, scopeId, live.active)
-  action afterScreenOpened
-    match screenOpened
-      case some(r)
-        screenError = r.ok ? "" : r.error
-        screenReady = r.ok
-        inControl = r.ok and (controlWanted or (r.recordingAt != 0 and r.recordingBot == live.active))
-        controlWanted = false
-        // A demonstration under way picks up where it is, as the take-over page does, on whichever bot's screen it is
-        // recorded; one that ended elsewhere leaves no controls behind.
-        teachAt = r.ok ? r.recordingAt : teachAt
-        teachBot = r.ok ? r.recordingBot : teachBot
-        if r.ok and r.recordingAt != 0
-          teachSeconds = max(0, floor((time.epochAtZero + performanceNow() - r.recordingAt) / 1000))
-      case none
-        screenError = ""
-  action askTeach
-    teachAsking = true
-    teachDraft = ""
-    teachNote = ""
-  action cancelTeach
-    if teaching and not pending(taught)
-      send taught = teach(token, scopeId, teachBot, "cancel", "", teachAt)
-    else
-      teachAsking = false
-      teachDraft = ""
-  action afterTaught
-    match taught
-      case some(r)
-        if not r.ok
-          teachNote = r.error
-        else
-          if r.startedAt != 0
-            teachAt = r.startedAt
-            teachSeconds = 0
-          else
-            teachNote = r.steps > 0 ? `${teachBotTitle} has the ${r.steps} ${r.steps == 1 ? "step" : "steps"} you showed. It drafts a skill and asks you to approve it in the chat.` : "The recording was discarded."
-            teachAt = 0
-            teachBot = 0
-            teachSeconds = 0
-            teachAsking = false
-            teachDraft = ""
-      case none
-        teachNote = ""
   members "./screens/activity.contract"
   members "./screens/approval.contract"
   members "./screens/apps.contract"

@@ -7,11 +7,12 @@
 //                                         `record-stop-40` (with ?description=<words>, only when it carried them).
 import { cors, json, mode, type Feature } from "../core.ts";
 import { CHART } from "../entries.ts";
+import { workspaceReply } from "../workspace-replies.ts";
 
 /** The last call the app made to the browser, as /test/computer reads it. */
 let lastComputer = "";
 let lastTaught = "";
-const recordings = new Map<string, { startedAt: number; bot: number }>();
+const recordings = new Map<string, { startedAt: number; bot?: number; ended?: true }>();
 
 /** A still of a bot's screen: the chart s-images attaches, as a page the bot has open. */
 const STILL = Uint8Array.from(atob(CHART), (character) => character.charCodeAt(0));
@@ -25,20 +26,39 @@ async function computerAnswer(
   const rest = path.slice("/api/computer/".length);
   const body = async (): Promise<Record<string, unknown>> =>
     ((await request.json().catch(() => ({}))) as Record<string, unknown>) ?? {};
-  if (rest === "still" && request.method === "GET")
-    return mode.computer === "asleep"
-      ? new Response(null, { status: 204, headers: cors })
-      : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
+  if (rest === "still" && request.method === "GET") {
+    const answer =
+      mode.computer === "asleep"
+        ? new Response(null, { status: 204, headers: cors })
+        : new Response(STILL, { headers: { ...cors, "Content-Type": "image/png" } });
+    return workspaceReply(workspace, "computer-still", "GET", answer);
+  }
   if (rest.startsWith("screen/"))
     return new Response("<!doctype html><title>Screen</title><p>The bot's screen</p>", {
       headers: { ...cors, "Content-Type": "text/html; charset=utf-8" },
     });
   if (rest === "status" && request.method === "GET") {
     const recording = recordings.get(workspace);
-    return json({
-      running: mode.computer !== "asleep",
-      ...(recording === undefined ? {} : { recording: { ...recording, steps: 0 } }),
-    });
+    return workspaceReply(
+      workspace,
+      "computer-status",
+      "GET",
+      json({
+        running: mode.computer !== "asleep",
+        ...(recording === undefined
+          ? {}
+          : { elapsedMs: Math.max(0, Date.now() - recording.startedAt) }),
+        ...(recording === undefined
+          ? {}
+          : {
+              [recording.ended ? "unsaved" : "recording"]: {
+                startedAt: recording.startedAt,
+                ...(recording.bot === undefined ? {} : { bot: recording.bot }),
+                steps: 0,
+              },
+            }),
+      }),
+    );
   }
   if (request.method !== "POST") return json({ error: "Not found" }, 404);
   const sent = await body();
@@ -51,7 +71,7 @@ async function computerAnswer(
     lastComputer = `record-${chat}`;
     const startedAt = Date.now();
     recordings.set(workspace, { startedAt, bot: chat });
-    return json({ startedAt });
+    return json({ startedAt, elapsedMs: 0 });
   }
   const recording = recordings.get(workspace);
   if (rest === "record/stop") {
@@ -84,6 +104,21 @@ export const computer: Feature = {
   },
   open: [
     (request, { url }) => {
+      const finishing = /^\/test\/computer\/finish\/([^/]+)$/u.exec(url.pathname);
+      if (request.method === "POST" && finishing !== null) {
+        const current = recordings.get(finishing[1]);
+        if (current === undefined) return json({ ok: false }, 404);
+        recordings.set(
+          finishing[1],
+          url.searchParams.has("legacy")
+            ? {
+                startedAt: current.startedAt,
+                ...(url.searchParams.has("active") ? {} : { ended: true }),
+              }
+            : { ...current, ended: true },
+        );
+        return json({ ok: true });
+      }
       const computerCall = /^\/test\/computer\/(.+)$/u.exec(url.pathname);
       if (computerCall !== null) {
         const description = url.searchParams.get("description");

@@ -18,7 +18,7 @@ they can be read statically. Runtime binding targets and state passed through ot
 by the ownership descriptions below.
 
 The app runtime accesses code under `src/` through the host-independent shared
-modules (`approval-rules.ts`, `identity.ts`, `image.ts`, `protocol.ts` and `said.ts`) or `src/client/`. The shared modules stay independent of
+modules (`approval-rules.ts`, `identity.ts`, `image.ts`, `protocol.ts`, `said.ts` and `teaching-policy.ts`) or `src/client/`. The shared modules stay independent of
 client state and the Worker. Lint checks static imports, re-exports and literal dynamic imports, resolves Exact's
 source mounts, and allows one-way TypeScript type-only references across the runtime boundary. The same graph
 algorithm rejects dependency cycles among project source modules, including cycles through type-only imports. The Worker, app fixture server and Exact build launcher

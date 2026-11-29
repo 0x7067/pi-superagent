@@ -1,7 +1,18 @@
-use BotGlyph, BotMark, Icon, Stamp from "./parts.contract"
+use BotGlyph, BotMark, ComputerStill, Icon, Stamp from "./parts.contract"
 use Ack, Hook, Hooks, Lib, Live, Mono, Sched, Still, Time, botPictures, pictureName from "./shapes.contract"
 
 members App
+  // The chat's details panel (https://docs.x.ai/grok-bot/settings-and-notifications#per-bot-settings): beside the chat
+  // on a wide window, open or closed as this device last left it; a full-height sheet on a narrower one, which each
+  // chat opens closed. The tab it shows is remembered too.
+  state detailsOpen = false persist
+  state detailsSheet = false
+  state detailsTab = "details" persist
+  // The details panel: beside the chat where a wide window has the room, over its trailing edge where it has not, and
+  // a full-height sheet on a phone.
+  derive panelInline = wide and viewport.width >= 1180
+  derive panelShown = panelInline ? detailsOpen : detailsSheet
+  derive panelRoom = panelInline and detailsOpen ? 340 : 0
   // The routine whose detail the panel shows: `s:<routine>` for a scheduled one, `h:<id>` for a webhook; none while "".
   state routineOpen = ""
   state routineTesting = ""
@@ -22,8 +33,9 @@ members App
   // The label a person is typing for the open bot, in the platform's own prompt.
   state labelDraft = ""
   // The Computer tab: the still of the bot's screen, read again while the tab shows, and whether it has been read.
-  state stillSrc = ""
-  state stillSeen = false
+  state stillSnapshot: option<Still> = none
+  derive stillSeen = match stillSnapshot { case some(r) => r.scope == scopeId and r.conversation == live.active, case none => false }
+  derive stillSrc = match stillSnapshot { case some(r) => stillSeen ? r.src : "", case none => "" }
   mutation testedSchedule as shape Ack then afterTestRoutine
   derive testedSchedulePending = pending(testedSchedule)
   mutation labelledChat as shape Ack then afterChatLabel
@@ -49,12 +61,33 @@ members App
     after(1, loadHooks)
   // The still of the bot's screen is read as the Computer tab shows and every 5 s while it stays in view, never while
   // the panel is closed, another tab shows or the live screen is open.
-  task stillLooking when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-${scopeId}-${live.active}`
+  derive watchStill = panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0
+  derive staleStillRead = match stillRead { case some(r) => r.scope != scopeId or r.conversation != live.active, case none => false }
+  task stillLooking when watchStill key=`still-${scopeId}-${live.active}`
     after(1, loadStill)
-  task stillWatching when panelShown and detailsTab == "computer" and not computerLive and not activeGroup and live.active != 0 key=`still-every-${scopeId}-${live.active}`
+  task stillWatching when watchStill key=`still-every-${scopeId}-${live.active}`
     every(5000, loadStill)
+  task stillReloadTarget when watchStill and staleStillRead and not pending(stillRead) key=`still-reload-${scopeId}-${live.active}`
+    after(1, loadStill)
   task uncopyingHook when copiedHookId != "" key=`hook-${copiedHookScope}-${copiedHookId}`
     after(2000, clearHookCopied)
+  // The chat's details panel, from the bot's name or the ⓘ in the chat's header.
+  action toggleDetails
+    if panelInline
+      detailsOpen = not detailsOpen
+    else
+      detailsSheet = not detailsSheet
+  // A take-over the bot asked for in the chat opens its screen here, in the panel's Computer tab.
+  action takeOverHere
+    detailsTab = "computer"
+    if panelInline
+      detailsOpen = true
+    else
+      detailsSheet = true
+    openComputerForControl()
+  action closeDetailsOnEscape
+    if not panelInline and detailsSheet
+      closeDetails()
   action closeDetails
     if panelInline
       detailsOpen = false
@@ -66,18 +99,9 @@ members App
   action resetPanel
     routineOpen = ""
     detailsSheet = false
-    computerLive = false
-    inControl = false
-    screenError = ""
-    stillSrc = ""
-    stillSeen = false
-    screenReady = false
-    controlWanted = false
-    teachAsking = false
-    teachNote = ""
-    // What the person said they show belongs to the recording, which goes on while another chat is open.
-    if teachAt == 0
-      teachDraft = ""
+    resetComputer()
+    if not stillSeen
+      stillSnapshot = none
   action openRoutine(key: string)
     routineOpen = key
     routineTestError = ""
@@ -165,8 +189,12 @@ members App
     if not pending(stillRead)
       send stillRead = readStill(token, scopeId, live.active)
   action afterStill
-    stillSeen = true
-    stillSrc = match stillRead { case some(r) => r.src, case none => "" }
+    match stillRead
+      case some(r)
+        if r.scope == scopeId and r.conversation == live.active
+          stillSnapshot = some(r)
+      case none
+        stillSnapshot = none
   action teachFromPanel
     openComputer()
     askTeach()
@@ -427,16 +455,10 @@ component DetailsPanel
                   button press=openComputer appearance="none" box-sizing="border-box" width="100%" padding=0 border-radius="radius.card" overflow="hidden" background-color="surface.proof" aspect-ratio="16 / 10" display="flex" align-items="center" justify-content="center" transition="opacity 140ms ease" aria-label=`Open ${live.activeTitle}'s screen` testId="computer-preview"
                     :hover
                       opacity=0.92
-                    if stillSrc != ""
-                      image stillSrc width="100%" height="100%" object-fit="cover" display="block" aria-label=`${live.activeTitle}'s screen` testId="computer-still"
-                    else
-                      text (stillSeen ? "Nothing on the screen yet. It shows here once the bot browses." : "Looking at the screen…") font-size=12 line-height="17px" color="text.secondary" text-align="center" padding="0 20px" testId="computer-still-empty"
+                    ComputerStill(src=stillSrc, seen=stillSeen, title=live.activeTitle)
                 else
                   column box-sizing="border-box" width="100%" border-radius="radius.card" overflow="hidden" background-color="surface.proof" aspect-ratio="16 / 10" align-items="center" justify-content="center" testId="computer-preview"
-                    if stillSrc != ""
-                      image stillSrc width="100%" height="100%" object-fit="cover" display="block" aria-label=`${live.activeTitle}'s screen` testId="computer-still"
-                    else
-                      text (stillSeen ? "Nothing on the screen yet. It shows here once the bot browses." : "Looking at the screen…") font-size=12 line-height="17px" color="text.secondary" text-align="center" padding="0 20px" testId="computer-still-empty"
+                    ComputerStill(src=stillSrc, seen=stillSeen, title=live.activeTitle)
                 text `${live.activeTitle}'s screen` font-size=12 color="text.secondary" text-align="center" testId="computer-caption"
                 if screenHere
                   button press=openComputer appearance="none" display="flex" align-items="center" justify-content="center" gap=6 min-height=36 padding="0 16px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-size=13 font-weight=600 testId="computer-open"

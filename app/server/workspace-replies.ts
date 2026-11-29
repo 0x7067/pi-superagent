@@ -9,7 +9,17 @@ const heldReplies = new Map<
   }
 >();
 
-const resources = ["apps", "approval", "config", "spend", "triggers", "workspace"] as const;
+const resources = [
+  "approval",
+  "apps",
+  "computer-status",
+  "computer-still",
+  "config",
+  "hand-back",
+  "spend",
+  "triggers",
+  "workspace",
+] as const;
 const replyControl = new RegExp(
   `^/test/workspace-reply/(hold|wait|release)/([^/]+)/(${resources.join("|")})/(GET|PUT|DELETE|POST)$`,
   "u",

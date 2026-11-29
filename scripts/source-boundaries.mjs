@@ -14,6 +14,7 @@ const shared = new Set([
   "src/image.ts",
   "src/protocol.ts",
   "src/said.ts",
+  "src/teaching-policy.ts",
 ]);
 const isClient = (file) => file.startsWith("src/client/");
 const isAppSource = (file) =>

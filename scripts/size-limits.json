@@ -1,7 +1,7 @@
 {
   "default": 1500,
   "files": {
-    "app/app.contract": 1460,
+    "app/app.contract": 1303,
     "app/app.test.contract": 1825,
     "app/app.ts": 2451,
     "src/protocol.ts": 2611,
@@ -12,6 +12,8 @@
     "app/screens/approval.contract",
     "app/screens/chat.contract",
     "app/screens/composer.contract",
+    "app/screens/computer.contract",
+    "app/screens/details.contract",
     "app/screens/profile.contract"
   ],
   "regions": {

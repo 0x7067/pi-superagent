@@ -221,7 +221,7 @@ class FakeContainer {
     | {
         startedAt: number;
         endedAt?: number;
-        bot: number;
+        bot?: number;
         steps: DemonstrationStep[];
         frames: DemonstrationFrame[];
       }
@@ -2002,6 +2002,32 @@ describe("teaching a task on a bot's screen", () => {
     expect(demonstration?.steps[0]).toMatchObject({ kind: "page", url: "https://teach.example/" });
   });
 
+  it("resumes a legacy recording on Main and excludes clicks on other bots' screens", async () => {
+    const container = new FakeContainer();
+    const browser = new BrowserCore(container.host);
+    await browser.run(2, ["open", "https://other.example/"]);
+    await browser.run(1, ["open", "https://main.example/"]);
+    container.kept = { startedAt: container.host.now(), steps: [], frames: [] };
+    await browser.alarm();
+    await settle();
+
+    const chrome = container.devtools[0]!;
+    chrome.act(container.screenOf(2).id, {
+      kind: "click",
+      target: { tag: "button", label: "Other bot" },
+    });
+    chrome.act(container.screenOf(1).id, {
+      kind: "click",
+      target: { tag: "button", label: "Main screen" },
+    });
+    await settle();
+
+    const demonstration = await browser.stopRecording();
+    expect(
+      demonstration?.steps.flatMap((step) => (step.kind === "click" ? [step.target.label] : [])),
+    ).toEqual(["Main screen"]);
+  });
+
   it("drops a demonstration the person cancels, handing it to no bot, and shows a still of a bot's screen", async () => {
     const container = new FakeContainer();
     const core = new BrowserCore(container.host);
@@ -2029,6 +2055,15 @@ describe("teaching a task on a bot's screen", () => {
     const recorded = await route("record", { method: "POST", body: JSON.stringify({ chat: 3 }) });
     const { startedAt } = (await recorded.json()) as { startedAt: number };
     await settle();
+    const serverNow = vi.spyOn(Date, "now").mockReturnValue(startedAt + 2_000);
+    try {
+      expect(await (await route("status")).json()).toMatchObject({
+        elapsedMs: 2_000,
+        recording: { startedAt, bot: 3 },
+      });
+    } finally {
+      serverNow.mockRestore();
+    }
     const cancelled = await route("record/cancel", {
       method: "POST",
       body: JSON.stringify({ startedAt }),
