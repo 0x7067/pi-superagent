@@ -1,0 +1,810 @@
+// The repository session's data: the sessions API (which lists the one session, or none), and its socket read through the shared
+// reducer (../src/client/session-state.ts, mounted as ./shared), command outbox, work capsules, and protocol.
+import { applyImmutable } from "@earendil-works/chord/delta";
+import type { ConversationView } from "@earendil-works/pi-durable";
+import {
+  CommandAcknowledgements,
+  disconnected,
+  type ConfirmedCommand,
+  type SendCommand,
+} from "./shared/client/command-acknowledgements.ts";
+import { CommandOutbox, type RetriableCommand } from "./shared/client/command-outbox.ts";
+import { conversationFromLink } from "./shared/client/conversation-link.ts";
+import { PageFrames } from "./shared/client/page-frame.ts";
+import {
+  initialSessionState,
+  sessionReducer,
+  type SessionAction,
+  type SessionState,
+} from "./shared/client/session-state.ts";
+import { TranscriptRanges, type TranscriptRead } from "@earendil-works/pi-durable/transcript";
+import {
+  MAX_ENTRY_PAGE,
+  MAX_PAGE_MESSAGE_CHARACTERS,
+  ROOT_CONVERSATION_ID,
+  DEVICE_SIGNED_OUT,
+  REPOSITORY_RESET_CLOSE,
+  MAIN_BOT_NAME,
+  parseServerEventEnvelope,
+  type ClientCommand,
+} from "./shared/protocol.ts";
+import type { Result, Sources, StreamSocket } from "./app.contract.d.ts";
+import { activityView } from "./data/activity.ts";
+import { approvalSources, approvalView } from "./data/approvals.ts";
+import { approvalRulesSources } from "./data/approval-rules.ts";
+import { scopeApi } from "./data/http.ts";
+import { composerLimits, composerSources } from "./data/composer.ts";
+import { computerBase, computerUrl } from "./data/computer.ts";
+import { settingsView } from "./data/config.ts";
+import { conversationLabel, conversationRows, conversationSources } from "./data/conversations.ts";
+import { librarySources, libraryView } from "./data/library.ts";
+import { routineSources, scheduledView } from "./data/routines.ts";
+import { searchSources } from "./data/search.ts";
+import { transcriptView } from "./data/transcript.ts";
+
+export function sessionSources(origin: string, build: string) {
+  const socketOrigin = origin.replace(/^http/u, "ws");
+
+  type PendingPage = { readonly conversationId: number; readonly read: TranscriptRead };
+
+  type Connection =
+    | { readonly kind: "connecting" }
+    | { readonly kind: "open"; readonly socket: StreamSocket; readonly ending?: string }
+    | { readonly kind: "lost" }
+    | { readonly kind: "failed"; readonly message: string };
+
+  const openSocket = (runtime: Runtime): StreamSocket | undefined =>
+    runtime.connection.kind === "open" ? runtime.connection.socket : undefined;
+
+  const endFor = (runtime: Runtime, message: string): void => {
+    if (runtime.connection.kind === "open") {
+      runtime.connection = { ...runtime.connection, ending: message };
+    }
+  };
+
+  type Runtime = {
+    readonly scope: string;
+    state: SessionState;
+    views: Map<number, ConversationView>;
+    windows: Map<number, TranscriptRanges>;
+    pages: Map<string, PendingPage>;
+    readonly acknowledgements: CommandAcknowledgements;
+    readonly pageFrames: PageFrames;
+    outbox: CommandOutbox;
+    /** Liveness probes an open socket has not answered yet: one left here means the session stopped answering. */
+    probes: Set<string>;
+    connection: Connection;
+    generation: number;
+    failures: number;
+    countedAttempt: number;
+    conversationOpened: boolean;
+    /** This connection has said something: until it has, the session is connecting, whatever the socket reports. */
+    heard: boolean;
+    selectedConversation: number;
+    username: string;
+    /** Each distinct draft the session reports for this person arrives once; the composer takes it once. */
+    draftSeq: number;
+    workspaceResetId: string | null;
+    workspaceResetSeq: number;
+    /** That draft as last seen, so a snapshot repeating it is not a new arrival. */
+    draftSeen: string;
+  };
+  const runtimes = new Map<string, Runtime>();
+  let followedRuntime: Runtime | undefined;
+
+  const DEFAULT_FAILURE = "The session connection failed.";
+  const terminalProtocolClose = (code: number): boolean => code === 1002 || code === 1009;
+  /** The session closed the socket because this device's token was revoked: reconnecting with it cannot succeed. */
+  const signedOutClose = (code: number, reason: string): boolean =>
+    code === 1008 && reason === DEVICE_SIGNED_OUT;
+
+  const retryDelay = (failures: number): number =>
+    Math.round(Math.min(10_000, 1_000 * 1.3 ** failures));
+
+  const PAGE_SIZE = Math.min(50, MAX_ENTRY_PAGE);
+
+  /** Bytes as base64, a chunk at a time so a large picture does not overflow the call stack. */
+
+  // ---- A session's state, through the reducer.
+
+  const dispatch = (runtime: Runtime, action: SessionAction): void => {
+    runtime.state = sessionReducer(runtime.state, action);
+  };
+
+  const newRuntime = (conversation: number, username: string, scope: string): Runtime => {
+    const runtime: Runtime = {
+      scope,
+      state: initialSessionState,
+      views: new Map(),
+      windows: new Map(),
+      pages: new Map(),
+      acknowledgements: new CommandAcknowledgements((command) => sendFrame(runtime, command)),
+      pageFrames: new PageFrames(origin),
+      outbox: new CommandOutbox(),
+      probes: new Set(),
+      connection: { kind: "connecting" },
+      generation: 0,
+      failures: 0,
+      countedAttempt: -1,
+      conversationOpened: false,
+      heard: false,
+      selectedConversation: conversation,
+      username,
+      draftSeq: 0,
+      draftSeen: "null",
+      workspaceResetId: null,
+      workspaceResetSeq: 0,
+    };
+    return runtime;
+  };
+
+  const windowOf = (runtime: Runtime, conversationId: number): TranscriptRanges => {
+    let window = runtime.windows.get(conversationId);
+    if (window === undefined) {
+      window = new TranscriptRanges();
+      runtime.windows.set(conversationId, window);
+    }
+    return window;
+  };
+
+  const openCommand = (runtime: Runtime, conversationId: number): ClientCommand => {
+    const fromEntryId = runtime.windows.get(conversationId)?.resume?.from;
+    return {
+      type: "conversation.open",
+      requestId: crypto.randomUUID(),
+      conversationId,
+      ...(fromEntryId === undefined ? {} : { fromEntryId }),
+    };
+  };
+
+  const showView = (runtime: Runtime, conversationId: number, view: ConversationView): void => {
+    runtime.views.set(conversationId, view);
+    dispatch(runtime, {
+      type: "view",
+      conversationId,
+      view: windowOf(runtime, conversationId).merge(view),
+    });
+  };
+
+  type ClientReport = Extract<ClientCommand, { type: "client.report" }>;
+  const MAX_REPORTS = 10;
+  const reports: ClientReport[] = [];
+  const reported = new Set<string>();
+
+  const flushReports = (runtime: Runtime): void => {
+    const socket = openSocket(runtime);
+    if (socket === undefined) return;
+    for (const each of reports.splice(0)) socket.send(JSON.stringify(each));
+  };
+
+  const report = (
+    kind: ClientReport["kind"],
+    message: string,
+    detail: string,
+    route: string,
+  ): void => {
+    const said = message.trim() === "" ? "error with no message" : message;
+    const key = `${kind}|${said}`;
+    if (reported.has(key) || reported.size >= MAX_REPORTS) return;
+    reported.add(key);
+    reports.push({ type: "client.report", kind, message: said, detail, build, route });
+  };
+
+  const here = (): string => {
+    const location = (globalThis as { location?: { pathname?: string } }).location;
+    return location?.pathname ?? "";
+  };
+
+  const listen = (
+    globalThis as { addEventListener?: (type: string, listener: (event: unknown) => void) => void }
+  ).addEventListener;
+  if (typeof listen === "function") {
+    const told = (event: unknown): void => {
+      const { message, error, reason, filename, lineno } = event as {
+        message?: unknown;
+        error?: unknown;
+        reason?: unknown;
+        filename?: unknown;
+        lineno?: unknown;
+      };
+      const cause = error ?? reason;
+      const said =
+        typeof message === "string" && message !== ""
+          ? message
+          : cause instanceof Error
+            ? cause.message
+            : String(cause ?? "");
+      const stack = cause instanceof Error ? (cause.stack ?? "") : "";
+      const at =
+        typeof filename === "string" && filename !== "" ? `${filename}:${String(lineno)}` : "";
+      report("error", said, [at, stack].filter((part) => part !== "").join("\n"), here());
+    };
+    listen.call(globalThis, "error", told);
+    listen.call(globalThis, "unhandledrejection", told);
+  }
+
+  const sendFrame = (runtime: Runtime, command: ClientCommand): boolean => {
+    const socket = openSocket(runtime);
+    if (socket === undefined) {
+      dispatch(runtime, { type: "error", message: "The session is not connected" });
+      return false;
+    }
+    dispatch(runtime, { type: "clear-error" });
+    socket.send(JSON.stringify(command));
+    return true;
+  };
+
+  const submitMessage = (
+    runtime: Runtime,
+    message: Omit<RetriableCommand, "type" | "requestId">,
+  ): Promise<Result<"submitPrompt">> =>
+    new Promise((resolve) => {
+      const command: RetriableCommand = {
+        type: "prompt.submit",
+        requestId: crypto.randomUUID(),
+        ...message,
+      };
+      runtime.outbox.enqueue(command, (ok) =>
+        resolve(ack(ok, ok ? "" : (runtime.state.error ?? ""))),
+      );
+      if (!sendFrame(runtime, command)) runtime.outbox.cancel(command.requestId);
+    });
+
+  const requestPage = (runtime: Runtime, conversationId: number, read: TranscriptRead): boolean => {
+    const asked = [...runtime.pages.values()].some(
+      (each) =>
+        each.conversationId === conversationId &&
+        each.read.kind === read.kind &&
+        (each.read.kind !== "gap" ||
+          (read.kind === "gap" &&
+            each.read.gap.after === read.gap.after &&
+            each.read.gap.upTo === read.gap.upTo)),
+    );
+    if (asked) return true;
+    const requestId = crypto.randomUUID();
+    const sent = sendFrame(runtime, {
+      type: "conversation.entries",
+      requestId,
+      conversationId,
+      ...(read.query.minEntryId === undefined ? {} : { minEntryId: read.query.minEntryId }),
+      ...(read.query.maxEntryId === undefined ? {} : { maxEntryId: read.query.maxEntryId }),
+      order: read.query.order ?? "descending",
+      limit: PAGE_SIZE,
+    });
+    if (sent) runtime.pages.set(requestId, { conversationId, read });
+    return sent;
+  };
+
+  const receive = (runtime: Runtime, socket: StreamSocket, data: unknown): void => {
+    if (typeof data !== "string") {
+      endFor(runtime, "Server sent a binary protocol frame.");
+      socket.close(3000, "Binary protocol frame");
+      return;
+    }
+    let parsed;
+    try {
+      parsed = parseServerEventEnvelope(data);
+    } catch {
+      endFor(runtime, "Server sent an invalid protocol frame.");
+      socket.close(3000, "Invalid protocol frame");
+      return;
+    }
+    // Any answer proves the socket carries both ways: the probe that asked for it is done.
+    if (parsed.type === "command.result") runtime.probes.delete(parsed.requestId);
+    if (parsed.type === "conversation.view") {
+      showView(runtime, parsed.conversationId, parsed.view);
+      return;
+    }
+    if (parsed.type === "conversation.ops") {
+      const view = runtime.views.get(parsed.conversationId);
+      if (view !== undefined)
+        showView(runtime, parsed.conversationId, applyImmutable(view, parsed.ops));
+      return;
+    }
+    if (parsed.type === "command.result" && runtime.acknowledgements.receive(parsed)) return;
+    if (parsed.type === "command.result" && parsed.command === "library.grant") {
+      runtime.pageFrames.accept(parsed.requestId, parsed.ok ? parsed.grant : undefined);
+      return;
+    }
+    if (parsed.type === "command.result" && parsed.command === "conversation.entries") {
+      const pending = runtime.pages.get(parsed.requestId);
+      runtime.pages.delete(parsed.requestId);
+      if (pending === undefined) return;
+      if (!parsed.ok) {
+        dispatch(runtime, { type: "error", message: parsed.error.message });
+        return;
+      }
+      const window = runtime.windows.get(pending.conversationId);
+      const view = window?.acceptPage(pending.read, parsed.page);
+      if (view !== undefined)
+        dispatch(runtime, { type: "view", conversationId: pending.conversationId, view });
+      return;
+    }
+    if (
+      parsed.type === "error" &&
+      (parsed.error.code === "invalid_message" ||
+        parsed.error.code === "invalid_command" ||
+        parsed.error.code === "frame_too_large")
+    ) {
+      endFor(runtime, parsed.error.message);
+    }
+    // A draft the session reports counts as one arrival when it differs from the one before it: the composer takes what
+    // arrives once, and the snapshots that repeat it while the person types leave their sentence alone.
+    if (parsed.type === "session.snapshot") {
+      const resetId = parsed.session.resetId ?? "";
+      if (runtime.workspaceResetId !== null && runtime.workspaceResetId !== resetId) {
+        runtime.views.clear();
+        runtime.windows.clear();
+        runtime.state = initialSessionState;
+        runtime.outbox.clear();
+        runtime.workspaceResetSeq += 1;
+      }
+      runtime.workspaceResetId = resetId;
+      const seen = JSON.stringify(parsed.session.draft ?? null);
+      if (seen !== runtime.draftSeen) {
+        runtime.draftSeen = seen;
+        runtime.draftSeq += 1;
+      }
+    }
+    dispatch(runtime, { type: "event", event: parsed });
+    if (parsed.type === "session.snapshot" || parsed.type === "session.library")
+      for (const command of runtime.pageFrames.requests(runtime.state.library))
+        socket.send(JSON.stringify(command));
+    if (parsed.type === "session.snapshot" && !runtime.conversationOpened) {
+      runtime.conversationOpened = true;
+      const desired = runtime.selectedConversation;
+      const conversations = parsed.session.conversations;
+      const conversationId = conversations.some(({ id }) => id === desired)
+        ? desired
+        : (conversations.find(({ id }) => id === ROOT_CONVERSATION_ID)?.id ?? conversations[0]?.id);
+      if (conversationId !== undefined) {
+        runtime.selectedConversation = conversationId;
+        if (conversationId !== ROOT_CONVERSATION_ID) {
+          dispatch(runtime, { type: "select", conversationId });
+          socket.send(JSON.stringify(openCommand(runtime, conversationId)));
+        }
+      }
+      runtime.outbox.replay((command) => socket.send(JSON.stringify(command)));
+    }
+    if (parsed.type === "command.result") runtime.outbox.acknowledge(parsed);
+  };
+
+  // ---- What the contract draws.
+
+  const connectionOf = ({ connection, heard }: Runtime): string => {
+    switch (connection.kind) {
+      case "open":
+        if (connection.ending !== undefined) return "failed";
+        // An open socket that has delivered nothing is not a live session: a network that stops delivering leaves it
+        // open, and the handshake's own deadline takes it from here.
+        return heard ? "live" : "connecting";
+      case "lost":
+        return "offline";
+      case "failed":
+        return "failed";
+      case "connecting":
+        return "connecting";
+    }
+  };
+
+  const emptyLive = (status: string): Result<"follow"> => ({
+    scope: "",
+    ...composerLimits,
+    status,
+    computerUrl: "",
+    retryMs: 0,
+    error: "",
+    active: 0,
+    primaryBot: ROOT_CONVERSATION_ID,
+    activeTitle: "",
+    activeLabel: "Conversation",
+    chat: false,
+    loaded: false,
+    computerBase: "",
+    entries: [],
+    newest: 0,
+    earlier: false,
+    gaps: 0,
+    gapEnd: 0,
+    queued: [],
+    responding: false,
+    runningTurn: 0,
+    runningVerb: "",
+    liveText: "",
+    liveBlocks: [],
+    liveSteps: 0,
+    retrying: "",
+    compacting: "",
+    failure: "",
+    typing: "",
+    needs: [],
+    rows: [],
+    archivedRows: [],
+    archivedCount: 0,
+    forks: [],
+    decisions: [],
+    draftText: "",
+    draftQuoteAuthor: "",
+    draftQuoteText: "",
+    draftConversation: 0,
+    draftImages: [],
+    draftSeq: 0,
+    workspaceResetSeq: 0,
+    configKeys: "",
+    configBy: "",
+    configSince: 0,
+    spendOn: false,
+    spendUsed: "",
+    spendPool: "",
+    spendLeft: "",
+    spendResetAt: 0,
+    activityLoaded: false,
+    work: [],
+    scheduled: [],
+    library: [],
+    pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
+    forms: [],
+  });
+
+  const snapshotOf = (runtime: Runtime | undefined): Result<"follow"> => {
+    if (runtime === undefined) return emptyLive("connecting");
+    const state = runtime.state;
+    const activeId = state.activeConversationId ?? 0;
+    const active = state.activeConversationId === undefined ? undefined : state.snapshots[activeId];
+    const activeSummary = state.conversations.find(({ id }) => id === state.activeConversationId);
+    const { rows, forks, archivedRows } = conversationRows(state.conversations);
+    return {
+      scope: runtime.scope === "" ? "repo" : runtime.scope,
+      activeLabel:
+        activeSummary === undefined ? "Conversation" : conversationLabel(activeSummary, false),
+      activeTitle:
+        activeId === ROOT_CONVERSATION_ID
+          ? MAIN_BOT_NAME
+          : activeSummary === undefined
+            ? "Conversation"
+            : conversationLabel(activeSummary, true),
+      // A chat a person started: a conversation of the session that no task owns.
+      chat:
+        activeSummary !== undefined &&
+        activeId !== ROOT_CONVERSATION_ID &&
+        activeSummary.owner === undefined,
+      computerUrl: computerUrl(runtime.scope, activeId === 0 ? ROOT_CONVERSATION_ID : activeId),
+      computerBase: computerBase(runtime.scope),
+      status: connectionOf(runtime),
+      retryMs: retryDelay(runtime.failures),
+      error: state.error ?? "",
+      active: activeId,
+      primaryBot: state.primaryBot,
+      loaded: active !== undefined,
+      ...transcriptView(active, runtime.username),
+      ...approvalView(activeId, state.activity, state.forms),
+      rows,
+      archivedRows,
+      archivedCount: archivedRows.length,
+      forks,
+      ...composerLimits,
+      draftText: state.draft?.text ?? "",
+      draftQuoteAuthor: state.draft?.quoteAuthor ?? "",
+      draftQuoteText: state.draft?.quoteText ?? "",
+      draftConversation: state.draft?.conversationId ?? 0,
+      draftImages: (state.draft?.images ?? []).map((image) => ({
+        path: image.path,
+        type: image.type,
+        name: image.name,
+        bytes: image.bytes,
+      })),
+      draftSeq: runtime.draftSeq,
+      workspaceResetSeq: runtime.workspaceResetSeq,
+      ...settingsView(state.config, state.spend),
+      ...activityView(state.activity, state.conversations),
+      scheduled: scheduledView(state.scheduled),
+      library: libraryView(state.library, origin, runtime.pageFrames),
+      pageMessageLimit: MAX_PAGE_MESSAGE_CHARACTERS,
+    };
+  };
+
+  const BAD_LINK = "not a conversation";
+
+  const ack = (ok: boolean, error = ""): Result<"submitPrompt"> => ({ ok, error });
+
+  /**
+   * Gives up on a socket that stayed open and stopped answering. A half-open connection never closes, so a command the
+   * app sent would wait forever and the composer would stay read-only; dropping it here hands the wait to the reconnect,
+   * which replays what the outbox still holds. The close is counted as a failure, as any lost connection is, so the next
+   * attempt waits a little longer.
+   */
+  const dropConnection = (runtime: Runtime, attempt: number): void => {
+    const socket = openSocket(runtime);
+    runtime.connection = { kind: "lost" };
+    runtime.pages.clear();
+    runtime.probes.clear();
+    runtime.acknowledgements.drop();
+    if (runtime.countedAttempt !== attempt) {
+      runtime.failures += 1;
+      runtime.countedAttempt = attempt;
+    }
+    if (socket !== undefined) socket.close(4000, "The session stopped answering");
+  };
+
+  const stalledNow = (runtime: Runtime, attempt: number): Result<"watchdog"> => {
+    dropConnection(runtime, attempt);
+    return { stalled: true, retryMs: retryDelay(runtime.failures) };
+  };
+
+  const follow = (
+    id: string,
+    token: string,
+    username: string,
+    attempt: number,
+    deepLink: string,
+  ): Promise<Result<"follow">> => {
+    const linked = conversationFromLink(deepLink === "" ? null : deepLink);
+    const scope = id === "repo" ? "" : id;
+    let runtime = runtimes.get(id);
+    if (runtime === undefined) {
+      runtime = newRuntime(linked ?? ROOT_CONVERSATION_ID, username, scope);
+      runtimes.set(id, runtime);
+    }
+    const current = runtime;
+    // Exact retires the previous workspace stream when follow changes scope. Settle its receipts here.
+    if (followedRuntime !== current) followedRuntime?.acknowledgements.drop();
+    followedRuntime = current;
+    current.username = username;
+    const query = new URLSearchParams({ username });
+    if (token !== "") query.set("token", token);
+    const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
+    if (from !== undefined) query.set("fromEntryId", String(from));
+    if (scope === "") query.set("resetId", current.workspaceResetId ?? "");
+    return fetch(`${socketOrigin}${scopeApi(scope)}/sessions/repo?${query.toString()}`, {
+      exactStream(event, socket) {
+        if (event.type === "open" && socket !== undefined) {
+          // Reopening the same workspace can replace a stream without its close event.
+          current.acknowledgements.drop();
+          current.pages.clear();
+          current.pageFrames.resetConnection();
+          current.generation = attempt;
+          current.heard = false;
+          current.connection = { kind: "open", socket };
+          current.probes.clear();
+          flushReports(current);
+          current.conversationOpened = false;
+          dispatch(current, { type: "clear-error" });
+          return snapshotOf(current);
+        }
+        if (attempt < current.generation) return snapshotOf(current);
+        if (event.type === "message" && socket !== undefined) {
+          current.heard = true;
+          flushReports(current);
+          receive(current, socket, event.data);
+          return snapshotOf(current);
+        }
+        if (event.type === "close" || event.type === "error") {
+          const was = current.connection;
+          current.pages.clear();
+          current.pageFrames.resetConnection();
+          current.probes.clear();
+          current.acknowledgements.drop();
+          const reason = event.type === "close" ? (event.reason ?? "") : "";
+          const ended =
+            was.kind === "open" && was.ending !== undefined
+              ? was.ending
+              : event.type === "close" &&
+                  reason !== REPOSITORY_RESET_CLOSE &&
+                  (terminalProtocolClose(event.code ?? 0) ||
+                    signedOutClose(event.code ?? 0, reason))
+                ? reason || DEFAULT_FAILURE
+                : was.kind === "failed"
+                  ? was.message
+                  : undefined;
+          if (ended !== undefined) {
+            current.connection = { kind: "failed", message: ended };
+            current.outbox.clear();
+            dispatch(current, { type: "error", message: ended });
+          } else {
+            if (current.countedAttempt !== attempt) {
+              current.failures += 1;
+              current.countedAttempt = attempt;
+            }
+            current.connection = { kind: "lost" };
+          }
+          return snapshotOf(current);
+        }
+        return snapshotOf(current);
+      },
+    });
+  };
+
+  const commands = {
+    send: (workspace: string, command: SendCommand) =>
+      runtimes.get(workspace)?.acknowledgements.send(command) ?? disconnected(),
+    confirm: (workspace: string, command: ConfirmedCommand) =>
+      runtimes.get(workspace)?.acknowledgements.confirm(command) ?? Promise.resolve(disconnected()),
+  };
+
+  const sources = {
+    ...composerSources({
+      session: (scope) => {
+        const runtime = runtimes.get(scope);
+        return (
+          runtime && {
+            submit: (message) => submitMessage(runtime, message),
+            isSubmitting: () => runtime.outbox.has("prompt.submit"),
+            reportError: (message) => dispatch(runtime, { type: "error", message }),
+          }
+        );
+      },
+      send: commands.send,
+      presence: (scope, command) => {
+        const runtime = runtimes.get(scope);
+        const socket = runtime === undefined ? undefined : openSocket(runtime);
+        if (socket !== undefined) socket.send(JSON.stringify(command));
+      },
+    }),
+    ...approvalSources((scope) => runtimes.get(scope)?.acknowledgements),
+    ...routineSources(commands),
+    ...librarySources((scope) => {
+      const runtime = runtimes.get(scope);
+      if (runtime === undefined) return undefined;
+      return {
+        acknowledgements: runtime.acknowledgements,
+        submitPage: (conversationId, page, content) =>
+          submitMessage(runtime, { conversationId, page, content }),
+      };
+    }),
+    retryList: () => ack(true),
+    confirmOpen: ([id, attempt]) => {
+      const runtime = runtimes.get(id);
+      if (
+        runtime !== undefined &&
+        openSocket(runtime) !== undefined &&
+        runtime.generation === attempt
+      )
+        runtime.failures = 0;
+      return ack(true);
+    },
+    abandon: ([id, attempt]) => {
+      const runtime = runtimes.get(id);
+      if (runtime === undefined) return { retryMs: retryDelay(0) };
+      // An open socket that never said anything is given up on rather than kept: the app opens another, and this one
+      // goes, so a network that stopped delivering does not leave two connections behind.
+      if (runtime.generation === attempt && !runtime.heard)
+        openSocket(runtime)?.close(3000, "The session said nothing");
+      if (runtime.countedAttempt !== attempt) {
+        runtime.failures += 1;
+        currentAttemptCounted(runtime, attempt);
+      }
+      return { retryMs: retryDelay(runtime.failures) };
+    },
+    // The app's own liveness check. A probe asks the session for one entry, a round trip it must answer: the socket
+    // that stays open and skips the answer is a half-open one, and a submission that waited too long means the same.
+    watchdog: ([id, attempt, probe]) => {
+      const runtime = runtimes.get(id);
+      if (runtime === undefined) return { stalled: false, retryMs: 0 };
+      const socket = openSocket(runtime);
+      if (socket === undefined || !probe || runtime.probes.size > 0)
+        return stalledNow(runtime, attempt);
+      const requestId = crypto.randomUUID();
+      runtime.probes.add(requestId);
+      socket.send(
+        JSON.stringify({
+          type: "conversation.entries",
+          requestId,
+          conversationId: runtime.state.activeConversationId ?? ROOT_CONVERSATION_ID,
+          order: "descending",
+          limit: 1,
+        } satisfies ClientCommand),
+      );
+      return { stalled: false, retryMs: 0 };
+    },
+    follow: ([id, token, username, attempt, deepLink]) =>
+      follow(id, token, username, attempt, deepLink),
+    openConversation: ([id, conversationId]) => {
+      const runtime = runtimes.get(id);
+      if (runtime === undefined) return ack(false, "The session is not connected");
+      runtime.selectedConversation = conversationId;
+      dispatch(runtime, { type: "select", conversationId });
+      const sent = sendFrame(runtime, openCommand(runtime, conversationId));
+      return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+    },
+    openRoutedConversation: ([id, routed]) => {
+      const conversationId = conversationFromLink(routed);
+      const runtime = runtimes.get(id);
+      if (runtime === undefined) return ack(false, "The session is not connected");
+      if (conversationId === undefined) return ack(false, BAD_LINK);
+      if (
+        runtime.conversationOpened &&
+        !runtime.state.conversations.some(({ id: listed }) => listed === conversationId)
+      ) {
+        return ack(false, BAD_LINK);
+      }
+      runtime.selectedConversation = conversationId;
+      dispatch(runtime, { type: "select", conversationId });
+      const sent = sendFrame(runtime, openCommand(runtime, conversationId));
+      return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+    },
+    loadEarlier: ([id, conversationId]) => {
+      const runtime = runtimes.get(id);
+      const range = runtime?.windows.get(conversationId)?.earlierRequest();
+      if (runtime === undefined) return ack(false, "The session is not connected");
+      if (range === undefined) return ack(true);
+      const sent = requestPage(runtime, conversationId, range);
+      return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+    },
+    fillGap: ([id, conversationId, after]) => {
+      const runtime = runtimes.get(id);
+      const window = runtime?.windows.get(conversationId);
+      if (runtime === undefined) return ack(false, "The session is not connected");
+      const gap = runtime.state.snapshots[conversationId]?.gaps.find(
+        (each) => each.after === after,
+      );
+      const step = gap === undefined ? undefined : window?.gapRequest(gap);
+      if (step === undefined) return ack(true);
+      const sent = requestPage(runtime, conversationId, step);
+      return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+    },
+    ensureEntry: ([id, conversationId, entryId]) => {
+      const done = (ok: boolean, exhausted: boolean, error = ""): Result<"ensureEntry"> => ({
+        target: { scope: id, conversation: conversationId, entry: entryId },
+        ok,
+        exhausted,
+        error,
+      });
+      const runtime = runtimes.get(id);
+      if (runtime === undefined) return done(false, true, "The session is not connected");
+      const snapshot = runtime.state.snapshots[conversationId];
+      if (snapshot?.entries.some((entry) => entry.id === entryId)) return done(true, false);
+      const window = runtime.windows.get(conversationId);
+      const gap = snapshot?.gaps.find((each) => each.after < entryId && entryId < each.upTo);
+      if (gap !== undefined) {
+        const step = window?.gapRequest(gap);
+        if (step !== undefined) {
+          const sent = requestPage(runtime, conversationId, step);
+          return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
+        }
+      }
+      const earlier = window?.earlierRequest();
+      if (
+        earlier !== undefined &&
+        (earlier.query.maxEntryId === undefined || entryId <= earlier.query.maxEntryId)
+      ) {
+        const sent = requestPage(runtime, conversationId, earlier);
+        return done(sent, false, sent ? "" : (runtime.state.error ?? ""));
+      }
+      return done(true, true);
+    },
+    ...conversationSources((scope) => {
+      const runtime = runtimes.get(scope);
+      return (
+        runtime && {
+          acknowledgements: runtime.acknowledgements,
+          error: () => runtime.state.error,
+        }
+      );
+    }),
+    ...approvalRulesSources((scope) => {
+      const runtime = runtimes.get(scope);
+      return (
+        runtime && {
+          request: (command) => runtime.acknowledgements.request(command),
+          error: () => runtime.state.error,
+        }
+      );
+    }),
+    ...searchSources((scope) => {
+      const runtime = runtimes.get(scope);
+      return (
+        runtime && {
+          acknowledgements: runtime.acknowledgements,
+          error: () => runtime.state.error,
+          rows: () => conversationRows(runtime.state.conversations).rows,
+        }
+      );
+    }),
+  } satisfies Partial<Sources>;
+
+  function currentAttemptCounted(runtime: Runtime, attempt: number): void {
+    runtime.countedAttempt = attempt;
+  }
+
+  return sources;
+}

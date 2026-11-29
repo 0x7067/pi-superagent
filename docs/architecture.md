@@ -29,6 +29,10 @@ source mounts, and allows one-way TypeScript type-only references across the run
 algorithm rejects dependency cycles among project source modules, including cycles through type-only imports. The Worker, app fixture server and Exact build launcher
 have their own runtime dependencies.
 
+The app entry point composes the shared workspace session in `app/session.ts` and the feature data sources. The workspace session owns sockets,
+pending commands and page requests. It passes command and snapshot capabilities into individual data sources. Lint
+restricts imports of the workspace session to the app entry point. Changing the shared session runs the full browser suite.
+
 ## Workspaces
 
 A workspace is one `Session` Durable Object ([`src/workspaces.ts`](../src/workspaces.ts)). Its name says which kind it
