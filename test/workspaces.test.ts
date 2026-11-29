@@ -391,15 +391,22 @@ describe("workspaces without a repository", () => {
     });
     expect(response.status).toBe(101);
     const socket = response.webSocket!;
-    const config = new Promise<unknown>((resolve) => {
+    const snapshot = new Promise<unknown>((resolve) => {
       socket.addEventListener("message", (message) => {
-        const event = parseServerEventEnvelope(String(message.data));
-        if (event.type === "session.snapshot") resolve(event.session.config);
+        const event: unknown = JSON.parse(String(message.data));
+        if (
+          event &&
+          typeof event === "object" &&
+          "type" in event &&
+          event.type === "session.snapshot"
+        )
+          resolve(event);
       });
     });
     socket.accept();
     try {
-      expect(await config).toEqual(summary);
+      // Check the wire frame before the app decoder can discard extra fields.
+      expect(await snapshot).toHaveProperty("session.config", summary);
     } finally {
       socket.close(1000, "test complete");
     }
