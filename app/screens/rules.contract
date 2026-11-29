@@ -89,19 +89,19 @@ members App
   // Every change goes as the chat tool's would: one the Worker holds as loosening comes back asking to be confirmed,
   // and the platform's own alert asks the person before it is sent again, confirmed.
   action changeRule(action: string, id: string, turnOn: bool)
-    prepareRuleDraft()
-    setRulesError("")
-    heldScope = openId
-    heldAction = action
-    heldEffect = ruleEffect
-    heldWhen = ruleWhen
-    heldTool = ruleTool
-    heldOperation = ruleOperation
-    heldTarget = ruleTarget
-    heldContains = ruleContains
-    heldId = id
-    heldOn = turnOn
-    send rulesChanged = changeRules(openId, action, ruleEffect, ruleWhen, ruleTool, ruleOperation, ruleTarget, ruleContains, id, turnOn, false)
+    if ruleDraftScope == openId and rulesSheetOpen
+      setRulesError("")
+      heldScope = openId
+      heldAction = action
+      heldEffect = ruleEffect
+      heldWhen = ruleWhen
+      heldTool = ruleTool
+      heldOperation = ruleOperation
+      heldTarget = ruleTarget
+      heldContains = ruleContains
+      heldId = id
+      heldOn = turnOn
+      send rulesChanged = changeRules(openId, action, ruleEffect, ruleWhen, ruleTool, ruleOperation, ruleTarget, ruleContains, id, turnOn, false)
   action confirmRuleChange
     if heldScope == openId and rulesSheetOpen
       send rulesChanged = changeRules(heldScope, heldAction, heldEffect, heldWhen, heldTool, heldOperation, heldTarget, heldContains, heldId, heldOn, true)
