@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { appDir } from "./app-tests.mjs";
 import { EXACT_BUN_VERSION } from "./exact-bun.mjs";
+import { detachPackageFiles } from "./exact-file-packages.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const setup = spawnSync("node", [resolve(root, "sandbox/exact-setup.mjs")], {
@@ -48,12 +49,14 @@ async function launch() {
     // The app's own packages are Exact's standard modules (`@exact/recording`, for voice notes), installed from the
     // checkout the link above names. The repository's install cannot install them: the link does not exist before this
     // runs. A package the app declares and has not installed is installed here, from app/pnpm-lock.yaml.
-    const declared = Object.keys(
+    const declared = Object.entries(
       JSON.parse(readFileSync(resolve(appDir, "package.json"), "utf8")).dependencies ?? {},
     );
-    if (
-      declared.some((name) => !existsSync(resolve(appDir, "node_modules", name, "package.json")))
-    ) {
+    const packages = declared.map(([name, spec]) => ({
+      directory: resolve(appDir, "node_modules", name),
+      spec,
+    }));
+    if (packages.some(({ directory }) => !existsSync(resolve(directory, "package.json")))) {
       // Without the machine's global virtual store: these are `file:` directories, which the store cannot hash (pnpm
       // 11.15.1 throws "Cannot read properties of undefined (reading 'split')" in formatGlobalVirtualStorePath), and a
       // local directory gains nothing from sharing. Workaround for that pnpm bug; drop it once pnpm hashes directories.
@@ -64,6 +67,7 @@ async function launch() {
           "--ignore-workspace",
           "--frozen-lockfile",
           "--config.enable-global-virtual-store=false",
+          "--config.package-import-method=copy",
         ],
         { cwd: appDir, stdio: ["inherit", "inherit", "inherit"] },
       );
@@ -76,6 +80,12 @@ async function launch() {
       const { installedFileDependencies } = await sdk("file-dependencies.mjs");
       installedFileDependencies(appDir);
     }
+    const { installLock, withInstallLock } = await sdk("filesystem.mjs");
+    withInstallLock(installLock(appDir), () => {
+      for (const { directory, spec } of packages) {
+        if (spec.startsWith("file:")) detachPackageFiles(directory);
+      }
+    });
     const { run } = await sdk("app-cli.mjs");
     await delay(0);
     if (interrupted !== undefined) return interrupted;
