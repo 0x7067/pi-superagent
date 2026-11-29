@@ -43,7 +43,7 @@ if (name === "exact" && rest[0] === "update") {
   );
 }
 
-let selection;
+let selectedTests;
 if (name === "test" && rest.includes("--case")) {
   const usage = 'use pnpm app:test --case "<name>" (repeat --case for more names)';
   if (rest.length % 2 !== 0) fail(usage);
@@ -60,8 +60,8 @@ if (name === "test" && rest.includes("--case")) {
     if (matches.length > 1) fail(`more than one browser case is named ${JSON.stringify(title)}`);
     return matches[0];
   });
-  selection = writeTestSelection("cases", selected);
-  rest.splice(0, rest.length, selection.file);
+  selectedTests = { label: "cases", tests: selected, at: 0 };
+  rest.splice(0);
 }
 
 // A shard: the tests scripts/app-tests.mjs assigns it, written to one file and run.
@@ -74,11 +74,11 @@ if (shardAt !== -1) {
     fail(`--shard takes <i>/<n> with 1 <= i <= n, for test only (got "${spec}")`);
   const tests = appTests();
   const mine = shardTests(tests, index, count);
-  selection = writeTestSelection(`shard-${index}-of-${count}`, mine);
+  selectedTests = { label: `shard-${index}-of-${count}`, tests: mine, at: shardAt };
   console.error(
     `exact-build: shard ${index}/${count} runs ${mine.length} of ${tests.length} tests`,
   );
-  rest.splice(shardAt, 2, selection.file);
+  rest.splice(shardAt, 2);
 }
 
 const fixture =
@@ -116,28 +116,29 @@ env.FIXTURE_SOCKET_URL = env.FIXTURE_URL.replace(/^http/, "ws");
 if (origin) env.EXACT_BACKEND_ORIGIN = origin;
 if (name !== "shot") delete env.SUPERAGENT_FIXTURE_SCENARIO;
 
+env.PI_EXACT_SUPERVISED_BUN = "1";
+const bun = exactBunCommand(env, appDir);
+let selection;
+let child;
+const interrupt = () => child?.kill("SIGINT");
+const terminate = () => child?.kill("SIGTERM");
+process.on("SIGINT", interrupt);
+process.on("SIGTERM", terminate);
 try {
-  env.PI_EXACT_SUPERVISED_BUN = "1";
-  const child = spawn(
-    exactBunCommand(env, appDir),
-    [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest],
-    {
-      cwd: appDir,
-      stdio: "inherit",
-      env,
-    },
-  );
-  const interrupt = () => child.kill("SIGINT");
-  const terminate = () => child.kill("SIGTERM");
-  process.on("SIGINT", interrupt);
-  process.on("SIGTERM", terminate);
-  try {
-    const [status, signal] = await once(child, "close");
-    process.exitCode = status ?? (signal === null ? 1 : 128 + constants.signals[signal]);
-  } finally {
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", terminate);
+  // No generated files exist during startup probes, which can be interrupted.
+  if (selectedTests) {
+    selection = writeTestSelection(selectedTests.label, selectedTests.tests);
+    rest.splice(selectedTests.at, 0, selection.file);
   }
+  child = spawn(bun, [resolve(import.meta.dirname, "exact-run.mjs"), ...exactVerb, ...rest], {
+    cwd: appDir,
+    stdio: "inherit",
+    env,
+  });
+  const [status, signal] = await once(child, "close");
+  process.exitCode = status ?? (signal === null ? 1 : 128 + constants.signals[signal]);
 } finally {
   selection?.remove();
+  process.off("SIGINT", interrupt);
+  process.off("SIGTERM", terminate);
 }
