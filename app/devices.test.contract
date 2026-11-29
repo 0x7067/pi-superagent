@@ -194,3 +194,31 @@ test "a device revoked from elsewhere signs out at once: the app forgets its tok
   expect state token == ""
   expect tree has "token-screen"
   request POST "/test/mode" {"auth": false}
+
+test "a token reply after reopening Devices stays out of the new sheet"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha", "tokens": "held"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-devices"
+  clock settle
+  clock data
+  tap "mint-again"
+  request GET "/test/received/devices.mint/1"
+  tap "device-close"
+  expect tree has "settings-devices"
+  tap "settings-devices"
+  expect tree has "device-screen"
+  // Reopening queues a device read behind the held mutation, so release before running the clock.
+  request POST "/test/devices/release-mint"
+  clock data
+  clock settle
+  clock data
+  expect tree missing "device-token"
+  expect tree has "device-dev_minted_1"

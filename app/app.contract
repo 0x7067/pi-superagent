@@ -608,7 +608,6 @@ component App
   // A template's code or link a person pastes to add a bot from it.
   state importDraft = ""
   state searchDraft = ""
-  state tokenCopied = false
   // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
   // they confirm it.
   state rulesError = ""
@@ -617,11 +616,6 @@ component App
   state rulesAllows: Rule[] = []
   state answered: string[] = []
   state decisionCursor = 0
-  state shownToken = ""
-  state mintFailure = ""
-  // The Devices sheet: the person's devices, why the last read or revocation failed, and the device a person is
-  // confirming the revocation of.
-  state devicesError = ""
   state stalled = false
   // Attempts in a row that never opened: two say the connection is failing, however short each wait between them.
   state stallCount = 0
@@ -829,17 +823,12 @@ component App
     after(1, clearStallCount)
   task uncopyingShared when libraryCopied != "" key=`lib-${libraryCopied}`
     after(2000, clearLibraryCopied)
-  task untokenCopying when tokenCopied key="tok-copy"
-    after(2000, clearTokenCopied)
   task recalling when wanted != "" key=`${top(nav).id}`
     after(1, recall)
   task routing when live.status == "live" and routed != "" and live.active != 0 and routed != `${live.active}` key=`${routed} ${live.active} ${live.status}`
     after(1, openRouted)
   task aliasing when oldLink key=`${top(nav).id}`
     after(1, alias)
-  // Clear minted one-time device token when the device sheet closes.
-  task leavingDevice when shownToken != "" and routeView(top(nav).name) != "device" key=`${top(nav).id}`
-    after(1, clearToken)
   task adopt when identity.name != "" and username == "" key=identity.name
     after(1, adoptIdentity)
   task ticking mount
@@ -905,8 +894,6 @@ component App
     rememberedKey = ""
     heldWork = []
     heldScheduled = []
-  action clearTokenCopied
-    tokenCopied = false
   action recall
     decisionCursor = 0
   action tick
@@ -1056,10 +1043,6 @@ component App
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
       nav = replace(nav, scopePath(scopeId, `/chat/${live.active}`))
-  action clearToken
-    shownToken = ""
-    mintFailure = ""
-    tokenCopied = false
   action globalKey(k: string, e: KeyboardEvent)
     if (k == "k" or k == "K") and (e.metaKey or e.ctrlKey)
       preventDefault()
