@@ -386,7 +386,7 @@ members App
     if forkedOk
       forkDrafts = forkDrafts.filter(d => d.generation != submittedForkGeneration)
       if currentForkReceipt and forkedConversation != 0 and forkedConversation != live.active
-        send opened = openConversation(openId, forkedConversation)
+        selectConversation(forkedConversation)
         if routed != `${forkedConversation}`
           routeToConversation(forkedConversation)
   action selectComposer

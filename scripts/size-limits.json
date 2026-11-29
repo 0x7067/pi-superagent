@@ -8,15 +8,6 @@
     "src/session.ts": 1679,
     "src/triggers.ts": 1542
   },
-  "localWrites": [
-    "app/screens/approval.contract",
-    "app/screens/chat.contract",
-    "app/screens/composer.contract",
-    "app/screens/computer.contract",
-    "app/screens/details.contract",
-    "app/screens/dialogs.contract",
-    "app/screens/profile.contract"
-  ],
   "regions": {
     "app/screens/chat.contract": [
       "approval.contract",

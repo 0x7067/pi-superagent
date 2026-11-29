@@ -1,8 +1,7 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Bot, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
+use Bot, Found, Hit, Live, Row, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
 
 members App
-  mutation rulesRead as shape Rules then afterRulesRead
   state searchDraft = ""
   state searchSent = ""
   derive searchTerm = searchDraft.trim()
@@ -91,23 +90,6 @@ members App
     openWorkspaceSheet("/library")
   action openMachine
     openWorkspaceSheet("/machine")
-  action openRules
-    rulesError = ""
-    openWorkspaceSheet("/rules")
-    readRulesNow()
-  action readRulesNow
-    if not pending(rulesRead)
-      send rulesRead = readRules(openId)
-  action afterRulesRead
-    match rulesRead
-      case some(r)
-        rulesError = r.ok ? "" : r.error
-        if r.ok
-          rulesAuto = r.autoReview
-          rulesAsks = r.asks
-          rulesAllows = r.allows
-      case none
-        rulesError = ""
   // The settings list, from the gear: a sheet of its own at full height on a phone, the detail column on a wide window.
   // On a wide window the settings and every bot from A to Z are the sidebar's own destinations: one takes the other's
   // place rather than stacking on it, so the sidebar's highlight says where the person is and no Back is needed.

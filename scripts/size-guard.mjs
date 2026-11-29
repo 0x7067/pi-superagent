@@ -1,5 +1,6 @@
 // Fails when a source file under app/ or src/ grows past its ceiling, or a screen crosses a declared dependency or state boundary.
-// Usage: node scripts/size-guard.mjs (run by `pnpm lint`); `--print` lists each file's lines beside its ceiling.
+// Usage: node scripts/size-guard.mjs (run by `pnpm lint`).
+// `--print` lists file sizes. `--ownership [revision]` prints the App declarations and cross-file writes.
 //
 // Several agents change this repository at once, and their changes collide in a file every feature appends to
 // (AGENTS.md, "Where code goes"). The ceilings in scripts/size-limits.json keep such a file from growing back: a file
@@ -15,19 +16,73 @@ import { join, resolve } from "node:path";
 import { importsOf, localImportTargets } from "./source-imports.mjs";
 
 const root = resolve(import.meta.dirname, "..");
+const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+const isAppContract = (path) =>
+  path.startsWith("app/") && path.endsWith(".contract") && !path.endsWith(".test.contract");
+
+const exactName = "[A-Za-z_][A-Za-z_0-9]*(?:-[A-Za-z][A-Za-z_0-9]*)*";
+const refreshClause = new RegExp(
+  String.raw`(?:^|[ \t])refreshes[ \t]+(${exactName}(?:[ \t]*,[ \t]*${exactName})*)`,
+  "u",
+);
+const refreshAction = new RegExp(String.raw`^refresh[ \t]+(${exactName})[ \t]*$`, "u");
+const routeDeclaration = new RegExp(String.raw`^routes[ \t]+(${exactName})$`, "u");
+const slotDeclaration = new RegExp(String.raw`^(state|mutation|resource)[ \t]+(${exactName})`, "u");
+const writeAction = new RegExp(String.raw`^(?:send[ \t]+)?(${exactName})[ \t]*=(?!=)`, "u");
+const mutationShape = /^mutation[ \t]+\S+[ \t]+as[ \t]+shape[ \t]+\S+/u;
+const beforeComment = (content) => content.split("//", 1)[0].trimEnd();
+// Exact ignores indentation inside brackets. The scanner keeps brackets in comments and strings out of the count.
+function bracketDelta(line) {
+  const interpolations = [];
+  let quote = "";
+  let depth = 0;
+  for (let index = 0; index < line.length; index++) {
+    const character = line[index];
+    const next = line[index + 1];
+    if (quote !== "") {
+      if (character === "\\") index++;
+      else if (character === quote) quote = "";
+      else if (quote === "`" && character === "$" && next === "{") {
+        interpolations.push(depth);
+        quote = "";
+        index++;
+      }
+    } else if (character === "/" && next === "/") {
+      break;
+    } else if (character === '"' || character === "`") {
+      quote = character;
+    } else if (character === "}" && interpolations.at(-1) === depth) {
+      interpolations.pop();
+      quote = "`";
+    } else if ("([{".includes(character)) {
+      depth++;
+    } else if (")]}".includes(character)) {
+      depth--;
+    }
+  }
+  return depth;
+}
+
+const ownershipAt = process.argv.indexOf("--ownership", 2);
+const ref = ownershipAt < 0 ? undefined : process.argv[ownershipAt + 1];
+if (ref !== undefined && !ref.startsWith("--")) {
+  const revision = git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").trim();
+  const contracts = git("ls-tree", "--full-tree", "-r", "-z", "--name-only", revision, "--", "app")
+    .split("\0")
+    .filter(isAppContract);
+  const members = new Map(
+    contracts.map((path) => [path, appMembers(git("show", `${revision}:${path}`))]),
+  );
+  console.log(JSON.stringify({ revision, ...appOwnership(members) }, null, 2));
+  process.exit(0);
+}
+
 const limits = JSON.parse(readFileSync(join(root, "scripts/size-limits.json"), "utf8"));
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
 const SOURCE = /\.(?:ts|mts|mjs|js|contract|forma)$/;
 const SHARED_SCREEN_FILES = ["shapes.contract", "parts.contract"];
 
-const files = execFileSync(
-  "git",
-  ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "app", "src"],
-  {
-    cwd: root,
-    encoding: "utf8",
-  },
-)
+const files = git("ls-files", "--cached", "--others", "--exclude-standard", "-z", "app", "src")
   .split("\0")
   .filter((path) => SOURCE.test(path));
 
@@ -35,38 +90,58 @@ const problems = [];
 const rows = [];
 const membersByFile = new Map();
 
-// A members App block lets a feature extend App without giving up file ownership. Exact writes
-// are action statements, and both their targets and declarations occupy the start of a line.
+// A members App block lets a feature extend App without giving up file ownership.
+
+function refreshedByMutation(clauses, line) {
+  const targets = refreshClause.exec(beforeComment(clauses))?.[1];
+  return targets === undefined
+    ? []
+    : targets.split(/[ \t]*,[ \t]*/u).map((name) => ({ name, line, effect: "refresh" }));
+}
+
 function appMembers(text) {
   const slots = [];
-  const routeStacks = [];
   const writes = [];
   let memberIndent;
   let inApp = false;
-  let inAction = false;
+  let member;
+  let brackets = 0;
   for (const [at, line] of text.split("\n").entries()) {
     const content = line.trimStart();
     if (content === "" || content.startsWith("//")) continue;
+    const continued = brackets > 0;
+    brackets += bracketDelta(content);
+    if (continued) continue;
     const indent = line.length - content.length;
     if (indent === 0) {
-      const routeStack = /^routes\s+([\p{ID_Start}_]\p{ID_Continue}*)\s*$/u.exec(content);
-      if (routeStack) routeStacks.push(routeStack[1]);
-      inApp = /^(?:component|members)[ \t]+App\s*$/u.test(content);
+      // Exact permits line comments after these keyword-and-name headers.
+      const header = beforeComment(content);
+      const routeStack = routeDeclaration.exec(header);
+      if (routeStack) slots.push({ kind: "state", name: routeStack[1], line: at + 1 });
+      inApp = /^(?:component|members)[ \t]+App$/u.test(header);
       memberIndent = undefined;
-      inAction = false;
+      member = undefined;
     } else if (inApp) {
       memberIndent ??= indent;
       if (indent === memberIndent) {
-        inAction = /^action\s/u.test(content);
-        const slot = /^(?:state|mutation)\s+([\p{ID_Start}_]\p{ID_Continue}*)/u.exec(content);
-        if (slot) slots.push(slot[1]);
-      } else if (indent > memberIndent && inAction) {
-        const write = /^(?:send\s+)?([\p{ID_Start}_]\p{ID_Continue}*)[ \t]*=(?!=)/u.exec(content);
+        const slot = slotDeclaration.exec(content);
+        if (slot) slots.push({ kind: slot[1], name: slot[2], line: at + 1 });
+        member = /^action\s/u.test(content) ? "action" : slot?.[1];
+        if (member === "mutation") {
+          const shape = mutationShape.exec(content);
+          if (shape) writes.push(...refreshedByMutation(content.slice(shape[0].length), at + 1));
+        }
+      } else if (indent > memberIndent && member === "action") {
+        const write = writeAction.exec(content);
         if (write) writes.push({ name: write[1], line: at + 1 });
+        const refresh = refreshAction.exec(beforeComment(content));
+        if (refresh) writes.push({ name: refresh[1], line: at + 1, effect: "refresh" });
+      } else if (indent > memberIndent && member === "mutation") {
+        writes.push(...refreshedByMutation(content, at + 1));
       }
     }
   }
-  return { slots, routeStacks, writes };
+  return { slots, writes };
 }
 for (const path of files) {
   let text;
@@ -75,8 +150,7 @@ for (const path of files) {
   } catch {
     continue; // listed by git, deleted in the working tree
   }
-  if (path.startsWith("app/") && path.endsWith(".contract") && !path.endsWith(".test.contract"))
-    membersByFile.set(path, appMembers(text));
+  if (isAppContract(path)) membersByFile.set(path, appMembers(text));
   const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
   const ceiling = limits.files[path] ?? limits.default;
   rows.push({ path, lines, ceiling });
@@ -105,27 +179,29 @@ for (const path of Object.keys(limits.files))
   if (!rows.some((row) => row.path === path))
     problems.push(`scripts/size-limits.json names ${path}, which is gone: remove its ceiling.`);
 
-const ownedSlots = new Map();
-for (const [path, { routeStacks }] of membersByFile)
-  for (const stack of routeStacks) ownedSlots.set(stack, path);
-
-for (const path of limits.localWrites ?? []) {
-  const members = membersByFile.get(path);
-  if (!members?.slots.length) {
-    problems.push(`scripts/size-limits.json names ${path}, which has no App members to protect.`);
-    continue;
+function appOwnership(membersByFile) {
+  const declarations = [...membersByFile].flatMap(([path, members]) =>
+    members.slots.map((slot) => ({ ...slot, path })),
+  );
+  const ownedSlots = new Map(declarations.map(({ name, path }) => [name, path]));
+  const crossFileWrites = [];
+  for (const [path, members] of membersByFile) {
+    for (const write of members.writes) {
+      const owner = ownedSlots.get(write.name);
+      if (owner !== undefined && owner !== path) crossFileWrites.push({ ...write, path, owner });
+    }
   }
-  for (const slot of members.slots) ownedSlots.set(slot, path);
-}
-for (const [path, members] of membersByFile) {
-  for (const { name, line } of members.writes) {
-    const owner = ownedSlots.get(name);
-    if (owner !== undefined && owner !== path)
-      problems.push(`${path}:${line} writes ${name}, owned by ${owner}. Call its action instead.`);
-  }
+  return { declarations, crossFileWrites };
 }
 
-if (process.argv.includes("--print"))
+const ownership = appOwnership(membersByFile);
+for (const { path, line, name, owner, effect } of ownership.crossFileWrites) {
+  const verb = effect === "refresh" ? "refreshes" : "writes";
+  problems.push(`${path}:${line} ${verb} ${name}, owned by ${owner}. Call its action instead.`);
+}
+
+if (ownershipAt >= 0) console.log(JSON.stringify(ownership, null, 2));
+else if (process.argv.includes("--print"))
   for (const { path, lines, ceiling } of rows.toSorted((a, b) => b.lines - a.lines).slice(0, 30))
     console.log(`${String(lines).padStart(6)} / ${String(ceiling).padEnd(6)} ${path}`);
 if (problems.length > 0) {

@@ -1,5 +1,5 @@
 use BackBar, Icon from "./parts.contract"
-use DeviceItem, Installed, Rule, routeView from "./shapes.contract"
+use DeviceItem, Installed, routeView from "./shapes.contract"
 
 members App
   // The settings read what their rows count whenever they open, a reload on their own address included.
@@ -16,6 +16,7 @@ members App
 component SettingsScreen
   inject
     appsInstalled: Installed[]
+    approvalRuleCount: number
     devicesList: DeviceItem[]
     openApps: action
     openConfig: action
@@ -26,8 +27,6 @@ component SettingsScreen
     openVault: action
     phone: bool
     repoShort: string
-    rulesAllows: Rule[]
-    rulesAsks: Rule[]
     scopeId: string
     who: string
     wide: bool
@@ -43,7 +42,7 @@ component SettingsScreen
         Group(title="Access")
           SettingsRow(icon="plug", label="Connect apps", detail=appsDetail, press=openApps, ident="settings-apps", first=true)
           SettingsRow(icon="lock", label="Vault", detail="", press=openVault, ident="settings-vault", first=false)
-          SettingsRow(icon="shield", label="Approval rules", detail=(rulesAsks.length + rulesAllows.length > 0 ? `${rulesAsks.length + rulesAllows.length}` : ""), press=openRules, ident="settings-rules", first=false)
+          SettingsRow(icon="shield", label="Approval rules", detail=(approvalRuleCount > 0 ? `${approvalRuleCount}` : ""), press=openRules, ident="settings-rules", first=false)
         Group(title="Workspace")
           SettingsRow(icon="doc", label="Workspace settings", detail="", press=openConfig, ident="settings-config", first=true)
           SettingsRow(icon="person", label="Display name", detail=who, press=openProfile, ident="settings-profile", first=false)

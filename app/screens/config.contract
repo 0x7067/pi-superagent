@@ -170,7 +170,7 @@ members App
           if r.ok
             follow("/")
         if r.ok
-          send spacesAgain = retryList()
+          refreshWorkspaces()
       case none
         workspaceDeleteError = ""
 

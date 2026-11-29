@@ -13,7 +13,7 @@ use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
 use ProfileScreen from "./screens/profile.contract"
 use RulesConfirmDialog, RulesScreen from "./screens/rules.contract"
-use Ack, Identity, Live, Name, Page, Rule, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
+use Ack, Identity, Live, Name, Page, Sched, SessionList, Shot, Stall, Time, Viewport, Watch, Work, WorkspaceList, WorkspaceMade, WorkspaceOpened, routeView, scopePath, spaceLabel, sheeted from "./screens/shapes.contract"
 use SettingsScreen from "./screens/settings.contract"
 
 // `/` is where the app is entered: it opens the person's own bots (`enter`). Each workspace has its home beneath it;
@@ -76,6 +76,7 @@ component App
     approvalBody
     approvalDetailsOpen
     approvalError
+    approvalRuleCount
     appsCatalog
     appsChangedPending
     appsError
@@ -577,12 +578,6 @@ component App
   state lastSpace = "" persist
   // The device sheet was open at `/` when the app made the person's first workspace: it opens again over it.
   state deviceAfterMade = false
-  // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
-  // they confirm it.
-  state rulesError = ""
-  state rulesAuto = true
-  state rulesAsks: Rule[] = []
-  state rulesAllows: Rule[] = []
   state stalled = false
   // Attempts in a row that never opened: two say the connection is failing, however short each wait between them.
   state stallCount = 0
@@ -848,13 +843,15 @@ component App
     tokenDraft = ""
   action adoptIdentity
     if username == "" and identity.name != ""
-      username = identity.name
+      setDisplayName(identity.name)
+  action setDisplayName(name: string)
+    username = name
   action saveName
     send named = normalizeName(nameDraft)
   action afterName
     nameError = match named { case some(r) => r.name == "" ? "Enter a display name" : "", case none => "" }
     if match named { case some(r) => r.name != "", case none => false }
-      username = match named { case some(r) => r.name, case none => "" }
+      setDisplayName(match named { case some(r) => r.name, case none => "" })
       nameDraft = ""
   action copyShared(id: string, url: string)
     if url != ""
@@ -890,6 +887,8 @@ component App
     let decision = searchParam(top(nav), "decision")
     if oldLink
       nav = open(nav, path("repoChat", routed) + (decision == "" ? "" : `?decision=${decision}`))
+  action selectConversation(id: number)
+    send opened = openConversation(openId, id)
   action afterOpened
     if match opened { case some(r) => r.error == "not a conversation", case none => false } and live.active != 0
       nav = replace(nav, scopePath(scopeId, `/chat/${live.active}`))
@@ -922,7 +921,7 @@ component App
   action shareBot(id: number)
     if live.status == "live" and not submittedPending
       if live.active != id
-        send opened = openConversation(openId, id)
+        selectConversation(id)
       follow(scopePath(scopeId, `/chat/${id}`))
       submitPlainPrompt(id, "Share yourself as a template.")
   // A workspace of the person's own, which serves no repository: made, then opened at its main bot.
@@ -942,7 +941,9 @@ component App
   // Also as the menu opens, so its workspaces show what waits in each now.
   action retrySpaces
     if not pending(spacesAgain)
-      send spacesAgain = retryList()
+      refreshWorkspaces()
+  action refreshWorkspaces
+    send spacesAgain = retryList()
   action newWorkspace
     if not pending(workspaceMade)
       send workspaceMade = createWorkspace(token)
@@ -953,7 +954,7 @@ component App
         nav = push(open(nav, path("workspaceChat", madeSpace, "1")), "/device")
       else
         follow(path("workspaceChat", madeSpace, "1"))
-      send spacesAgain = retryList()
+      refreshWorkspaces()
     // Made or refused, the sheet's return is spent: a later New workspace opens only the workspace.
     deviceAfterMade = false
   members "./screens/activity.contract"

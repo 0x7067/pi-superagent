@@ -2,6 +2,13 @@ use Icon, SheetHeader from "./parts.contract"
 use Live, Mono, Rule, Rules from "./shapes.contract"
 
 members App
+  // The approval rules sheet: what the Worker said last, the rule a person is adding, and the change it holds until
+  // they confirm it.
+  state rulesError = ""
+  state rulesAuto = true
+  state rulesAsks: Rule[] = []
+  state rulesAllows: Rule[] = []
+  derive approvalRuleCount = rulesAsks.length + rulesAllows.length
   state ruleEffect = "ask"
   state ruleWhen = ""
   state ruleTool = ""
@@ -19,8 +26,28 @@ members App
   state heldContains = ""
   state heldId = ""
   state heldOn = true
+  mutation rulesRead as shape Rules then afterRulesRead
   mutation rulesChanged as shape Rules then afterRulesChange
   derive rulesChangedPending = pending(rulesChanged)
+  action openRules
+    rulesError = ""
+    openWorkspaceSheet("/rules")
+    readRulesNow()
+  action readRulesNow
+    if not pending(rulesRead)
+      send rulesRead = readRules(openId)
+  action afterRulesRead
+    match rulesRead
+      case some(r)
+        rulesError = r.ok ? "" : r.error
+        if r.ok
+          rememberRules(r)
+      case none
+        rulesError = ""
+  action rememberRules(r: Rules)
+    rulesAuto = r.autoReview
+    rulesAsks = r.asks
+    rulesAllows = r.allows
   action chooseRuleEffect(v: string)
     ruleEffect = v
   action editRuleWhen(v: string)
@@ -58,9 +85,7 @@ members App
         if r.confirm
           showModal("rules-confirm")
         if r.ok
-          rulesAuto = r.autoReview
-          rulesAsks = r.asks
-          rulesAllows = r.allows
+          rememberRules(r)
           if heldAction == "add"
             ruleWhen = ""
             ruleTool = ""
