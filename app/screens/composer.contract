@@ -8,6 +8,11 @@ shape AttachmentPreparation
   scope: string
   chat: number
 
+shape DraftImageRead
+  scope: string
+  chat: number
+  paths: string[]
+
 shape ComposerSave
   ok: bool
   key: string
@@ -19,6 +24,11 @@ shape VoiceProblem
 
 // Lengths keep field boundaries distinct when the person types signs used by the key itself.
 fn draftKeyFor(scope: string, chat: number, message: string, author: string, quote: string, shots: Shot[]): string = [scope, `${chat}`, message, author, quote].concat(shots.map(s => s.path)).map(part => `${part.length}:${part}`).join("")
+
+// Only the paths this read checked can be dropped. Picks and removals can happen while it is pending.
+fn checkedDraftShots(shots: Shot[], checked: string[], found: string[]): Shot[] = shots.filter(s => not checked.includes(s.path) or found.includes(s.path))
+
+fn parkedDraftWithImages(d: ComposerDraft, images: Shot[]): ComposerDraft = ComposerDraft(key=draftKeyFor(d.scope, d.conversation, d.text, d.quoteAuthor, d.quoteText, images), needsSaving=d.needsSaving, scope=d.scope, conversation=d.conversation, text=d.text, quoteAuthor=d.quoteAuthor, quoteText=d.quoteText, shots=images)
 
 members App
   state message = ""
@@ -38,8 +48,7 @@ members App
   state dragging = false
   state typingOn = false
   state typingIn = 0
-  state recoveringShotDraft = ""
-  state recoveringShotSequence = 0
+  state draftImageRead: option<DraftImageRead> = none
   // A voice note while it is recorded: the microphone's track, the recorder, and what went wrong. Each take has a file
   // of its own, so a late answer of one never touches the next.
   state voiceTrack = ""
@@ -100,8 +109,9 @@ members App
   derive attachmentOwner = `${openId}|${live.active}|${live.workspaceResetSeq}`
   derive attachmentPending = pending(batchPrepared)
   derive preparingHere = match attachmentPreparation { case some(p) => p.scope == openId and p.chat == live.active, case none => false }
+  derive checkingDraftImages = match draftImageRead { case some(r) => r.scope == composerScope and r.chat == composerChat, case none => false }
   derive composerHere = composerScope == openId and composerChat == live.active
-  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted) and not (attachmentPending and preparingHere)
+  derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted) and not checkingDraftImages and not (attachmentPending and preparingHere)
   derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
   // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
   // clears it in the same breath, which is why a sent message leaves no draft behind.
@@ -386,7 +396,8 @@ members App
     handledWorkspaceReset = live.workspaceResetSeq
     if match attachmentPreparation { case some(p) => p.scope == openId, case none => false }
       attachmentPreparation = none
-    recoveringShotDraft = ""
+    if match draftImageRead { case some(r) => r.scope == openId, case none => false }
+      draftImageRead = none
     parkedDrafts = parkedDrafts.filter(d => d.scope != openId)
     voiceProblems = voiceProblems.filter(p => p.scope != openId)
     let paths = shots.map(s => s.path)
@@ -421,29 +432,38 @@ members App
   // A restored draft fills only what the person has not already written: a snapshot landing while they type must not
   // overwrite the sentence it interrupted.
   action restoreDraftNow
-    if message == ""
-      message = live.draftText
-    if quoteText == "" and live.draftQuoteText != ""
-      quoteAuthor = live.draftQuoteAuthor
-      quoteText = live.draftQuoteText
-    if shots.length == 0 and live.draftImages.length > 0
-      recoveringShotDraft = `${composerScope}|${composerChat}`
-      recoveringShotSequence = live.draftSeq
-      send restoredShots = readDraftImages(live.draftImages)
-    else
-      restoredDraftSeq = live.draftSeq
-      markRestoredDraft(live.draftImages)
+    let text = message == "" ? live.draftText : message
+    let author = quoteText == "" and live.draftQuoteText != "" ? live.draftQuoteAuthor : quoteAuthor
+    let quote = quoteText == "" ? live.draftQuoteText : quoteText
+    let restoreImages = shots.length == 0 and live.draftImages.length > 0
+    let images = restoreImages ? live.draftImages : shots
+    message = text
+    quoteAuthor = author
+    quoteText = quote
+    restoredDraftSeq = live.draftSeq
+    if restoreImages
+      // The snapshot supplies the saved references before the storage read validates them.
+      shots = images
+      draftImageRead = some(DraftImageRead(scope=composerScope, chat=composerChat, paths=images.map(s => s.path)))
+      send restoredShots = readDraftImages(images)
+    // Only the content in the snapshot is confirmed. Local edits still need their own save.
+    if savedDraftKey != draftKeyFor(composerScope, composerChat, text, author, quote, images)
+      savedDraftKey = draftKeyFor(composerScope, composerChat, live.draftText, live.draftQuoteAuthor, live.draftQuoteText, live.draftImages)
   action afterRestoredShots
-    if recoveringShotDraft == `${composerScope}|${composerChat}` and recoveringShotSequence == live.draftSeq
-      restoredDraftSeq = recoveringShotSequence
-      let images = match restoredShots { case some(r) => r.shots, case none => [] }
-      if shots.length == 0
-        shots = images
-      markRestoredDraft(images)
-  // A snapshot confirms only the content it restored. Locally kept text, a quote, or an image still needs its own save.
-  action markRestoredDraft(images: Shot[])
-    if savedDraftKey != draftKey
-      savedDraftKey = draftKeyFor(composerScope, composerChat, live.draftText, live.draftQuoteAuthor, live.draftQuoteText, images)
+    let available = match restoredShots { case some(r) => r.shots.map(s => s.path), case none => [] }
+    match draftImageRead
+      case some(r)
+        if r.scope != openId or live.workspaceResetSeq <= handledWorkspaceReset
+          if r.scope == composerScope and r.chat == composerChat
+            let images = checkedDraftShots(shots, r.paths, available)
+            shots = images
+            if draftKey == savedDraftKey
+              savedDraftKey = draftKeyFor(composerScope, composerChat, message, quoteAuthor, quoteText, images)
+          else
+            parkedDrafts = parkedDrafts.map(d => (d.scope == r.scope and d.conversation == r.chat) ? parkedDraftWithImages(d, checkedDraftShots(d.shots, r.paths, available)) : d)
+        draftImageRead = none
+      case none
+        draftImageRead = none
   action attachImage
     if canSend and composerHere and not attachmentPending
       pickerOwner = attachmentOwner
