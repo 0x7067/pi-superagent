@@ -4,7 +4,8 @@
 // it holds that one. The tests steer the fixture through /test/*:
 //   POST /test/mode {"auth": bool, "cookie": bool, "identity": string, "offline": bool, "deaf": bool, "tokens": string,
 //                    "sessions": string, "socket": string, "scenario": string, "served": bool,
-//                    "workspaceDelete": string, "devices": string, "frameAncestors": string, "primary": string}
+//                    "workspaceDelete": string, "devices": string, "frameAncestors": string,
+//                    "primary": string, "primaryRefusal": string}
 //        scenario: which fixed session the repository's socket holds from the next connection on ("s-alpha" at first).
 //        frameAncestors: the `frame-ancestors` an embedded page's grant is served with ("" for none, and again at each
 //          scenario), for a native host, whose frame of the page is not under the web app's origin: the Worker's
@@ -12,7 +13,7 @@
 //        served: false serves no repository: GET /api/sessions lists none and its socket answers 404.
 //        primary: how /api/workspaces/<id>/primary-bot answers before opening a workspace or replacing its primary bot:
 //          "ok", or "hold" (it waits until "ok" again, as a slow Worker would).
-//          "refuse-write" refuses the update with the same error as an ineligible choice.
+//          "refuse-write" refuses the update with the test-supplied primaryRefusal.
 //        workspaceDelete: how DELETE /api/workspaces/<id> answers: "ok" (the workspace leaves the list) or "refused"
 //          (500 with the Worker's error).
 //        auth: demand a device token, as the Worker does when Cloudflare Access is absent.
@@ -250,8 +251,9 @@ const server = Bun.serve<Data>({
             devices?: string;
             frameAncestors?: string;
             primary?: string;
+            primaryRefusal?: string;
           }) => {
-            if (body.primary !== undefined) setPrimaryMode(body.primary);
+            if (body.primary !== undefined) setPrimaryMode(body.primary, body.primaryRefusal);
             if (body.devices !== undefined) mode.devices = body.devices;
             if (body.voice !== undefined) mode.voice = body.voice;
             if (body.workspaceDelete !== undefined) mode.workspaceDelete = body.workspaceDelete;

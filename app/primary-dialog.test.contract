@@ -12,7 +12,7 @@ test "a refused primary bot change stays with the picker that sent it"
   tap "details-toggle-name"
   tap "details-primary-bot"
   tap "primary-choice-40"
-  request POST "/test/mode" {"primary":"refuse-write"}
+  request POST "/test/mode" {"primary":"refuse-write","primaryRefusal":"Fixture refusal for bot 40"}
   request POST "/test/workspace-reply/hold/ws-primary/primary-bot/PUT"
   tap "primary-confirm"
   request POST "/test/workspace-reply/wait/ws-primary/primary-bot/PUT"
@@ -31,7 +31,7 @@ test "a refused primary bot change stays with the picker that sent it"
   expect state primaryChangedPending == true
   request POST "/test/workspace-reply/release/ws-primary/primary-bot/PUT"
   clock until state primaryChangedPending == false within 15000
-  expect tree has "primary-error"
+  expect text "primary-error" == "Fixture refusal for bot 40"
   request POST "/test/mode" {"primary":"ok"}
   tap "primary-confirm"
   clock until state live.primaryBot == 40 within 15000

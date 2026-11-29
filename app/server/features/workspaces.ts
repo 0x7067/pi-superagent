@@ -16,8 +16,11 @@ import { workspaceReply } from "../workspace-replies.ts";
 /** The GET /primary-bot answers held while `mode.primary` is "hold", released when it is "ok" again. */
 const primaryHeld: (() => void)[] = [];
 
-export function setPrimaryMode(primary: string): void {
+let primaryRefusal: string | undefined;
+
+export function setPrimaryMode(primary: string, refusal?: string): void {
   mode.primary = primary;
+  primaryRefusal = refusal;
   if (primary === "ok") for (const release of primaryHeld.splice(0)) release();
 }
 /** The workspaces the person made in this run, newest first, with what waits for them in each. */
@@ -124,10 +127,11 @@ export const workspacesFeature: Feature = {
         const answer = request.json().then(({ conversationId }) => {
           const { personChats, deletedChats } = conversationState(scope);
           const bot = personChats.find(({ id }) => id === conversationId && !deletedChats.has(id));
+          if (mode.primary === "refuse-write" && primaryRefusal !== undefined)
+            return json({ ok: false, error: primaryRefusal }, 400);
           if (
-            mode.primary === "refuse-write" ||
-            (conversationId !== 1 &&
-              (bot === undefined || bot.archived || bot.members !== undefined))
+            conversationId !== 1 &&
+            (bot === undefined || bot.archived || bot.members !== undefined)
           )
             return json({ ok: false, error: "Choose an active bot from this workspace." }, 400);
           if (conversationId === 1) workspacePrimaryBots.delete(scope);
