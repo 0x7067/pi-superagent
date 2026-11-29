@@ -153,11 +153,8 @@ members App
   derive selText = sortBy(selParts, p => p.line).map(p => p.text).join("\n")
   derive selShown = selParts.length > 0 and selText.trim() != ""
   action quoteReply(author: string, body: string)
-    quoteAuthor = author
-    quoteText = quoteExcerpt(body)
     revealed = 0
-    focus("composer")
-    haptic("selection")
+    quoteInComposer(author, body)
   // A selection confined to one reply quotes that reply's selected words. Each paragraph of the reader's selection
   // reports its own part, so a drag across lines arrives as several events and the parts are joined in order; a new
   // selection in another reply starts over, and a paragraph that stops being selected drops its part.
@@ -239,12 +236,6 @@ members App
           formThird = ""
       case none
         formError = ""
-  action focusStarterComposer
-    focus("composer")
-  action useStarter(text: string)
-    if message.trim() == ""
-      message = text
-      focus("composer")
   // A message's own actions: the row its tap reveals, and the fork it offers.
   action revealMessage(id: number)
     revealed = revealed == id ? 0 : id

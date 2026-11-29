@@ -2,7 +2,7 @@
 use MediaStream, MediaStreamTrack, getUserMedia, stopTrack from "@exact/media-capture"
 use MediaRecorderInfo, RecordedMedia, mediaRecorderState, startMediaRecorder, stopMediaRecorder from "@exact/recording"
 use Icon from "./parts.contract"
-use Ack, BatchPrepared, ComposerDraft, Forked, Live, RestoredShots, Shot, VoiceSent, fadein, routeView, scopePath from "./shapes.contract"
+use Ack, BatchPrepared, ComposerDraft, Forked, Live, RestoredShots, Shot, VoiceSent, fadein, quoteExcerpt, routeView, scopePath from "./shapes.contract"
 
 shape VoiceProblem
   scope: string
@@ -114,6 +114,17 @@ members App
     if typingOn
       send typed = setTyping(openId, typingIn, false)
       typingOn = false
+  action quoteInComposer(author: string, body: string)
+    quoteAuthor = author
+    quoteText = quoteExcerpt(body)
+    focus("composer")
+    haptic("selection")
+  action focusStarterComposer
+    focus("composer")
+  action useStarter(text: string)
+    if message.trim() == ""
+      message = text
+      focus("composer")
   action editMessage(v: string)
     message = v
     if canSend
