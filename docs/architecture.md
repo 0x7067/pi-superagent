@@ -11,13 +11,14 @@ type-only edges. The browser CI selector uses the same import reader and follows
 [`app/app.json`](../app/app.json). Runtime-computed imports, Durable Object bindings and service calls are described in
 the sections below and in [Operations](operations.md).
 
-Run `node scripts/size-guard.mjs --ownership` to locate each App state and mutation in the working tree. The JSON
-records the route stack declared by `routes`, each declaration's file and line, and writes from other files.
-The working-tree command uses the same check as lint and exits with an error when a write crosses that boundary.
+Run `node scripts/size-guard.mjs --ownership` to locate App states, mutations, and resources in the working tree.
+The JSON records the route stack declared by `routes`, each declaration's file and line, and writes or refreshes from
+other files. The working-tree command uses the same check as lint and exits with an error when an operation crosses
+that boundary.
 Pass a Git revision, for example `origin/main`, to inspect the committed contracts and their recorded violations.
 
 Run `node scripts/architecture-worker-state.mjs` for the Worker state inventory. It records direct pi-durable document and
-task declarations, recognized host storage calls and embedded SQLite table declarations, with their source lines.
+task declarations, recognized host storage calls and embedded SQLite table declarations, with their source lines. The inventory resolves local and imported string constants and imported literal tables from the inspected revision. Computed values and names that a nested binding could shadow are reported as source expressions.
 Pass a Git revision to reproduce an earlier inventory. Computed keys and SQL stay as source expressions where
 they can be read statically. Runtime binding targets and state passed through other storage adapters are covered
 by the ownership descriptions below.

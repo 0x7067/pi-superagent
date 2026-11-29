@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { parseSync } from "vite";
+import { localImportTargets } from "./source-imports.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
 const requested = process.argv[2] ?? "HEAD";
@@ -25,12 +26,76 @@ function* nodes(value, parent) {
 const property = (object, name) =>
   object?.properties?.find(({ key }) => key?.name === name || key?.value === name)?.value;
 
-for (const file of files) {
+// Read exported strings and flat literal tables. Runtime or computed values stay as source expressions.
+function exportedLiteral(init) {
+  if (init?.type === "Literal" && typeof init.value === "string") return init.value;
+  if (
+    init?.type !== "TSAsExpression" ||
+    init.typeAnnotation.typeName?.name !== "const" ||
+    init.expression.type !== "ObjectExpression"
+  )
+    return undefined;
+  const table = new Map();
+  for (const entry of init.expression.properties) {
+    if (
+      entry.type !== "Property" ||
+      entry.computed ||
+      entry.value.type !== "Literal" ||
+      typeof entry.value.value !== "string"
+    )
+      return undefined;
+    table.set(entry.key.name ?? entry.key.value, entry.value.value);
+  }
+  return table;
+}
+
+function readModule(file) {
   const source = git("show", `${revision}:${file}`);
   const { program, errors } = parseSync(file, source, { lang: "ts" });
   if (errors.length > 0)
     throw Error(`Could not read Worker state in ${file}: ${JSON.stringify(errors)}`);
+  const exports = new Map();
+  for (const statement of program.body) {
+    if (statement.type !== "ExportNamedDeclaration" || statement.declaration?.kind !== "const")
+      continue;
+    for (const { id, init } of statement.declaration.declarations) {
+      if (id.type !== "Identifier") continue;
+      const literal = exportedLiteral(init);
+      if (literal !== undefined) exports.set(id.name, literal);
+    }
+  }
+  return { source, program, exports };
+}
 
+function recordBinding(pattern, names) {
+  if (pattern?.type === "Identifier") names.add(pattern.name);
+  if (pattern?.type === "AssignmentPattern") recordBinding(pattern.left, names);
+  if (pattern?.type === "RestElement") recordBinding(pattern.argument, names);
+  if (pattern?.type === "ArrayPattern")
+    for (const element of pattern.elements) recordBinding(element, names);
+  if (pattern?.type === "ObjectPattern")
+    for (const entry of pattern.properties) recordBinding(entry.value ?? entry.argument, names);
+}
+
+function possibleShadows(program, fileDeclarations) {
+  const names = new Set();
+  for (const { node } of nodes(program)) {
+    if (
+      !fileDeclarations.has(node) &&
+      (node.type === "VariableDeclarator" || node.type.endsWith("Declaration"))
+    )
+      recordBinding(node.id, names);
+    if (node.type === "ClassExpression" || node.type === "FunctionExpression")
+      recordBinding(node.id, names);
+    if (node.type === "CatchClause") recordBinding(node.param, names);
+    if (Array.isArray(node.params)) for (const param of node.params) recordBinding(param, names);
+  }
+  return names;
+}
+
+const modules = new Map(files.map((file) => [file, readModule(file)]));
+
+for (const [file, { source, program }] of modules) {
   const line = (node) => source.slice(0, node.start).split("\n").length;
   const expression = (node) =>
     node?.type === "Literal"
@@ -38,30 +103,70 @@ for (const file of files) {
       : node && source.slice(node.start, node.end).replace(/\s+/gu, " ");
   const factoryNames = new Map();
   const constants = new Map();
+  const imports = new Map();
+  const topLevelInitializers = new Set();
+  const fileDeclarations = new Set();
 
   for (const top of program.body) {
     if (top.type === "ImportDeclaration" && top.source.value === "@earendil-works/pi-durable") {
       for (const { imported, local } of top.specifiers) {
         if (definitions.has(imported?.name)) factoryNames.set(local.name, imported.name);
       }
+    } else if (top.type === "ImportDeclaration" && top.importKind !== "type") {
+      const target = localImportTargets(file, top.source.value, {}).find((path) =>
+        modules.has(path),
+      );
+      const exports = modules.get(target)?.exports;
+      for (const { imported, local, importKind } of top.specifiers) {
+        if (importKind === "type") continue;
+        const value = exports?.get(imported?.name);
+        if (value !== undefined) imports.set(local.name, value);
+      }
     }
     const statement = top.type === "ExportNamedDeclaration" ? top.declaration : top;
     if (statement?.type !== "VariableDeclaration") continue;
     for (const declaration of statement.declarations) {
+      fileDeclarations.add(declaration);
       if (declaration.id.type !== "Identifier") continue;
+      topLevelInitializers.add(declaration.init);
       if (statement.kind === "const" && declaration.init?.type === "Literal")
         constants.set(declaration.id.name, declaration.init.value);
     }
   }
 
-  const value = (node) =>
-    node?.type === "Identifier" && constants.has(node.name)
+  const shadows =
+    imports.size + factoryNames.size + constants.size === 0
+      ? new Set()
+      : possibleShadows(program, fileDeclarations);
+  const usesFileBinding = (name, topLevel) => topLevel || !shadows.has(name);
+  const value = (node, topLevel) =>
+    node?.type === "Identifier" && constants.has(node.name) && usesFileBinding(node.name, topLevel)
       ? constants.get(node.name)
       : expression(node);
+  const importedValue = (name, topLevel) =>
+    usesFileBinding(name, topLevel) ? imports.get(name) : undefined;
+  const declaredValue = (node, topLevel) => {
+    if (node?.type === "Identifier") {
+      const imported = importedValue(node.name, topLevel);
+      if (typeof imported === "string") return imported;
+    }
+    if (node?.type === "MemberExpression" && node.object.type === "Identifier") {
+      const imported = importedValue(node.object.name, topLevel);
+      const key = node.computed
+        ? node.property.type === "Literal" && node.property.value
+        : node.property.name;
+      if (imported instanceof Map && imported.has(key)) return imported.get(key);
+    }
+    return value(node, topLevel);
+  };
 
   for (const { node, parent } of nodes(program)) {
     if (node.type !== "CallExpression") continue;
-    const factory = node.callee.type === "Identifier" && factoryNames.get(node.callee.name);
+    const topLevel = topLevelInitializers.has(node);
+    const factory =
+      node.callee.type === "Identifier" &&
+      usesFileBinding(node.callee.name, topLevel) &&
+      factoryNames.get(node.callee.name);
     if (factory) {
       const binding =
         parent?.type === "VariableDeclarator" &&
@@ -76,8 +181,8 @@ for (const file of files) {
         line: line(binding ?? node),
         name: binding?.id.name,
         constructor: factory,
-        kind: value(property(definition, task ? "name" : "kind")),
-        scope: value(property(definition, "scope")),
+        kind: declaredValue(property(definition, task ? "name" : "kind"), topLevel),
+        scope: declaredValue(property(definition, "scope"), topLevel),
       });
     }
     if (node.callee.type !== "MemberExpression") continue;
@@ -96,7 +201,7 @@ for (const file of files) {
           line: line(node),
           receiver,
           operation,
-          key: value(node.arguments[0]),
+          key: declaredValue(node.arguments[0], topLevel),
         });
     }
   }
