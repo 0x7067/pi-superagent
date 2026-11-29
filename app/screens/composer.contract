@@ -2,7 +2,7 @@
 use MediaStream, MediaStreamTrack, getUserMedia, stopTrack from "@exact/media-capture"
 use MediaRecorderInfo, RecordedMedia, mediaRecorderState, startMediaRecorder, stopMediaRecorder from "@exact/recording"
 use Icon from "./parts.contract"
-use Ack, ComposerDraft, Forked, Live, Prepared, RestoredShots, Shot, VoiceSent, fadein, routeView, scopePath from "./shapes.contract"
+use Ack, BatchPrepared, ComposerDraft, Forked, Live, Prepared, RestoredShots, Shot, VoiceSent, fadein, routeView, scopePath from "./shapes.contract"
 
 shape VoiceProblem
   scope: string
@@ -10,6 +10,21 @@ shape VoiceProblem
   text: string
 
 members App
+  state message = ""
+  state quoteAuthor = ""
+  state quoteText = ""
+  state sending = ""
+  state sendingScope = ""
+  state sendingChat = 0
+  state composerScope = ""
+  state composerChat = 0
+  state parkedDrafts: ComposerDraft[] = []
+  state shots: Shot[] = []
+  state shotError = ""
+  state savedDraftKey = ""
+  state dragging = false
+  state typingOn = false
+  state typingIn = 0
   state recoveringShotDraft = ""
   state recoveringShotSequence = 0
   // A voice note while it is recorded: the microphone's track, the recorder, and what went wrong. Each take has a file
@@ -27,6 +42,12 @@ members App
   state restoredDraftSeq = 0
   state handledWorkspaceReset = 0
   state composing = false
+  mutation submitted as shape Ack then afterSubmit
+  derive submittedPending = pending(submitted)
+  mutation clearedDraft as shape Ack
+  mutation forgottenShots as shape Ack
+  mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
+  mutation typed as shape Ack queue
   mutation voiceOpened as shape MediaStream then voiceArm
   mutation voiceStarted as shape MediaRecorderInfo then voiceBegun
   mutation voiceSaved as shape RecordedMedia then voiceFiled
@@ -60,11 +81,17 @@ members App
   derive forkSendable = forking and forkDirection.trim() != "" and canSend and not pending(forked)
   derive forkedOk = match forked { case some(r) => r.ok, case none => false }
   derive forkedConversation = match forked { case some(r) => r.conversationId, case none => 0 }
+  // What the composer holds, as one string. The draft is written when this changes and compared against the last one
+  // the session acknowledged, so a pause costs one write and a key stroke that changes nothing costs none. The quote
+  // and the images are in it because a reload must give them back with the words.
+  derive draftKey = `${composerScope}|${composerChat}|${message}|${quoteAuthor}|${quoteText}|${shots.map(s => s.path).join(",")}`
   derive composerHere = composerScope == openId and composerChat == live.active
   derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted)
   derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
   // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
   // clears it in the same breath, which is why a sent message leaves no draft behind.
+  task typingPause when typingOn key=message
+    after(1500, stopTyping)
   task clearingWorkspaceReset when live.loaded and live.workspaceResetSeq > handledWorkspaceReset key=`${live.workspaceResetSeq}`
     after(1, clearWorkspaceAfterReset)
   task leavingVoice when voiceScope != "" and not voiceSending and (not voiceVisible or voiceScope != openId or (live.active != 0 and voiceConversation != live.active)) key=`${top(nav).id}|${live.active}`
@@ -77,6 +104,62 @@ members App
   // link to another chat opens that chat, and the draft waits where it belongs.
   task restoringDraft when started and composerHere and not pending(restoredShots) and live.workspaceResetSeq <= handledWorkspaceReset and live.loaded and live.active != 0 and live.draftSeq > restoredDraftSeq and (live.draftConversation == 0 or live.draftConversation == live.active) key=`${live.draftSeq}`
     after(1, restoreDraftNow)
+  action stopTyping
+    if typingOn
+      send typed = setTyping(openId, typingIn, false)
+      typingOn = false
+  action editMessage(v: string)
+    message = v
+    if canSend
+      if v == ""
+        if typingOn
+          send typed = setTyping(openId, typingIn, false)
+          typingOn = false
+      else
+        if not typingOn or typingIn != live.active
+          send typed = setTyping(openId, live.active, true)
+          typingOn = true
+          typingIn = live.active
+  action afterSubmit
+    if match submitted { case some(r) => r.ok, case none => false } and sending != ""
+      let finished = parkedDrafts.filter(d => d.key == sending)
+      if draftKey == sending
+        let sent = shots.map(s => s.path)
+        message = ""
+        shots = []
+        shotError = ""
+        quoteAuthor = ""
+        quoteText = ""
+        savedDraftKey = draftKey
+        send clearedDraft = clearDraft(sendingScope, sendingChat)
+        if sent.length > 0
+          send forgottenShots = forgetShots(sent)
+      else if finished.length > 0
+        let sent = match finished.at(0) { case some(d) => d.shots.map(s => s.path), case none => [] }
+        if sent.length > 0
+          send forgottenShots = forgetShots(sent)
+        parkedDrafts = parkedDrafts.filter(d => d.key != sending)
+        send clearedDraft = clearDraft(sendingScope, sendingChat)
+    sending = ""
+  action composerDragEnter(e: DragEvent)
+    if e.files.length > 0 and canSend
+      dragging = true
+  action composerDragLeave
+    dragging = false
+  action composerDrop(e: DragEvent)
+    dragging = false
+    if e.files.length > 0 and canSend
+      preventDefault()
+      shotError = ""
+      send batchPrepared = prepareFiles(e.files, shots.length)
+  action afterBatchPrepared
+    match batchPrepared
+      case some(r)
+        if r.shots.length > 0
+          shots = shots.concat(r.shots)
+        shotError = r.error
+      case none
+        shotError = ""
   action clearQuote
     quoteAuthor = ""
     quoteText = ""
@@ -86,9 +169,7 @@ members App
     composing = false
   action post
     if sendable
-      if typingOn
-        send typed = setTyping(openId, typingIn, false)
-        typingOn = false
+      stopTyping()
       nearEnd = true
       sending = draftKey
       sendingScope = composerScope
