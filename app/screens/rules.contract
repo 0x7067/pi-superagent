@@ -1,7 +1,12 @@
 use Icon, SheetHeader from "./parts.contract"
 use Live, Mono, Rule, Rules, routeView from "./shapes.contract"
 
+shape ApprovalRuleLimits
+  count: number
+  characters: number
+
 members App
+  resource ruleLimits = readApprovalRuleLimits() as shape ApprovalRuleLimits else empty()
   state rulesSnapshot: option<Rules> = none
   state rulesIssueScope = ""
   state rulesIssueMessage = ""
@@ -130,6 +135,7 @@ component RulesScreen
     editRuleOperation: action
     editRuleTarget: action
     toggleRuleMore: action
+    ruleLimits: ApprovalRuleLimits
     ruleMore: bool
     editRuleTool: action
     editRuleWhen: action
@@ -159,13 +165,13 @@ component RulesScreen
           button press=changeRule("auto_review", "", not rulesAuto) disabled=(rulesChangedPending or live.status != "live") buttonStyle="bordered" testId="rules-auto-toggle"
             text (rulesAuto ? "Turn off" : "Turn on")
         column gap=6 testId="rules-asks"
-          text `Ask first (${rulesAsks.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-asks-heading"
+          text (ruleLimits.count > 0 ? `Ask first (${rulesAsks.length} of ${ruleLimits.count})` : "Ask first") font-size=12 font-weight=600 color="text.secondary" testId="rules-asks-heading"
           if rulesAsks.length == 0
             text "None yet." font-size=13 color="text.tertiary" testId="rules-asks-empty"
           for r in rulesAsks key=r.id
             RuleRow(r=r, remove=changeRule("remove", r.id, true), busy=(rulesChangedPending or live.status != "live"))
         column gap=6 testId="rules-allows"
-          text `Allow automatically (${rulesAllows.length} of 20)` font-size=12 font-weight=600 color="text.secondary" testId="rules-allows-heading"
+          text (ruleLimits.count > 0 ? `Allow automatically (${rulesAllows.length} of ${ruleLimits.count})` : "Allow automatically") font-size=12 font-weight=600 color="text.secondary" testId="rules-allows-heading"
           if rulesAllows.length == 0
             text "None yet." font-size=13 color="text.tertiary" testId="rules-allows-empty"
           for r in rulesAllows key=r.id
@@ -177,13 +183,13 @@ component RulesScreen
               text "Ask first"
             button press=chooseRuleEffect("allow") buttonStyle=(ruleEffect == "allow" ? "bordered-prominent" : "bordered") aria-pressed=(ruleEffect == "allow") testId="rules-add-allow"
               text "Allow automatically"
-          input value=ruleWhen input=editRuleWhen placeholder="When, in your words: before any payment" aria-label="When" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-when"
-          input value=ruleTool input=editRuleTool placeholder="Tool, such as bash or send_email" aria-label="Tool" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-tool"
+          input value=ruleWhen input=editRuleWhen placeholder="When, in your words: before any payment" aria-label="When" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-when"
+          input value=ruleTool input=editRuleTool placeholder="Tool, such as bash or send_email" aria-label="Tool" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-tool"
           // Operation, target and the text a call holds narrow a rule; most rules need only the tool.
           if ruleMore or ruleOperation != "" or ruleTarget != "" or ruleContains != ""
-            input value=ruleOperation input=editRuleOperation placeholder="Operation (optional), such as gh pr comment" aria-label="Operation" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-operation"
-            input value=ruleTarget input=editRuleTarget placeholder="Target (optional), such as #12" aria-label="Target" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-target"
-            input value=ruleContains input=editRuleContains placeholder="Contains (optional): text the call's arguments hold" aria-label="Contains" maxlength=1000 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-contains"
+            input value=ruleOperation input=editRuleOperation placeholder="Operation (optional), such as gh pr comment" aria-label="Operation" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-operation"
+            input value=ruleTarget input=editRuleTarget placeholder="Target (optional), such as #12" aria-label="Target" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-target"
+            input value=ruleContains input=editRuleContains placeholder="Contains (optional): text the call's arguments hold" aria-label="Contains" maxlength=ruleLimits.characters min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="rules-add-contains"
           else
             button press=toggleRuleMore appearance="none" align-self="flex-start" display="flex" align-items="center" gap=4 min-height=44 padding="0 4px" font-size=14 color="text.secondary" aria-expanded=false testId="rules-add-more"
               text "More conditions"

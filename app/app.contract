@@ -421,6 +421,7 @@ component App
     routineTesting
     ruleContains
     ruleEffect
+    ruleLimits
     ruleMore
     ruleOperation
     rulesAllows

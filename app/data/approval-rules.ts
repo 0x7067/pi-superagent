@@ -4,10 +4,12 @@ import {
   type SocketReceipt,
   type UnsentCommand,
 } from "../shared/client/command-acknowledgements.ts";
-import type {
-  ApprovalRuleSummary,
-  ApprovalRulesChange,
-  ApprovalRulesSummary,
+import {
+  type ApprovalRuleSummary,
+  type ApprovalRulesChange,
+  type ApprovalRulesSummary,
+  MAX_APPROVAL_RULE_CHARACTERS,
+  MAX_APPROVAL_RULES,
 } from "../shared/approval-rules.ts";
 
 type RulesView = Omit<Result<"readRules">, "scope">;
@@ -102,7 +104,7 @@ export const approvalRulesSources = (
         readonly error: () => string | undefined;
       }
     | undefined,
-): Pick<Sources, "readRules" | "changeRules"> => {
+): Pick<Sources, "readApprovalRuleLimits" | "readRules" | "changeRules"> => {
   const ask = async (scope: string, command: RulesCommand): Promise<Result<"readRules">> => {
     const workspace = session(scope);
     if (workspace === undefined) return { scope, ...rulesRefused(disconnected().error) };
@@ -120,6 +122,10 @@ export const approvalRulesSources = (
   };
 
   return {
+    readApprovalRuleLimits: () => ({
+      count: MAX_APPROVAL_RULES,
+      characters: MAX_APPROVAL_RULE_CHARACTERS,
+    }),
     readRules: ([scope]) => ask(scope, { type: "approval.rules" }),
     changeRules: async ([
       scope,
