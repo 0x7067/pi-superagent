@@ -2,21 +2,37 @@
 // Exact starts a fresh browser and fixture process per test. Shards are filled from app/test-times.json, each test's recorded execution time
 // (scripts/app-test-times.mjs writes it): the longest test goes to the emptiest shard, then the next longest. A test
 // the record lacks counts as the recorded average.
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { relative, resolve } from "node:path";
 
 export const appDir = resolve(import.meta.dirname, "..", "app");
 export const timesFile = resolve(appDir, "test-times.json");
 
-/**
- * A test's picked files are named from the file that holds it: a shard lives in app/.shards, so a link beside it reaches
- * the app's own fixtures (`fixtures/photo.png` is the same file in a shard and in app/*.test.contract).
- */
-export const linkShardFixtures = () => {
-  mkdirSync(resolve(appDir, ".shards"), { recursive: true });
-  const link = resolve(appDir, ".shards", "fixtures");
-  if (!existsSync(link)) symlinkSync(resolve(appDir, "fixtures"), link, "dir");
-};
+/** Assemble a selection beside the normal fixtures, in a directory owned by this run. */
+export function writeTestSelection(label, tests) {
+  const selections = resolve(appDir, ".shards");
+  mkdirSync(selections, { recursive: true });
+  const directory = mkdtempSync(resolve(selections, `${label}-`));
+  const remove = () => rmSync(directory, { recursive: true, force: true });
+  try {
+    symlinkSync(resolve(appDir, "fixtures"), resolve(directory, "fixtures"), "dir");
+    const file = resolve(directory, "selection.test.contract");
+    writeFileSync(file, tests.map((test) => test.text).join("\n"));
+    return { file: relative(appDir, file), remove };
+  } catch (error) {
+    remove();
+    throw error;
+  }
+}
 
 /**
  * Every test of app/*.test.contract, in file order: its name and its text from its `test "` line to the next. A shard

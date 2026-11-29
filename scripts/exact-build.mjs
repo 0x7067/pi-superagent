@@ -11,11 +11,9 @@
 // Live commands set Exact's backend override. Only fixture commands inline a loopback address that
 // Exact's app-server resolver can discover and start; a live drive can never start the fake server.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appDir, appTests, linkShardFixtures, shardTests } from "./app-tests.mjs";
+import { appDir, appTests, shardTests, writeTestSelection } from "./app-tests.mjs";
 import { fixturePort } from "./fixture-port.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -42,13 +40,7 @@ if (name === "exact" && rest[0] === "update") {
   );
 }
 
-// Both selections run the same test blocks that the full suite uses, with fixtures beside the generated file.
-const writeSelection = (file, tests) => {
-  linkShardFixtures();
-  writeFileSync(resolve(appDir, file), tests.map((test) => test.text).join("\n"));
-};
-
-let caseFile;
+let selection;
 if (name === "test" && rest.includes("--case")) {
   const usage = 'use pnpm app:test --case "<name>" (repeat --case for more names)';
   if (rest.length % 2 !== 0) fail(usage);
@@ -65,9 +57,8 @@ if (name === "test" && rest.includes("--case")) {
     if (matches.length > 1) fail(`more than one browser case is named ${JSON.stringify(title)}`);
     return matches[0];
   });
-  caseFile = `.shards/cases-${randomUUID()}.test.contract`;
-  writeSelection(caseFile, selected);
-  rest.splice(0, rest.length, caseFile);
+  selection = writeTestSelection("cases", selected);
+  rest.splice(0, rest.length, selection.file);
 }
 
 // A shard: the tests scripts/app-tests.mjs assigns it, written to one file and run.
@@ -80,12 +71,11 @@ if (shardAt !== -1) {
     fail(`--shard takes <i>/<n> with 1 <= i <= n, for test only (got "${spec}")`);
   const tests = appTests();
   const mine = shardTests(tests, index, count);
-  const file = `.shards/${index}-of-${count}.test.contract`;
-  writeSelection(file, mine);
+  selection = writeTestSelection(`shard-${index}-of-${count}`, mine);
   console.error(
     `exact-build: shard ${index}/${count} runs ${mine.length} of ${tests.length} tests`,
   );
-  rest.splice(shardAt, 2, file);
+  rest.splice(shardAt, 2, selection.file);
 }
 
 const fixture =
@@ -135,7 +125,7 @@ try {
     },
   );
 } finally {
-  if (caseFile !== undefined) rmSync(resolve(appDir, caseFile), { force: true });
+  selection?.remove();
 }
 if (result.error) throw result.error;
 process.exit(result.status ?? 1);
