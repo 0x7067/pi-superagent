@@ -25,6 +25,7 @@
  * Chrome, which opens again the windows it had (RestoreOnStartup), does not bring them back beside the new ones.
  */
 
+import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { MAX_DEMONSTRATION_MS } from "../teaching-policy.ts";
 import {
   type Demonstration,
@@ -310,14 +311,15 @@ export class BrowserCore {
   async #attach(): Promise<void> {
     const started = this.#host.demonstration.started();
     if (started === undefined || this.#recorder !== undefined || !this.#recording()) return;
-    const bot = this.#host.demonstration.bot();
+    // Recordings made before per-bot screens belong to Main’s screen.
+    const bot = this.#host.demonstration.bot() ?? ROOT_CONVERSATION_ID;
     const recorder = new DemonstrationRecorder(
       await this.#host.devtools(),
       this.#host.demonstration,
       {
         now: () => this.#host.now(),
         until: started + MAX_DEMONSTRATION_MS,
-        ...(bot === undefined ? {} : { screen: () => this.#host.screens.get(bot)?.target }),
+        screen: () => this.#host.screens.get(bot)?.target,
       },
     );
     this.#recorder = recorder;

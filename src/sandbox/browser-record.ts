@@ -167,7 +167,7 @@ export class DemonstrationRecorder {
   readonly #sink: DemonstrationSink;
   readonly #now: () => number;
   readonly #until: number;
-  readonly #screen: (() => string | undefined) | undefined;
+  readonly #screen: () => string | undefined;
   /** Tabs found in the screen's window, though no recorded tab opened them: the person's own new tabs. */
   readonly #inWindow = new Set<string>();
   /** Tabs whose window was asked for, once each. */
@@ -193,9 +193,9 @@ export class DemonstrationRecorder {
       readonly until: number;
       /**
        * The tab of the screen the person demonstrates on: only it, and the tabs opened from a recorded one, are
-       * recorded, so another bot working on its own screen meanwhile is not taken for the person. Every tab without it.
+       * recorded, so another bot working on its own screen meanwhile is not taken for the person.
        */
-      readonly screen?: () => string | undefined;
+      readonly screen: () => string | undefined;
     },
   ) {
     this.#socket = socket;
@@ -318,7 +318,6 @@ export class DemonstrationRecorder {
     // Looked at on every change until it is in scope: a screen opened again gets its id only once Chrome made it.
     if (
       known === undefined &&
-      this.#screen !== undefined &&
       target.targetId !== this.#screen() &&
       !this.#pages.has(target.openerId) &&
       !this.#inWindow.has(target.targetId)
@@ -342,7 +341,7 @@ export class DemonstrationRecorder {
    * person's, then, and not another bot's in a window of its own.
    */
   async #window(info: unknown, targetId: string): Promise<void> {
-    const screen = this.#screen?.();
+    const screen = this.#screen();
     if (screen === undefined || this.#asked.has(targetId)) return;
     this.#asked.add(targetId);
     const windowOf = async (id: string) =>
