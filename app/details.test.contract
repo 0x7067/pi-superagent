@@ -671,6 +671,57 @@ test "a recording's deadline follows its own workspace"
   clock data
   request GET "/test/computer/record-stop-40?description=Compare%20the%20inventory"
 
+test "reopening Computer can save a finished recording that has not reached its bot"
+  at "/ws/ws-unsaved/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-unsaved"}
+  request POST "/api/workspaces/ws-unsaved/computer/record" {"chat": 40}
+  request POST "/test/computer/finish/ws-unsaved"
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-open"
+  clock until state screenReady == true within 15000
+  expect tree has "teach-stop"
+  tap "teach-stop"
+  clock data
+  request GET "/test/computer/record-stop-40"
+
+test "a deleted workspace leaves no recording to retry after its deadline"
+  at "/ws/ws-teach-gone/chat/40"
+  size 1280x840
+  prefer prefers-reduced-motion reduce
+  request POST "/test/mode" {"scenario": "s-details"}
+  request POST "/api/workspaces" {"id": "ws-other"}
+  request POST "/api/workspaces" {"id": "ws-teach-gone"}
+  request PUT "/api/workspaces/ws-other/primary-bot" {"conversationId": 40}
+  reload
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "details-toggle-name"
+  clock settle
+  tap "details-tab-computer"
+  clock settle
+  tap "computer-teach"
+  clock until state screenReady == true within 15000
+  type "teach-task" "Export the invoices"
+  tap "teach-start"
+  clock until state teaching == true within 15000
+  tap "header-title"
+  tap "menu-workspace-ws-other"
+  clock until state scopeId == "ws:ws-other" within 15000
+  clock until state live.status == "live" within 15000
+  request DELETE "/api/workspaces/ws-teach-gone"
+  clock +601000
+  clock data
+  expect state recordings.length == 0
+
 test "a late hand-back reply leaves a reopened computer in the person's control"
   at "/ws/ws-handback/chat/40"
   size 1280x840

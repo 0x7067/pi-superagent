@@ -64,7 +64,7 @@ members App
           inControl = r.ok and (controlWanted or (r.recordingAt != 0 and r.recordingBot == live.active))
           controlWanted = false
           if r.ok
-            syncRecording(r.recordingAt, r.recordingBot)
+            syncRecording(r.recordingAt, r.recordingBot, r.recordingFinished)
       case none
         if computerLive
           screenError = ""
@@ -78,16 +78,18 @@ members App
     else
       teachAsking = false
       teachDraft = ""
-  action rememberRecording(recording: TeachRecording)
-    recordings = recordings.filter(r => r.scope != recording.scope).concat([recording])
-  action syncRecording(startedAt: number, bot: number)
+  action rememberRecording(scope: string, bot: number, startedAt: number, description: string, finished: bool)
+    let now = performanceNow()
+    let elapsed = max(0, time.epochAtZero + now - startedAt)
+    teachClockAt = now
+    recordings = recordings.filter(r => r.scope != scope).concat([TeachRecording(scope=scope, bot=bot, startedAt=startedAt, beganAt=now - elapsed, description=description, finished=finished)])
+  action forgetRecording(scope: string, startedAt: number)
+    recordings = recordings.filter(r => r.scope != scope or r.startedAt != startedAt)
+  action syncRecording(startedAt: number, bot: number, finished: bool)
     if startedAt == 0
       recordings = recordings.filter(r => r.scope != scopeId)
     else if startedAt != teachAt or bot != teachBot
-      let now = performanceNow()
-      teachClockAt = now
-      let elapsed = max(0, time.epochAtZero + now - startedAt)
-      rememberRecording(TeachRecording(scope=scopeId, bot=bot, startedAt=startedAt, beganAt=now - elapsed, description=""))
+      rememberRecording(scopeId, bot, startedAt, "", finished)
   action afterTaught
     match taught
       case some(r)
@@ -95,15 +97,15 @@ members App
           if r.scope == scopeId
             teachNote = r.error
           // Retry a refused save on a later tick, after any other workspace already due to be saved.
-          if r.operation == "stop"
+          if r.recordingMissing
+            forgetRecording(r.scope, r.recordingAt)
+          else if r.operation == "stop"
             let refused = recordings.filter(item => item.scope == r.scope and item.startedAt == r.recordingAt)
             recordings = recordings.filter(item => item.scope != r.scope or item.startedAt != r.recordingAt).concat(refused)
         else if r.operation == "start" and r.startedAt != 0
-          let now = performanceNow()
-          teachClockAt = now
-          rememberRecording(TeachRecording(scope=r.scope, bot=r.bot, startedAt=r.startedAt, beganAt=now, description=r.description))
+          rememberRecording(r.scope, r.bot, r.startedAt, r.description, false)
         else
-          recordings = recordings.filter(item => item.scope != r.scope or item.startedAt != r.recordingAt)
+          forgetRecording(r.scope, r.recordingAt)
           if r.scope == scopeId
             let name = match live.rows.concat(live.archivedRows).filter(bot => bot.id == r.bot).at(0) { case some(bot) => bot.title, case none => "Your bot" }
             teachNote = r.steps > 0 ? `${name} has the ${r.steps} ${r.steps == 1 ? "step" : "steps"} you showed. It drafts a skill and asks you to approve it in the chat.` : "The recording was discarded."
@@ -173,7 +175,7 @@ members App
     let now = performanceNow()
     teachClockAt = now
     if not pending(taught)
-      match recordings.filter(r => now >= r.beganAt + teachLimit).at(0)
+      match recordings.filter(r => not r.finished and now >= r.beganAt + teachLimit).at(0)
         case some(r)
           saveRecording(r)
         case none

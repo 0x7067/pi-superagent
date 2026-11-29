@@ -12,7 +12,7 @@ import { workspaceReply } from "../workspace-replies.ts";
 /** The last call the app made to the browser, as /test/computer reads it. */
 let lastComputer = "";
 let lastTaught = "";
-const recordings = new Map<string, { startedAt: number; bot: number }>();
+const recordings = new Map<string, { startedAt: number; bot: number; ended?: true }>();
 
 /** A still of a bot's screen: the chart s-images attaches, as a page the bot has open. */
 const STILL = Uint8Array.from(atob(CHART), (character) => character.charCodeAt(0));
@@ -45,7 +45,15 @@ async function computerAnswer(
       "GET",
       json({
         running: mode.computer !== "asleep",
-        ...(recording === undefined ? {} : { recording: { ...recording, steps: 0 } }),
+        ...(recording === undefined
+          ? {}
+          : {
+              [recording.ended ? "unsaved" : "recording"]: {
+                startedAt: recording.startedAt,
+                bot: recording.bot,
+                steps: 0,
+              },
+            }),
       }),
     );
   }
@@ -93,6 +101,13 @@ export const computer: Feature = {
   },
   open: [
     (request, { url }) => {
+      const finishing = /^\/test\/computer\/finish\/([^/]+)$/u.exec(url.pathname);
+      if (request.method === "POST" && finishing !== null) {
+        const current = recordings.get(finishing[1]);
+        if (current === undefined) return json({ ok: false }, 404);
+        recordings.set(finishing[1], { ...current, ended: true });
+        return json({ ok: true });
+      }
       const computerCall = /^\/test\/computer\/(.+)$/u.exec(url.pathname);
       if (computerCall !== null) {
         const description = url.searchParams.get("description");

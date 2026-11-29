@@ -439,6 +439,7 @@ shape Screen
   error: string
   recordingAt: number
   recordingBot: number
+  recordingFinished: bool
 
 shape TeachingPolicy
   durationMs: number
@@ -451,6 +452,7 @@ shape TeachRecording
   startedAt: number
   beganAt: number
   description: string
+  finished: bool
 
 // What Teach a task answered: when a recording started, how many steps a stopped one handed over, or why it refused.
 shape Taught
@@ -461,6 +463,7 @@ shape Taught
   description: string
   ok: bool
   error: string
+  recordingMissing: bool
   startedAt: number
   steps: number
 

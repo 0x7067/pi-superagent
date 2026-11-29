@@ -36,7 +36,11 @@ const browserPost = async (
   scope: string,
   path: string,
   body: unknown,
-): Promise<{ readonly ok: boolean; readonly body: Record<string, unknown> }> => {
+): Promise<{
+  readonly ok: boolean;
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+}> => {
   const response = await fetch(`${computerBase(scope)}${path}`, {
     method: "POST",
     headers: { ...authorized(token), "Content-Type": "application/json" },
@@ -46,6 +50,7 @@ const browserPost = async (
   const answer: unknown = await response.json().catch(() => undefined);
   return {
     ok: response.ok,
+    status: response.status,
     body: typeof answer === "object" && answer !== null ? (answer as Record<string, unknown>) : {},
   };
 };
@@ -66,6 +71,7 @@ const openScreen = async (
     error,
     recordingAt: 0,
     recordingBot: 0,
+    recordingFinished: false,
   });
   try {
     const shown = await browserPost(token, scope, "show", { chat });
@@ -74,17 +80,18 @@ const openScreen = async (
       headers: authorized(token),
       redirect: "error",
     });
-    const recording = (
-      (await status.json().catch(() => undefined)) as {
-        recording?: { startedAt?: unknown; bot?: unknown };
-      }
-    )?.recording;
+    type Recording = { startedAt?: unknown; bot?: unknown };
+    const browser = (await status.json().catch(() => undefined)) as
+      | { recording?: Recording; unsaved?: Recording }
+      | undefined;
+    const recording = browser?.recording ?? browser?.unsaved;
     return {
       request,
       ok: true,
       error: "",
       recordingAt: typeof recording?.startedAt === "number" ? recording.startedAt : 0,
       recordingBot: typeof recording?.bot === "number" ? recording.bot : 0,
+      recordingFinished: browser?.recording == null && browser?.unsaved != null,
     };
   } catch {
     return failed("Could not reach the computer.");
@@ -113,6 +120,7 @@ const teachTask = async (
     error: "",
     startedAt: 0,
     steps: 0,
+    recordingMissing: false,
     ...fields,
   });
   const path =
@@ -134,6 +142,7 @@ const teachTask = async (
     if (!sent.ok)
       return answer({
         ok: false,
+        recordingMissing: sent.status === 404,
         error: textOf(sent.body.error) || "That did not work. Try again.",
       });
     return answer({
