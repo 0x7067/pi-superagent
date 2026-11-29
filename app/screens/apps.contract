@@ -95,11 +95,11 @@ members App
     requestedPluginScope = ""
     setAppsError("")
     if routeView(top(nav).name) != "apps"
-      nav = push(nav, scopePath(scopeId, "/apps"))
+      openWorkspaceSheet("/apps")
     loadApps()
   action openVault
     setAppsError("")
-    nav = push(nav, scopePath(scopeId, "/vault"))
+    openWorkspaceSheet("/vault")
     loadApps()
   action openRequestedPlugin(app: string, title: string)
     openApps()
@@ -121,7 +121,7 @@ members App
     appTokenDraft = ""
     accountLabel = ""
     addingAccount = false
-    nav = push(nav, scopePath(scopeId, `/apps/${id}`))
+    openWorkspaceSheet(`/apps/${id}`)
   action afterAppsRead
     match appsRead
       case some(r)
@@ -170,7 +170,7 @@ members App
     setAppsError("")
     send appsChanged = changeApps(token, scopeId, "remove-app", id, "", "", "")
     if routeView(top(nav).name) == "connector"
-      nav = replace(nav, scopePath(scopeId, "/apps"))
+      replaceWorkspacePage("/apps")
   action refreshPlugin(id: string)
     setAppsError("")
     send appsChanged = changeApps(token, scopeId, "refresh-app", id, "", "", "")

@@ -1,5 +1,5 @@
 use BotGlyph, Icon, LostPill from "./parts.contract"
-use Bot, Live, Row, Time, botName, botOf, markId, markOf, ownerConv, ownerOf, phraseSig, heardNext, scopePath, routeView, sinceNext, fadein, turn, whenShort from "./shapes.contract"
+use Bot, Live, Row, Time, botName, botOf, markId, markOf, ownerConv, ownerOf, phraseSig, heardNext, sinceNext, fadein, turn, whenShort from "./shapes.contract"
 
 // The switcher (conversation first): on a phone the open conversation fills the screen under a row of chips, Main
 // then the bots that matter now, ranked by the chip rules; All opens the sheet of every bot. The ranking is the app's
@@ -89,8 +89,7 @@ members App
   action openChip(id: number)
     swiping = false
     resetTranscriptNavigation()
-    let url = scopePath(scopeId, `/chat/${id}`)
-    nav = routeView(top(nav).name) == "chat" ? replace(nav, url) : go(nav, url)
+    routeToConversation(id)
   action pagesDragged
     if not swiping
       heldChips = freshChips

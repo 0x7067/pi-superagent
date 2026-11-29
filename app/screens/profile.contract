@@ -1,4 +1,4 @@
-use Name, routeView, scopePath from "./shapes.contract"
+use Name, routeView from "./shapes.contract"
 
 members App
   state renameDraft = ""
@@ -7,7 +7,7 @@ members App
   action openProfile
     renameDraft = who
     renameError = ""
-    nav = push(nav, scopePath(scopeId, "/profile"))
+    openWorkspaceSheet("/profile")
   action editRenameDraft(v: string)
     renameDraft = v
   action saveRename
@@ -18,7 +18,7 @@ members App
       username = match renamed { case some(r) => r.name, case none => "" }
       renameDraft = ""
       if routeView(top(nav).name) == "profile"
-        nav = back(nav)
+        back()
 
 // The person's display name.
 component ProfileScreen

@@ -795,6 +795,20 @@ component App
       nav = view == "all" ? under : push(under, top(nav).url)
   action back
     nav = back(nav)
+  action openWorkspaceSheet(destination: string)
+    nav = push(nav, scopePath(scopeId, destination))
+  action replaceWorkspacePage(destination: string)
+    nav = replace(nav, scopePath(scopeId, destination))
+  action showDeviceRoute
+    nav = push(nav, "/device")
+  action routeToConversation(id: number)
+    let url = scopePath(scopeId, `/chat/${id}`)
+    nav = routeView(top(nav).name) == "chat" ? replace(nav, url) : go(nav, url)
+  action closeRosterSheets(conversation: number)
+    let first = sheeted(nav) ? back(nav) : nav
+    let second = sheeted(first) ? back(first) : first
+    let rest = sheeted(second) ? back(second) : second
+    nav = routeView(top(rest).name) == "home" and conversation != 0 ? go(rest, scopePath(scopeId, `/chat/${conversation}`)) : rest
   action showOfflineNow
     offlineShown = true
   action hideOfflineNow

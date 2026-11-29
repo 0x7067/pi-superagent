@@ -30,7 +30,7 @@ members App
   action openDevice
     clearToken()
     devicesError = ""
-    nav = push(nav, "/device")
+    showDeviceRoute()
   action clearToken
     mintRoute = ""
     mintResult = none

@@ -2,7 +2,7 @@
 use MediaStream, MediaStreamTrack, getUserMedia, stopTrack from "@exact/media-capture"
 use MediaRecorderInfo, RecordedMedia, mediaRecorderState, startMediaRecorder, stopMediaRecorder from "@exact/recording"
 use Icon from "./parts.contract"
-use Ack, BatchPrepared, ComposerDraft, Forked, Live, RestoredShots, Shot, VoiceSent, fadein, quoteExcerpt, routeView, scopePath from "./shapes.contract"
+use Ack, BatchPrepared, ComposerDraft, Forked, Live, RestoredShots, Shot, VoiceSent, fadein, quoteExcerpt, routeView from "./shapes.contract"
 
 shape AttachmentPreparation
   scope: string
@@ -387,9 +387,8 @@ members App
       forkDrafts = forkDrafts.filter(d => d.generation != submittedForkGeneration)
       if currentForkReceipt and forkedConversation != 0 and forkedConversation != live.active
         send opened = openConversation(openId, forkedConversation)
-        let onDetail = routeView(top(nav).name) == "chat"
         if routed != `${forkedConversation}`
-          nav = onDetail ? replace(nav, scopePath(scopeId, `/chat/${forkedConversation}`)) : go(nav, scopePath(scopeId, `/chat/${forkedConversation}`))
+          routeToConversation(forkedConversation)
   action selectComposer
     if live.active != 0 and not composerHere
       let destinationScope = openId

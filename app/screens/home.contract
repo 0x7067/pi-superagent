@@ -1,5 +1,5 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Ack, Bot, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, sheeted, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
+use Ack, Bot, Found, Hit, Live, Row, Rules, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, workDoing, Sched, routineWhen from "./shapes.contract"
 
 members App
   mutation pinnedChat as shape Ack then afterChatPin
@@ -29,10 +29,10 @@ members App
   action openAll(at: string)
     haptic("selection")
     sheetTall = at != ""
-    nav = push(nav, scopePath(scopeId, "/all") + (at == "" ? "" : `?at=${at}`))
+    openWorkspaceSheet("/all" + (at == "" ? "" : `?at=${at}`))
   action toggleSheetTall
     if shortView
-      nav = back(nav)
+      back()
     else
       sheetTall = not sheetTall
   action grabMoved(dx: number, dy: number)
@@ -41,13 +41,13 @@ members App
     let dy = grabDy
     grabDy = 0
     if dy > 24 and shortView
-      nav = back(nav)
+      back()
     else if dy < -24
       sheetTall = true
     else if dy > 24 and sheetTall
       sheetTall = false
     else if dy > 24
-      nav = back(nav)
+      back()
   // A window that turns wide shows every bot in its sidebar: the sheet that held them closes, with the settings or the A
   // to Z list in it, onto the conversation under it. A sheet of its own over them (Activity) stays, and they close
   // when it does.
@@ -55,11 +55,7 @@ members App
   task widening when wide and sheetOpen and phoneSheetTop key=`widening-${top(nav).id}`
     after(1, leaveSheet)
   action leaveSheet
-    let b1 = sheeted(nav) ? back(nav) : nav
-    let b2 = sheeted(b1) ? back(b1) : b1
-    let b3 = sheeted(b2) ? back(b2) : b2
-    let to = lastBot != 0 ? lastBot : live.primaryBot
-    nav = routeView(top(b3).name) == "home" and to != 0 ? go(b3, scopePath(scopeId, `/chat/${to}`)) : b3
+    closeRosterSheets(lastBot != 0 ? lastBot : live.primaryBot)
   derive nowMs = time.epochAtZero + clock
   // The sections of the sheet (and of a wide window's sidebar), each bot once, in the first that holds it: Needs you
   // (waiting on the person, then failed), Working (with its subagents folded under it), Scheduled (soonest first),
@@ -92,14 +88,14 @@ members App
   action jumpSection
     scrollIntoView(`section-${searchParam(top(nav), "at")}`, block="start", behavior="instant")
   action openActivity
-    nav = push(nav, scopePath(scopeId, "/activity"))
+    openWorkspaceSheet("/activity")
   action openLibrary
-    nav = push(nav, scopePath(scopeId, "/library"))
+    openWorkspaceSheet("/library")
   action openMachine
-    nav = push(nav, scopePath(scopeId, "/machine"))
+    openWorkspaceSheet("/machine")
   action openRules
     rulesError = ""
-    nav = push(nav, scopePath(scopeId, "/rules"))
+    openWorkspaceSheet("/rules")
     readRulesNow()
   action readRulesNow
     if not pending(rulesRead)
@@ -127,8 +123,10 @@ members App
       sheetTall = true
     openDest("/bots")
   action openDest(route: string)
-    let url = scopePath(scopeId, route)
-    nav = paneDest != "" ? replace(nav, url) : push(nav, url)
+    if paneDest != ""
+      replaceWorkspacePage(route)
+    else
+      openWorkspaceSheet(route)
   action openHit(h: Hit)
     follow(scopePath(scopeId, `/chat/${h.conversationId}`))
     seekTranscript(h.conversationId, h.entryId)
