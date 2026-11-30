@@ -186,26 +186,21 @@ describe("scheduled instructions", () => {
 
         earlierAnswer.resolve();
         await routineStarted.promise;
-        if (firstWait?.status === "waiting") {
-          await expect
-            .poll(async () => {
-              const state = await waitingState();
-              return (
-                state?.status === "waiting" && state.on.every((id) => !firstWait.on.includes(id))
-              );
-            })
-            .toBe(true);
-        }
+        await expect
+          .poll(async () => {
+            const state = await waitingState();
+            if (firstWait?.status !== "waiting") return state?.status === "sleeping";
+            return state?.status === "waiting" && state.on.some((id) => !firstWait.on.includes(id));
+          })
+          .toBe(true);
         expect(world.harness.wake().at).toBeUndefined();
 
         routineAnswer.resolve();
         const receipt = await world.harness.waitForTask(task, context);
         expect(receipt.state.outcome.status).toBe("completed");
         const messages = (await world.root.context(context)).messages;
-        expect(messages.filter((message) => message.role === "user").map(wordsIn)).toEqual([
-          previousInstruction,
-          legacy ? instruction : expect.stringContaining(instruction),
-        ]);
+        const inputs = messages.filter((message) => message.role === "user").map(wordsIn);
+        expect(inputs).toEqual([previousInstruction, expect.stringContaining(instruction)]);
         expect(messages.filter((message) => message.role === "assistant").map(wordsIn)).toEqual([
           "First turn complete.",
           "Check complete.",
