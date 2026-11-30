@@ -62,6 +62,21 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("app/data/computer.ts", "void import(`../shared/teaching-policy.ts`);");
   const literal = check();
   assert.equal(literal.status, 0, literal.stderr);
+  write("src/asset.txt", "configuration");
+  write("src/asset-reader.ts", 'export const load = () => import("./asset.txt?raw");');
+  write("app/data/generated.ts", 'import type { Sources } from "../app.contract.d.ts";');
+  const buildInputs = check();
+  assert.equal(buildInputs.status, 0, buildInputs.stderr);
+
+  write("src/missing.ts", 'export const load = () => import("./missing-runtime.js");');
+  write("app/data/missing.ts", 'import "./missing-runtime.ts";');
+  const missing = check();
+  assert.equal(missing.status, 1, missing.stderr);
+  assert.match(missing.stderr, /src\/missing\.ts.*missing-runtime\.js.*does not resolve/);
+  assert.match(missing.stderr, /app\/data\/missing\.ts.*missing-runtime\.ts.*does not resolve/);
+  rmSync(resolve(root, "src/missing.ts"));
+  rmSync(resolve(root, "app/data/missing.ts"));
+
   write("src/computed.ts", 'const target = "../app/app.ts"; void import(target);');
   write(
     "app/data/computed.ts",
@@ -94,7 +109,7 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   const mountedJavaScript = check();
   assert.equal(mountedJavaScript.status, 0, mountedJavaScript.stderr);
 
-  // The client allowlist also accepts unresolved paths. Read the graph to prove both edges exist.
+  // Verify the graph records the inferred TypeScript paths for both JavaScript specifiers.
   const commitFixture = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
   assert.equal(commitFixture("add", ".").status, 0);
   const committed = commitFixture(
