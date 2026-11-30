@@ -5,7 +5,7 @@ import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi
 import { Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import { IDENTITY_HEADER } from "../src/auth.ts";
 import { parseClientCommand, parseServerEventEnvelope, personInput } from "../src/protocol.ts";
 import {

@@ -27,12 +27,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it, vi } from "vitest";
-import { computerId } from "../src/computer.ts";
 import { createAgent, createChatHarnessOptions } from "../src/chat.ts";
 import { modelRef } from "../src/model-ref.ts";
 import { alarmAhead, alarmAheadOnce } from "./alarm.ts";
 import { uniqueName } from "./names.ts";
-import { repoSessionName } from "../src/workspaces.ts";
+import { computerId, repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { namesAnotherRepository } from "../src/session-index.ts";
 import {

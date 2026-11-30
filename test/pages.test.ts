@@ -11,7 +11,7 @@ import {
 import { type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import {
   embeddedPage,
   GRANT_TTL_MS,

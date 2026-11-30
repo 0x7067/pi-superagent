@@ -3,7 +3,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { dismissApprovals } from "../approvals.ts";
-import { computerId } from "../computer.ts";
+import { computerId } from "../workspaces.ts";
 import { readGroup, sayInGroup } from "../group.ts";
 import { admitPageMessage, embeddedPage, Library } from "../pages.ts";
 import { admitPrompt } from "../prompt-identity.ts";

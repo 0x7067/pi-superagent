@@ -11,7 +11,8 @@ import {
 import { AgentDoc, type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { computerId, inheritComputer } from "../src/computer.ts";
+import { inheritComputer } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import { forkFromApp } from "../src/fork.ts";
 import { SandboxAssignment } from "../src/subagents.ts";
 import { drain } from "./drain.ts";

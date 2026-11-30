@@ -22,7 +22,7 @@ import { describe, expect, it } from "vitest";
 import { uniqueName } from "./names.ts";
 import { createAgent } from "../src/chat.ts";
 import { BotExtensions, readBotExtensions } from "../src/extensions.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import { HANDOFF_PREFIX, MAX_HOPS, MAX_MESSAGES_PER_RUN } from "../src/handoff.ts";
 import { BotMemory } from "../src/memory.ts";
 import {

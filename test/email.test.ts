@@ -18,7 +18,7 @@ import {
 import { describe, expect, it } from "vitest";
 import worker from "../src/index.ts";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import {
   createSendEmailTool,
   deliverEmail,

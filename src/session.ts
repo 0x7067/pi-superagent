@@ -42,7 +42,6 @@ import {
   ComputerControls,
   type ComputerOutcome,
   type ComputerView,
-  computerId,
 } from "./computer.ts";
 import {
   isChat,
@@ -55,6 +54,8 @@ import {
 import { readDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import {
+  BROWSER_PATH,
+  computerId,
   REPO_SESSION_ID,
   REPO_SESSION_PREFIX,
   repoSessionName,
@@ -73,7 +74,7 @@ import {
 import { removeLegacyConversationsBeforeOpen } from "./session/legacy-conversations.ts";
 import { instanceDirectory, sessionIndex, workspaceDirectory } from "./session-index.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
-import { BROWSER_PATH, browserPort } from "./browser.ts";
+import { browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";

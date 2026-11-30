@@ -172,7 +172,7 @@ const teachTask = async (
 
 /**
  * The workspace's live browser screen, where a person takes over: the Worker serves it under the scope's API, behind
- * the same sign-in as the app (src/browser.ts `browserRoute`), at the address `browser_take_over` gives the bot. It
+ * the same sign-in as the app (src/browser-route.ts `browserRoute`), at the address `browser_take_over` gives the bot. It
  * opens on the screen of the chat open in the app, as each bot browses in a window of its own.
  */
 export const computerUrl = (scope: string, chat: number): string =>

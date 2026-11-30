@@ -1,7 +1,7 @@
 import type { JsonReply as Reply } from "./http-response.ts";
 
 import type { Authorization } from "./auth.ts";
-import { BROWSER_PATH, browserRoute } from "./browser.ts";
+import { browserRoute } from "./browser-route.ts";
 import { computerAction, computerRoute } from "./computer-route.ts";
 import { configRoute } from "./config-route.ts";
 import { usernameFromEmail } from "./identity.ts";
@@ -11,7 +11,12 @@ import { spendRoute } from "./spend-route.ts";
 import { triggerApi } from "./trigger-routes.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
 import { appsApi, appsRoute } from "./apps-route.ts";
-import { repoSessionName, type WorkspaceId, workspaceSessionName } from "./workspaces.ts";
+import {
+  BROWSER_PATH,
+  repoSessionName,
+  type WorkspaceId,
+  workspaceSessionName,
+} from "./workspaces.ts";
 
 type Scope =
   | { readonly kind: "repository"; readonly repository: string }

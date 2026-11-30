@@ -9,6 +9,7 @@ import {
 import type { LaptopMachine } from "./laptop/protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { SandboxAssignment } from "./subagents.ts";
+import { computerId } from "./workspaces.ts";
 
 /**
  * The workspace's computer (ADR 0001): one Nimbus sandbox that belongs to the session, not to a task, so it outlives
@@ -16,10 +17,7 @@ import { SandboxAssignment } from "./subagents.ts";
  * there, and share its files, as Grok Bot's Bots share "a persistent cloud computer with a browser, filesystem, and
  * terminal" (https://docs.x.ai/grok-bot/computer-and-apps#one-computer-shared-by-all-your-bots). Subagents keep
  * sandboxes of their own, made for one job and released with it.
- */
-export const computerId = (sessionKey: string): string => `${sessionKey}-computer`;
-
-/**
+ *
  * Points a conversation's tools at the workspace's computer. A conversation that already has a sandbox keeps it: an
  * assignment is the conversation's own record, and replacing it would move its files out from under it.
  */

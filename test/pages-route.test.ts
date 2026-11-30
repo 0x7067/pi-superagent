@@ -20,8 +20,7 @@ import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/stora
 import { describe, expect, it } from "vitest";
 import { parkedApprovals } from "../src/approvals.ts";
 import { createAgent, createChatHarnessOptions } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
-import { repoSessionName } from "../src/workspaces.ts";
+import { computerId, repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { sqlitePageStore } from "../src/pages-store.ts";
 import { type LibraryItemSummary, PERSON_INPUT_KIND, personInput } from "../src/protocol.ts";
