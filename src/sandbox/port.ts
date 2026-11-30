@@ -39,10 +39,14 @@ export interface SandboxPort {
 
 /** Servers on a sandbox's ports, reached by the host alone. */
 export interface SandboxServers {
-  /** Starts `command` as a server the sandbox keeps running: started again when it fails and after a reset. */
-  start(command: string, options?: SandboxExecOptions): Promise<void>;
-  /** The ports programs listen on now. */
-  listening(): Promise<readonly number[]>;
+  /** Claims a port for one server. Returns false if another owner or listener holds it. */
+  reserve(owner: string, port: number): Promise<boolean>;
+  /** Starts the owner's command as a server the sandbox keeps running. */
+  start(command: string, owner: string): Promise<void>;
+  /** Stops just this owner's server and releases its reservation. */
+  release(owner: string): Promise<boolean>;
+  /** The ports programs listen on now, optionally limited to one launch owner. */
+  listening(owner?: string): Promise<readonly number[]>;
   /** Stops the program listening on `port`; whether one was. */
   stop(port: number): Promise<boolean>;
   /** A request to the program listening on `port`, from the host. Its URL's path and query are the program's. */

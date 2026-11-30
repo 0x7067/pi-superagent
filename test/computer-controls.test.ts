@@ -459,6 +459,7 @@ describe("Recover and Reset of the computer", () => {
         const port = Number(new URL(url).port);
         if (!(sandboxes.listening.get(computerId("w"))?.has(port) ?? false))
           throw new Error("nothing listens on this port");
+        if (port === 8703) throw new Error("The command is still installing");
         return { tools: [], instructions: "" };
       },
       call: async () => {
@@ -472,22 +473,30 @@ describe("Recover and Reset of the computer", () => {
       [
         server("everything", 8701, "npx -y @modelcontextprotocol/server-everything"),
         server("local", 8702, "node ./erased/server.js"),
+        server("slow", 8703, "npx -y slow-server"),
         server("remote", 0),
       ],
       mcp,
       async () => {},
     );
 
-    expect(down).toEqual(["local"]);
+    expect(down).toEqual(["local", "slow"]);
+    expect(await computer.servers!.listening()).toContain(8703);
     // A bridge that never listened within its window is not asked: it is named at once.
-    expect(asked).toEqual(["http://localhost:8701/mcp"]);
-    expect(sandboxes.servers.map(({ command }) => command)).toEqual([
-      `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/everything.json`,
-      `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/local.json`,
-    ]);
+    expect(asked).toEqual(["http://localhost:8701/mcp", "http://localhost:8703/mcp"]);
+    const configs = sandboxes.servers.map(({ command }) => {
+      const prefix = `node ${HOME}/${MCP_BRIDGE_PATH} `;
+      expect(command.startsWith(prefix)).toBe(true);
+      return command.slice(prefix.length);
+    });
+    expect(new Set(configs).size).toBe(3);
     expect(
-      JSON.parse(sandboxes.text(computerId("w"), `${HOME}/.pi/mcp/everything.json`) ?? "{}"),
-    ).toEqual({ port: 8701, command: "npx -y @modelcontextprotocol/server-everything" });
+      configs.map((config) => JSON.parse(sandboxes.text(computerId("w"), config) ?? "{}")),
+    ).toEqual([
+      { port: 8701, command: "npx -y @modelcontextprotocol/server-everything" },
+      { port: 8702, command: "node ./erased/server.js" },
+      { port: 8703, command: "npx -y slow-server" },
+    ]);
   });
 });
 

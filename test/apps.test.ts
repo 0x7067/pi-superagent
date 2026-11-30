@@ -419,3 +419,49 @@ describe("the catalog", () => {
     }
   });
 });
+
+it("gives overlapping MCP adds with the same normalized name distinct tool prefixes", async () => {
+  const { harness, box } = await open();
+  const port = {
+    async list() {
+      return { instructions: "", tools: [tool] };
+    },
+    async call() {
+      throw new Error("This case only lists tools");
+    },
+  };
+  const add = (name: string, host: string) =>
+    addCustomConnector(
+      { harness, box, context, port },
+      { type: "remote", name, url: `https://${host}/mcp`, by: "ada" },
+    );
+  try {
+    await Promise.all([add("Docs Server", "docs.example"), add("Docs+Server", "other.example")]);
+    expect((await readApps(harness, context)).map((app) => app.name).sort()).toEqual([
+      "docs-server",
+      "docs-server-2",
+    ]);
+  } finally {
+    await harness.close(context);
+  }
+});
+
+it("allocates different names to overlapping API connector adds", async () => {
+  const { harness, box } = await open();
+  const add = (label: string, host: string) =>
+    addConnector(
+      harness,
+      box,
+      { kind: "http", label, host, credential: "test-token-0123456789", by: "ada" },
+      context,
+    );
+  try {
+    await Promise.all([add("Docs API", "docs.example"), add("Docs+API", "other.example")]);
+    expect((await readApps(harness, context)).map((app) => app.name).sort()).toEqual([
+      "docs-api",
+      "docs-api-2",
+    ]);
+  } finally {
+    await harness.close(context);
+  }
+});

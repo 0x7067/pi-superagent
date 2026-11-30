@@ -24,8 +24,10 @@ import {
   MCP_BRIDGE_PATH,
   mcpRegistry,
   mcpToolName,
+  relaunchCommandServers,
   renderMcpServers,
   sdkMcpPort,
+  startCommandServer,
 } from "../src/mcp.ts";
 import MCP_BRIDGE from "../src/mcp-bridge.mjs?raw";
 import { MemorySandboxes } from "./memory-sandbox.ts";
@@ -511,12 +513,13 @@ describe("custom MCP servers", () => {
     // The bridge and its settings are files on the computer; the bridge runs as a server Nimbus keeps.
     const computer = "workspace-1-computer";
     expect(world.sandboxes.text(computer, `/home/user/${MCP_BRIDGE_PATH}`)).toBe(MCP_BRIDGE);
-    expect(
-      JSON.parse(world.sandboxes.text(computer, "/home/user/.pi/mcp/everything.json")!),
-    ).toEqual({ port: 8700, command });
-    expect(world.sandboxes.servers.map((call) => call.command)).toEqual([
-      `node /home/user/${MCP_BRIDGE_PATH} /home/user/.pi/mcp/everything.json`,
-    ]);
+    const launch = world.sandboxes.servers.map((call) => call.command);
+    expect(launch).toHaveLength(1);
+    expect(launch[0]).toMatch(
+      /^node \/home\/user\/.+\/bridge[.]mjs \/home\/user\/\.pi\/mcp\/[\w-]+[.]json$/u,
+    );
+    const config = launch[0]!.split(" ").at(-1)!;
+    expect(JSON.parse(world.sandboxes.text(computer, config)!)).toEqual({ port: 8700, command });
     // Discovery went to the computer's port, never to the internet.
     expect(world.local.seen.map((request) => request.method)).toContain("tools/list");
     expect(world.server.seen).toEqual([]);
@@ -634,4 +637,120 @@ describe("custom MCP servers", () => {
     // The start asked the server nothing: the list is the one kept when the server was added.
     expect(world.server.seen.length).toBe(before);
   });
+});
+
+function overlapCommandPortReads(appsHost: AppsHost) {
+  const computer = appsHost.computer?.();
+  const servers = computer?.servers;
+  if (computer === undefined || servers === undefined) throw new Error("A sandbox is needed");
+  const bothChecked = Promise.withResolvers<void>();
+  let checks = 0;
+  const host: AppsHost = {
+    ...appsHost,
+    computer: () => ({
+      ...computer,
+      servers: {
+        ...servers,
+        listening: async (owner) => {
+          if (owner !== undefined) return servers.listening(owner);
+          checks++;
+          if (checks === 2) bothChecked.resolve();
+          if (checks <= 2) {
+            await bothChecked.promise;
+            return [];
+          }
+          return servers.listening();
+        },
+      },
+    }),
+  };
+  return { host, servers };
+}
+
+it("gives two concurrent command connectors distinct sandbox listeners", async () => {
+  const world = await openWorkspace();
+  const { host } = overlapCommandPortReads(world.host);
+  const add = (name: string, command: string) =>
+    appsOperation(host, { op: "add-mcp", input: { name, command }, by: "ada" });
+  const added = await Promise.all([
+    add("Build Docs", "node first.mjs"),
+    add("Build+Docs", "node second.mjs"),
+  ]);
+  expect(added.every(({ ok }) => ok)).toBe(true);
+  const result = await appsOperation(world.host, { op: "view" });
+  if (!result.ok) throw new Error(result.error);
+  expect(result.view.mcp.map(({ name }) => name).sort()).toEqual(["build-docs", "build-docs-2"]);
+  expect(new Set(world.sandboxes.servers.map(({ command }) => command)).size).toBe(2);
+  expect(result.view.mcp.map(({ url }) => url).sort()).toEqual([
+    "http://localhost:8700/mcp",
+    "http://localhost:8701/mcp",
+  ]);
+});
+
+it("keeps the accepted command bridge alive after rejecting an overlapping duplicate title", async () => {
+  const world = await openWorkspace();
+  const { host, servers } = overlapCommandPortReads(world.host);
+  const add = (name: string, command: string) =>
+    appsOperation(host, { op: "add-mcp", input: { name, command }, by: "ada" });
+  const added = await Promise.all([
+    add("Build Docs", "node first.mjs"),
+    add("Build Docs", "node second.mjs"),
+  ]);
+  expect(added.filter(({ ok }) => ok)).toHaveLength(1);
+  expect(added.find(({ ok }) => !ok)).toMatchObject({
+    error: "A connector named Build Docs is already added",
+  });
+  const result = await appsOperation(world.host, { op: "view" });
+  if (!result.ok) throw new Error(result.error);
+  expect(result.view.mcp.map(({ name }) => name)).toEqual(["build-docs"]);
+  expect(await servers.listening()).toContain(Number(new URL(result.view.mcp[0]!.url).port));
+});
+
+it("does not treat a foreign listener as the new command bridge", async () => {
+  const sandboxes = new MemorySandboxes();
+  const computer = sandboxes.provider("bridge-race");
+  const foreign = async () => new Response("foreign");
+  sandboxes.onWrite = (_id, path) => {
+    if (path.endsWith(".json")) sandboxes.listening.set("bridge-race", new Map([[8700, foreign]]));
+  };
+  await expect(
+    startCommandServer(computer, "app_new", "node new.mjs", [], async () => {}),
+  ).rejects.toThrow("The command did not start a server");
+  const response = await computer.servers!.fetch(8700, new Request("http://localhost:8700/"));
+  expect(await response.text()).toBe("foreign");
+});
+
+it("refreshes a saved command connector after a reset probe times out", async () => {
+  const world = await openWorkspace();
+  try {
+    const installed = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "Delayed", command: "node delayed.mjs" },
+      by: "ada",
+    });
+    if (!installed.ok) throw new Error(installed.error);
+    const id = installed.view.mcp[0]!.id;
+    const computer = world.host.computer!()!;
+    await computer.destroy("reset in a test");
+    const saved = serversOf(await readApps(world.harness, context), CATALOG);
+    const mcp = world.host.mcpPort();
+    expect(
+      await relaunchCommandServers(
+        computer,
+        saved,
+        {
+          ...mcp,
+          list: async () => {
+            throw new Error("The package is still installing");
+          },
+        },
+        async () => {},
+      ),
+    ).toEqual(["delayed"]);
+
+    const refreshed = await appsOperation(world.host, { op: "refresh-mcp", id });
+    expect(refreshed.ok && refreshed.view.mcp[0]?.tools).toEqual(["search"]);
+  } finally {
+    await world.harness.close(context);
+  }
 });

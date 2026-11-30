@@ -99,10 +99,37 @@ export function nimbusSandboxes(
     const servers: SandboxServers = {
       // Nimbus keeps a server it started durable: it starts it again when it fails, and after a reset on the first
       // request to its port.
-      start: async (command, options) => {
-        await open().startProcess(command, { ...execOptions(options), restart: "on-failure" });
+      reserve: async (owner, port) => {
+        try {
+          await open().ports.ensureDurableApp({ owner, preferredPort: port });
+          return true;
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            error.message.includes(
+              `port reservation conflict: port ${port} is held by another owner or listener`,
+            )
+          )
+            return false;
+          throw error;
+        }
       },
-      listening: async () => (await open().ports.list()).map(({ port: listened }) => listened),
+      start: async (command, owner) => {
+        await open().startProcess(command, { execId: owner, restart: "on-failure" });
+      },
+      release: async (owner) => {
+        const box = open();
+        // A bridge has its launch tag before listening and adopting the reservation.
+        const starting = (await box.processes.list()).filter(
+          ({ execId, endTime }) => execId === owner && endTime === null,
+        );
+        await Promise.all(starting.map(({ pid }) => box.processes.kill(pid)));
+        return (await box.ports.removeDurableApp(owner)).removed;
+      },
+      listening: async (owner) =>
+        (await open().ports.list())
+          .filter(({ execId }) => owner === undefined || execId === owner)
+          .map(({ port: listened }) => listened),
       // Ends the server for good: it is killed, and its record goes, so no reset starts it again. Nimbus refuses to
       // remove a port nothing listens on, which has nothing to stop.
       stop: async (listened) => {

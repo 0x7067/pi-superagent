@@ -15,6 +15,7 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { AppRefusal } from "./app-refusal.ts";
+import { encodeBase64Url } from "./base64.ts";
 import { connectorHost, type FetchLike, scrubbedDeep } from "./connectors.ts";
 import type { McpServer, McpTool } from "./apps.ts";
 import type { Outward } from "./outward.ts";
@@ -531,7 +532,9 @@ export function mcpUrl(input: string): URL {
 
 /** Where a command server's bridge and its settings are kept on the computer, under its home. */
 export const MCP_BRIDGE_PATH = ".pi/mcp/bridge.mjs";
-const bridgeConfigPath = (name: string): string => `.pi/mcp/${name}.json`;
+// App IDs are assigned before startup and independent of the tool name allocated at commit.
+const bridgeConfigPath = (appId: string): string =>
+  `.pi/mcp/${encodeBase64Url(new TextEncoder().encode(appId))}.json`;
 /** The computer's ports command servers take, the first free one each. */
 const FIRST_BRIDGE_PORT = 8700;
 const LAST_BRIDGE_PORT = 8799;
@@ -544,7 +547,7 @@ const BRIDGE_START_MS = 30_000;
  */
 export async function startCommandServer(
   computer: SandboxPort,
-  name: string,
+  appId: string,
   command: string,
   taken: readonly number[],
   wait: (ms: number) => Promise<void>,
@@ -553,33 +556,42 @@ export async function startCommandServer(
   if (servers === undefined)
     throw new AppRefusal("This workspace's computer cannot run a server for a command");
   const busy = new Set([...(await servers.listening()), ...taken]);
-  let port = FIRST_BRIDGE_PORT;
-  while (busy.has(port)) port++;
-  if (port > LAST_BRIDGE_PORT)
-    throw new AppRefusal("Every port for command servers is taken; remove one first");
-  await launchBridge(computer, servers, name, port, command);
-  for (let waited = 0; !(await servers.listening()).includes(port); waited += 500) {
-    if (waited >= BRIDGE_START_MS) {
-      await servers.stop(port);
-      throw new AppRefusal(`The command did not start a server on the computer: ${command}`);
+  const owner = commandServerOwner(appId);
+  for (let port = FIRST_BRIDGE_PORT; port <= LAST_BRIDGE_PORT; port++) {
+    if (busy.has(port) || !(await servers.reserve(owner, port))) continue;
+    try {
+      await launchBridge(computer, servers, appId, port, command);
+      for (let waited = 0; !(await servers.listening(owner)).includes(port); waited += 500) {
+        if (waited >= BRIDGE_START_MS)
+          throw new AppRefusal(`The command did not start a server on the computer: ${command}`);
+        await wait(500);
+      }
+      return new URL(`http://localhost:${port}/mcp`);
+    } catch (error) {
+      await servers.release(owner);
+      throw error;
     }
-    await wait(500);
   }
-  return new URL(`http://localhost:${port}/mcp`);
+  throw new AppRefusal("Every port for command servers is taken; remove one first");
 }
+
+export const commandServerOwner = (appId: string): string => `mcp:${appId}`;
 
 /** Puts the bridge and its settings on the computer and starts it, on `port`, running `command`. */
 async function launchBridge(
   computer: SandboxPort,
   servers: SandboxServers,
-  name: string,
+  appId: string,
   port: number,
   command: string,
 ): Promise<void> {
-  const config = `${computer.root}/${bridgeConfigPath(name)}`;
+  const config = `${computer.root}/${bridgeConfigPath(appId)}`;
   await computer.write(`${computer.root}/${MCP_BRIDGE_PATH}`, MCP_BRIDGE);
   await computer.write(config, `${JSON.stringify({ port, command })}\n`);
-  await servers.start(`node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`);
+  await servers.start(
+    `node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`,
+    commandServerOwner(appId),
+  );
 }
 
 /**
@@ -601,17 +613,23 @@ export async function relaunchCommandServers(
     const port = server.transport === "command" ? computerPort(new URL(server.url)) : undefined;
     return port === undefined || server.command === undefined
       ? []
-      : [{ name: server.name, port, command: server.command, url: server.url }];
+      : [{ id: server.id, name: server.name, port, command: server.command, url: server.url }];
   });
   if (commands.length === 0) return [];
   if (host === undefined) return commands.map(({ name }) => name);
   const down: string[] = [];
   const launched: typeof commands = [];
   for (const server of commands) {
+    const owner = commandServerOwner(server.id);
     try {
-      await launchBridge(computer, host, server.name, server.port, server.command);
+      if (!(await host.reserve(owner, server.port))) {
+        down.push(server.name);
+        continue;
+      }
+      await launchBridge(computer, host, server.id, server.port, server.command);
       launched.push(server);
     } catch {
+      await host.release(owner);
       down.push(server.name);
     }
   }
@@ -619,7 +637,11 @@ export async function relaunchCommandServers(
   // and that answer gets the same window again. The reset waits for the slowest one, not their sum.
   const answered = await Promise.all(
     launched.map(async (server) => {
-      for (let waited = 0; !(await host.listening()).includes(server.port); waited += 500) {
+      for (
+        let waited = 0;
+        !(await host.listening(commandServerOwner(server.id))).includes(server.port);
+        waited += 500
+      ) {
         if (waited >= BRIDGE_START_MS) return false;
         await wait(500);
       }
@@ -631,6 +653,8 @@ export async function relaunchCommandServers(
       }
     }),
   );
+  // A saved bridge may still be installing its command's package. Report the missed deadline and keep the
+  // reservation so a later Refresh can reach it.
   launched.forEach((server, at) => {
     if (!answered[at]) down.push(server.name);
   });
