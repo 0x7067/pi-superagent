@@ -1,4 +1,5 @@
 import PostalMime from "postal-mime";
+import { sha256Hex } from "./crypto.ts";
 import { type InboundEmail, MAX_EMAIL_BYTES, splitAddress } from "./email.ts";
 import { sessionIndex } from "./session-index.ts";
 import { logEvent } from "./worker-log.ts";
@@ -62,11 +63,7 @@ export async function parseEmail(message: RoutedMessage): Promise<InboundEmail> 
   const parsed = await PostalMime.parse(message.raw, { attachmentEncoding: "arraybuffer" });
   const sender = parsed.from?.address === undefined ? undefined : parsed.from;
   // A message without a Message-ID still lands once: its bytes stand in for one.
-  const messageId =
-    parsed.messageId ??
-    `<${[...new Uint8Array(await crypto.subtle.digest("SHA-256", message.raw))]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("")}@no-message-id>`;
+  const messageId = parsed.messageId ?? `<${await sha256Hex(message.raw)}@no-message-id>`;
   return {
     messageId,
     from: {

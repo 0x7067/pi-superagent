@@ -1,6 +1,6 @@
 import { personEmail } from "./identity.ts";
 import { decodeBase64Url, encodeBase64Url } from "./base64url.ts";
-import { sameSecret } from "./signatures.ts";
+import { hex, sameSecret } from "./crypto.ts";
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceLabel, olderDevicesOf } from "./devices.ts";
 import type { SessionIndex } from "./session-index.ts";
 
@@ -84,9 +84,7 @@ export function personKeyId(secret: string): Promise<string> {
         await personKey(secret, "sign"),
         encoder.encode("pi-superagent device key id"),
       );
-      return [...new Uint8Array(mac).slice(0, 8)]
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("");
+      return hex(new Uint8Array(mac, 0, 8));
     })();
     keyIds.set(secret, id);
   }

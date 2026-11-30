@@ -11,6 +11,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { sameSecret } from "./crypto.ts";
 import { encodeBase64Url } from "./base64url.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { GRANT_TTL_MS, PERSON_INPUT_KIND } from "./protocol.ts";
@@ -561,12 +562,9 @@ export async function resolveCapability(
   if (!/^\d+$/u.test(expiry) || Number(expiry) <= now) return undefined;
   const expected = await hmac(library.key, `${id}.${expiry}`);
   if (expected.length !== signature.length) return undefined;
-  // Compared through a digest so the time taken says nothing about how much of the signature matched.
-  const [a, b] = await Promise.all(
-    [expected, signature].map((value) => crypto.subtle.digest("SHA-256", encoder.encode(value))),
-  );
-  const same = new Uint8Array(a!).every((byte, index) => byte === new Uint8Array(b!)[index]);
-  return same ? library.items.find((item) => item.id === id) : undefined;
+  return (await sameSecret(expected, signature))
+    ? library.items.find((item) => item.id === id)
+    : undefined;
 }
 
 /** The path inside a snapshot a request names, or `undefined` for one that leaves it. */

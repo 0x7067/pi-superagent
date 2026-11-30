@@ -9,6 +9,7 @@ import {
   section,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { sha256Hex } from "./crypto.ts";
 import type { Outward } from "./outward.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { MESSAGE_BOT_TOOL_NAME } from "./handoff.ts";
@@ -148,14 +149,6 @@ export function botForTag(
   };
 }
 
-/** Hex SHA-256 of a string: a Message-ID becomes a request id and a directory name no sender can shape. */
-async function digest(value: string): Promise<string> {
-  const bytes = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)),
-  );
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 /** A file name a sender chose, made safe to write: no directories, no hidden files, a bounded length. */
 export function safeFilename(name: string, index: number): string {
   const base = name.split(/[/\\]/u).at(-1) ?? "";
@@ -270,7 +263,7 @@ export async function deliverEmail(
   // A message from the workspace's own address is its own mail coming back: nothing a bot should read as news.
   if (splitAddress(email.from.address).local === splitAddress(own).local)
     return { kind: "ignored", reason: "sent from this workspace's own address" };
-  const hash = await digest(email.messageId);
+  const hash = await sha256Hex(email.messageId);
   const known = (await harness.snapshot(EmailDeliveries, context))?.delivered.find(
     (delivery) => delivery.hash === hash,
   );

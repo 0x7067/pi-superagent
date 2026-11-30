@@ -13,6 +13,7 @@ import {
   type ToolRegistration,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { randomHex, sha256Hex } from "./crypto.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { runWorkflow, type WorkGateHooks, workGate, workflowProblem } from "./workflows.ts";
@@ -142,14 +143,6 @@ const TriggerIntent = defineDoc<{ id?: string }>({
 
 const TRIGGER_ID = /^(\d{1,9})-([0-9a-f]{32})$/u;
 
-const hex = (bytes: ArrayBuffer | Uint8Array): string =>
-  [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-
-const sha256 = async (text: string): Promise<string> =>
-  hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-
-const randomHex = (bytes: number): string => hex(crypto.getRandomValues(new Uint8Array(bytes)));
-
 /** The conversation a trigger id names: the id carries it, so a call finds the bot's document without a lookup. */
 export const triggerConversation = (id: string): ConversationId | undefined => {
   const match = TRIGGER_ID.exec(id);
@@ -172,7 +165,7 @@ async function newSecrets(conversationId: ConversationId) {
   const emailAlias = newEmailAlias(conversationId);
   return {
     shown: { key, emailAlias },
-    hashes: { keyHash: await sha256(key), emailAliasHash: await sha256(emailAlias) },
+    hashes: { keyHash: await sha256Hex(key), emailAliasHash: await sha256Hex(emailAlias) },
   };
 }
 
@@ -446,7 +439,7 @@ export async function triggerForEmailAlias(
 ): Promise<TriggerSummary | undefined> {
   const conversationId = triggerConversation(alias);
   if (conversationId === undefined) return undefined;
-  const hash = await sha256(alias);
+  const hash = await sha256Hex(alias);
   const doc = await reader.snapshot(Triggers, conversationId, context);
   const found = doc?.triggers.find(
     (trigger) => trigger.emailAliasHash !== undefined && sameHash(hash, trigger.emailAliasHash),
@@ -554,10 +547,10 @@ export async function eventRequestId(triggerId: string, event: TriggerEvent): Pr
   const delivery = event.deliveryId?.trim();
   const part =
     delivery === undefined || delivery === ""
-      ? `body-${await sha256(event.body)}`
+      ? `body-${await sha256Hex(event.body)}`
       : delivery.length <= MAX_DELIVERY_ID_CHARACTERS && /^[\x21-\x7e]+$/u.test(delivery)
         ? `delivery-${delivery}`
-        : `delivery-${await sha256(delivery)}`;
+        : `delivery-${await sha256Hex(delivery)}`;
   return `${HOST_REQUEST_PREFIX.trigger}${triggerId}:${part}`;
 }
 
@@ -1095,7 +1088,7 @@ export async function deliverWebhook(
 ): Promise<EventOutcome> {
   const trigger = await findTrigger(harness, call.triggerId, context);
   if (trigger === undefined) return { kind: "unknown" };
-  if (call.key === "" || !sameHash(await sha256(call.key), trigger.keyHash))
+  if (call.key === "" || !sameHash(await sha256Hex(call.key), trigger.keyHash))
     return { kind: "unauthorized" };
   return submitTo(harness, trigger, call.event, gate, context);
 }
