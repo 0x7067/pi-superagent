@@ -240,6 +240,31 @@ describe("a bot on the person's laptop", () => {
     await world.harness.close(context);
   });
 
+  it("keeps the command intact while the approval title ends before a split emoji", async () => {
+    const laptops = new Machines();
+    laptops.connected = [machine("ada-mbp")];
+    const prefix = ": " + "x".repeat(76);
+    const command = prefix + "😀 tail\n: second line";
+    const { main, harness } = await openWorkspace(laptops, () =>
+      call("laptop_bash", { machine: "ada-mbp", command }),
+    );
+    try {
+      await main.submit({ type: "input", content: "Preview a long command" }, context);
+      const [approval] = await parkedIn(harness, main);
+      expect(approval?.card).toMatchObject({
+        target: command,
+        title: `Run on ada-mbp: ${prefix}…`,
+        inputs: [
+          { label: "Machine", value: "ada-mbp" },
+          { label: "Command", value: command },
+        ],
+      });
+      expect(laptops.sandboxes.calls).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("gets the offline line at once for a machine that is not connected, and nobody is asked", async () => {
     const laptops = new Machines();
     laptops.connected = [machine("studio")];

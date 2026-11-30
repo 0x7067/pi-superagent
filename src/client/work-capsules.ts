@@ -1,3 +1,4 @@
+import { firstLinePreview } from "../display-text.ts";
 import type { ToolDisplayStatus } from "./transcript-rows.ts";
 
 export interface CapsuleToolInput {
@@ -6,10 +7,7 @@ export interface CapsuleToolInput {
   readonly args: Record<string, unknown>;
 }
 
-const firstLine = (text: string, limit = 84): string => {
-  const line = (text.split("\n")[0] ?? "").trim();
-  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
-};
+const TOOL_TARGET_LENGTH = 84;
 
 /** Extracts the primary target (command, path, query, or first string argument) of a tool call. */
 export function toolTarget(args: Record<string, unknown>): string {
@@ -27,13 +25,14 @@ export function toolTarget(args: Record<string, unknown>): string {
     "id",
   ]) {
     const value = args[key];
-    if (typeof value === "string" && value.trim() !== "") return firstLine(value);
+    if (typeof value === "string" && value.trim() !== "")
+      return firstLinePreview(value, TOOL_TARGET_LENGTH);
     if (typeof value === "number") return String(value);
   }
   const first = Object.values(args).find(
     (value) => typeof value === "string" && value.trim() !== "",
   );
-  return typeof first === "string" ? firstLine(first) : "";
+  return typeof first === "string" ? firstLinePreview(first, TOOL_TARGET_LENGTH) : "";
 }
 
 const TEST_CMD =
@@ -226,28 +225,30 @@ const capitalize = (text: string): string =>
 const activePhrase = (tool: CapsuleToolInput, target: string): string => {
   const internal = INTERNAL_TOOL_PHRASE[tool.name];
   if (internal !== undefined) {
-    return target === "" ? `${internal.active}…` : `${internal.active} ${firstLine(target, 32)}…`;
+    return target === ""
+      ? `${internal.active}…`
+      : `${internal.active} ${firstLinePreview(target, 32)}…`;
   }
   const category = classify(tool.name, target);
   switch (category) {
     case "read":
-      return target === "" ? "Reading file…" : `Reading ${firstLine(target, 42)}…`;
+      return target === "" ? "Reading file…" : `Reading ${firstLinePreview(target, 42)}…`;
     case "edit":
-      return target === "" ? "Editing file…" : `Editing ${firstLine(target, 42)}…`;
+      return target === "" ? "Editing file…" : `Editing ${firstLinePreview(target, 42)}…`;
     case "test":
       return "Running tests…";
     case "check":
-      return target === "" ? "Running checks…" : `Checking ${firstLine(target, 38)}…`;
+      return target === "" ? "Running checks…" : `Checking ${firstLinePreview(target, 38)}…`;
     case "command":
-      return target === "" ? "Running command…" : `Running ${firstLine(target, 42)}…`;
+      return target === "" ? "Running command…" : `Running ${firstLinePreview(target, 42)}…`;
     case "search":
-      return target === "" ? "Searching history…" : `Searching "${firstLine(target, 32)}"…`;
+      return target === "" ? "Searching history…" : `Searching "${firstLinePreview(target, 32)}"…`;
     case "internal":
     case "other": {
       const cleanName = humanizeIdentifier(tool.name);
       return target === ""
         ? `Running ${cleanName}…`
-        : `Running ${cleanName} ${firstLine(target, 32)}…`;
+        : `Running ${cleanName} ${firstLinePreview(target, 32)}…`;
     }
   }
 };

@@ -2,7 +2,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
-import { addConnector, installApp, saveTokenAccount } from "../src/app-actions.ts";
+import {
+  addConnector,
+  addCustomConnector,
+  installApp,
+  saveTokenAccount,
+} from "../src/app-actions.ts";
 import {
   appStatus,
   Apps,
@@ -299,6 +304,46 @@ describe("signers", () => {
     });
     expect(replaced.accounts).toHaveLength(1);
   });
+});
+
+it("applies the same title limit to remote and custom API connectors", async () => {
+  const { harness, box } = await open();
+  const title = "a".repeat(60);
+  const port = {
+    list: async () => ({ tools: [tool], instructions: "" }),
+    call: async () => ({ content: [] }),
+  };
+  const remote = (name: string) =>
+    addCustomConnector(
+      { harness, box, port, context },
+      {
+        type: "remote",
+        name,
+        url: "https://mcp.docs.example/mcp",
+        by: "ada",
+      },
+    );
+  const api = (label: string) =>
+    addConnector(
+      harness,
+      box,
+      {
+        kind: "http",
+        label,
+        host: "api.docs.example",
+        credential: "x".repeat(20),
+        by: "ada",
+      },
+      context,
+    );
+  try {
+    await expect(remote(title + "z")).rejects.toThrow("Name the connector in a few words");
+    await expect(api(title + "z")).rejects.toThrow("Name the app in a few words");
+    await expect(remote(`  ${title}  `)).resolves.toMatchObject({ title });
+    await expect(api(`  ${title}  `)).resolves.toMatchObject({ label: title });
+  } finally {
+    await harness.close(context);
+  }
 });
 
 describe("statuses", () => {

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { AppRefusal } from "./app-refusal.ts";
+import { connectorTitle } from "./connector-title.ts";
 import type { McpTool } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { errorMessage, type Harness } from "@earendil-works/pi-durable";
@@ -283,9 +284,8 @@ export async function addConnector(
       hosts: entry.connect.hosts,
     };
   }
-  const label = input.label?.trim() ?? "";
-  if (label === "" || label.length > 60)
-    throw new AppRefusal("Name the app in a few words, such as Linear");
+  const label = connectorTitle(input.label ?? "");
+  if (label === undefined) throw new AppRefusal("Name the app in a few words, such as Linear");
   if (input.host === undefined) throw new AppRefusal("Name the host the token is for");
   const host = connectorHost(input.host);
   const header = credentialHeaderName(input.header?.trim() || "Authorization");
@@ -362,9 +362,8 @@ export async function addCustomConnector(
   input: CustomInput,
 ): Promise<InstalledApp> {
   const catalog = catalogOf(deps);
-  const title = input.name.trim();
-  if (title === "" || title.length > 60)
-    throw new AppRefusal("Name the connector in a few words, such as Docs");
+  const title = connectorTitle(input.name);
+  if (title === undefined) throw new AppRefusal("Name the connector in a few words, such as Docs");
   const existing = await apps(deps);
   const servers = existing.filter((app) => serverUrl(app, catalog) !== undefined).length;
   if (servers >= MAX_MCP_SERVERS)

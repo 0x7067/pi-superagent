@@ -15,6 +15,7 @@ shape AppsIssue
   message: string
 
 members App
+  resource connectorTitleLimit = readConnectorTitleLimit() as shape number
   // Connect apps (docs/adr/0002-connectors.md): the apps the workspace added, the catalog, what a person searches for,
   // and whether Featured shows all.
   state appsSnapshot: option<Apps> = none
@@ -305,6 +306,7 @@ component AppsScreen
     customHeaderName: string
     customHeaderValue: string
     customName: string
+    connectorTitleLimit: number
     customOpen: bool
     customType: string
     customUrl: string
@@ -386,7 +388,7 @@ component AppsScreen
           button press=toggleCustom buttonStyle="borderless" align-self="flex-start" aria-expanded=customOpen testId="custom-toggle"
             text "Add a custom connector"
           if customOpen
-            input value=customName input=editCustomName placeholder="Name, such as Linear" aria-label="Name" maxlength=40 min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-name"
+            input value=customName input=editCustomName placeholder="Name, such as Linear" aria-label="Name" maxlength=connectorTitleLimit min-height=40 padding="0 12px" border-radius="radius.control" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="custom-name"
             row gap=6 role="group" aria-label="Type"
               button press=chooseCustomType("remote") buttonStyle=(customType == "remote" ? "bordered-prominent" : "bordered") aria-pressed=(customType == "remote") testId="custom-type-remote"
                 text "Remote HTTPS"

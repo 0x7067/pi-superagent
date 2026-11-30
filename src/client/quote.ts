@@ -2,6 +2,8 @@
 // transcript draws the quote apart from the person's own words and the agent reads it as words that are not theirs.
 // Portable (no React, no Node), so the Exact app shares it, as it shares the rest of this folder.
 
+import { textPrefix } from "../display-text.ts";
+
 /** The message a reply quotes: whose words they are, and the excerpt the reply carries. */
 export interface QuotedMessage {
   readonly author: string;
@@ -15,7 +17,7 @@ export const QUOTE_MARK = "> Quoted from ";
 const collapse = (text: string): string => text.replace(/\s+/g, " ").trim();
 
 /** A speaker's name as the mark carries it: one line, so the mark and the excerpt stay one paragraph. */
-const quoteAuthor = (author: string): string => collapse(author).slice(0, 40);
+const quoteAuthor = (author: string): string => textPrefix(collapse(author), 40);
 
 /** What a marked quote's line reads, without the person's own words. */
 export const quotedReplyLine = (quote: QuotedMessage): string =>

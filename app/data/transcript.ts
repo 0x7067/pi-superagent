@@ -16,6 +16,7 @@ import {
   toolTarget,
 } from "../shared/client/work-capsules.ts";
 import { voiceLength } from "../shared/voice-recording.ts";
+import { textPrefix } from "../shared/display-text.ts";
 import { plainText } from "../shared/said.ts";
 import { recordOf } from "./http.ts";
 import { photosOf } from "./images.ts";
@@ -34,11 +35,12 @@ const compactionLabel = (compactions: ConversationSnapshot["compactions"]): stri
       ? "Compacting context before responding…"
       : "Compacting context in the background…";
 
-const firstLine = (text: string, limit = 90): string => (text.split("\n")[0] ?? "").slice(0, limit);
+const firstLine = (text: string, limit = 90): string =>
+  textPrefix(text.split("\n")[0] ?? "", limit);
 
 const initialChar = (name: string): string => {
-  const clean = name.trim();
-  return clean === "" ? "•" : clean.slice(0, 1).toUpperCase();
+  const first = name.trim().codePointAt(0);
+  return first === undefined ? "•" : String.fromCodePoint(first).toUpperCase();
 };
 
 const linesOf = (prefix: string, paragraphs: readonly string[]) =>
@@ -46,7 +48,7 @@ const linesOf = (prefix: string, paragraphs: readonly string[]) =>
 
 const clipped = (words: string, limit = 120): string => {
   const line = words.replace(/\s+/g, " ").trim();
-  return line.length > limit ? `${line.slice(0, limit).trimEnd()}…` : line;
+  return line.length > limit ? `${textPrefix(line, limit).trimEnd()}…` : line;
 };
 
 const SPEAKER = /^\[([^\]\n]{1,40})\]\n/;

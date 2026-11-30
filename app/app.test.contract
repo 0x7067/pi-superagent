@@ -746,6 +746,26 @@ test "the Display name sheet in the workspace menu renames the viewer"
   expect state username == "Kim Park"
   expect tree missing "profile-screen"
 
+
+test "the display name editor keeps all forty code points of a name containing emoji"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "all-chip"
+  clock settle
+  tap "settings-button"
+  clock settle
+  tap "settings-profile"
+  clock settle
+  type "profile-input" "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🚀"
+  tap "profile-save"
+  clock settle
+  expect state username == "🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂"
+  expect tree missing "profile-screen"
+
 test "another person typing shows above the composer input"
   at "/repo/chat/1"
   request POST "/test/mode" {"scenario": "s-alpha"}

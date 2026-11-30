@@ -1,5 +1,6 @@
 // Connect apps and the Vault: the workspace's apps, their sign-ins, custom connectors and Secure Forms.
 import type { Result, Sources } from "../app.contract.d.ts";
+import { MAX_CONNECTOR_TITLE_CHARACTERS } from "../shared/connector-title.ts";
 import { authorized, blankless, objectOf, origin, recordsOf, scopeApi, textOf } from "./http.ts";
 
 /** The workspace's apps as Connect apps lists them (src/workspace-apps.ts): names and statuses, never a credential. */
@@ -272,6 +273,7 @@ const answerForm = (
   });
 
 export const appsSources = {
+  readConnectorTitleLimit: () => MAX_CONNECTOR_TITLE_CHARACTERS,
   readApps: ([token, scope]) => appsCall(token, scope, "", { method: "GET" }),
   changeApps: ([token, scope, what, first, second, secret, extra]) =>
     changeApps(token, scope, what, first, second, secret, extra),

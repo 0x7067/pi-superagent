@@ -12,6 +12,7 @@ import {
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
 import { str } from "@earendil-works/pi-schema";
+import { firstLinePreview } from "../display-text.ts";
 import type { Outward } from "../outward.ts";
 import { SandboxExecutionEnv } from "../sandbox/env.ts";
 import { resolvePosixPath } from "../sandbox/posix.ts";
@@ -71,10 +72,7 @@ const what: Readonly<Record<LaptopToolName, string>> = {
   laptop_edit: "Edits a file",
 };
 
-const firstLine = (text: string, limit = 80): string => {
-  const line = (text.split("\n")[0] ?? "").trim();
-  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
-};
+const COMMAND_PREVIEW_LENGTH = 80;
 
 /**
  * What each laptop call does, for its approval card and the rules: every call asks, reads included, since the whole
@@ -97,7 +95,7 @@ export function laptopOutward(laptops: () => Laptops | undefined): Outward {
         kind: "action" as const,
         action: name,
         target: command,
-        title: `Run on ${machine}: ${firstLine(command)}`,
+        title: `Run on ${machine}: ${firstLinePreview(command, COMMAND_PREVIEW_LENGTH)}`,
         inputs: [
           { label: "Machine", value: machine },
           { label: "Command", value: command },

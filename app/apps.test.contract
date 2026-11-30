@@ -140,7 +140,7 @@ test "a custom connector is a Remote HTTPS server or a command, and a refusal is
   clock settle
   clock data
   tap "custom-toggle"
-  type "custom-name" "Docs"
+  type "custom-name" "Document workflow and publishing integration"
   type "custom-url" "http://mcp.docs.example/mcp"
   tap "custom-submit"
   clock data
@@ -151,7 +151,7 @@ test "a custom connector is a Remote HTTPS server or a command, and a refusal is
   // Added, the form closes; a server that asks for a sign-in waits for Authenticate.
   expect tree missing "apps-error"
   expect tree missing "custom-name"
-  expect text "plugin-installed-title-app_0000000000000001" == "Docs"
+  expect text "plugin-installed-title-app_0000000000000001" == "Document workflow and publishing integration"
   expect text "plugin-installed-status-app_0000000000000001" == "Needs auth"
   tap "custom-toggle"
   type "custom-name" "Everything"
