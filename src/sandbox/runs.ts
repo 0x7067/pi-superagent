@@ -1,3 +1,4 @@
+import { shellQuote } from "./posix.ts";
 import type { SandboxExecOptions, SandboxPort, SandboxRunState, SandboxRuns } from "./port.ts";
 
 /** How a sandbox starts a process that outlives the call starting it, and tells whether it still runs. */
@@ -14,7 +15,6 @@ export interface DetachedProcesses {
 /** Where the runs live in the sandbox, out of the way of the work under its root. */
 const RUNS_DIR = ".pi-runs";
 
-const quote = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 const decode = (bytes: Uint8Array | null): string =>
   bytes === null ? "" : new TextDecoder().decode(bytes);
 
@@ -48,7 +48,7 @@ export function fileRuns(
       await port.write(
         `${at}/run`,
         [
-          `d=${quote(at)}`,
+          `d=${shellQuote(at)}`,
           `mkdir "$d/lock" 2>/dev/null || exit 0`,
           `echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid" || exit 1`,
           `${processes.shell ?? "sh"} "$d/cmd" > "$d/out" 2> "$d/err"`,
@@ -60,7 +60,7 @@ export function fileRuns(
         await port.write(`${at}/started`, String(now()));
       }
       await port.write(`${at}/launching`, String(now()));
-      await processes.start(`sh ${quote(`${at}/run`)}`, options);
+      await processes.start(`sh ${shellQuote(`${at}/run`)}`, options);
       return true;
     },
 
