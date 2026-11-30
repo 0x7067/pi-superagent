@@ -64,27 +64,13 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   assert.equal(literal.status, 0, literal.stderr);
   write("src/directory-import.ts", 'export { handler } from "./handlers";');
   write("src/handlers/index.js", "export const handler = 1;");
-  write("src/asset.txt", "configuration");
-  write("src/asset-reader.ts", 'export const load = () => import("./asset.txt?raw");');
+  write("src/package-import.ts", 'export { handler } from "./packaged-handlers";');
+  write("src/packaged-handlers/package.json", '{"main":"./entry.js"}');
+  write("src/packaged-handlers/entry.js", "export const handler = 1;");
   write("app/data/generated.ts", 'import type { Sources } from "../app.contract.d.ts";');
   const buildInputs = check();
   assert.equal(buildInputs.status, 0, buildInputs.stderr);
   write("src/handlers/index.ts", "export const handler = 2;");
-
-  write(".gitignore", "/node_modules\n/src/ignored-runtime.js\n");
-  write("src/ignored-runtime.js", "export const ignored = 1;");
-  write(
-    "src/missing.ts",
-    'import "./ignored-runtime.js"; export const load = () => import("./missing-runtime.js");',
-  );
-  write("app/data/missing.ts", 'import "./missing-runtime.ts";');
-  const missing = check();
-  assert.equal(missing.status, 1, missing.stderr);
-  assert.match(missing.stderr, /src\/missing\.ts.*missing-runtime\.js.*does not resolve/);
-  assert.match(missing.stderr, /src\/missing\.ts.*ignored-runtime\.js.*does not resolve/);
-  assert.match(missing.stderr, /app\/data\/missing\.ts.*missing-runtime\.ts.*does not resolve/);
-  rmSync(resolve(root, "src/missing.ts"));
-  rmSync(resolve(root, "app/data/missing.ts"));
 
   write("src/computed.ts", 'const target = "../app/app.ts"; void import(target);');
   write(

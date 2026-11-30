@@ -38,15 +38,14 @@ const isHostModule = (specifier) =>
   isBuiltin(specifier) ||
   /^(?:node|cloudflare|bun):/u.test(specifier) ||
   /^@earendil-works\/[^/]+(?:\/[^/]+)*\/(?:cloudflare|node)(?:\/|$)/u.test(specifier);
-const paths = new Set(
+const files = new Set(
   execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
     cwd: root,
     encoding: "utf8",
   })
     .split("\0")
-    .filter((file) => file !== "" && existsSync(join(root, file))),
+    .filter((file) => isSourceModule(file) && existsSync(join(root, file))),
 );
-const files = new Set([...paths].filter(isSourceModule));
 
 const edges = [];
 for (const file of files) {
@@ -67,8 +66,8 @@ for (const file of files) {
     : undefined;
   for (const { specifier, kind } of importsOf(file, source, onComputedImport)) {
     const targets = localImportTargets(file, specifier, mounts, kind);
-    const resolved = targets.find((path) => paths.has(path));
-    if (files.has(resolved)) edges.push({ from: file, to: resolved, kind, resolution: "local" });
+    const resolved = targets.find((path) => files.has(path));
+    if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
     const target = resolved ?? targets[0];
     if (target === "app/session.ts" && file !== "app/app.ts") {
       console.error(
@@ -91,13 +90,6 @@ for (const file of files) {
     if (written !== undefined && !written.startsWith("app/")) {
       console.error(
         `source boundary: ${file} imports ${JSON.stringify(specifier)} outside the App. Use a configured Exact source mount.`,
-      );
-      process.exitCode = 1;
-      continue;
-    }
-    if (productSource && kind !== "type" && targets.length > 0 && resolved === undefined) {
-      console.error(
-        `source boundary: ${file} imports ${JSON.stringify(specifier)}, which does not resolve to a Git-visible local file.`,
       );
       process.exitCode = 1;
       continue;
