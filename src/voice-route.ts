@@ -2,7 +2,7 @@ import { noStoreJson as reply } from "./http-response.ts";
 import { IDENTITY_HEADER } from "./auth.ts";
 import { boundedBytes } from "./bounded-body.ts";
 import { normalizeUsername } from "./identity.ts";
-import { MAX_REQUEST_ID_CHARACTERS } from "./protocol.ts";
+import { hasHostRequestSeparator, isRequestId } from "./request-ids.ts";
 import { MAX_VOICE_BYTES, VOICE_REFUSALS, voiceType } from "./voice-recording.ts";
 import type { RecordedNote, VoiceNoteResult } from "./voice.ts";
 
@@ -30,7 +30,7 @@ export async function voiceNoteRoute(
   if (!Number.isSafeInteger(conversationId) || conversationId < 1)
     return reply({ ok: false, error: "conversationId must be a positive integer" }, 400);
   // The host's own request ids all contain a colon, so a person's can never take one over.
-  if (requestId === "" || requestId.length > MAX_REQUEST_ID_CHARACTERS || requestId.includes(":"))
+  if (!isRequestId(requestId) || hasHostRequestSeparator(requestId))
     return reply({ ok: false, error: "requestId must be a short id without a colon" }, 400);
   const type = voiceType(request.headers.get("Content-Type"));
   if (type === undefined) return reply({ ok: false, error: VOICE_REFUSALS.type }, 415);

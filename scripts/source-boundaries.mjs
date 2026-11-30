@@ -23,6 +23,7 @@ const shared = new Set([
   "src/protocol.ts",
   "src/record.ts",
   "src/recurrence.ts",
+  "src/request-ids.ts",
   "src/said.ts",
   "src/teaching-policy.ts",
   "src/voice-recording.ts",

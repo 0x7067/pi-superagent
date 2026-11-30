@@ -1,3 +1,12 @@
+export const MAX_REQUEST_ID_CHARACTERS = 256;
+
+export function isRequestId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_REQUEST_ID_CHARACTERS;
+}
+
+/** Colons keep host-generated submission ids outside the space a client can claim. */
+export const hasHostRequestSeparator = (id: string): boolean => id.includes(":");
+
 /**
  * The request ids the host makes for submissions nobody typed. Every one is a prefix ending in a colon followed by an
  * identifier, and a person's request id may not contain a colon, so a person can neither take over a host submission

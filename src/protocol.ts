@@ -9,6 +9,7 @@ import {
 } from "./approval-rules.ts";
 import { isRecord } from "./record.ts";
 import { isWeekdays, type Weekday } from "./recurrence.ts";
+import { hasHostRequestSeparator, isRequestId, MAX_REQUEST_ID_CHARACTERS } from "./request-ids.ts";
 import type { SettingsSummary } from "./settings.ts";
 import {
   checkPromptImage,
@@ -156,7 +157,6 @@ export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_PAGE_MESSAGE_CHARACTERS = 4_000;
 /** How long the grant a signed-in person opens a private Library item with stays good (src/pages.ts mints it). */
 export const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
-export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;
 
@@ -871,7 +871,7 @@ export type ServerEvent =
 export class InvalidClientCommand extends Error {}
 
 const requireRequestId = (value: unknown): string => {
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_REQUEST_ID_CHARACTERS) {
+  if (!isRequestId(value)) {
     throw new InvalidClientCommand(
       `requestId must be a non-empty string of at most ${MAX_REQUEST_ID_CHARACTERS} characters`,
     );
@@ -1474,7 +1474,8 @@ export function parseClientCommand(message: string): ClientCommand {
 
   const requestId = requireRequestId(value.requestId);
   // The host's own ids all contain a colon, so a client's id can never be one of them.
-  if (requestId.includes(":")) throw new InvalidClientCommand("requestId may not contain a colon");
+  if (hasHostRequestSeparator(requestId))
+    throw new InvalidClientCommand("requestId may not contain a colon");
   switch (value.type) {
     case "conversation.open": {
       const fromEntryId = optionalId(value.fromEntryId, "fromEntryId");

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
 import { IDENTITY_HEADER } from "../src/auth.ts";
-import { personInput } from "../src/protocol.ts";
+import { parseClientCommand, parseServerEventEnvelope, personInput } from "../src/protocol.ts";
 import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
@@ -323,6 +323,40 @@ describe("the voice note route", () => {
       },
     ]);
   });
+
+  const uploadWithId = (id: string) =>
+    post(`conversationId=3&requestId=${encodeURIComponent(id)}`, new Uint8Array([1]), {
+      "Content-Type": "audio/webm",
+    });
+  const commandWithId = (requestId: string) =>
+    JSON.stringify({ type: "conversation.create", requestId });
+
+  it("accepts the largest client request id over both HTTP and the socket", async () => {
+    const { calls, port } = session();
+    const requestId = "x".repeat(256);
+    expect((await voiceNoteRoute(uploadWithId(requestId), port, "Guest")).status).toBe(200);
+    expect(calls.map(({ note }) => note.requestId)).toEqual([requestId]);
+    expect(parseClientCommand(commandWithId(requestId))).toMatchObject({ requestId });
+  });
+
+  it.each([
+    ["", "non-empty string"],
+    ["x".repeat(257), "at most 256 characters"],
+    ["trigger:host-delivery", "may not contain a colon"],
+  ])(
+    "rejects the client request id %s over both HTTP and the socket",
+    async (requestId, reason) => {
+      const { calls, port } = session();
+      const response = await voiceNoteRoute(uploadWithId(requestId), port, "Guest");
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        ok: false,
+        error: "requestId must be a short id without a colon",
+      });
+      expect(calls).toEqual([]);
+      expect(() => parseClientCommand(commandWithId(requestId))).toThrow(reason);
+    },
+  );
 
   it("cancels an upload that crosses the limit across chunks before contacting the session", async () => {
     const { calls, port } = session();
