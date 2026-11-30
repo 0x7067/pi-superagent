@@ -1,4 +1,4 @@
-import type { ApprovalOperation } from "./protocol.ts";
+import type { ApprovalOperation } from "./approval-protocol.ts";
 
 /**
  * What a call would do. A call that makes several writes (a shell line) lists each in `parts`, so a rule covers the call

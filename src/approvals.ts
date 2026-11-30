@@ -43,7 +43,7 @@ import {
   type ApprovalKind,
   type ApprovalOperation,
   MAX_APPROVAL_BODY_CHARACTERS,
-} from "./protocol.ts";
+} from "./approval-protocol.ts";
 
 export type { ApprovalCard };
 

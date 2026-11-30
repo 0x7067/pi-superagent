@@ -7,7 +7,8 @@ import type {
   TaskId,
 } from "@earendil-works/pi-durable";
 import { parkedApproval, parkedAtGate } from "./approvals.ts";
-import { type ActivityGraph, type ActivityTask, type ApprovalCard, TASK_KIND } from "./protocol.ts";
+import { type ActivityGraph, type ActivityTask, TASK_KIND } from "./protocol.ts";
+import { type ApprovalCard } from "./approval-protocol.ts";
 import { isRecord } from "./record.ts";
 import { Subagents } from "./subagents.ts";
 

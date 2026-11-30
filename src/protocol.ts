@@ -1,3 +1,10 @@
+import {
+  type ApprovalAnswer,
+  type ApprovalCard,
+  isApprovalAnswer,
+  MAX_APPROVAL_BODY_CHARACTERS,
+  parseApprovalCard,
+} from "./approval-protocol.ts";
 import { base64Length } from "./base64.ts";
 import { type BotPicture, isBotPicture, normalizeBotName } from "./bot-identity.ts";
 import { readDraftImage, restoreDraft, type Draft, type DraftImage } from "./draft.ts";
@@ -44,13 +51,6 @@ export const DEVICE_SIGNED_OUT = "This device was signed out";
 export const WORKSPACE_DELETED_CLOSE = "This workspace was deleted";
 export const REPOSITORY_RESET_CLOSE = "The repository workspace was reset. Reload to continue.";
 
-/**
- * What the model reads when the person denied a call (src/approvals.ts), and how the app tells a denied call from one
- * that failed: it shows the call as Denied, not as a failure, and leaves these words to the model.
- */
-export const DENIED_CALL =
-  "The person denied this, so it was not done. Do not try it again or ask about it until they send another message.";
-
 /** A group chat holds a person and this many bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat). */
 export const MIN_GROUP_BOTS = 2;
 export const MAX_GROUP_BOTS = 6;
@@ -84,55 +84,6 @@ export type ActivityTask = TaskGraphNode & {
 };
 
 /**
- * Why a call asks first. `question`: the bot asked the person something with `ask` (src/approvals.ts), and the answer
- * they type is the card's body. `extension`: the bot loads an extension it wrote (src/extensions.ts), and the card's
- * `code` is the code the person approves, or its change since they last approved it.
- */
-export type ApprovalKind =
-  | "message"
-  | "action"
-  | "delete"
-  | "payment"
-  | "settings"
-  | "rule"
-  | "question"
-  | "extension";
-
-/** What an outward call would do, as its approval card shows it. */
-export type ApprovalOperation = {
-  readonly kind: ApprovalKind;
-  /** The operation a rule names: `gh pr comment`, `send_email`. */
-  readonly action: string;
-  readonly target?: string;
-  /** One sentence for the card. */
-  readonly title: string;
-  readonly inputs: readonly { readonly label: string; readonly value: string }[];
-  /**
-   * The message a person may edit before it goes: the argument that holds it, what the card calls it, and its text. It
-   * is not among `inputs`.
-   */
-  readonly body?: { readonly field: string; readonly label: string; readonly text: string };
-  /** Code the person reads whole before they allow it: the file, or a line diff (`+ `, `- `, `  `, `⋯`) when `diff`. */
-  readonly code?: { readonly text: string; readonly diff: boolean };
-};
-
-export type ApprovalAnswer = "allow" | "always" | "deny";
-
-export const isApprovalAnswer = (value: unknown): value is ApprovalAnswer =>
-  value === "allow" || value === "always" || value === "deny";
-
-/** The card of a parked call: what it would do, and what the person may answer. */
-export type ApprovalCard = ApprovalOperation & {
-  readonly tool: string;
-  /** When the call parked to ask, in Unix milliseconds: a list says how long it has waited. Absent on older cards. */
-  readonly askedAt?: number;
-  /** When the call stops waiting: work no person is in. Absent, it waits for an answer. */
-  readonly expiresAt?: number;
-  /** Whether Always allow may save a rule: not for a change of the rules, and not against an Ask first rule. */
-  readonly offerAlways: boolean;
-};
-
-/**
  * The words the host sends a model whose turn ended with no words for the person and no tool call
  * (src/empty-answer.ts). They are a user message to the model, never a person's: a transcript shows them as the
  * host's own quiet line (`EMPTY_ANSWER_LINE`).
@@ -145,13 +96,19 @@ export const EMPTY_ANSWER_NUDGE =
 export const EMPTY_ANSWER_LINE =
   "The bot's turn ended with nothing to show, so it was asked to carry on.";
 
-/** The longest message a person's edit on an approval card may carry. */
-export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
-
 /** Every live task of the session, keyed by its decimal id, as the Activity tab reads them. */
 export interface ActivityGraph {
   readonly tasks: Readonly<Record<string, ActivityTask>>;
 }
+
+export type ParkedApproval = ActivityTask & { readonly approval: ApprovalCard };
+
+/** The tool calls that still need a person's answer. */
+export const parkedApprovals = (graph?: ActivityGraph): ParkedApproval[] =>
+  Object.values(graph?.tasks ?? {}).filter(
+    (task): task is ParkedApproval => task.approval !== undefined,
+  );
+
 export const MAX_PROMPT_CHARACTERS = 100_000;
 /** What an embedded page may propose to send at once: a click's worth of words, not a document. */
 export const MAX_PAGE_MESSAGE_CHARACTERS = 4_000;
@@ -347,43 +304,6 @@ export const PERSON_CARD_TOOLS: readonly string[] = [
   "create_trigger",
   "request_app",
 ];
-
-/**
- * A person's answer to an approval card, kept in the conversation of the call it answered (src/approvals.ts
- * `decideApproval`): the transcript keeps it as a quiet line, Allowed or Denied, with what was decided. A passive entry,
- * so it starts nothing and enters no model context, which reads the call's own result.
- */
-export const APPROVAL_DECIDED_KIND = "app.approval-decided";
-export type ApprovalDecided = {
-  readonly decision: "allowed" | "denied";
-  /**
-   * Allowed with Always allow: an Allow rule was saved, so the same call no longer asks. A field of its own, so an
-   * older app that knows only `allowed` and `denied` still draws the stamp.
-   */
-  readonly savedRule?: boolean;
-  /** The card's sentence: what was decided. */
-  readonly title: string;
-  readonly at: number;
-};
-export function approvalDecided(entry: {
-  readonly kind: string;
-  readonly data?: unknown;
-}): ApprovalDecided | undefined {
-  if (
-    entry.kind !== APPROVAL_DECIDED_KIND ||
-    !isRecord(entry.data) ||
-    (entry.data.decision !== "allowed" && entry.data.decision !== "denied") ||
-    typeof entry.data.title !== "string" ||
-    typeof entry.data.at !== "number"
-  )
-    return undefined;
-  return {
-    decision: entry.data.decision,
-    title: entry.data.title,
-    at: entry.data.at,
-    ...(entry.data.savedRule === true ? { savedRule: true } : {}),
-  };
-}
 
 /** A user input waiting in a conversation's inbox for the current turn to finish. */
 export interface QueuedInput {
@@ -1106,88 +1026,6 @@ const taskGraphState = (value: unknown): TaskGraphState => {
   throw new Error("Activity task status is invalid");
 };
 
-const APPROVAL_KINDS = new Set<string>([
-  "message",
-  "action",
-  "delete",
-  "payment",
-  "settings",
-  "rule",
-  "question",
-  "extension",
-]);
-
-/**
- * A parked call's card. A card of a kind this client does not know, which a newer server added, reads as no card: the
- * task still shows, and the rest of the snapshot is not refused for it.
- */
-const approvalCard = (value: unknown): ApprovalCard | undefined => {
-  const invalid = () => new Error("Activity task approval is invalid");
-  if (isRecord(value) && typeof value.kind === "string" && !APPROVAL_KINDS.has(value.kind))
-    return undefined;
-  if (
-    !isRecord(value) ||
-    typeof value.kind !== "string" ||
-    typeof value.action !== "string" ||
-    typeof value.title !== "string" ||
-    typeof value.tool !== "string" ||
-    typeof value.offerAlways !== "boolean" ||
-    !Array.isArray(value.inputs) ||
-    (value.target !== undefined && typeof value.target !== "string") ||
-    (value.expiresAt !== undefined && !Number.isFinite(value.expiresAt)) ||
-    (value.askedAt !== undefined && !Number.isFinite(value.askedAt))
-  ) {
-    throw invalid();
-  }
-  const inputs = value.inputs.map((input) => {
-    if (!isRecord(input) || typeof input.label !== "string" || typeof input.value !== "string")
-      throw invalid();
-    return { label: input.label, value: input.value };
-  });
-  const body = value.body;
-  if (
-    body !== undefined &&
-    (!isRecord(body) ||
-      typeof body.field !== "string" ||
-      typeof body.label !== "string" ||
-      typeof body.text !== "string")
-  ) {
-    throw invalid();
-  }
-  const code = value.code;
-  if (
-    code !== undefined &&
-    (!isRecord(code) || typeof code.text !== "string" || typeof code.diff !== "boolean")
-  ) {
-    throw invalid();
-  }
-  return {
-    kind: value.kind as ApprovalKind,
-    action: value.action,
-    ...(value.target === undefined ? {} : { target: value.target as string }),
-    title: value.title,
-    inputs,
-    ...(body === undefined
-      ? {}
-      : {
-          body: {
-            field: (body as { field: string }).field,
-            label: (body as { label: string }).label,
-            text: (body as { text: string }).text,
-          },
-        }),
-    ...(code === undefined
-      ? {}
-      : {
-          code: { text: (code as { text: string }).text, diff: (code as { diff: boolean }).diff },
-        }),
-    tool: value.tool,
-    ...(value.askedAt === undefined ? {} : { askedAt: value.askedAt as number }),
-    ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
-    offerAlways: value.offerAlways,
-  };
-};
-
 const parseActivityGraph = (value: unknown): ActivityGraph => {
   if (!isRecord(value) || !isRecord(value.tasks)) throw new Error("Activity graph is invalid");
   const tasks: Record<string, ActivityTask> = {};
@@ -1210,7 +1048,7 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
       throw new Error("Activity task label is invalid");
     }
     const approval =
-      candidate.approval === undefined ? undefined : approvalCard(candidate.approval);
+      candidate.approval === undefined ? undefined : parseApprovalCard(candidate.approval);
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,

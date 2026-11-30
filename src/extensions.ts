@@ -25,7 +25,7 @@ import {
   NOT_APPROVED,
 } from "./approvals.ts";
 import { sha256Hex } from "./crypto.ts";
-import type { ApprovalCard } from "./protocol.ts";
+import type { ApprovalCard } from "./approval-protocol.ts";
 import { isRecord } from "./record.ts";
 import { enableBeforeLaptopTools } from "./laptop/tools.ts";
 

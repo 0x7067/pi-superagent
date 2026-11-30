@@ -80,6 +80,7 @@ import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
 import {
   type ActivityGraph,
+  parkedApprovals,
   PERSON_INPUT_KIND,
   userInputText,
   type ClientCommand,
@@ -152,9 +153,6 @@ const deviceIssuedAt = (request: Request): number | undefined => {
   return request.headers.has(DEVICE_ISSUED_HEADER) && Number.isFinite(value) ? value : undefined;
 };
 
-/** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
-const waitingCards = (graph: ActivityGraph): number =>
-  Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
 /** What the session has spent on models today, and the condition a person was told about, kept across restarts. */
 const SPEND_STATE = "model-spend";
 /** The origin people reach this session at, as the last request through the Worker named it: a trigger's URL uses it. */
@@ -656,7 +654,7 @@ export class Session extends DurableObject<SessionEnv> {
       // What waits for the person as the session opens; the watch calls only with later changes.
       this.#waiting.forms = (await harness.snapshot(Vault, BACKGROUND_CONTEXT))?.forms.length ?? 0;
       this.#tag(activity.value).then(
-        (graph) => this.#countWaiting("cards", waitingCards(graph)),
+        (graph) => this.#countWaiting("cards", parkedApprovals(graph).length),
         (error: unknown) => reportError("Counting what waits for the person failed", error),
       );
       activity.start(async (call) => {
@@ -664,7 +662,7 @@ export class Session extends DurableObject<SessionEnv> {
         const tagged = this.#tag(call.value);
         await tagged.then((graph) => {
           this.#sockets.broadcast({ type: "session.activity", activity: graph });
-          this.#countWaiting("cards", waitingCards(graph));
+          this.#countWaiting("cards", parkedApprovals(graph).length);
         });
       });
       harness.observeCommits({

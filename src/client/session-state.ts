@@ -30,8 +30,6 @@ import {
   WORKER_INPUT_KIND,
   PERSON_CARD_TOOLS,
   turnOpener,
-  approvalDecided,
-  type ApprovalDecided,
   type ConversationSummary,
   type LibraryItemSummary,
   type ScheduledSummary,
@@ -42,6 +40,7 @@ import {
   type VoiceNote,
   type FromPage,
 } from "../protocol.ts";
+import { approvalDecided, type ApprovalDecided } from "../approval-protocol.ts";
 import { isRecord } from "../record.ts";
 import type { SettingsSummary } from "../settings.ts";
 

@@ -38,7 +38,7 @@ import {
   parkedApprovals,
 } from "../src/approvals.ts";
 import { admitPageMessage, type LibraryItem } from "../src/pages.ts";
-import { approvalDecided } from "../src/protocol.ts";
+import { approvalDecided } from "../src/approval-protocol.ts";
 import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createAgent } from "../src/chat.ts";
