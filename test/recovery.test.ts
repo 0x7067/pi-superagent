@@ -19,8 +19,10 @@ import {
   type SubmissionRecord,
   type Storage,
 } from "@earendil-works/pi-durable";
+import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createChatHarnessOptions } from "../src/chat.ts";
 import { repoSessionName } from "../src/workspaces.ts";
 import worker from "../src/index.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
@@ -270,6 +272,104 @@ describe("session recovery", () => {
       reason: "no_model",
       entry: expect.any(Number),
     });
+  });
+
+  it("finishes a saved OpenDesign compaction through OpenCode Go after reopening", async () => {
+    const legacyModel = { provider: "opendesign", modelId: "deepseek-v4.1-flash" };
+    const currentModel = { ...legacyModel, provider: "opencode-go" };
+    const started = Promise.withResolvers<void>();
+    const legacyProvider = fauxProvider({
+      provider: legacyModel.provider,
+      models: [{ id: legacyModel.modelId }],
+    });
+    legacyProvider.setResponses([
+      fauxAssistantMessage("Earlier answer"),
+      fauxAssistantMessage("Recent answer"),
+      (_transcript, options) => {
+        const signal = options?.signal;
+        if (signal === undefined) throw new Error("Compaction has no abort signal");
+        signal.throwIfAborted();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          started.resolve();
+        });
+      },
+    ]);
+    const legacyModels = createModels();
+    legacyModels.setProvider(legacyProvider.provider);
+    const storage = new MemoryStorage();
+    // Keep the store open across the old host's shutdown.
+    const { storage: persistent } = crashable(storage, []);
+    const old = await Harness.open(
+      persistent,
+      { models: legacyModels, registry: createRegistry() },
+      context,
+    );
+    const root = await old.root(context);
+    let compaction;
+    try {
+      await root.commit(
+        (tx) =>
+          configure(tx, root.id, { model: legacyModel, compaction: { keepRecentTokens: 16 } }),
+        context,
+      );
+      for (const label of ["Earlier", "Recent"]) {
+        const turn = await root.submit(
+          { type: "input", content: `${label} request ${"details ".repeat(64)}`, requestId: label },
+          context,
+        );
+        expect(await turn.wait(context)).toMatchObject({ status: "done" });
+      }
+      compaction = await root.compact(undefined, context);
+      // The old host has durably picked its model before the summary request starts.
+      const outcome = old.waitForTask(compaction, context);
+      await Promise.race([
+        started.promise,
+        outcome.then((value) => {
+          throw new Error(`Compaction ended before the legacy request: ${JSON.stringify(value)}`);
+        }),
+      ]);
+      await root.commit((tx) => configure(tx, root.id, { model: currentModel }), context);
+    } finally {
+      await old.close(context);
+    }
+
+    vi.stubEnv("OPENCODE_API_KEY", "test-opencode-key");
+    const summary = "Recovered earlier conversation history";
+    const requestedUrls: string[] = [];
+    const serveSummary: typeof fetch = async (input) => {
+      requestedUrls.push(String(input));
+      const chunk = {
+        id: "recovered-summary",
+        object: "chat.completion.chunk",
+        model: currentModel.modelId,
+        choices: [{ index: 0, delta: { content: summary }, finish_reason: "stop" }],
+      };
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    };
+    vi.stubGlobal("fetch", serveSummary);
+    const reopened = await Harness.open(persistent, createChatHarnessOptions(), context);
+    try {
+      expect(await reopened.waitForTask(compaction, context)).toMatchObject({
+        state: { status: "terminal", outcome: { status: "completed" } },
+      });
+      expect(requestedUrls).toEqual([
+        "https://opencode.ai/inference/go/openai/v1/chat/completions",
+      ]);
+      const { items } = await storage.scanEntries(
+        { conversationId: root.id },
+        20,
+        undefined,
+        context,
+      );
+      const compacted = items.find((entry) => entry.kind === "pi.compaction");
+      expect(JSON.stringify(compacted?.model)).toContain(summary);
+    } finally {
+      await reopened.close(context);
+      await storage.close(context);
+    }
   });
 
   it("re-arms a persisted scheduled instruction after eviction and submits it from the alarm", async () => {
