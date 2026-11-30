@@ -146,7 +146,6 @@ export const contentType = (path: string): string =>
   TYPES[path.slice(path.lastIndexOf(".") + 1).toLowerCase()] ?? "application/octet-stream";
 
 const isHtml = (path: string): boolean => /\.html?$/iu.test(path);
-const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 
 /** Names a walk leaves out: hidden files, and dependencies a build left beside its output. */
@@ -181,7 +180,7 @@ async function collect(
       return { ok: false, reason: `${path} is larger than ${MAX_PAGE_BYTES / 1024 / 1024} MB.` };
     const bytes = await env.readBinaryFile(source, context);
     if (!bytes.ok) return { ok: false, reason: `The computer could not read ${path}.` };
-    const name = baseName(source);
+    const { name } = info.value;
     return {
       ok: true,
       files: [{ path: name, type: contentType(name), bytes: bytes.value }],
