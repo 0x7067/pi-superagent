@@ -19,6 +19,7 @@ const shared = new Set([
   "src/bot-identity.ts",
   "src/computer-disk.ts",
   "src/connector-title.ts",
+  "src/display-text.ts",
   "src/draft.ts",
   "src/identity.ts",
   "src/image.ts",

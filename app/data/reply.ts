@@ -1,4 +1,4 @@
-import { textPrefix } from "../shared/client/display-text.ts";
+import { textPrefix } from "../shared/display-text.ts";
 // A reply's Markdown as the blocks the chat draws: its paragraphs, code, tables, media and links.
 import { Lexer, type Token, type Tokens, walkTokens } from "marked";
 import { readMarkdown } from "../shared/said.ts";

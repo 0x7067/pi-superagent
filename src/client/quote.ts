@@ -2,7 +2,7 @@
 // transcript draws the quote apart from the person's own words and the agent reads it as words that are not theirs.
 // Portable (no React, no Node), so the Exact app shares it, as it shares the rest of this folder.
 
-import { textPrefix } from "./display-text.ts";
+import { textPrefix } from "../display-text.ts";
 
 /** The message a reply quotes: whose words they are, and the excerpt the reply carries. */
 export interface QuotedMessage {

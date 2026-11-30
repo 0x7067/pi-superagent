@@ -16,7 +16,7 @@ import {
   toolTarget,
 } from "../shared/client/work-capsules.ts";
 import { voiceLength } from "../shared/voice-recording.ts";
-import { textPrefix } from "../shared/client/display-text.ts";
+import { textPrefix } from "../shared/display-text.ts";
 import { plainText } from "../shared/said.ts";
 import { recordOf } from "./http.ts";
 import { photosOf } from "./images.ts";
