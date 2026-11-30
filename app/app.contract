@@ -74,6 +74,7 @@ component App
     aimSchedule
     allRows
     approvalBody
+    approvalBodyLimit
     approvalDetailsOpen
     approvalError
     approvalRuleCount

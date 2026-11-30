@@ -5,6 +5,7 @@ import {
 } from "../shared/client/command-acknowledgements.ts";
 import {
   isApprovalAnswer,
+  MAX_APPROVAL_BODY_CHARACTERS,
   type ActivityGraph,
   type ApprovalCard,
   type SecureFormSummary,
@@ -187,7 +188,8 @@ export const approvalView = (
 
 export const approvalSources = (
   acknowledgements: (scope: string) => Pick<CommandAcknowledgements, "confirm"> | undefined,
-): Pick<Sources, "decideApproval"> => ({
+): Pick<Sources, "decideApproval" | "readApprovalBodyLimit"> => ({
+  readApprovalBodyLimit: () => MAX_APPROVAL_BODY_CHARACTERS,
   /**
    * A person's answer to a call parked at the approvals gate. `edited` says the card's message was changed, and the
    * changed words go with the answer; the card leaves once the session's graph no longer holds the call.
