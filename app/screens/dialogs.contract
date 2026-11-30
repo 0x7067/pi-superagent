@@ -11,8 +11,13 @@ shape PrimaryBotChange
   ok: bool
   error: string
 
+shape GroupBotLimits
+  minimum: number
+  maximum: number
+
 members App
   resource botProfile = readBotProfile() as shape BotProfileOptions
+  resource groupBotLimits = readGroupBotLimits() as shape GroupBotLimits
   state primaryPicker = 0
   state primaryScope = ""
   state primaryPick = 1
@@ -50,6 +55,8 @@ members App
   // The bots a group can hold: Main and every bot a person keeps, never another group.
   derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
   derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
+  derive groupSizeAllowed = groupPicked.length >= groupBotLimits.minimum and groupPicked.length <= groupBotLimits.maximum
+  derive groupSizeHint = `Pick bots (${groupBotLimits.minimum}–${groupBotLimits.maximum}). Each reads what you write here and answers in its own name.`
   // The group sheet's list of bots scrolls in what the window leaves after its name, hint and buttons, so they stay in
   // view however many bots there are.
   derive groupListRoom = max(132, min(352, viewport.height - 300))
@@ -163,7 +170,7 @@ members App
   action toggleGroupBot(id: number)
     groupPick = groupPick.includes(`|${id}|`) ? groupPick.replaceAll(`|${id}|`, "|") : `${groupPick}${id}|`
   action createGroup
-    if live.status == "live" and not madePending and groupPicked.length >= 2 and groupPicked.length <= 6
+    if live.status == "live" and not madePending and groupSizeAllowed
       send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
       close("new-group")
   action createBot
@@ -215,6 +222,8 @@ component BotDialogs
     groupName: string
     groupPick: string
     groupPicked: Row[]
+    groupSizeAllowed: bool
+    groupSizeHint: string
     importBot: action
     importDraft: string
     labelDraft: string
@@ -295,7 +304,7 @@ component BotDialogs
       column gap=12
         text "New group chat" font-size=17 font-weight=600 role="heading" aria-level=2
         input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=botProfile.nameCharacters min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
-        text "Pick two to six bots. Each reads what you write here and answers in its own name." font-size=13 color="text.secondary" testId="new-group-hint"
+        text groupSizeHint font-size=13 color="text.secondary" testId="new-group-hint"
         scroll overflow-y="auto" max-height=groupListRoom testId="new-group-list"
           column gap=4
             for r in groupCandidates key=r.id
@@ -307,7 +316,7 @@ component BotDialogs
         row gap=8 justify-content="flex-end"
           button commandfor="new-group" command="close" buttonStyle="bordered" testId="new-group-cancel"
             text "Cancel"
-          button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
+          button press=createGroup disabled=(not groupSizeAllowed) buttonStyle="bordered-prominent" testId="new-group-create"
             text `Create with ${groupPicked.length} ${groupPicked.length == 1 ? "bot" : "bots"}`
     dialog id="import-bot" aria-label="Import a bot" padding=24 border-radius="radius.float" max-width="26rem" width="100%"
       ::backdrop

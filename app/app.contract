@@ -273,6 +273,8 @@ component App
     grabReleased
     groupCandidates
     groupListRoom
+    groupSizeAllowed
+    groupSizeHint
     groupName
     groupPick
     groupPicked

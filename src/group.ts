@@ -16,8 +16,6 @@ import { chatName, PersonChat, pictureOf } from "./person-chat.ts";
 import { type BotPicture, MAIN_BOT_NAME, MAIN_BOT_PICTURE } from "./bot-identity.ts";
 import {
   BOT_POST_KIND,
-  MAX_GROUP_BOTS,
-  MIN_GROUP_BOTS,
   GROUP_RELAY_KIND,
   PERSON_INPUT_KIND,
   ROOT_CONVERSATION_ID,
@@ -35,7 +33,7 @@ import {
  * but the person, so bots that keep answering each other stop after one exchange.
  */
 export const POST_TO_GROUP_TOOL_NAME = "post_to_group";
-export { BOT_POST_KIND, botPost, MAX_GROUP_BOTS, MIN_GROUP_BOTS };
+export { BOT_POST_KIND, botPost };
 /** What a member reads first: the group, and how far the message has come. */
 export const GROUP_PREFIX = "[group";
 /**
