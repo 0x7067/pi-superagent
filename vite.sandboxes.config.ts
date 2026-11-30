@@ -1,5 +1,5 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import { installedRuntimeCatalog } from "./scripts/nimbus-runtime-catalog.mjs";
@@ -11,15 +11,14 @@ const UNUSED_NIMBUS_ASSETS = new Set(["opencode"]);
 /** The sandbox Worker's public directory: Nimbus's assets alone, copied in before each build and dev server. */
 const PUBLIC = resolve(".wrangler/sandboxes-public");
 
-/** Stage the pinned Python package without storing its binaries in Git. */
-function stagePythonFallback() {
-  const { assets, bytes, key, pin } = installedRuntimeCatalog("python-fallback");
-  const config = readFileSync("wrangler.sandboxes.jsonc", "utf8");
-  const pins = [...config.matchAll(/"NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256": "([a-f0-9]{64})"/gu)];
-  if (pins.length !== 2 || pins.some(([, value]) => value !== pin)) {
-    throw new Error("Python fallback catalog pin in wrangler.sandboxes.jsonc must match " + pin);
-  }
+/** Digest of the reviewed Python fallback catalog packaged in both sandbox deployments. */
+const PYTHON_FALLBACK_CATALOG_PIN =
+  "0e643d4309e482c3cc53f858127213b412bd2e7d65d4247054df8c0cecddb5dd";
 
+type RuntimeCatalog = ReturnType<typeof installedRuntimeCatalog>;
+
+/** Stage the pinned Python package without storing its binaries in Git. */
+function stagePythonFallback({ assets, bytes, key }: RuntimeCatalog) {
   const destination = (key: string) => {
     const path = join(PUBLIC, "_assets", "runtime-fallback", key);
     mkdirSync(dirname(path), { recursive: true });
@@ -34,7 +33,7 @@ function stagePythonFallback() {
  * Its package also says it has no side effects, but the module that registers its supervisor at startup does: the
  * build keeps it, and fails when it is gone.
  */
-function nimbus(): Plugin {
+function nimbus(fallback: RuntimeCatalog): Plugin {
   return {
     name: "nimbus",
     enforce: "pre",
@@ -45,7 +44,7 @@ function nimbus(): Plugin {
         filter: (path) =>
           !UNUSED_NIMBUS_ASSETS.has(relative(NIMBUS_ASSETS, path).split(sep)[0] ?? ""),
       });
-      stagePythonFallback();
+      stagePythonFallback(fallback);
     },
     transform(code, id) {
       if (
@@ -74,6 +73,10 @@ function nimbus(): Plugin {
 export default defineConfig(({ command }) => {
   // The dev server is the sandboxes of the local `env.verify` agent; a build names its target itself.
   if (command === "serve") process.env.CLOUDFLARE_ENV ??= "verify";
+  const fallback = installedRuntimeCatalog("python-fallback");
+  if (fallback.pin !== PYTHON_FALLBACK_CATALOG_PIN) {
+    throw new Error("The reviewed Python fallback catalog pin must match " + fallback.pin);
+  }
   return {
     publicDir: PUBLIC,
     build: {
@@ -91,8 +94,14 @@ export default defineConfig(({ command }) => {
     },
     // No inspector: `pnpm dev` starts this beside the agent's dev server, which takes the inspector port.
     plugins: [
-      nimbus(),
-      cloudflare({ configPath: "./wrangler.sandboxes.jsonc", inspectorPort: false }),
+      nimbus(fallback),
+      cloudflare({
+        configPath: "./wrangler.sandboxes.jsonc",
+        inspectorPort: false,
+        config: ({ vars }) => ({
+          vars: { ...vars, NIMBUS_RUNTIME_FALLBACK_CATALOG_SHA256: fallback.pin },
+        }),
+      }),
     ],
     // Nimbus's isolates call the dev server under this name.
     server: { allowedHosts: ["nimbus-internal.invalid"] },
