@@ -1,3 +1,4 @@
+import { objectField } from "./record.ts";
 import { noStoreJson as reply } from "./http-response.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
@@ -617,8 +618,7 @@ async function parseApp(
   if (part === "refresh") return { op: "refresh-app", app };
   const input = await body();
   if (part === "tools") {
-    const off: unknown =
-      typeof input === "object" && input !== null ? Reflect.get(input, "off") : undefined;
+    const off = objectField(input, "off");
     if (!Array.isArray(off) || off.some((name) => typeof name !== "string"))
       return { status: 400, error: "Name the tools that stay off" };
     return { op: "set-tools", app, off: off as string[] };
@@ -725,8 +725,7 @@ async function parse(
     if (method !== "POST") return { status: 405, error: "Method not allowed" };
     const input = await body();
     const fields = strings(input, "signingSecret");
-    const bot: unknown =
-      typeof input === "object" && input !== null ? Reflect.get(input, "bot") : undefined;
+    const bot = objectField(input, "bot");
     if (
       fields === undefined ||
       (bot !== undefined && (typeof bot !== "number" || !Number.isSafeInteger(bot))) ||
@@ -814,7 +813,7 @@ async function parse(
     };
   }
   if (collection === "forms" && id !== undefined && action === undefined) {
-    if (typeof input === "object" && input !== null && Reflect.get(input, "decline") === true)
+    if (objectField(input, "decline") === true)
       return { op: "answer-form", id, by, answer: { decline: true } };
     const login = strings(input, "username", "password", "totp");
     if (login?.password !== undefined)

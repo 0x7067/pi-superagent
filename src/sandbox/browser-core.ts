@@ -1,4 +1,5 @@
 import { decodeBase64 } from "../base64.ts";
+import { objectField } from "../record.ts";
 /**
  * The workspace's browser, apart from Cloudflare (ADR 0001): a Chrome in a container that stops when nobody uses it,
  * whose profile (sign-ins, cookies, local storage) outlives the container because this object keeps it.
@@ -528,8 +529,7 @@ export class BrowserCore {
         const shot = await this.#cdp(await this.#screen(bot), "Page.captureScreenshot", {
           format: "png",
         });
-        const data =
-          typeof shot === "object" && shot !== null ? Reflect.get(shot, "data") : undefined;
+        const data = objectField(shot, "data");
         if (typeof data !== "string") throw new Error("Chrome took no picture of the page");
         return decodeBase64(data);
       }),
@@ -551,8 +551,7 @@ export class BrowserCore {
           format: "jpeg",
           quality: 70,
         });
-        const data =
-          typeof shot === "object" && shot !== null ? Reflect.get(shot, "data") : undefined;
+        const data = objectField(shot, "data");
         return typeof data === "string" ? decodeBase64(data) : undefined;
       } catch {
         // A Chrome that is starting, closing or hung has no picture to give; the preview says so and looks again.

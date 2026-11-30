@@ -1,3 +1,4 @@
+import { objectField } from "./record.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -96,9 +97,6 @@ export const MAX_OPEN_FORMS = 10;
 /** How long a form waits for its person. */
 export const FORM_WAIT_MS = 24 * 60 * 60 * 1000;
 const MAX_FIELD_CHARACTERS = 1_024;
-
-const field = (value: unknown, key: string): unknown =>
-  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 
 /** A site as the vault keys it: the host of a URL or a bare host name. */
 export function vaultSite(input: string): string {
@@ -334,8 +332,8 @@ async function fillField(
 ): Promise<{ readonly off: string } | { readonly filled: boolean }> {
   // `site` first: the argument is a JSON object literal whose shape the tests read back.
   const argument = JSON.stringify({ site, field: name, value });
-  const answer = field(
-    field(
+  const answer = objectField(
+    objectField(
       await cdp.send("Runtime.evaluate", {
         expression: `(${FILL_SCRIPT})(${argument})`,
         returnByValue: true,
@@ -345,9 +343,9 @@ async function fillField(
     ),
     "value",
   );
-  const off = field(answer, "off");
+  const off = objectField(answer, "off");
   if (typeof off === "string") return { off };
-  return { filled: field(answer, "filled") === true };
+  return { filled: objectField(answer, "filled") === true };
 }
 
 /**

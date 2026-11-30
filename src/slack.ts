@@ -1,3 +1,4 @@
+import { objectField } from "./record.ts";
 import { AppRefusal } from "./app-refusal.ts";
 import { hex, sha256Hex } from "./crypto.ts";
 import type { Signer } from "./apps.ts";
@@ -186,22 +187,19 @@ export type SlackEnvelope =
   | { readonly kind: "message"; readonly message: SlackMessage }
   | { readonly kind: "ignored"; readonly reason: string };
 
-const field = (value: unknown, key: string): unknown =>
-  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
-
 const stringField = (value: unknown, key: string): string | undefined => {
-  const found = field(value, key);
+  const found = objectField(value, key);
   return typeof found === "string" && found !== "" ? found : undefined;
 };
 
 /** The app's own bot user, as the event's authorizations name it: its mentions and its own messages are not news. */
 const botUsers = (envelope: unknown): Set<string> => {
-  const authorizations = field(envelope, "authorizations");
+  const authorizations = objectField(envelope, "authorizations");
   const users = new Set<string>();
   if (!Array.isArray(authorizations)) return users;
   for (const each of authorizations) {
     const user = stringField(each, "user_id");
-    if (user !== undefined && field(each, "is_bot") === true) users.add(user);
+    if (user !== undefined && objectField(each, "is_bot") === true) users.add(user);
   }
   return users;
 };
@@ -229,11 +227,11 @@ export function readSlackEnvelope(body: string): SlackEnvelope {
   if (type !== "event_callback") return { kind: "ignored", reason: `a ${type ?? "nameless"} call` };
   const eventId = stringField(envelope, "event_id");
   const team = stringField(envelope, "team_id");
-  const event = field(envelope, "event");
+  const event = objectField(envelope, "event");
   const eventType = stringField(event, "type");
   if (eventId === undefined || team === undefined || eventType === undefined)
     return { kind: "ignored", reason: "an event without its id, team or type" };
-  if (field(envelope, "is_ext_shared_channel") === true)
+  if (objectField(envelope, "is_ext_shared_channel") === true)
     return { kind: "ignored", reason: "a Slack Connect channel" };
   const via =
     eventType === "app_mention"
@@ -586,7 +584,7 @@ export async function postSlackReply(
     }),
   );
   const body: unknown = await response.json().catch(() => undefined);
-  if (response.ok && field(body, "ok") === true) return { ok: true };
+  if (response.ok && objectField(body, "ok") === true) return { ok: true };
   // Slack's rate limit (429, with Retry-After in seconds) and its own failures (5xx) pass: the post is tried again.
   const retryAfter = response.headers.get("Retry-After") ?? "";
   const delay = /^\d+(?:\.\d+)?$/u.test(retryAfter) ? Number(retryAfter) * 1_000 : NaN;

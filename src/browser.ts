@@ -1,3 +1,4 @@
+import { objectField } from "./record.ts";
 import { encodeBase64 } from "./base64.ts";
 import { noStoreJson } from "./http-response.ts";
 import { bool, lit, obj, opt, str } from "@earendil-works/pi-schema";
@@ -13,9 +14,6 @@ import type { LoginBrowser } from "./vault.ts";
 import { IDENTITY_HEADER } from "./auth.ts";
 import type { DemonstrationInput, DemonstrationResult } from "./teach.ts";
 import { MAX_DEMONSTRATION_DESCRIPTION, MAX_DEMONSTRATION_MS } from "./teaching-policy.ts";
-
-const field = (value: unknown, key: string): unknown =>
-  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 
 /**
  * The browser half of the workspace's computer (ADR 0001), as the agent sees it: the sandbox Worker's
@@ -267,7 +265,7 @@ export type BrowserTeacher = {
 /** The bot a request names in its body's `chat`, the main one by default. */
 async function chatOf(request: Request): Promise<{ readonly body: unknown; readonly bot: number }> {
   const body: unknown = await request.json().catch(() => ({}));
-  const chat = Number(field(body, "chat"));
+  const chat = Number(objectField(body, "chat"));
   return { body, bot: Number.isSafeInteger(chat) && chat >= 1 ? chat : ROOT_CONVERSATION_ID };
 }
 
@@ -321,7 +319,9 @@ export async function browserRoute(
   if (rest === "record/stop" && request.method === "POST") {
     const { body, bot } = await chatOf(request);
     const description =
-      typeof field(body, "description") === "string" ? String(field(body, "description")) : "";
+      typeof objectField(body, "description") === "string"
+        ? String(objectField(body, "description"))
+        : "";
     if (description.length > MAX_DEMONSTRATION_DESCRIPTION)
       return noStoreJson(
         {
@@ -331,7 +331,7 @@ export async function browserRoute(
         400,
       );
     // The page names the demonstration it shows: one another page started since is not this one to save.
-    const named = field(body, "startedAt");
+    const named = objectField(body, "startedAt");
     const stopped = await stub.stopRecording(
       typeof named === "number" && Number.isFinite(named) ? named : undefined,
     );
@@ -356,7 +356,7 @@ export async function browserRoute(
     // no bot is told. One started since, on another page, stays. A Cancel pressed twice, or for a demonstration already
     // gone, answers the same, so it never fails.
     const { body } = await chatOf(request);
-    const startedAt = field(body, "startedAt");
+    const startedAt = objectField(body, "startedAt");
     if (typeof startedAt !== "number" || !Number.isFinite(startedAt))
       return noStoreJson(
         { ok: false, error: "Name the recording to cancel by when it started" },
