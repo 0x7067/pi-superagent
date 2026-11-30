@@ -71,12 +71,23 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
 
   write("app/data/unmounted.ts", 'export { durationMs } from "../../src/teaching-policy.ts";');
   write("app/data/unmounted-type.ts", 'export type View = import("/src/worker.ts").View;');
+  write("app/data/unmounted-js.ts", 'import "../../src/client/view.js";');
+  write("app/data/unmounted-mjs.ts", 'void import("../../src/client/portable.mjs");');
+  write("src/client/portable.mts", "export const portable = true;");
   const unmounted = check();
   assert.equal(unmounted.status, 1, unmounted.stderr);
   assert.match(unmounted.stderr, /app\/data\/unmounted\.ts.*Exact source mount/);
   assert.match(unmounted.stderr, /app\/data\/unmounted-type\.ts.*Exact source mount/);
+  assert.match(unmounted.stderr, /app\/data\/unmounted-js\.ts.*Exact source mount/);
+  assert.match(unmounted.stderr, /app\/data\/unmounted-mjs\.ts.*Exact source mount/);
+  rmSync(resolve(root, "app/data/unmounted-js.ts"));
+  rmSync(resolve(root, "app/data/unmounted-mjs.ts"));
   rmSync(resolve(root, "app/data/unmounted.ts"));
   rmSync(resolve(root, "app/data/unmounted-type.ts"));
+  write("app/data/mounted-js.ts", 'import "../shared/client/view.js";');
+  write("app/data/mounted-mjs.ts", 'void import("../shared/client/portable.mjs");');
+  const mountedJavaScript = check();
+  assert.equal(mountedJavaScript.status, 0, mountedJavaScript.stderr);
 
   write("src/worker-view.ts", 'export const view = () => import("../app/app.ts");');
   write("test/app-fixture.test.ts", 'import type { Test } from "../app/server/fixture.ts";');

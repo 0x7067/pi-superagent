@@ -85,10 +85,12 @@ export function localImportTargets(file, specifier, mounts, kind) {
   }
   const extension = posix.extname(target);
   const typeOnly = kind === "type";
-  if (typeOnly && /^\.[cm]?js$/u.test(extension)) {
+  if (/^\.[cm]?js$/u.test(extension)) {
     const base = target.slice(0, -extension.length);
     const typed = extension.replace(/js$/u, "ts");
-    return [base + typed, `${base}.d${typed}`, target];
+    const source = base + typed;
+    // TypeScript looks for types first. Vite prefers a real JavaScript file, then its TypeScript source.
+    return typeOnly ? [source, `${base}.d${typed}`, target] : [target, source];
   }
   if (extension !== "") return [target];
   return [
