@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { objectField } from "./record.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
@@ -595,7 +596,7 @@ export async function relaunchCommandServers(
   computer: SandboxPort,
   servers: readonly McpServer[],
   mcp: McpPort,
-  wait: (ms: number) => Promise<void> = pause,
+  wait: (ms: number) => Promise<void> = delay,
 ): Promise<string[]> {
   const host = computer.servers;
   const commands = servers.flatMap((server) => {
@@ -644,5 +645,3 @@ export type McpComputer = {
   /** How the Session waits between looks at a starting server; tests pass one that does not wait. */
   readonly wait?: (ms: number) => Promise<void>;
 };
-
-export const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

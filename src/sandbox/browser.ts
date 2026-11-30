@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import {
   BrowserCore,
@@ -200,8 +201,6 @@ function chunked(chunks: readonly Uint8Array[]): ReadableStream<Uint8Array> {
   });
 }
 
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
 /**
  * The bot a call names when it names none: the main chat's. Compatibility, to remove once no agent Worker from before
  * screens per bot runs: this Worker deploys before the agent's, and a rollback of the agent's leaves this one, so for a
@@ -253,7 +252,7 @@ export class BrowserComputer extends DurableObject<Env> {
       },
       stop: async () => {
         container.signal(15);
-        await Promise.race([container.monitor().catch(() => undefined), wait(STOP_GRACE_MS)]);
+        await Promise.race([container.monitor().catch(() => undefined), delay(STOP_GRACE_MS)]);
         if (container.running) await container.destroy("The browser did not stop in time");
       },
       exec: async (command, stdin) => {
