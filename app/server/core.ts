@@ -1,7 +1,12 @@
 // What every part of the fixture backend shares (fixture.ts says what the backend is): the mode the tests steer, the open
 // sockets and one frame out, and the shape of a feature (features/*.ts), which brings its routes, its commands, its part
 // of a scenario and its part of the session's snapshot.
-import type { CommandResult, ResultCommand } from "../../src/protocol.ts";
+import {
+  parseServerEventEnvelope,
+  type CommandResult,
+  type ResultCommand,
+} from "../../src/protocol.ts";
+import { isRecord } from "../../src/record.ts";
 
 export const PORT = Number(process.env.PORT ?? 4801);
 export const TOKEN = "pst_fixture";
@@ -57,7 +62,9 @@ export const sockets = new Set<Socket>();
 /** One frame out, unless the connection went silent: what a network that stops delivering does is drop frames, never close. */
 export const send = (socket: Socket, value: unknown): void => {
   if (socket.data.silent) return;
-  socket.send(JSON.stringify(value));
+  const frame = JSON.stringify(value);
+  if (isRecord(value) && value.type === "command.result") parseServerEventEnvelope(frame);
+  socket.send(frame);
 };
 
 /** How many commands of each type, and some requests, were read: GET /test/received/<type>/<n> reads it. */
