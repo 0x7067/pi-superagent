@@ -16,6 +16,7 @@ import {
   copyRecurrence,
   firstRunAt,
   nextRecurrenceRunAt,
+  MAX_RECURRENCE_INTERVAL,
   RECURRENCE_UNITS,
   parseRecurrence,
   type ScheduleRecurrence,
@@ -143,7 +144,7 @@ const recurrenceParameter = () =>
     obj({
       cadence: obj({
         unit: oneOf([...RECURRENCE_UNITS]),
-        interval: int({ minimum: 1, maximum: 10_000 }),
+        interval: int({ minimum: 1, maximum: MAX_RECURRENCE_INTERVAL }),
       }),
       timezone: str({
         minLength: 1,

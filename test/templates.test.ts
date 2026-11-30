@@ -1048,7 +1048,10 @@ describe("a stored template", () => {
       days: ["mon", "fri"],
       time: "08:30",
     };
+    const longest = { cadence: { unit: "hour", interval: 10_000 }, timezone: "UTC" };
     const invalid = [
+      { cadence: { unit: "hour", interval: 10_001 }, timezone: "UTC" },
+      { cadence: { unit: "hour", interval: Number.MAX_SAFE_INTEGER }, timezone: "UTC" },
       { ...valid, cadence: { unit: "year", interval: 1 }, days: undefined },
       { ...valid, cadence: { unit: "hour", interval: 1.5 }, days: undefined },
       { ...valid, cadence: { unit: "day", interval: 0 }, days: undefined },
@@ -1057,9 +1060,9 @@ describe("a stored template", () => {
     ];
     const template = parseTemplate({
       ...OLD_TEMPLATE,
-      routines: [...invalid.map(routine), routine(valid)],
+      routines: [...invalid.map(routine), routine(valid), routine(longest)],
     });
-    expect(template?.routines).toEqual([routine(valid)]);
+    expect(template?.routines).toEqual([routine(valid), routine(longest)]);
   });
 
   it("reads with its agent, and is no template when its agent does not hold together", () => {

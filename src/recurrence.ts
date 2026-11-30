@@ -70,6 +70,7 @@ export const isWeekdays = (value: unknown): value is Weekday[] =>
   value.every((day) => (WEEKDAYS as readonly unknown[]).includes(day));
 
 export const RECURRENCE_UNITS = ["minute", "hour", "day", "week", "month"] as const;
+export const MAX_RECURRENCE_INTERVAL = 10_000;
 
 type ScheduleCadence = {
   readonly unit: (typeof RECURRENCE_UNITS)[number];
@@ -112,8 +113,16 @@ export function parseRecurrence(value: unknown, source: "new" | "stored"): Parse
       ok: false,
       reason: `recurrence.cadence.unit must be one of ${RECURRENCE_UNITS.join(", ")}`,
     };
-  if (typeof interval !== "number" || !Number.isSafeInteger(interval) || interval < 1)
-    return { ok: false, reason: "recurrence.cadence.interval must be a positive integer" };
+  if (
+    typeof interval !== "number" ||
+    !Number.isInteger(interval) ||
+    interval < 1 ||
+    interval > MAX_RECURRENCE_INTERVAL
+  )
+    return {
+      ok: false,
+      reason: `recurrence.cadence.interval must be an integer from 1 to ${MAX_RECURRENCE_INTERVAL}`,
+    };
   if (unit === "minute" && interval < MIN_RECURRENCE_MINUTES)
     return {
       ok: false,
