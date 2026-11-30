@@ -1,6 +1,6 @@
 import { objectField } from "./record.ts";
 import { AppRefusal } from "./app-refusal.ts";
-import { hex, sha256Hex } from "./crypto.ts";
+import { hex, hmacSha256, sha256Hex } from "./crypto.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -147,16 +147,8 @@ export async function verifySlackSignature(
   if (timestamp === null || !/^\d{1,12}$/u.test(timestamp)) return "bad";
   if (signature === null || !/^v0=[0-9a-f]{64}$/u.test(signature)) return "bad";
   if (Math.abs(nowSeconds - Number(timestamp)) > MAX_SLACK_SKEW_SECONDS) return "stale";
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const expected = encoder.encode(
-    `v0=${hex(await crypto.subtle.sign("HMAC", key, encoder.encode(`v0:${timestamp}:${request.body}`)))}`,
-  );
+  const mac = await hmacSha256(secret, `v0:${timestamp}:${request.body}`);
+  const expected = encoder.encode(`v0=${hex(mac)}`);
   const presented = encoder.encode(signature);
   return expected.byteLength === presented.byteLength &&
     crypto.subtle.timingSafeEqual(expected, presented)

@@ -11,7 +11,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { sameSecret } from "./crypto.ts";
+import { hmacSha256, sameSecret } from "./crypto.ts";
 import { encodeBase64Url } from "./base64.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { isShareToken } from "./page-paths.ts";
@@ -516,27 +516,13 @@ export async function admitPageMessage(
 
 // --- Links -------------------------------------------------------------------------------------------------------
 
-const encoder = new TextEncoder();
-
-const hmac = async (key: string, message: string): Promise<string> => {
-  const cryptoKey = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(key),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(message)));
-  return encodeBase64Url(mac);
-};
-
 /**
  * A grant: `<item>.<expiry>.<signature>`, which opens one item until its expiry without the app's sign-in. The app's
  * sign-in mints it, so the private link's files load in a page that carries no credentials of the app.
  */
 export async function signGrant(key: string, item: string, now: number): Promise<string> {
   const expiry = now + GRANT_TTL_MS;
-  return `${item}.${expiry}.${await hmac(key, `${item}.${expiry}`)}`;
+  return `${item}.${expiry}.${encodeBase64Url(await hmacSha256(key, `${item}.${expiry}`))}`;
 }
 
 /** The item a capability opens: a share token, or a grant that is signed with `key` and not expired. */
@@ -554,7 +540,7 @@ export async function resolveCapability(
   if (parts.length !== 3 || library.key === "") return undefined;
   const [id, expiry, signature] = parts as [string, string, string];
   if (!/^\d+$/u.test(expiry) || Number(expiry) <= now) return undefined;
-  const expected = await hmac(library.key, `${id}.${expiry}`);
+  const expected = encodeBase64Url(await hmacSha256(library.key, `${id}.${expiry}`));
   if (expected.length !== signature.length) return undefined;
   return (await sameSecret(expected, signature))
     ? library.items.find((item) => item.id === id)
