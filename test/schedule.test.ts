@@ -7,14 +7,20 @@ import {
   fauxText,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import {
   createRegistry,
   defineExtension,
+  defineTask,
   Harness,
   hook,
+  LiveDoc,
   MemoryStorage,
+  type Storage,
   type TaskId,
 } from "@earendil-works/pi-durable";
+import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { describe, expect, it } from "vitest";
 import {
   daysLabel,
@@ -27,6 +33,7 @@ import {
 import { createAgent } from "../src/chat.ts";
 import { MUTE_CHECK_MS } from "../src/model-spend.ts";
 import { drain } from "./drain.ts";
+import { uniqueName } from "./names.ts";
 import {
   cancelInstruction,
   DeliverScheduledInstruction,
@@ -79,7 +86,11 @@ const wordsIn = (message: Message): string => {
 
 describe("scheduled instructions", () => {
   /** A session that carries out scheduled instructions, with a clock the test moves to reach a waiting deadline. */
-  const openScheduledSession = async (responses: AssistantMessage[]) => {
+  const openScheduledSession = async (
+    responses: Parameters<ReturnType<typeof fauxProvider>["setResponses"]>[0],
+    storage: Storage = new MemoryStorage(),
+    delivery = DeliverScheduledInstruction,
+  ) => {
     const faux = fauxProvider();
     faux.setResponses(responses);
     const models = createModels();
@@ -88,16 +99,12 @@ describe("scheduled instructions", () => {
     registry.install(
       defineExtension({
         name: "schedule",
-        tasks: [DeliverScheduledInstruction],
+        tasks: [delivery],
         tools: [scheduleTool, nothingToReportTool],
       }),
     );
     let clock = NOW;
-    const harness = await Harness.open(
-      new MemoryStorage(),
-      { models, registry, now: () => clock },
-      context,
-    );
+    const harness = await Harness.open(storage, { models, registry, now: () => clock }, context);
     const root = await harness.root(context);
     await root.configure(
       {
@@ -116,7 +123,7 @@ describe("scheduled instructions", () => {
       root.commit(
         (tx) =>
           tx.createTask(
-            DeliverScheduledInstruction,
+            delivery,
             { conversationId: root.id, runAt: NOW - 1, ...scheduled },
             { ownership: { kind: "conversation" }, background: true },
           ),
@@ -138,6 +145,159 @@ describe("scheduled instructions", () => {
     };
     return { harness, root, deliver, followUpOf, reach };
   };
+
+  it.each([false, true])(
+    "settles a routine queued behind another generation once (legacy submission %s)",
+    async (legacy) => {
+      const earlierAnswer = Promise.withResolvers<void>();
+      const routineStarted = Promise.withResolvers<void>();
+      const routineAnswer = Promise.withResolvers<void>();
+      const world = await openScheduledSession([
+        async () => {
+          await earlierAnswer.promise;
+          return fauxAssistantMessage([fauxText("First turn complete.")]);
+        },
+        async () => {
+          routineStarted.resolve();
+          await routineAnswer.promise;
+          return fauxAssistantMessage([fauxText("Check complete.")]);
+        },
+      ]);
+      const id = "schedule:in-flight";
+      const instruction = "Check the delivery once";
+      const previousInstruction = "Finish my earlier request";
+      try {
+        await world.root.submit({ type: "input", content: previousInstruction }, context);
+        if (legacy) {
+          await world.root.submit(
+            { type: "input", content: instruction, requestId: id, whenBusy: "followUp" },
+            context,
+          );
+        }
+        const task = await world.deliver({ id, instruction });
+        world.harness.resume();
+        const waitingState = () => world.harness.getTask(task, context).then((task) => task?.state);
+        await expect.poll(waitingState).toMatchObject({
+          status: legacy ? "waiting" : "sleeping",
+          checkpoint: { phase: "deliver" },
+        });
+        const firstWait = await waitingState();
+        expect(world.harness.wake().at).toBeUndefined();
+
+        earlierAnswer.resolve();
+        await routineStarted.promise;
+        await expect
+          .poll(async () => {
+            const state = await waitingState();
+            if (firstWait?.status !== "waiting") return state?.status === "sleeping";
+            return state?.status === "waiting" && state.on.some((id) => !firstWait.on.includes(id));
+          })
+          .toBe(true);
+        expect(world.harness.wake().at).toBeUndefined();
+
+        routineAnswer.resolve();
+        const receipt = await world.harness.waitForTask(task, context);
+        expect(receipt.state.outcome.status).toBe("completed");
+        const messages = (await world.root.context(context)).messages;
+        const inputs = messages.filter((message) => message.role === "user").map(wordsIn);
+        expect(inputs).toEqual([previousInstruction, expect.stringContaining(instruction)]);
+        expect(messages.filter((message) => message.role === "assistant").map(wordsIn)).toEqual([
+          "First turn complete.",
+          "Check complete.",
+        ]);
+        expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+      } finally {
+        earlierAnswer.resolve();
+        routineAnswer.resolve();
+        await world.harness.close(context);
+      }
+    },
+  );
+
+  it("finishes a pre-upgrade routine stored as waiting for a generation after reopening", async () => {
+    const definition = DeliverScheduledInstruction.definition;
+    const priorDelivery = defineTask({
+      ...definition,
+      phases: {
+        ...definition.phases,
+        deliver: async (task, runtime, context) => {
+          await runtime.commit(async (tx) => {
+            const live = await tx.doc(LiveDoc, task.input.conversationId);
+            if (live.run === undefined) throw new Error("The legacy input must be running");
+            return {
+              status: "waiting",
+              checkpoint: task.state.checkpoint,
+              on: [live.run.taskId],
+              policy: "allSettled",
+            };
+          }, context);
+        },
+      },
+    });
+    const id = "schedule:before-upgrade";
+    const instruction = "Finish the pre-upgrade check";
+    await runInDurableObject(
+      env.SESSIONS.getByName(uniqueName("schedule-upgrade")),
+      async (_instance, state) => {
+        await state.blockConcurrencyWhile(async () => {});
+        const started = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<void>();
+        const first = await openScheduledSession(
+          [
+            async () => {
+              started.resolve();
+              await answer.promise;
+              return fauxAssistantMessage([fauxText("Closed instance must not deliver.")]);
+            },
+          ],
+          await openDurableObjectSqliteStorage(state.storage),
+          priorDelivery,
+        );
+        const admission = await first.root.submit(
+          { type: "input", content: instruction, requestId: id },
+          context,
+        );
+        const task = await first.deliver({ id, instruction });
+        first.harness.resume();
+        try {
+          await started.promise;
+          await expect
+            .poll(async () => (await first.harness.getTask(task, context))?.state)
+            .toMatchObject({ status: "waiting", checkpoint: { phase: "deliver" } });
+        } finally {
+          const closing = first.harness.close(context);
+          answer.resolve();
+          await closing;
+        }
+
+        const second = await openScheduledSession(
+          [fauxAssistantMessage([fauxText("Recovered once.")])],
+          await openDurableObjectSqliteStorage(state.storage),
+        );
+        try {
+          const receipt = await second.harness.waitForTask(task, context);
+          expect(receipt.state.outcome.status).toBe("completed");
+          const after = await second.harness.commit(
+            (tx) => tx.submissionByRequest(second.root.id, id),
+            context,
+          );
+          expect(after).toMatchObject({ id: admission.id, status: "done" });
+          const messages = (await second.root.context(context)).messages;
+          expect(messages.filter((message) => message.role === "user").map(wordsIn)).toEqual([
+            instruction,
+          ]);
+          expect(messages.filter((message) => message.role === "assistant").map(wordsIn)).toEqual([
+            "Recovered once.",
+          ]);
+          expect(await second.harness.snapshot(ScheduleDeliveries, context)).toEqual({
+            active: [],
+          });
+        } finally {
+          await second.harness.close(context);
+        }
+      },
+    );
+  });
 
   it("lets a scheduled check schedule one follow-up, and runs it at its own deadline", async () => {
     const world = await openScheduledSession([

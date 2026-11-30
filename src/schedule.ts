@@ -29,7 +29,7 @@ import {
   scheduledDeadlineWords,
 } from "./recurrence.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
-import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
+import { submitTaskInput } from "./task-submission.ts";
 import { runWorkflow, type WorkGateHooks, workGate, type WorkflowOutcome } from "./workflows.ts";
 
 /** Durable input of one scheduled delivery. */
@@ -364,18 +364,15 @@ export const DeliverScheduledInstruction = defineTask<
         if (ran?.kind === "silent") {
           ended = { outcome: "succeeded" };
         } else if (conversation !== undefined) {
-          const submission = await conversation.submit(
+          const settled = await submitTaskInput(
+            runtime,
+            conversation,
             {
               type: "input",
               content: formatScheduledInstruction(task.input) + workflowNote(task.input, ran),
               requestId: task.input.id,
               whenBusy: "followUp",
             },
-            context,
-          );
-          const settled = await waitForSubmissionCheckpoint(
-            runtime,
-            submission.id,
             task.state.checkpoint,
             context,
           );

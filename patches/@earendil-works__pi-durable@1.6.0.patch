@@ -1,43 +1,3 @@
-diff --git a/dist/harness/submission-checkpoint.d.ts b/dist/harness/submission-checkpoint.d.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..7d624cf91d113cef6e1cc076bc9758d5fb4201ea
---- /dev/null
-+++ b/dist/harness/submission-checkpoint.d.ts
-@@ -0,0 +1,7 @@
-+import type { Context } from "@earendil-works/chord/context";
-+import type { SettledSubmissionRecord } from "./types.ts";
-+import type { SubmissionId, TaskRuntime } from "../types.ts";
-+/** Return the settled submission, or commit a durable checkpoint for the calling task and return undefined. */
-+export declare function waitForSubmissionCheckpoint<I, S, R, H extends object>(
-+    runtime: TaskRuntime<I, S, R, H>, submissionId: SubmissionId, checkpoint: S, context: Context,
-+): Promise<SettledSubmissionRecord | undefined>;
-diff --git a/dist/harness/submission-checkpoint.js b/dist/harness/submission-checkpoint.js
-new file mode 100644
-index 0000000000000000000000000000000000000000..0469a44eef52304b7b4c8a978ffdbc205cec7cdb
---- /dev/null
-+++ b/dist/harness/submission-checkpoint.js
-@@ -0,0 +1,21 @@
-+import { LiveDoc } from "./live.js";
-+
-+/** Return the settled submission, or commit a durable checkpoint for the calling task and return undefined. */
-+export async function waitForSubmissionCheckpoint(runtime, submissionId, checkpoint, context) {
-+    let settled;
-+    await runtime.commit(async (tx) => {
-+        const record = await tx.submission(submissionId);
-+        if (record === undefined)
-+            throw new Error(`Submission ${submissionId} does not exist`);
-+        if (record.status === "done" || record.status === "unanswered") {
-+            settled = record;
-+            return undefined;
-+        }
-+        const generation = (await tx.doc(LiveDoc, record.conversationId)).run?.taskId;
-+        // A queued submission can outlive a failed run. Keep the task dormant until the inbox can make progress.
-+        if (generation === undefined)
-+            return { status: "sleeping", checkpoint, until: runtime.now() + 1000 };
-+        return { status: "waiting", checkpoint, on: [generation], policy: "allSettled" };
-+    }, context);
-+    return settled;
-+}
 diff --git a/dist/harness/transcript.d.ts b/dist/harness/transcript.d.ts
 index d10161a26bed6ecb263f8887e44e4ac6fca811bb..8e7761cd5af6bebe17811bb211553ff5d177f849 100644
 --- a/dist/harness/transcript.d.ts
@@ -329,39 +289,30 @@ index cd14816d10b350d4f621bbfeb930466a1dd891b1..847dda76ee176dc53c9f354117d9e0fd
 -//# sourceMappingURL=transcript.js.map
 \ No newline at end of file
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 01315042a755c9225fd17cf5d31442e51c8afe81..7f7b63dd861488c07696f61ec4901be11c742355 100644
+index 01315042a755c9225fd17cf5d31442e51c8afe81..4484f17d7ace807621cce137e5a953eb8dc87fa9 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -3,3 +3,3 @@
+@@ -1,7 +1,7 @@
+ export type { NativeWatchCall, WatchCall, WatchEnd, WatchHandle } from "@earendil-works/chord/watch";
+ export { defineDoc, defineDocFamily } from "./documents.ts";
  export { AssistantEntry, CompactionEntry, defineEntry, ResetEntry, SystemEntry, ToolResultEntry, UserEntry, } from "./entries.ts";
 -export { ConversationBusy, ConversationIdle, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.ts";
 +export { ConversationBusy, ConversationIdle, errorMessage, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.ts";
  export { AgentDoc, configure, DEFAULT_COMPACTION_POLICY, DEFAULT_PROGRESS_POLICY, DEFAULT_RESTART_LIMIT, DEFAULT_RETRY_POLICY, } from "./harness/agent.ts";
-@@ -16,6 +16,7 @@ export type { BlockedReason } from "./harness/scheduler.ts";
- export type { TaskGraph, TaskGraphNode, TaskGraphState, TaskGraphWatch } from "./harness/task-graph.ts";
- export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.ts";
- export { NestedCallDoc, type NestedCallState, ToolTask, type ToolTaskCheckpoint, type ToolTaskInput, type ToolTaskResult, } from "./harness/tool.ts";
-+export { waitForSubmissionCheckpoint } from "./harness/submission-checkpoint.ts";
- export { ConversationTranscript, type ConversationTranscriptOptions, type EntryLoader, type TranscriptItem, type TranscriptView, } from "./harness/transcript.ts";
- export type { AfterFailedRun, AfterToolsDecision, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, HookTask, InputEntry, InputSubmissionDraft, ModelRef, NestedToolCall, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolNamespace, ToolPark, ToolRegistration, UserInput, Wake, Wrap, YieldDecision, } from "./harness/types.ts";
- export { UsageDoc, type UsageState } from "./harness/usage.ts";
+ export { type CompactionCheckpoint, type CompactionInput, CompactionTask, type SummaryRequest, } from "./harness/compaction.ts";
+ export { defineExtension, defineTool, hook, hookTask, section, wrapSection, wrapTool } from "./harness/define.ts";
 diff --git a/dist/index.js b/dist/index.js
-index 44f61dbb91df94b18dfffd7180be7be6aa185971..21288f1cbe3588c6e17204012bd757e1bcfeaaed 100644
+index 44f61dbb91df94b18dfffd7180be7be6aa185971..c059118d9d7805da11274ac2dd72989a6e1fcc3a 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -2,3 +2,3 @@
+@@ -1,6 +1,6 @@
+ export { defineDoc, defineDocFamily } from "./documents.js";
  export { AssistantEntry, CompactionEntry, defineEntry, ResetEntry, SystemEntry, ToolResultEntry, UserEntry, } from "./entries.js";
 -export { ConversationBusy, ConversationIdle, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.js";
 +export { ConversationBusy, ConversationIdle, errorMessage, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.js";
  export { AgentDoc, configure, DEFAULT_COMPACTION_POLICY, DEFAULT_PROGRESS_POLICY, DEFAULT_RESTART_LIMIT, DEFAULT_RETRY_POLICY, } from "./harness/agent.js";
-@@ -13,6 +13,7 @@ export { createRegistry } from "./harness/registry.js";
- export { registryReader } from "./harness/registry-reader.js";
- export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.js";
- export { NestedCallDoc, ToolTask, } from "./harness/tool.js";
-+export { waitForSubmissionCheckpoint } from "./harness/submission-checkpoint.js";
- export { ConversationTranscript, } from "./harness/transcript.js";
- export { UsageDoc } from "./harness/usage.js";
- export { createSession } from "./session/session.js";
+ export { CompactionTask, } from "./harness/compaction.js";
+ export { defineExtension, defineTool, hook, hookTask, section, wrapSection, wrapTool } from "./harness/define.js";
 diff --git a/dist/storage/sqlite/conversation-removal.js b/dist/storage/sqlite/conversation-removal.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..fc73ccd9131aa9673c767c3b2f5c031cfade10f3
