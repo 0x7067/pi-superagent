@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { writeSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 
@@ -19,6 +20,7 @@ if (stalled !== undefined) {
   let now = start;
 
   Object.defineProperty(Date, "now", { value: () => now });
+  process.on("exit", () => writeSync(1, `Minutes elapsed: ${(now - start) / minute}\n`));
   timers.setTimeout = async () => {
     now += minute;
   };
@@ -97,15 +99,20 @@ if (stalled !== undefined) {
     assert.match(result.stdout, new RegExp(`session: runs ${tag}`));
   });
 
-  for (const [phase, timeoutMessage] of [
-    ["CI", /CI still in_progress after 60 minutes/u],
-    ["deploy", /deploy still in_progress after 30 minutes/u],
-    ["session", /session still runs old-release/u],
+  for (const [phase, timeoutMessage, deadline] of [
+    ["CI", /CI still in_progress after 60 minutes/u, 60],
+    ["deploy", /deploy still in_progress after 30 minutes/u, 35 + 30],
+    ["session", /session still runs old-release/u, 35 + 25 + 60],
   ]) {
     test(`the deployment watcher times out when ${phase} remains pending`, () => {
       const result = watch(phase);
       assert.equal(result.status, 1, result.error?.message ?? result.stdout);
       assert.match(result.stderr, timeoutMessage);
+      const elapsed = Number(result.stdout.match(/^Minutes elapsed: (\d+)$/m)?.[1]);
+      assert.ok(
+        elapsed >= deadline && elapsed <= deadline + 1,
+        `Expected timeout at minute ${deadline} or the next poll, got ${elapsed}`,
+      );
     });
   }
 }
