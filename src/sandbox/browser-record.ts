@@ -1,4 +1,4 @@
-import { objectField } from "../record.ts";
+import { objectField, textOf } from "../record.ts";
 import { decodeBase64 } from "../base64.ts";
 /**
  * Teaching a task by demonstration (Grok Bot's "Teach a task",
@@ -156,8 +156,6 @@ type Target = {
   readonly openerId: string;
 };
 
-const text = (value: unknown): string => (typeof value === "string" ? value : "");
-
 /** One recording, on one DevTools connection. A connection that closes ends it; the sink keeps what it recorded. */
 export class DemonstrationRecorder {
   readonly #socket: DevtoolsSocket;
@@ -279,11 +277,11 @@ export class DemonstrationRecorder {
         this.#target(objectField(params, "targetInfo"));
         return;
       case "Target.targetDestroyed":
-        this.#pages.delete(text(objectField(params, "targetId")));
+        this.#pages.delete(textOf(objectField(params, "targetId")));
         return;
       case "Target.attachedToTarget": {
-        const sessionId = text(objectField(params, "sessionId"));
-        const targetId = text(objectField(objectField(params, "targetInfo"), "targetId"));
+        const sessionId = textOf(objectField(params, "sessionId"));
+        const targetId = textOf(objectField(objectField(params, "targetInfo"), "targetId"));
         if (sessionId === "" || targetId === "") return;
         this.#sessions.set(targetId, sessionId);
         void this.#instrument(sessionId);
@@ -291,12 +289,12 @@ export class DemonstrationRecorder {
       }
       case "Runtime.bindingCalled": {
         if (objectField(params, "name") !== BINDING) return;
-        const sessionId = text(objectField(message, "sessionId"));
+        const sessionId = textOf(objectField(message, "sessionId"));
         const targetId = [...this.#sessions].find(([, each]) => each === sessionId)?.[0];
         const page = targetId === undefined ? undefined : this.#pages.get(targetId);
         if (page !== undefined && this.#unnamed.delete(page.targetId) && /^https?:/u.test(page.url))
           this.#step({ kind: "page", at: this.#now(), url: page.url, title: page.title });
-        this.#action(text(objectField(params, "payload")), page?.url ?? "");
+        this.#action(textOf(objectField(params, "payload")), page?.url ?? "");
         return;
       }
     }
@@ -304,11 +302,11 @@ export class DemonstrationRecorder {
 
   #target(info: unknown): void {
     const target: Target = {
-      targetId: text(objectField(info, "targetId")),
-      type: text(objectField(info, "type")),
-      url: text(objectField(info, "url")),
-      title: text(objectField(info, "title")),
-      openerId: text(objectField(info, "openerId")),
+      targetId: textOf(objectField(info, "targetId")),
+      type: textOf(objectField(info, "type")),
+      url: textOf(objectField(info, "url")),
+      title: textOf(objectField(info, "title")),
+      openerId: textOf(objectField(info, "openerId")),
     };
     if (target.type !== "page" || target.targetId === "") return;
     const known = this.#pages.get(target.targetId);
@@ -356,9 +354,9 @@ export class DemonstrationRecorder {
     this.#pages.set(targetId, {
       targetId,
       type: "page",
-      url: text(objectField(info, "url")),
-      title: text(objectField(info, "title")),
-      openerId: text(objectField(info, "openerId")),
+      url: textOf(objectField(info, "url")),
+      title: textOf(objectField(info, "title")),
+      openerId: textOf(objectField(info, "openerId")),
     });
     void this.#call("Target.attachToTarget", { targetId, flatten: true });
   }
@@ -384,7 +382,7 @@ export class DemonstrationRecorder {
     const kind = objectField(reported, "kind");
     const raw = objectField(reported, "target");
     const target: StepTarget = {
-      tag: text(objectField(raw, "tag")).slice(0, 20) || "element",
+      tag: textOf(objectField(raw, "tag")).slice(0, 20) || "element",
       ...Object.fromEntries(
         (["role", "label", "name", "id", "type", "href"] as const).flatMap((key) => {
           const value = objectField(raw, key);
@@ -410,7 +408,7 @@ export class DemonstrationRecorder {
         ...(typeof value === "string" ? { value: value.slice(0, 200) } : {}),
       });
     } else if (kind === "key")
-      this.#step({ kind, at, url, target, key: text(objectField(reported, "key")).slice(0, 20) });
+      this.#step({ kind, at, url, target, key: textOf(objectField(reported, "key")).slice(0, 20) });
   }
 
   /** A picture of the tab, unless it has left `url` since: its picture is then the next page's. */

@@ -3,7 +3,8 @@ import { encodeBase64 } from "../shared/base64.ts";
 import type { Result, Sources } from "../app.contract.d.ts";
 import { ROOT_CONVERSATION_ID } from "../shared/protocol.ts";
 import { MAX_DEMONSTRATION_DESCRIPTION, MAX_DEMONSTRATION_MS } from "../shared/teaching-policy.ts";
-import { authorized, origin, scopeApi, textOf } from "./http.ts";
+import { authorized, origin, scopeApi } from "./http.ts";
+import { textOf } from "../shared/record.ts";
 
 /**
  * A still of the bot's screen for its details panel, as a picture the app shows inline: read with the person's own

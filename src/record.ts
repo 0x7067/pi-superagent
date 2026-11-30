@@ -7,3 +7,6 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export function objectField(value: unknown, key: string): unknown {
   return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
+
+/** Read a string value, with empty text for other input. */
+export const textOf = (value: unknown): string => (typeof value === "string" ? value : "");

@@ -24,6 +24,7 @@ import {
   type InstalledApp,
   MAX_ACCOUNTS_PER_APP,
   plain,
+  readApps,
   serverUrl,
   signInOf,
 } from "./apps.ts";
@@ -450,9 +451,7 @@ export async function startSignIn(
   start: SignInStart,
 ): Promise<{ readonly id: string; readonly url: string }> {
   const now = (host.now ?? Date.now)();
-  const app = ((await host.harness.snapshot(Apps, host.context))?.apps ?? []).find(
-    (each) => each.id === start.app,
-  );
+  const app = (await readApps(host.harness, host.context)).find((each) => each.id === start.app);
   if (app === undefined) throw new AppRefusal("No such app");
   const url = serverUrl(app, host.catalog);
   if (url === undefined || signInOf(app, host.catalog) !== "oauth")
@@ -693,9 +692,7 @@ export async function finishSignIn(host: OAuthHost, callback: Callback): Promise
       ...(spent.record === undefined ? {} : { record: spent.record }),
     };
   const record = spent.record;
-  const app = ((await host.harness.snapshot(Apps, host.context))?.apps ?? []).find(
-    (each) => each.id === record.app,
-  );
+  const app = (await readApps(host.harness, host.context)).find((each) => each.id === record.app);
   if (app === undefined)
     return { kind: "failed", record, error: "The app was removed while it signed in." };
   const failed = (error: string): CallbackOutcome => ({
@@ -920,9 +917,7 @@ export function oauthTokens(host: OAuthHost): TokenSource {
   const now = () => (host.now ?? Date.now)();
 
   const accountOf = async (signer: Signer) => {
-    const app = ((await host.harness.snapshot(Apps, host.context))?.apps ?? []).find(
-      (each) => each.id === signer.app,
-    );
+    const app = (await readApps(host.harness, host.context)).find((each) => each.id === signer.app);
     const account = app?.accounts.find((each) => each.id === signer.account);
     return { app, account };
   };

@@ -1,3 +1,4 @@
+import { utcDay } from "./utc-day.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { bool, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -225,13 +226,11 @@ const HEADINGS: Record<MemoryKind, string> = {
   log: "Log of your work, newest last",
 };
 
-const day = (at: number): string => new Date(at).toISOString().slice(0, 10);
-
 const lines = (notes: readonly MemoryNote[], kind: MemoryKind): string[] =>
   notes
     .filter((note) => note.kind === kind)
     .slice(kind === "log" ? -LOG_NOTES_SHOWN : 0)
-    .map((note) => `- [${note.id}] ${kind === "log" ? `${day(note.at)}: ` : ""}${note.text}`);
+    .map((note) => `- [${note.id}] ${kind === "log" ? `${utcDay(note.at)}: ` : ""}${note.text}`);
 
 /** The memory as the prompt shows it: the bot's notes by kind, then what every bot shares. */
 export function renderMemory(own: readonly MemoryNote[], shared: readonly MemoryNote[]): string {

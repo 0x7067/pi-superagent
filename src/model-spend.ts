@@ -1,3 +1,4 @@
+import { utcDay } from "./utc-day.ts";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import type { Models } from "@earendil-works/pi-ai/models";
 import type { WorkspaceSettings } from "./settings.ts";
@@ -132,7 +133,7 @@ export function ceilingSentence(ceiling: number, spent: number): string {
 export function weeklySentence(pool: number, spent: number, resetAt: number): string {
   return (
     `Model spend for the week used up this workspace's weekly pool ($${round(spent)} of $${round(pool)}): ` +
-    `work that needs a model is waiting until the pool resets on ${new Date(resetAt).toISOString().slice(0, 10)} at 00:00 UTC ` +
+    `work that needs a model is waiting until the pool resets on ${utcDay(resetAt)} at 00:00 UTC ` +
     "or until the pool is raised; a message you send here is still answered."
   );
 }
@@ -223,8 +224,6 @@ export type SpendWatch = {
  * when. A caller that only has to wait holds this, not the watch that decides it.
  */
 export type SpendGate = Pick<SpendWatch, "spend" | "work">;
-
-const utcDay = (at: number): string => new Date(at).toISOString().slice(0, 10);
 
 const nextUtcMidnight = (at: number): number => {
   const date = new Date(at);

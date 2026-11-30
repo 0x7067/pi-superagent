@@ -3,14 +3,20 @@ import { map, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
   defineExtension,
   type DocumentReader,
-  type Harness,
   section,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { extractWWWAuthenticateParams } from "@modelcontextprotocol/client";
 import { AppRefusal } from "./app-refusal.ts";
 import type { Outward } from "./outward.ts";
-import { Apps, appStatus, type InstalledApp, type Signer, serverUrl, signersOf } from "./apps.ts";
+import {
+  appStatus,
+  type InstalledApp,
+  readApps,
+  type Signer,
+  serverUrl,
+  signersOf,
+} from "./apps.ts";
 import { CATALOG, type CatalogEntry, catalogEntry, listedEntries } from "./catalog.ts";
 import { isLocalHost, MAX_FETCH_BYTES } from "./fetch.ts";
 import type { SecretBox } from "./secrets.ts";
@@ -623,7 +629,7 @@ export function createHttpRequestTool(config: ConnectorToolsConfig): ToolRegistr
       } catch {
         throw new Error(`"${args.url}" is not a full https:// URL`);
       }
-      const apps = (await api.snapshot(Apps, context))?.apps ?? [];
+      const apps = await readApps(api, context);
       const signers = signersOf(apps, catalog);
       const first = signerFor(signers, url);
       if (first === undefined) {
@@ -740,10 +746,6 @@ export function renderApps(
   );
 }
 
-async function readAppsSection(read: DocumentReader, context: Context) {
-  return [...((await read.snapshot(Apps, context))?.apps ?? [])];
-}
-
 /** Offer a catalog app's setup. Only a person can install it or start a sign-in. */
 function requestAppTool(catalog: readonly CatalogEntry[]): ToolRegistration {
   const listed = listedEntries(catalog);
@@ -758,7 +760,7 @@ function requestAppTool(catalog: readonly CatalogEntry[]): ToolRegistration {
         throw new AppRefusal(
           "Choose a listed app ID: " + (listed.map(({ id }) => id).join(", ") || "none"),
         );
-      const apps = await readAppsSection(api, context);
+      const apps = await readApps(api, context);
       if (
         apps.some((each) => each.catalog === entry.id && appStatus(each, catalog) === "connected")
       )
@@ -786,7 +788,7 @@ export function createConnectorExtension(config: ConnectorToolsConfig) {
       tools,
       sections: [
         section("connectors", async ({ read }, context) =>
-          renderApps(await readAppsSection(read, context), catalog),
+          renderApps(await readApps(read, context), catalog),
         ),
       ],
     }),
@@ -796,9 +798,9 @@ export function createConnectorExtension(config: ConnectorToolsConfig) {
 
 /** The workspace's signers as they are now. */
 export async function readSigners(
-  reader: Pick<Harness, "snapshot">,
+  reader: Pick<DocumentReader, "snapshot">,
   context: Context,
   catalog: readonly CatalogEntry[] = CATALOG,
 ): Promise<Signer[]> {
-  return signersOf((await reader.snapshot(Apps, context))?.apps ?? [], catalog);
+  return signersOf(await readApps(reader, context), catalog);
 }

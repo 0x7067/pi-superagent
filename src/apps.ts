@@ -1,5 +1,10 @@
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-durable";
+import {
+  defineDoc,
+  type DocumentReader,
+  type Harness,
+  type JsonObject,
+} from "@earendil-works/pi-durable";
 import { type CatalogEntry, catalogEntry } from "./catalog.ts";
 
 /**
@@ -348,7 +353,7 @@ export function serversOf(
 export const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 export async function readApps(
-  reader: Pick<Harness, "snapshot">,
+  reader: Pick<DocumentReader, "snapshot">,
   context: Context,
 ): Promise<InstalledApp[]> {
   return [...((await reader.snapshot(Apps, context))?.apps ?? [])];

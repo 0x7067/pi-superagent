@@ -12,6 +12,7 @@ import {
   MAX_ACCOUNTS_PER_APP,
   MAX_APPS,
   plain,
+  readApps,
   serverUrl,
   signInOf,
   shortName,
@@ -62,10 +63,6 @@ export type AppsDeps = {
 };
 
 const catalogOf = (deps: Pick<AppsDeps, "catalog">) => deps.catalog ?? CATALOG;
-
-async function apps(deps: Pick<AppsDeps, "harness" | "context">): Promise<InstalledApp[]> {
-  return [...((await deps.harness.snapshot(Apps, deps.context))?.apps ?? [])];
-}
 
 /** The hosts a pasted token of `app` would sign, refused when another app's token signs one of them already. */
 function refuseSharedHosts(
@@ -199,7 +196,7 @@ export async function saveTokenAccount(
   },
 ): Promise<InstalledApp> {
   const catalog = catalogOf(deps);
-  const current = (await apps(deps)).find((app) => app.id === input.app);
+  const current = (await readApps(deps.harness, deps.context)).find((app) => app.id === input.app);
   if (current === undefined) throw new AppRefusal("No such app");
   const entry = current.catalog === undefined ? undefined : catalogEntry(catalog, current.catalog);
   const takesToken = signInOf(current, catalog) === "token";
@@ -264,7 +261,7 @@ export async function addConnector(
   catalog: readonly CatalogEntry[] = CATALOG,
 ): Promise<ConnectorSummary> {
   const credential = credentialText(input.credential);
-  const existing = [...((await harness.snapshot(Apps, context))?.apps ?? [])];
+  const existing = await readApps(harness, context);
   if (input.kind !== "http") {
     const entry = catalogEntry(catalog, input.kind);
     if (entry?.connect.kind !== "token") throw new AppRefusal(`No ${input.kind} app`);
@@ -364,7 +361,7 @@ export async function addCustomConnector(
   const catalog = catalogOf(deps);
   const title = connectorTitle(input.name);
   if (title === undefined) throw new AppRefusal("Name the connector in a few words, such as Docs");
-  const existing = await apps(deps);
+  const existing = await readApps(deps.harness, deps.context);
   const servers = existing.filter((app) => serverUrl(app, catalog) !== undefined).length;
   if (servers >= MAX_MCP_SERVERS)
     throw new AppRefusal(
@@ -508,7 +505,7 @@ export async function relistApp(
   account?: string,
 ): Promise<InstalledApp | undefined> {
   const catalog = catalogOf(deps);
-  const app = (await apps(deps)).find((each) => each.id === id);
+  const app = (await readApps(deps.harness, deps.context)).find((each) => each.id === id);
   if (app === undefined) return undefined;
   const url = serverUrl(app, catalog);
   if (url === undefined || deps.port === undefined) return app;
@@ -555,7 +552,7 @@ export async function removeAccount(
   id: string,
   accountId: string,
 ): Promise<boolean> {
-  const app = (await apps(deps)).find((each) => each.id === id);
+  const app = (await readApps(deps.harness, deps.context)).find((each) => each.id === id);
   const account = app?.accounts.find((each) => each.id === accountId);
   if (app === undefined || account === undefined) return false;
   if (deps.box.ready)
@@ -575,7 +572,7 @@ export async function removeAccount(
  * and the choices made on its page are forgotten. True when one was removed.
  */
 export async function removeApp(deps: AppsDeps, id: string): Promise<boolean> {
-  const app = (await apps(deps)).find((each) => each.id === id);
+  const app = (await readApps(deps.harness, deps.context)).find((each) => each.id === id);
   if (app === undefined) return false;
   const network = deps.fetch ?? ((request: Request) => fetch(request));
   if (deps.box.ready)
@@ -602,7 +599,7 @@ export async function removeConnector(
   context: Context,
   deps: Partial<AppsDeps> = {},
 ): Promise<boolean> {
-  const all = [...((await harness.snapshot(Apps, context))?.apps ?? [])];
+  const all = await readApps(harness, context);
   const owner = all.find((app) => app.id === id || app.accounts.some((each) => each.id === id));
   if (owner === undefined) return false;
   const full: AppsDeps = {

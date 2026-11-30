@@ -30,8 +30,6 @@ export const scopeApi = (scope: string): string =>
     ? `/api/workspaces/${encodeURIComponent(scope.slice(WORKSPACE_SCOPE.length))}`
     : "/api";
 
-export const textOf = (value: unknown): string => (typeof value === "string" ? value : "");
-
 export const listOf = (value: unknown): string =>
   Array.isArray(value) ? value.filter((each) => typeof each === "string").join(", ") : "";
 
