@@ -6,8 +6,10 @@ import {
   completeImageBytes,
   imageDroppedNote,
   imagePixels,
+  isModelImageType,
   IMAGE_PROBLEMS,
   MAX_IMAGE_SIDE,
+  pickerImageType,
   sniffImageBytes,
 } from "../src/image.ts";
 import { checkedMessages } from "../src/image-guard.ts";
@@ -38,6 +40,14 @@ const withPngChunk = (data: string, type: string, payload: readonly number[]): s
 };
 
 describe("what an image must be to reach the model", () => {
+  it("offers PNG, JPEG and WebP in the picker and retains GIF for model input", () => {
+    const picked = ["image/png", "image/jpeg", "image/webp"];
+    expect(picked.map(pickerImageType)).toEqual(picked);
+    expect(pickerImageType("image/gif")).toBeUndefined();
+    expect(isModelImageType("image/gif")).toBe(true);
+    expect(isModelImageType("image/avif")).toBe(false);
+  });
+
   it("reads the type from the bytes, and finds none in a file that is not an image", () => {
     expect(sniffImageBytes(PNG)).toBe("image/png");
     expect(sniffImageBytes(JPEG)).toBe("image/jpeg");

@@ -8,9 +8,41 @@
 
 import { base64Length, decodeBase64 } from "./base64.ts";
 
-/** The image types the model takes inline: PNG, JPEG, WebP and GIF, the four providers accept. */
-export const MODEL_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+/** The image types the App picker offers before it needs a conversion. */
+const PICKER_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+
+/** GIF is available to the model's inline input as well. */
+const MODEL_IMAGE_TYPES = [...PICKER_IMAGE_TYPES, "image/gif"] as const;
 export type ModelImageType = (typeof MODEL_IMAGE_TYPES)[number];
+
+export const pickerImageType = (type: string): ModelImageType | undefined =>
+  PICKER_IMAGE_TYPES.find((each) => each === type);
+
+export const isModelImageType = (type: string): type is ModelImageType =>
+  MODEL_IMAGE_TYPES.some((each) => each === type);
+
+/** An image a person attached to a message: its type, and its bytes in base64. */
+export type PromptImage = {
+  readonly type: ModelImageType;
+  readonly data: string;
+};
+
+/**
+ * What one message may carry: a Durable Object's row and a socket frame are not a file host. Four images of 256 KB are
+ * a phone's photo downscaled by the app, and 512 KB in all keeps a message's entry under the storage's row limit.
+ */
+export const MAX_IMAGES_PER_MESSAGE = 4;
+export const MAX_IMAGE_BYTES = 256 * 1024;
+export const MAX_MESSAGE_IMAGE_BYTES = 512 * 1024;
+
+/** Why an image cannot be sent, in a person's words: the server's refusal is the one the app shows. */
+export const IMAGE_REFUSALS = {
+  type: "An image must be a PNG, JPEG, WebP or GIF.",
+  size: `An image can be at most ${MAX_IMAGE_BYTES / 1024} KB.`,
+  total: `The images of one message can be at most ${MAX_MESSAGE_IMAGE_BYTES / 1024} KB in all.`,
+  count: `A message can carry at most ${MAX_IMAGES_PER_MESSAGE} images.`,
+  convert: "That image could not be turned into a PNG, JPEG or WebP.",
+} as const;
 
 /**
  * The widest and tallest image the model reads, in pixels. The app scales a picture a person attaches to fit, so this

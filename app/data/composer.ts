@@ -7,15 +7,7 @@ import {
 } from "../shared/client/command-acknowledgements.ts";
 import type { RetriableCommand } from "../shared/client/command-outbox.ts";
 import { quotedReply } from "../shared/client/quote.ts";
-import {
-  IMAGE_REFUSALS,
-  MAX_IMAGES_PER_MESSAGE,
-  MAX_IMAGE_BYTES,
-  MAX_MESSAGE_IMAGE_BYTES,
-  MAX_PROMPT_CHARACTERS,
-  type ClientCommand,
-  type PromptImage,
-} from "../shared/protocol.ts";
+import { MAX_PROMPT_CHARACTERS, type ClientCommand } from "../shared/protocol.ts";
 import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
@@ -23,7 +15,14 @@ import {
   voiceType,
 } from "../shared/voice-recording.ts";
 import { authorized, objectOf, origin, scopeApi, textOf } from "./http.ts";
-import { imageType } from "./images.ts";
+import {
+  IMAGE_REFUSALS,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_IMAGE_BYTES,
+  MAX_MESSAGE_IMAGE_BYTES,
+  pickerImageType,
+  type PromptImage,
+} from "../shared/image.ts";
 
 type ComposerSession = {
   readonly submit: (
@@ -68,7 +67,7 @@ export const composerSources = (commands: {
     const images: PromptImage[] = [];
     let total = 0;
     for (const shot of shots) {
-      const kind = imageType(shot.type);
+      const kind = pickerImageType(shot.type);
       if (kind === undefined) return refuse(IMAGE_REFUSALS.type);
       let bytes: Uint8Array;
       try {

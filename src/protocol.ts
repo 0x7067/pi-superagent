@@ -14,8 +14,12 @@ import {
   checkPromptImage,
   imageDroppedNote,
   IMAGE_PROBLEMS,
-  MODEL_IMAGE_TYPES,
-  type ModelImageType,
+  IMAGE_REFUSALS,
+  isModelImageType,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_MESSAGE_IMAGE_BYTES,
+  type PromptImage,
 } from "./image.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
 import { UserEntry } from "@earendil-works/pi-durable/entries";
@@ -156,48 +160,11 @@ export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;
 
-/**
- * The image types the app's picker offers. Anything else a person attaches is converted to one of them or refused by
- * its name, before it costs a frame or a row of storage.
- */
-export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
-
-/**
- * The image types a message may carry: the app's three, and GIF. Each is one the model takes inline, and the bytes of
- * every image are checked against it: see `checkPromptImage`.
- */
-export type ImageType = ModelImageType;
-
-/** An image a person attached to a message: its type, and its bytes in base64. */
-export type PromptImage = {
-  readonly type: ImageType;
-  readonly data: string;
-};
-
 /** An image as a message carries it for display: its media type, and its bytes in base64. */
 export interface ImagePart {
   readonly type: string;
   readonly data: string;
 }
-
-/**
- * What one message may carry: a Durable Object's row and a socket frame are not a file host. Four images of 256 KB are
- * a phone's photo downscaled by the app, and 512 KB in all keeps a message's entry under the storage's row limit.
- */
-export const MAX_IMAGES_PER_MESSAGE = 4;
-export const MAX_IMAGE_BYTES = 256 * 1024;
-export const MAX_MESSAGE_IMAGE_BYTES = 512 * 1024;
-
-/** The characters `bytes` take in base64, padded as each image's own block is. */
-
-/** Why an image cannot be sent, in a person's words: the server's refusal is the one the app shows. */
-export const IMAGE_REFUSALS = {
-  type: "An image must be a PNG, JPEG, WebP or GIF.",
-  size: `An image can be at most ${MAX_IMAGE_BYTES / 1024} KB.`,
-  total: `The images of one message can be at most ${MAX_MESSAGE_IMAGE_BYTES / 1024} KB in all.`,
-  count: `A message can carry at most ${MAX_IMAGES_PER_MESSAGE} images.`,
-  convert: "That image could not be turned into a PNG, JPEG or WebP.",
-} as const;
 
 // JSON may escape each prompt code unit as six characters.
 export const MAX_CLIENT_FRAME_CHARACTERS =
@@ -942,13 +909,13 @@ function parsePromptImages(value: unknown): PromptImage[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new InvalidClientCommand("images must be a list");
   if (value.length > MAX_IMAGES_PER_MESSAGE) throw new InvalidClientCommand(IMAGE_REFUSALS.count);
-  const given: { readonly type: ImageType; readonly data: string }[] = [];
+  const given: PromptImage[] = [];
   let total = 0;
   for (const image of value) {
     if (!isRecord(image) || typeof image.type !== "string") {
       throw new InvalidClientCommand(IMAGE_REFUSALS.type);
     }
-    if (!(MODEL_IMAGE_TYPES as readonly string[]).includes(image.type)) {
+    if (!isModelImageType(image.type)) {
       throw new InvalidClientCommand(IMAGE_REFUSALS.type);
     }
     if (typeof image.data !== "string") throw new InvalidClientCommand(IMAGE_REFUSALS.type);
@@ -957,7 +924,7 @@ function parsePromptImages(value: unknown): PromptImage[] {
     if (bytes > MAX_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.size);
     total += bytes;
     if (total > MAX_MESSAGE_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.total);
-    given.push({ type: image.type as ImageType, data: image.data });
+    given.push({ type: image.type, data: image.data });
   }
   // The bounds above decide first, so a message too large for its row is refused as that, whatever its images hold.
   return given.map((image) => {
