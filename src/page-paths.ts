@@ -16,3 +16,6 @@ export function pageWorkspace(scope: string): WorkspaceSelector | undefined {
     return { kind: "workspace", id: scope.slice(workspacePrefix.length) };
   return undefined;
 }
+
+/** Whether a capability is a share token, which anyone may hold, rather than the person's grant. */
+export const isShareToken = (capability: string): boolean => !capability.includes(".");

@@ -128,6 +128,7 @@ const runtimeBoundaries = [
       "src/apps.ts",
       "src/browser.ts",
       "src/chat.ts",
+      "src/pages.ts",
       "src/session.ts",
       "src/templates.ts",
       "src/triggers.ts",

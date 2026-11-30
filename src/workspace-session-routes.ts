@@ -5,7 +5,7 @@ import { browserRoute } from "./browser-route.ts";
 import { computerAction, computerRoute } from "./computer-route.ts";
 import { configRoute } from "./config-route.ts";
 import { usernameFromEmail } from "./identity.ts";
-import { grantRedirect } from "./pages.ts";
+import { grantRedirect } from "./pages-route.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { spendRoute } from "./spend-route.ts";
 import { triggerApi } from "./trigger-routes.ts";

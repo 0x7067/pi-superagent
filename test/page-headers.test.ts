@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pageHeaders } from "../src/pages.ts";
+import { pageHeaders } from "../src/pages-route.ts";
 
 /**
  * Whether a document at `ancestor` may frame the page served at `page` with `policy`, as a browser decides it from the
