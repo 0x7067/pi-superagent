@@ -14,11 +14,10 @@ import {
   anchorRecurrence,
   cadenceWords,
   copyRecurrence,
-  daysProblem,
   firstRunAt,
   nextRecurrenceRunAt,
   RECURRENCE_UNITS,
-  recurrenceIntervalProblem,
+  parseRecurrence,
   type ScheduleRecurrence,
   WEEKDAYS,
 } from "./recurrence.ts";
@@ -133,23 +132,9 @@ function validateRecurrence(
   recurrence: ScheduleRecurrence | undefined,
 ): ScheduleRecurrence | undefined {
   if (recurrence === undefined) return undefined;
-  const intervalProblem = recurrenceIntervalProblem(recurrence.cadence);
-  if (intervalProblem !== undefined) throw new Error(intervalProblem);
-  let canonical: string;
-  try {
-    canonical = new Intl.DateTimeFormat("en", { timeZone: recurrence.timezone }).resolvedOptions()
-      .timeZone;
-  } catch (error) {
-    throw new Error("recurrence.timezone must be a valid IANA timezone", { cause: error });
-  }
-  const problem = daysProblem(recurrence);
-  if (problem !== undefined) throw new Error(problem);
-  // A routine's time comes from its deadline (`anchorRecurrence`), never from the call's own recurrence.
-  // A routine on chosen days keeps its zone's canonical name, so an alias such as US/Eastern is stored, compared and
-  // shown as America/New_York. Any other recurrence keeps the name it was given, as the supervisor has always compared.
-  const timezone = recurrence.days === undefined ? recurrence.timezone : canonical;
-  const { time: _time, ...copy } = copyRecurrence({ ...recurrence, timezone });
-  return copy;
+  const parsed = parseRecurrence(recurrence, "new");
+  if (!parsed.ok) throw new Error(parsed.reason);
+  return parsed.recurrence;
 }
 
 /** The recurrence a tool takes: its cadence, its timezone, and the days of the week it may be kept to. */

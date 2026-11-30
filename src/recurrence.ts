@@ -1,5 +1,7 @@
 // Calendar rules and descriptions for scheduled routines, shared by the Worker and App.
 
+import { isRecord } from "./record.ts";
+
 /** The days of the week a routine can be restricted to, Monday first, as a recurrence stores them. */
 export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
@@ -76,13 +78,6 @@ type ScheduleCadence = {
 
 const MIN_RECURRENCE_MINUTES = 5;
 
-/** The shortest interval a routine can repeat at, whether scheduled directly or restored from a template. */
-export function recurrenceIntervalProblem({ unit, interval }: ScheduleCadence): string | undefined {
-  if (unit === "minute" && interval < MIN_RECURRENCE_MINUTES)
-    return `A recurring instruction repeats at most every ${MIN_RECURRENCE_MINUTES} minutes; ask for an interval of ${MIN_RECURRENCE_MINUTES} minutes or more`;
-  return undefined;
-}
-
 export type ScheduleRecurrence = {
   readonly cadence: ScheduleCadence;
   /** IANA timezone used to interpret calendar recurrence, including daylight-saving transitions. */
@@ -101,26 +96,63 @@ export type ScheduleRecurrence = {
 
 const WALL_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-/**
- * Why a recurrence's days cannot be kept, in words the model can act on, or `undefined` when they can: a non-empty
- * list of distinct days of the week, on a cadence of one day.
- */
-export function daysProblem(recurrence: ScheduleRecurrence): string | undefined {
-  const { days, cadence } = recurrence;
-  if (days === undefined) return undefined;
-  if (!isWeekdays(days)) {
-    return `recurrence.days must list at least one of ${WEEKDAYS.join(", ")}, each once`;
+type ParsedRecurrence =
+  | { readonly ok: true; readonly recurrence: ScheduleRecurrence }
+  | { readonly ok: false; readonly reason: string };
+
+/** Validate a recurrence entering the system. Stored schedules keep their timezone and wall-clock time. */
+export function parseRecurrence(value: unknown, source: "new" | "stored"): ParsedRecurrence {
+  if (!isRecord(value) || !isRecord(value.cadence))
+    return { ok: false, reason: "recurrence must have a cadence" };
+  const { cadence, timezone, days, time } = value;
+  const unit = RECURRENCE_UNITS.find((known) => known === cadence.unit);
+  const { interval } = cadence;
+  if (unit === undefined)
+    return {
+      ok: false,
+      reason: `recurrence.cadence.unit must be one of ${RECURRENCE_UNITS.join(", ")}`,
+    };
+  if (typeof interval !== "number" || !Number.isSafeInteger(interval) || interval < 1)
+    return { ok: false, reason: "recurrence.cadence.interval must be a positive integer" };
+  if (unit === "minute" && interval < MIN_RECURRENCE_MINUTES)
+    return {
+      ok: false,
+      reason: `A recurring instruction repeats at most every ${MIN_RECURRENCE_MINUTES} minutes; ask for an interval of ${MIN_RECURRENCE_MINUTES} minutes or more`,
+    };
+  if (typeof timezone !== "string")
+    return { ok: false, reason: "recurrence.timezone must be a valid IANA timezone" };
+  let canonical: string;
+  try {
+    canonical = new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone;
+  } catch {
+    return { ok: false, reason: "recurrence.timezone must be a valid IANA timezone" };
   }
-  if (recurrence.time !== undefined && !WALL_TIME.test(recurrence.time)) {
-    return "recurrence.time must be a local time such as 08:00";
-  }
-  if (cadence.unit !== "day" || cadence.interval !== 1) {
-    return (
-      'recurrence.days names the days it runs on, so it needs cadence {"unit": "day", "interval": 1}; drop days to repeat every ' +
-      `${cadence.interval} ${cadence.unit}${cadence.interval === 1 ? "" : "s"}, or schedule one weekly instruction per day for a longer cycle`
-    );
-  }
-  return undefined;
+  if (days === undefined)
+    return { ok: true, recurrence: { cadence: { unit, interval }, timezone } };
+  if (!isWeekdays(days))
+    return {
+      ok: false,
+      reason: `recurrence.days must list at least one of ${WEEKDAYS.join(", ")}, each once`,
+    };
+  if (time !== undefined && (typeof time !== "string" || !WALL_TIME.test(time)))
+    return { ok: false, reason: "recurrence.time must be a local time such as 08:00" };
+  if (unit !== "day" || interval !== 1)
+    return {
+      ok: false,
+      reason:
+        'recurrence.days names the days it runs on, so it needs cadence {"unit": "day", "interval": 1}; drop days to repeat every ' +
+        `${interval} ${unit}${interval === 1 ? "" : "s"}, or schedule one weekly instruction per day for a longer cycle`,
+    };
+  return {
+    ok: true,
+    recurrence: copyRecurrence({
+      cadence: { unit, interval },
+      timezone: source === "new" ? canonical : timezone,
+      days,
+      // The schedule tool derives its wall-clock time from the deadline.
+      ...(source === "stored" && time !== undefined ? { time } : {}),
+    }),
+  };
 }
 
 /** A plain copy of a recurrence, its days Monday first; absent days stay absent, and a time goes only with days. */
