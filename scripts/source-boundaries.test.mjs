@@ -103,6 +103,7 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
     "-c",
     "user.email=test@example.invalid",
     "commit",
+    "--no-gpg-sign",
     "-qm",
     "mounted imports",
   );
