@@ -6,7 +6,8 @@
 // files to run instead of "true": those features' tests and the smoke set. A feature's own files are
 // app/screens/<name>.contract, app/data/<name>.ts and app/server/features/<name>.ts; its tests are
 // app/<name>.test.contract and each test file whose `// covers:` line names it. Any other app input, or a feature no
-// test covers, prints "true". Main runs every test whatever changed, so a regression one screen's change makes in
+// test covers, prints "true". An existing shared input can also focus the run when all of its App
+// import paths go through named features. Main runs every test whatever changed, so a regression one screen's change makes in
 // another is found there at the latest.
 //
 // The app's sources are found by following its imports from its entry points, and the scripts that build and test it
@@ -44,6 +45,7 @@ const entries = [
 
 const isFile = (path) => statSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true;
 const sources = new Set();
+const importers = new Map();
 const pending = [...entries];
 while (pending.length > 0) {
   const file = pending.pop();
@@ -58,6 +60,8 @@ while (pending.length > 0) {
     // A removed target may leave a fallback in HEAD. Keep the higher-priority missing paths too.
     for (const target of targets) {
       pending.push(target);
+      if (!importers.has(target)) importers.set(target, new Set());
+      importers.get(target).add(file);
       if (isFile(target)) break;
     }
   }
@@ -84,6 +88,26 @@ const FEATURE_FILE =
   /^app\/(?:screens\/([\w-]+)\.contract|data\/([\w-]+)\.ts|server\/features\/([\w-]+)\.ts)$/;
 const TEST_FILE = /^app\/[\w-]+\.test\.contract$/;
 
+/** Feature files through which an existing shared source enters the App. */
+function featureImporters(file) {
+  if (!file.startsWith("src/") || file.endsWith(".d.ts") || !isFile(file)) return undefined;
+  const visited = new Set();
+  const pending = [file];
+  const features = new Set();
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (visited.has(next)) continue;
+    visited.add(next);
+    if (FEATURE_FILE.test(next)) {
+      features.add(next);
+      continue;
+    }
+    if (entries.includes(next)) return undefined;
+    for (const importer of importers.get(next) ?? []) pending.push(importer);
+  }
+  return features.size > 0 ? features : undefined;
+}
+
 /** The test files the changed `paths` reach, or undefined when one of them is not a feature's own file. */
 const focusedTests = (paths) => {
   const tests = readdirSync(join(root, "app"))
@@ -98,8 +122,18 @@ const focusedTests = (paths) => {
         ]),
       };
     });
-  const chosen = new Set(SMOKE);
+  const inputs = new Set();
   for (const path of paths) {
+    if (FEATURE_FILE.test(path) || TEST_FILE.test(path)) {
+      inputs.add(path);
+      continue;
+    }
+    const owners = featureImporters(path);
+    if (owners === undefined) return undefined;
+    for (const owner of owners) inputs.add(owner);
+  }
+  const chosen = new Set(SMOKE);
+  for (const path of inputs) {
     if (TEST_FILE.test(path)) {
       if (existsSync(join(root, path))) chosen.add(path);
       continue;

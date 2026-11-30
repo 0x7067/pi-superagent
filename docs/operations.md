@@ -66,8 +66,9 @@ must match, except for the old SDK exported at `/opt/exact` by the Linux sandbox
 
 - `pnpm app:test` runs the app's web tests in headless Chromium. Exact starts a fresh `app/server/fixture.ts`
   process per case. `pnpm app:shot` lets Exact start that same server with the requested scenario. Both use a
-  stable checkout-local port so separate worktrees usually run at the same time. Runs sharing a fixture port take
-  turns under a filesystem lock from checkout setup through teardown. Each feature's scenarios, commands and routes live in
+  preferred checkout-local port so separate worktrees usually run at the same time. Runs sharing a fixture port take
+  turns under a filesystem lock from checkout setup through teardown. If another service owns the port after the lock
+  is acquired, Exact tries the next fixture port. Each feature's scenarios, commands and routes live in
   `app/server/features/`. The fixture selects a scenario and routes to the feature.
   For a focused rerun, use `pnpm app:test --case "<exact test name>"`. Repeat `--case` to run several named
   cases with their inherited settings and fixture files.
@@ -393,4 +394,6 @@ shard weights. The import checks runner errors and browser totals and rejects du
 A pull request whose app inputs are all features' own
 files (`app/screens/<name>.contract`, `app/data/<name>.ts`, `app/server/features/<name>.ts`) and test files runs
 instead, in one job, the tests of those features and the smoke set (`entry` and `reload`): a feature's tests are
-`app/<name>.test.contract` and each test file whose first line `// covers: …` names it. Main runs every app test.
+`app/<name>.test.contract` and each test file whose first line `// covers: …` names it. An existing shared source can also use the focused
+run if each App and fixture import path crosses a tested feature file. A source that reaches an entry directly, a
+shared source deletion, or a feature with no declared tests keeps the full run. Main runs every app test.
