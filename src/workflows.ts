@@ -17,7 +17,7 @@ import { createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { ApprovalRules, review } from "./approvals.ts";
 import type { Outward } from "./outward.ts";
-import { SKILLS_DIRECTORY } from "./skills.ts";
+import { isSkillName, SKILLS_DIRECTORY } from "./skills.ts";
 
 /**
  * Skill workflows: a skill may keep a `workflow.js` beside its `SKILL.md`, a Code Mode script that a routine or a
@@ -39,12 +39,10 @@ export const workflowPath = (skill: string): string =>
   `${SKILLS_DIRECTORY}/${skill}/${WORKFLOW_FILE}`;
 /** The longest script a workflow may be, as a skill's own text is bounded. */
 export const MAX_WORKFLOW_CHARACTERS = 20_000;
-/** A skill's name, as `save_skill` takes it. */
-const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 
 /** Why `name` cannot name a skill workflow, or undefined when it can. */
 export const workflowProblem = (name: string): string | undefined =>
-  SKILL_NAME.test(name)
+  isSkillName(name)
     ? undefined
     : `${JSON.stringify(name)} is not a skill's name: lowercase letters, digits and dashes`;
 

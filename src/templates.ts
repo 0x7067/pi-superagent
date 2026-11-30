@@ -57,9 +57,9 @@ import {
   routineOf,
   type ScheduledInstruction,
 } from "./schedule.ts";
-import { MAX_SKILL_CHARACTERS, readSkill, saveSkill, SkillLibrary } from "./skills.ts";
+import { isSkillName, MAX_SKILL_CHARACTERS, readSkill, saveSkill, SkillLibrary } from "./skills.ts";
 import { SCHEDULE_TOOL_NAME } from "./tools.ts";
-import { MAX_WORKFLOW_CHARACTERS, readWorkflow, workflowProblem } from "./workflows.ts";
+import { MAX_WORKFLOW_CHARACTERS, readWorkflow } from "./workflows.ts";
 
 /**
  * A bot shared as a template (ADR 0001: "A template is how a bot starts"), as Grok Bot shares one
@@ -130,7 +130,6 @@ export const newTemplateCode = (): string => {
 export const templateCodeOf = (words: string): string | undefined =>
   /t_[a-z0-9]{10}/u.exec(words.trim())?.[0];
 
-const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 /** A stored template, read back: anything that does not hold together is no template. */
 export function parseTemplate(value: unknown): BotTemplate | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -145,7 +144,7 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
   const skills = v.skills.flatMap((each) => {
     const s = each as Record<string, unknown>;
     return typeof s?.name === "string" &&
-      SKILL_NAME.test(s.name) &&
+      isSkillName(s.name) &&
       typeof s.description === "string" &&
       typeof s.instructions === "string" &&
       s.instructions.length <= MAX_SKILL_CHARACTERS &&
@@ -171,8 +170,7 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
       typeof recurrence.cadence.unit === "string" &&
       recurrenceIntervalProblem(recurrence.cadence) === undefined &&
       daysProblem(recurrence) === undefined &&
-      (r.workflow === undefined ||
-        (typeof r.workflow === "string" && workflowProblem(r.workflow) === undefined))
+      (r.workflow === undefined || (typeof r.workflow === "string" && isSkillName(r.workflow)))
       ? [
           {
             instruction: r.instruction,
