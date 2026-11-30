@@ -21,6 +21,7 @@ const shared = new Set([
   "src/image.ts",
   "src/protocol.ts",
   "src/record.ts",
+  "src/recurrence.ts",
   "src/said.ts",
   "src/teaching-policy.ts",
 ]);

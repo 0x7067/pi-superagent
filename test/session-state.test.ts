@@ -7,6 +7,7 @@ import {
   ToolResultEntry,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import { formatScheduledInstruction } from "../src/recurrence.ts";
 import {
   initialSessionState,
   sessionReducer,
@@ -17,7 +18,6 @@ import {
   EMPTY_ANSWER_NUDGE,
   parseClientCommand,
   parseServerEventEnvelope,
-  formatScheduledInstruction,
 } from "../src/protocol.ts";
 import { PNG_IMAGE } from "./images.ts";
 

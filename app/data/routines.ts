@@ -1,10 +1,11 @@
+import { daysLabel } from "../shared/recurrence.ts";
 import type { Result, Sources } from "../app.contract.d.ts";
 import type {
   Acknowledgement,
   ConfirmedCommand,
   SendCommand,
 } from "../shared/client/command-acknowledgements.ts";
-import { daysLabel, type ScheduledRun, type ScheduledSummary } from "../shared/protocol.ts";
+import { type ScheduledRun, type ScheduledSummary } from "../shared/protocol.ts";
 
 type RoutineSources = Pick<Sources, "testSchedule" | "cancelSchedule" | "pauseSchedule">;
 
