@@ -37,8 +37,8 @@ const compactionLabel = (compactions: ConversationSnapshot["compactions"]): stri
 const firstLine = (text: string, limit = 90): string => (text.split("\n")[0] ?? "").slice(0, limit);
 
 const initialChar = (name: string): string => {
-  const clean = name.trim();
-  return clean === "" ? "•" : clean.slice(0, 1).toUpperCase();
+  const first = name.trim().codePointAt(0);
+  return first === undefined ? "•" : String.fromCodePoint(first).toUpperCase();
 };
 
 const linesOf = (prefix: string, paragraphs: readonly string[]) =>

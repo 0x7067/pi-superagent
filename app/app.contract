@@ -1002,7 +1002,7 @@ component App
         Gate(ident="name-screen", keys=keysUp)
           text "Welcome" font-size=22 font-weight=600 role="heading" aria-level=1
           text "Choose the name others in this session see you as." color="text.secondary" testId="name-hint"
-          input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="name-input"
+          input value=nameDraft input=editNameDraft submit=saveName placeholder="Display name" aria-label="Display name" autofocus=true min-height=44 padding="0 14px" border-radius="radius.sheet" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="name-input"
           if nameError != ""
             text nameError color="signal.fail" font-size=13 testId="name-error"
           button press=saveName appearance="none" min-height=44 padding="0 20px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="name-save"

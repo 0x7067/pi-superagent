@@ -37,6 +37,6 @@ component ProfileScreen
         text "Save"
     column gap=10 box-sizing="border-box" padding="16px 20px" max-width="26rem" width="100%" margin="0 auto"
       text "Teammates and the agent see your messages under this name." font-size=14 color="text.secondary"
-      input value=renameDraft input=editRenameDraft submit=saveRename placeholder="Display name" aria-label="Display name" maxlength=40 autofocus=true min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="profile-input"
+      input value=renameDraft input=editRenameDraft submit=saveRename placeholder="Display name" aria-label="Display name" autofocus=true min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="profile-input"
       if renameError != ""
         text renameError color="signal.fail" font-size=13 testId="profile-error"
