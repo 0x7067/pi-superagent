@@ -349,6 +349,18 @@ describe("a page's links", () => {
     expect(await resolveCapability({ ...library(), key: "other" }, grant, now)).toBeUndefined();
   });
 
+  it("opens a page grant only with its original signature encoding", async () => {
+    const now = 1_800_000_000_000;
+    const stored = library();
+    const grant = await signGrant(stored.key, "p7", now);
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    // A SHA-256 MAC ends with two unused bits in its unpadded Base64URL encoding.
+    const differentPaddingBits = grant.slice(0, -1) + alphabet[alphabet.indexOf(grant.at(-1)!) + 1];
+    expect((await resolveCapability(stored, grant, now))?.id).toBe("p7");
+    expect(await resolveCapability(stored, grant + "=", now)).toBeUndefined();
+    expect(await resolveCapability(stored, differentPaddingBits, now)).toBeUndefined();
+  });
+
   it("opens a shared item by its token only while it is shared", async () => {
     const token = "t".repeat(43);
     expect((await resolveCapability(library(token), token, 0))?.id).toBe("p7");
