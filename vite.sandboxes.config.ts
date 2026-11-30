@@ -59,7 +59,7 @@ function nimbus(): Plugin {
     },
     writeBundle(_options, bundle) {
       if (this.environment.name === "client") return;
-      const startup = /\b\w+\(\{\s*supervisorEntrypoint:\s*["']SupervisorRPC["']/;
+      const startup = /\b\w+\(\{\s*supervisorEntrypoint:\s*(["'`])SupervisorRPC\1/;
       const kept = Object.values(bundle).some(
         (chunk) => chunk.type === "chunk" && startup.test(chunk.code),
       );
@@ -76,7 +76,19 @@ export default defineConfig(({ command }) => {
   if (command === "serve") process.env.CLOUDFLARE_ENV ??= "verify";
   return {
     publicDir: PUBLIC,
-    build: { outDir: "dist-sandboxes" },
+    build: {
+      outDir: "dist-sandboxes",
+      // Unminified chunks include module comments with the host's pnpm store path.
+      minify: true,
+      rolldownOptions: {
+        output: {
+          sourcemapPathTransform(sourcePath) {
+            const dependency = sourcePath.lastIndexOf("/node_modules/");
+            return dependency === -1 ? sourcePath : sourcePath.slice(dependency + 1);
+          },
+        },
+      },
+    },
     // No inspector: `pnpm dev` starts this beside the agent's dev server, which takes the inspector port.
     plugins: [
       nimbus(),
