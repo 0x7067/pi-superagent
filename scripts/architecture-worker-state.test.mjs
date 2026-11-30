@@ -15,25 +15,25 @@ test("Worker state inventory includes nested tasks and reads a committed revisio
   const protocol = join(dir, "src/protocol.ts");
   writeFileSync(
     protocol,
-    'export const KINDS = { deliver: "test.deliver" } as const;\nexport const ACCOUNT = "test.account";\n',
+    'export const KINDS = { deliver: "test.deliver" } as const;\nexport const ACCOUNT = "test.account";\nexport const ACCOUNT_VERSION = 2;\n',
   );
   writeFileSync(
     worker,
     `import { defineDoc as durableDoc, defineTask } from "@earendil-works/pi-durable";
 import { defineDoc } from "./unrelated.ts";
-import { KINDS as names, KINDS as unshadowed, ACCOUNT as accountKind } from "./protocol.ts";
+import { KINDS as names, KINDS as unshadowed, ACCOUNT as accountKind, ACCOUNT_VERSION as accountVersion } from "./protocol.ts";
 const ACCOUNT_KEY = "account";
-export const Account = durableDoc({ kind: accountKind, scope: "session" });
+export const Account = durableDoc({ kind: accountKind, scope: "session", version: accountVersion, migrate(value) { return value; } });
 const Pretender = defineDoc({ kind: "test.unrelated" });
 export function register(storage: DurableObjectStorage) {
-  const Reconcile = defineTask({ name: unshadowed.deliver });
+  const Reconcile = defineTask({ name: unshadowed.deliver, version: 1 });
   storage.put(ACCOUNT_KEY, true);
   storage.sql.exec(\`CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY)\`);
   return Reconcile;
 }
-export const Deliver = defineTask({ name: names.deliver });
+export const Deliver = defineTask({ name: names.deliver, version: 3 });
 function registerOther(names: { deliver: string }) {
-  const Other = defineTask({ name: names.deliver });
+  const Other = defineTask({ name: names.deliver, [version]: 9 });
   return Other;
 }
 function registerUnrelated(durableDoc: (input: unknown) => unknown) {
@@ -41,7 +41,7 @@ function registerUnrelated(durableDoc: (input: unknown) => unknown) {
 }
 const delivery = (notice: string) => defineTask({ name: \`test.delivery-\${notice}\` });
 const LOCAL_KEY = "test.local";
-export const Local = defineTask({ name: LOCAL_KEY });
+export const Local = defineTask({ name: LOCAL_KEY, version: currentVersion() });
 function registerLocal(LOCAL_KEY: string, storage: DurableObjectStorage, names: { deliver: string }) {
   const Shadowed = defineTask({ name: LOCAL_KEY });
   storage.put(LOCAL_KEY, true);
@@ -83,17 +83,19 @@ function registerLocal(LOCAL_KEY: string, storage: DurableObjectStorage, names: 
       constructor: "defineDoc",
       kind: "test.account",
       scope: "session",
+      version: 2,
+      migrationDeclared: true,
     },
   ]);
   assert.deepEqual(
-    result.tasks.map(({ name, kind }) => ({ name, kind })),
+    result.tasks.map(({ name, kind, version }) => ({ name, kind, version })),
     [
-      { name: "Reconcile", kind: "test.deliver" },
-      { name: "Deliver", kind: "test.deliver" },
-      { name: "Other", kind: "names.deliver" },
-      { name: undefined, kind: "`test.delivery-${notice}`" },
-      { name: "Local", kind: "test.local" },
-      { name: "Shadowed", kind: "LOCAL_KEY" },
+      { name: "Reconcile", kind: "test.deliver", version: 1 },
+      { name: "Deliver", kind: "test.deliver", version: 3 },
+      { name: "Other", kind: "names.deliver", version: undefined },
+      { name: undefined, kind: "`test.delivery-${notice}`", version: undefined },
+      { name: "Local", kind: "test.local", version: "currentVersion()" },
+      { name: "Shadowed", kind: "LOCAL_KEY", version: undefined },
     ],
   );
   assert.deepEqual(result.storageWrites, [

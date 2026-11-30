@@ -24,11 +24,18 @@ function* nodes(value, parent) {
 }
 
 const property = (object, name) =>
-  object?.properties?.find(({ key }) => key?.name === name || key?.value === name)?.value;
+  object?.properties?.find(
+    ({ type, computed, key }) =>
+      type === "Property" && !computed && (key.name === name || key.value === name),
+  )?.value;
 
-// Read exported strings and flat literal tables. Runtime or computed values stay as source expressions.
+// Read exported scalar values and flat literal tables. Runtime or computed values stay as source expressions.
 function exportedLiteral(init) {
-  if (init?.type === "Literal" && typeof init.value === "string") return init.value;
+  if (
+    init?.type === "Literal" &&
+    (typeof init.value === "string" || typeof init.value === "number")
+  )
+    return init.value;
   if (
     init?.type !== "TSAsExpression" ||
     init.typeAnnotation.typeName?.name !== "const" ||
@@ -148,7 +155,7 @@ for (const [file, { source, program }] of modules) {
   const declaredValue = (node, topLevel) => {
     if (node?.type === "Identifier") {
       const imported = importedValue(node.name, topLevel);
-      if (typeof imported === "string") return imported;
+      if (typeof imported === "string" || typeof imported === "number") return imported;
     }
     if (node?.type === "MemberExpression" && node.object.type === "Identifier") {
       const imported = importedValue(node.object.name, topLevel);
@@ -183,6 +190,10 @@ for (const [file, { source, program }] of modules) {
         constructor: factory,
         kind: declaredValue(property(definition, task ? "name" : "kind"), topLevel),
         scope: declaredValue(property(definition, "scope"), topLevel),
+        version: declaredValue(property(definition, "version"), topLevel),
+        ...(!task && property(definition, "migrate") !== undefined
+          ? { migrationDeclared: true }
+          : {}),
       });
     }
     if (node.callee.type !== "MemberExpression") continue;

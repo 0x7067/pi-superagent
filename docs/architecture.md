@@ -18,7 +18,10 @@ that boundary.
 Pass a Git revision, for example `origin/main`, to inspect the committed contracts and their recorded violations.
 
 Run `node scripts/architecture-worker-state.mjs` for the Worker state inventory. It records direct pi-durable document and
-task declarations, recognized host storage calls and embedded SQLite table declarations, with their source lines. The inventory resolves local and imported string constants and imported literal tables from the inspected revision. Computed values and names that a nested binding could shadow are reported as source expressions.
+task declarations, including their declared schema versions, explicit document migration hooks, recognized host storage
+calls and embedded SQLite table declarations, with their source lines. The inventory resolves local and imported
+string and number constants and imported string tables from the inspected revision. Computed values and names that
+a nested binding could shadow are reported as source expressions.
 Pass a Git revision to reproduce an earlier inventory. Computed keys and SQL stay as source expressions where
 they can be read statically. Runtime binding targets and state passed through other storage adapters are covered
 by the ownership descriptions below.
