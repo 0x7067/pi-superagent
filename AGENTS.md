@@ -71,8 +71,8 @@ deploy checks itself and rolls back when its version does not answer.
 - Set up with `pnpm install`, and run `pnpm format` before a commit. Push early and let CI prove the change: a draft
   pull request from the first push is expected, not a failure, and CI (`.github/workflows/ci.yml`) runs `pnpm lint`
   and `pnpm check`, the Vitest files the change reaches, and the web app's tests when `scripts/app-changed.mjs` finds
-  an app input changed: for a change confined to features' own files, only those features' tests and a smoke set
-  (docs/operations.md), and on main all of them. Read the result in the pull request's checks (`gh pr checks`) and
+  an app input changed. [Operations](docs/operations.md#ci) explains when app checks run
+  feature tests and smoke cases or use all three shards. Read the result in the pull request's checks (`gh pr checks`) and
   fix a red check by pushing again rather than re-running the suites here. A pull request is ready for review only when the checks of its head
   commit are green: a long local run proves nothing the pull request does not show on its own.
 - Skip a local suite only when the repository's CI definition covers it for this change. If CI is absent or filters
