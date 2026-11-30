@@ -643,7 +643,7 @@ function overlapCommandPortReads(appsHost: AppsHost) {
   if (computer === undefined || servers === undefined) throw new Error("A sandbox is needed");
   const bothChecked = Promise.withResolvers<void>();
   let checks = 0;
-  const host = {
+  const host: AppsHost = {
     ...appsHost,
     computer: () => ({
       ...computer,
