@@ -1,4 +1,5 @@
 import { Marked, type Token, type Tokens } from "marked";
+import { ellipsize } from "./display-text.ts";
 import { botPost, turnOpener } from "./protocol.ts";
 import { isRecord } from "./record.ts";
 
@@ -60,8 +61,7 @@ export async function lastSaidBack(
 
 /** Markdown as one line of plain text, cut at `SAID_CHARACTERS` with an ellipsis. */
 export function saidLine(markdown: string): string {
-  const line = plainText(markdown);
-  return line.length <= SAID_CHARACTERS ? line : `${line.slice(0, SAID_CHARACTERS - 1).trimEnd()}…`;
+  return ellipsize(plainText(markdown), SAID_CHARACTERS, "trim");
 }
 
 /**

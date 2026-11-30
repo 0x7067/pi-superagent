@@ -1,3 +1,4 @@
+import { ellipsize } from "./display-text.ts";
 import { copyDocumentValue } from "./document-draft.ts";
 import type { Context } from "@earendil-works/chord/context";
 import {
@@ -77,15 +78,13 @@ export type ScheduledDeliveryHooks = WorkGateHooks;
 /** The longest failure reason a run keeps: a provider's error can be a page long. */
 const RUN_REASON_CHARS = 200;
 
-const shorten = (text: string): string =>
-  text.length > RUN_REASON_CHARS ? `${text.slice(0, RUN_REASON_CHARS - 1)}…` : text;
-
 /** Why an unanswered instruction failed: the engine's detail, such as the provider's error, else its reason code. */
 const failureReason = (settled: { readonly reason?: string; readonly detail?: unknown }): string =>
-  shorten(
+  ellipsize(
     typeof settled.detail === "string" && settled.detail !== ""
       ? settled.detail
       : (settled.reason ?? ""),
+    RUN_REASON_CHARS,
   );
 
 /** The reason a delivery that woke while its instruction was paused ends with: it never ran. */
@@ -381,7 +380,10 @@ export const DeliverScheduledInstruction = defineTask<
           // An answered instruction succeeded; one left unanswered failed, and its run says why.
           ended =
             ran?.kind === "failed"
-              ? { outcome: "failed", reason: shorten(`its workflow failed: ${ran.reason}`) }
+              ? {
+                  outcome: "failed",
+                  reason: ellipsize(`its workflow failed: ${ran.reason}`, RUN_REASON_CHARS),
+                }
               : settled.status === "unanswered"
                 ? { outcome: "failed", reason: failureReason(settled) }
                 : { outcome: "succeeded" };
@@ -393,7 +395,7 @@ export const DeliverScheduledInstruction = defineTask<
       } catch (error) {
         ended = {
           outcome: "failed",
-          reason: shorten(errorMessage(error)),
+          reason: ellipsize(errorMessage(error), RUN_REASON_CHARS),
         };
         throw error;
       } finally {
@@ -485,9 +487,7 @@ export const scheduledSummary = (task: {
 /** The instruction's first line, shortened to a title. */
 const titleOf = (instruction: ScheduledInstruction): string => {
   const line = instruction.instruction.trim().split("\n", 1)[0] ?? "";
-  return line.length > SCHEDULED_TITLE_CHARS
-    ? `${line.slice(0, SCHEDULED_TITLE_CHARS - 1)}…`
-    : line;
+  return ellipsize(line, SCHEDULED_TITLE_CHARS);
 };
 
 /** The summary a person's list shows for one instruction. */

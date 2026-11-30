@@ -17,6 +17,7 @@ import { createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { ApprovalRules, review } from "./approvals.ts";
 import type { Outward } from "./outward.ts";
+import { ellipsize } from "./display-text.ts";
 import { isSkillName, SKILLS_DIRECTORY } from "./skills.ts";
 
 /**
@@ -137,8 +138,6 @@ export const RunningWorkflows = defineDoc<{ scripts: number[] }>({
 });
 
 const MAX_REASON_CHARACTERS = 500;
-const shorten = (text: string, limit = MAX_REASON_CHARACTERS): string =>
-  text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
 
 type WorkflowFile =
   | { readonly kind: "code"; readonly path: string; readonly code: string }
@@ -159,7 +158,7 @@ export async function readWorkflow(
     return {
       kind: file.error.code === "not_found" ? "missing" : "failed",
       path,
-      reason: `the computer could not read ${path}: ${shorten(file.error.message, readErrorLimit)}`,
+      reason: `the computer could not read ${path}: ${ellipsize(file.error.message, readErrorLimit)}`,
     };
   if (file.value.length > MAX_WORKFLOW_CHARACTERS)
     return {
@@ -348,13 +347,19 @@ export function outcomeOf(result: NestedResult | undefined): WorkflowOutcome {
     const said = (result.diagnostics ?? []).flatMap(({ message }) => (message ? [message] : []));
     return {
       kind: "failed",
-      reason: shorten(said.join("; ") || body || "the workflow did not run"),
+      reason: ellipsize(
+        said.join("; ") || body || "the workflow did not run",
+        MAX_REASON_CHARACTERS,
+      ),
     };
   }
   if (result.isError === true || header.startsWith("Script failed"))
     return {
       kind: "failed",
-      reason: shorten(body.replace(/^[\s\S]*?Script error:\n/u, "") || body),
+      reason: ellipsize(
+        body.replace(/^[\s\S]*?Script error:\n/u, "") || body,
+        MAX_REASON_CHARACTERS,
+      ),
     };
   return body === "" ? { kind: "silent" } : { kind: "said", text: body };
 }

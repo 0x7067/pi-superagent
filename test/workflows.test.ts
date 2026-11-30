@@ -400,6 +400,16 @@ describe("skill workflows", () => {
     });
   });
 
+  it("keeps a workflow failure reason well-formed at its limit", () => {
+    const prefix = "x".repeat(498);
+    const outcome = outcomeOf({ isError: true, diagnostics: [{ message: `${prefix}🚀 again` }] });
+    expect(outcome.kind).toBe("failed");
+    const reason = outcome.kind === "failed" ? outcome.reason : "";
+    expect(Array.from(reason, (character) => character.codePointAt(0))).toEqual(
+      Array.from(`${prefix}…`, (character) => character.codePointAt(0)),
+    );
+  });
+
   it("tells the bot once when a routine's workflow cannot run", async () => {
     const bot = await openBot();
     bot.faux.setResponses([fauxAssistantMessage([fauxText("Your workflow is missing.")])]);
