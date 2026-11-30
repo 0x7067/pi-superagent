@@ -22,15 +22,26 @@ import { outputCapHooks } from "./output-cap.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 
 const readTool = createReadTool();
+const bashTool = createBashTool();
+const sandboxBash = {
+  ...bashTool,
+  // The production sandbox adopts a command under its stable call key when Durable replays it.
+  replay: "safe",
+  execute(args, api, context) {
+    const { env, conversationId, callId } = api;
+    return bashTool.execute(
+      args,
+      env instanceof SandboxExecutionEnv
+        ? { ...api, env: env.forCall(`${conversationId}-${callId}`) }
+        : api,
+      context,
+    );
+  },
+} satisfies typeof bashTool;
 const otherCodingTools: readonly ToolRegistration[] = [
   createWriteTool(),
   createEditTool(),
-  createBashTool({
-    // The production sandbox adopts a command under its stable call key when Durable replays it.
-    replay: "safe",
-    executionEnvironment: ({ env, conversationId, callId }) =>
-      env instanceof SandboxExecutionEnv ? env.forCall(`${conversationId}-${callId}`) : env,
-  }),
+  sandboxBash,
 ];
 const codingTools = [readTool, ...otherCodingTools];
 const codingExtension = defineExtension({

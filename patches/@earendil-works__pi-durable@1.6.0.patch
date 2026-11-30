@@ -445,40 +445,6 @@ index 6d3a6eb2d40b05510c08c02289d847ae13ce2ad9..48992a9fe03e89d6fe6da7eb92869130
      /** Initialize storage over an owned SQLite database facade. */
      static async open(db, options = {}) {
          try {
-diff --git a/dist/tools/bash.d.ts b/dist/tools/bash.d.ts
-index 87d05c5fab3b51c335df4451e90825ef0d2015e7..4cdc207b721749ce1338cf5c43d3d97e224dc639 100644
---- a/dist/tools/bash.d.ts
-+++ b/dist/tools/bash.d.ts
-@@ -30,6 +30,10 @@ export type BashPrepare = (execution: BashExecution, api: ToolExecutionApi, cont
- export interface BashToolOptions {
-     commandPrefix?: string;
-     prepare?: BashPrepare;
-+    /** Resolve host execution for this call. Replay-safe hosts can reattach using the stable call ID. */
-+    executionEnvironment?: (api: ToolExecutionApi) => ToolExecutionApi["env"];
-+    /** Set safe only when cancellation or replay cannot repeat external effects. */
-+    replay?: "safe" | "unsafe";
- }
- export interface PowerShellToolOptions {
-     /** Lines run before each command. */
-diff --git a/dist/tools/bash.js b/dist/tools/bash.js
-index aeb7ebd14830be1888f94e22f6a282e081cef97d..a84a19886d44baec19825d82929e1cb248a6be9c 100644
---- a/dist/tools/bash.js
-+++ b/dist/tools/bash.js
-@@ -105,10 +105,12 @@ export function createBashTool(options) {
-         parameters: bashSchema,
-         structuredOutputSchema: shellStructuredOutputSchema,
-         outputLimits: { retain: "tail" },
-+        ...(options?.replay === undefined ? {} : { replay: options.replay }),
-         async execute(args, api, context) {
-             validateTimeout(args.timeout);
--            const execution = await prepareExecution(args.command, options, api, context);
--            return runCommand([execution.command], execution, args.timeout, api, context);
-+            const scoped = options?.executionEnvironment === undefined ? api : { ...api, env: options.executionEnvironment(api) };
-+            const execution = await prepareExecution(args.command, options, scoped, context);
-+            return runCommand([execution.command], execution, args.timeout, scoped, context);
-         },
-     });
- }
 diff --git a/dist/tools/read.d.ts b/dist/tools/read.d.ts
 index bd0e5597b775a3c1d8ccf271de96b669d2ac710a..050fd814fef5adbd25a2296be13ffcec274231e7 100644
 --- a/dist/tools/read.d.ts
