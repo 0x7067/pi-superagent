@@ -1,3 +1,4 @@
+import { copyDocumentValue } from "./document-draft.ts";
 import type { Context } from "@earendil-works/chord/context";
 import {
   AgentDoc,
@@ -128,8 +129,7 @@ async function forkInTx(
   });
   // A fork runs what its parent runs now, not the agent stored as of the message it forks from: an extension or tool
   // the parent gained since (a deploy's, say) reaches the fork too.
-  // A document is a live proxy: copy its JSON value.
-  const current = JSON.parse(JSON.stringify(await tx.doc(AgentDoc, parent))) as object;
+  const current = copyDocumentValue(await tx.doc(AgentDoc, parent));
   const agent = await tx.doc(AgentDoc, fork.id);
   Object.assign(agent, current);
   // Except the tools of the parent's extensions: each belongs to the bot that wrote it (docs/adr/0003-extensions-and-laptops.md).

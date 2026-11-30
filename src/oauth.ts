@@ -1,3 +1,4 @@
+import { copyDocumentValue } from "./document-draft.ts";
 import { AppRefusal } from "./app-refusal.ts";
 import { randomHex, sha256Hex } from "./crypto.ts";
 import { decodeBase64Url } from "./base64.ts";
@@ -23,7 +24,6 @@ import {
   accountAad,
   type InstalledApp,
   MAX_ACCOUNTS_PER_APP,
-  plain,
   readApps,
   serverUrl,
   signInOf,
@@ -681,9 +681,9 @@ export async function finishSignIn(host: OAuthHost, callback: Callback): Promise
     if (record.expiresAt <= now)
       return {
         error: "This sign-in took more than 10 minutes. Start it again from the app.",
-        record: plain(record) as SignInRecord,
+        record: copyDocumentValue(record),
       };
-    return { error: undefined, record: plain(record) as SignInRecord };
+    return { error: undefined, record: copyDocumentValue(record) };
   }, host.context);
   if (spent.error !== undefined || spent.record === undefined)
     return {

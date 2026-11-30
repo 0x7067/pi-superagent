@@ -1,3 +1,4 @@
+import { copyDocumentValue } from "./document-draft.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { int, nullable, obj, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -820,7 +821,7 @@ export const SendTriggerBatch = defineTask<
           ({ id }) => id === batch?.triggerId,
         );
         if (batch !== undefined && trigger?.workflow !== undefined)
-          found = JSON.parse(JSON.stringify({ trigger, events: batch.events }));
+          found = copyDocumentValue({ trigger, events: batch.events });
         return undefined;
       }, context);
       const ran =
