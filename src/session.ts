@@ -117,7 +117,7 @@ import {
 } from "./workspace-apps.ts";
 import type { SessionTitlePort } from "./session-title.ts";
 import { ActivityTagger, harnessActivityReader } from "./activity.ts";
-import { apiBase, type CommandHandlers, type SessionHost } from "./session/host.ts";
+import { apiBase, type CommandHandlers, type CommandOf, type SessionHost } from "./session/host.ts";
 import {
   connectionState,
   reciprocateClose,
@@ -1369,12 +1369,11 @@ export class Session extends DurableObject<SessionEnv> {
     await this.#sockets.watch(server, root.id, { from });
   }
 
-  async #handleCommand(socket: WebSocket, command: ClientCommand): Promise<void> {
-    const handle = this.#commands[command.type] as (
-      host: SessionHost,
-      socket: WebSocket,
-      command: ClientCommand,
-    ) => Promise<void>;
+  async #handleCommand<K extends ClientCommand["type"]>(
+    socket: WebSocket,
+    command: CommandOf<K>,
+  ): Promise<void> {
+    const handle = this.#commands[command.type];
     await handle(this.#host, socket, command);
   }
 

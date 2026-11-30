@@ -87,11 +87,13 @@ export interface SessionHost {
   isBot(id: ConversationId): Promise<boolean>;
 }
 
+export type CommandOf<K extends ClientCommand["type"]> = ClientCommand & { readonly type: K };
+
 /** One client command's handler: it answers the socket itself, and a throw answers `command_failed`. */
 export type CommandHandler<K extends ClientCommand["type"]> = (
   host: SessionHost,
   socket: WebSocket,
-  command: Extract<ClientCommand, { readonly type: K }>,
+  command: CommandOf<K>,
 ) => Promise<void>;
 
 /** A handler for every client command, so a command the protocol adds and nothing handles does not compile. */
