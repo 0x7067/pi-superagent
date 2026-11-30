@@ -570,7 +570,7 @@ component Composer
           Icon(kind="branch", size=14)
           text forkHeading flex=1 min-width=0 font-size=13 font-weight=600 color="text.primary" line-clamp=1 testId="fork-heading"
         text forkExcerpt font-size=12 color="text.tertiary" line-clamp=2 testId="fork-excerpt"
-        textarea value=forkDirection input=editForkDirection rows=2 field-sizing="content" max-height=120 maxlength=4000 placeholder="What should be different?" aria-label="What should be different" outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="10px 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" testId="fork-direction" id="fork-field"
+        textarea value=forkDirection input=editForkDirection rows=2 field-sizing="content" max-height=120 maxlength=live.promptCharacterLimit placeholder="What should be different?" aria-label="What should be different" outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="10px 12px" border-radius="radius.card" border-width=0 background-color="surface.proof" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" testId="fork-direction" id="fork-field"
           ::placeholder
             color="text.tertiary"
         row gap=6 align-items="center" justify-content="flex-end" width="100%"
