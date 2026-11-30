@@ -1,3 +1,4 @@
+import { base64Length } from "./base64.ts";
 import { readDraftImage, restoreDraft, type Draft, type DraftImage } from "./draft.ts";
 import {
   type ApprovalRulesChange,
@@ -224,7 +225,6 @@ export const MAX_IMAGE_BYTES = 256 * 1024;
 export const MAX_MESSAGE_IMAGE_BYTES = 512 * 1024;
 
 /** The characters `bytes` take in base64, padded as each image's own block is. */
-const base64Characters = (bytes: number): number => 4 * Math.ceil(bytes / 3);
 
 /** Why an image cannot be sent, in a person's words: the server's refusal is the one the app shows. */
 export const IMAGE_REFUSALS = {
@@ -238,7 +238,7 @@ export const IMAGE_REFUSALS = {
 // JSON may escape each prompt code unit as six characters.
 export const MAX_CLIENT_FRAME_CHARACTERS =
   MAX_PROMPT_CHARACTERS * 6 +
-  MAX_IMAGES_PER_MESSAGE * (base64Characters(MAX_IMAGE_BYTES) + 64) +
+  MAX_IMAGES_PER_MESSAGE * (base64Length(MAX_IMAGE_BYTES) + 64) +
   MAX_REQUEST_ID_CHARACTERS +
   1024;
 /** The days of the week a routine can be restricted to, Monday first, as a recurrence stores them. */

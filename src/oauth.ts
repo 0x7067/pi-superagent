@@ -1,6 +1,6 @@
 import { AppRefusal } from "./app-refusal.ts";
 import { randomHex, sha256Hex } from "./crypto.ts";
-import { decodeBase64Url } from "./base64url.ts";
+import { decodeBase64Url } from "./base64.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-durable";

@@ -1,3 +1,4 @@
+import { encodeBase64 } from "./base64.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, Harness } from "@earendil-works/pi-durable";
 import { admitPrompt } from "./prompt-identity.ts";
@@ -129,13 +130,6 @@ export function chosenFrames(frames: readonly DemonstrationFrame[]): Demonstrati
   return picked;
 }
 
-const base64 = (bytes: Uint8Array): string => {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-};
-
 /** The person's message the demonstration becomes. */
 export function demonstrationText(
   author: string,
@@ -212,7 +206,7 @@ export async function admitDemonstration(
   }
   const images: PromptImage[] = chosenFrames(demonstration.frames).map((frame) => ({
     type: "image/jpeg",
-    data: base64(frame.jpeg),
+    data: encodeBase64(frame.jpeg),
   }));
   const text = demonstrationText(input.author, description, demonstration, kept, images.length);
   const said = `Demonstrated a task (${steps} steps): ${description.trim() || "no description"}`;

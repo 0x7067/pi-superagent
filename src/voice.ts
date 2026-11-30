@@ -1,3 +1,4 @@
+import { encodeBase64 } from "./base64.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, Harness, SubmissionId } from "@earendil-works/pi-durable";
 import {
@@ -29,20 +30,12 @@ export type Transcriber = (
   type: VoiceType,
 ) => Promise<{ readonly text: string; readonly seconds?: number }>;
 
-/** Base64 of bytes, a chunk at a time so a long recording never builds one huge argument list. */
-function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let at = 0; at < bytes.byteLength; at += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-}
-
 /** The Workers AI binding as the session's transcriber. Every call costs: see `VOICE_MODEL`. */
 export const whisperTranscriber =
   (ai: Ai): Transcriber =>
   async (audio) => {
     const result = await ai.run(VOICE_MODEL, {
-      audio: base64(audio),
+      audio: encodeBase64(audio),
       task: "transcribe",
       // Silence at either end of a note is dropped before it is read, which is also what keeps Whisper from
       // hallucinating words into it.

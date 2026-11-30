@@ -9,6 +9,7 @@ const root = resolve(import.meta.dirname, "..");
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
 const shared = new Set([
   "src/approval-rules.ts",
+  "src/base64.ts",
   "src/draft.ts",
   "src/identity.ts",
   "src/image.ts",
