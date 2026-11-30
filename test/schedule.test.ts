@@ -147,40 +147,73 @@ describe("scheduled instructions", () => {
   };
 
   it.each([false, true])(
-    "settles a routine once after an active turn (legacy submission %s)",
+    "settles a routine queued behind another generation once (legacy submission %s)",
     async (legacy) => {
-      const answer = Promise.withResolvers<void>();
+      const earlierAnswer = Promise.withResolvers<void>();
+      const routineStarted = Promise.withResolvers<void>();
+      const routineAnswer = Promise.withResolvers<void>();
       const world = await openScheduledSession([
         async () => {
-          await answer.promise;
+          await earlierAnswer.promise;
+          return fauxAssistantMessage([fauxText("First turn complete.")]);
+        },
+        async () => {
+          routineStarted.resolve();
+          await routineAnswer.promise;
           return fauxAssistantMessage([fauxText("Check complete.")]);
         },
       ]);
       const id = "schedule:in-flight";
       const instruction = "Check the delivery once";
+      const previousInstruction = "Finish my earlier request";
       try {
+        await world.root.submit({ type: "input", content: previousInstruction }, context);
         if (legacy) {
-          await world.root.submit({ type: "input", content: instruction, requestId: id }, context);
+          await world.root.submit(
+            { type: "input", content: instruction, requestId: id, whenBusy: "followUp" },
+            context,
+          );
         }
         const task = await world.deliver({ id, instruction });
         world.harness.resume();
-        await expect
-          .poll(async () => (await world.harness.getTask(task, context))?.state)
-          .toMatchObject({
-            status: legacy ? "waiting" : "sleeping",
-            checkpoint: { phase: "deliver" },
-          });
+        const waitingState = () => world.harness.getTask(task, context).then((task) => task?.state);
+        await expect.poll(waitingState).toMatchObject({
+          status: legacy ? "waiting" : "sleeping",
+          checkpoint: { phase: "deliver" },
+        });
+        const firstWait = await waitingState();
         expect(world.harness.wake().at).toBeUndefined();
 
-        answer.resolve();
+        earlierAnswer.resolve();
+        await routineStarted.promise;
+        if (firstWait?.status === "waiting") {
+          await expect
+            .poll(async () => {
+              const state = await waitingState();
+              return (
+                state?.status === "waiting" && state.on.every((id) => !firstWait.on.includes(id))
+              );
+            })
+            .toBe(true);
+        }
+        expect(world.harness.wake().at).toBeUndefined();
+
+        routineAnswer.resolve();
         const receipt = await world.harness.waitForTask(task, context);
         expect(receipt.state.outcome.status).toBe("completed");
         const messages = (await world.root.context(context)).messages;
-        expect(messages.filter((message) => message.role === "user")).toHaveLength(1);
-        expect(messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+        expect(messages.filter((message) => message.role === "user").map(wordsIn)).toEqual([
+          previousInstruction,
+          legacy ? instruction : expect.stringContaining(instruction),
+        ]);
+        expect(messages.filter((message) => message.role === "assistant").map(wordsIn)).toEqual([
+          "First turn complete.",
+          "Check complete.",
+        ]);
         expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
       } finally {
-        answer.resolve();
+        earlierAnswer.resolve();
+        routineAnswer.resolve();
         await world.harness.close(context);
       }
     },
