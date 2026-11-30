@@ -12,8 +12,9 @@
 // Exact's app-server resolver can discover and start; a live drive can never start the fake server.
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { statSync } from "node:fs";
 import { constants } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appDir, appTests, shardTests, writeTestSelection } from "./app-tests.mjs";
 import { exactBunCommand } from "./exact-bun.mjs";
@@ -79,6 +80,25 @@ if (shardAt !== -1) {
     `exact-build: shard ${index}/${count} runs ${mine.length} of ${tests.length} tests`,
   );
   rest.splice(shardAt, 2);
+}
+
+// CI's focused run and local file runs name App contracts directly. Check those before starting Exact.
+if (
+  name === "test" &&
+  selectedTests === undefined &&
+  rest.every(
+    (arg) => !arg.startsWith("-") && arg.endsWith(".test.contract") && !/[*?[{]/u.test(arg),
+  )
+) {
+  const appPrefix = `${basename(appDir)}/`;
+  const missing = rest.find((arg) => {
+    // The CI selector prefixes the app directory, which Exact also accepts from inside the app.
+    const candidates = arg.startsWith(appPrefix) ? [arg, arg.slice(appPrefix.length)] : [arg];
+    return candidates.every(
+      (file) => statSync(resolve(appDir, file), { throwIfNoEntry: false })?.isFile() !== true,
+    );
+  });
+  if (missing !== undefined) fail(`no App test file ${JSON.stringify(missing)}`);
 }
 
 const fixture =

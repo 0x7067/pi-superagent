@@ -130,11 +130,42 @@ test("the app selector follows the mounted sources from feature files and detect
 
   write("src/example.ts", "export const answer = 2;\n");
   commit();
+  assert.equal(
+    selected(),
+    "app/entry.test.contract app/example.test.contract app/reload.test.contract",
+  );
+
+  write("app/data/other.ts", 'import "../shared/example";');
+  write("app/app.ts", 'import "./data/example.ts"; import "./data/other.ts";');
+  commit();
+  write("src/example.ts", "export const answer = 3;\n");
+  commit();
+  assert.equal(selected(), "true");
+
+  write("app/linked.test.contract", "// covers: other\n");
+  commit();
+  write("src/example.ts", "export const answer = 4;\n");
+  commit();
+  assert.equal(
+    selected(),
+    "app/entry.test.contract app/example.test.contract app/linked.test.contract app/reload.test.contract",
+  );
+
+  write(
+    "app/app.ts",
+    'import "./data/example.ts"; import "./data/other.ts"; import "../src/example.ts";',
+  );
+  commit();
+  write("src/example.ts", "export const answer = 5;\n");
+  commit();
   assert.equal(selected(), "true");
 
   write("src/root-source.ts", "export const rooted = false;\n");
   commit();
-  assert.equal(selected(), "true");
+  assert.equal(
+    selected(),
+    "app/entry.test.contract app/example.test.contract app/reload.test.contract",
+  );
 
   write("src/schema.d.ts", "export type Schema = number;\n");
   commit();

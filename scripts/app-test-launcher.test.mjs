@@ -19,6 +19,7 @@ import { test } from "node:test";
 import { appDir, appTests, writeTestSelection } from "./app-tests.mjs";
 import { exactBunCommand } from "./exact-bun.mjs";
 import { detachPackageFiles } from "./exact-file-packages.mjs";
+import { fixturePort, withFixturePort } from "./fixture-port.mjs";
 
 const launcher = resolve(import.meta.dirname, "exact-build.mjs");
 
@@ -67,6 +68,48 @@ test("named browser cases reject incomplete, unknown and mixed selections before
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, error);
   }
+});
+
+test("reports a missing App test file before starting Exact", () => {
+  const missing = "nonexistent-app-test-proof.test.contract";
+  const result = spawnSync(process.execPath, [launcher, "test", missing], {
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stderr.trim(), `exact-build: no App test file ${JSON.stringify(missing)}`);
+  assert.equal(result.stdout, "");
+});
+
+test("chooses a different fixture port while the usual port is occupied", async (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "superagent-fixture-port-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(resolve(root, "app"));
+  const primary = fixturePort(root);
+  const checked = [];
+  const lock = async (port, run) => {
+    checked.push(port);
+    return run();
+  };
+  const selected = () => withFixturePort(primary, lock, (port) => port);
+
+  const otherService = createServer();
+  t.after(() =>
+    otherService.listening ? new Promise((answer) => otherService.close(answer)) : undefined,
+  );
+  const listening = once(otherService, "listening");
+  otherService.listen(primary, "127.0.0.1");
+  await listening;
+  const alternate = await selected();
+  assert.equal(checked[0], primary);
+  assert.equal(checked.at(-1), alternate);
+  assert.notEqual(alternate, primary);
+  assert.ok(alternate >= 10000 && alternate < 20000);
+  assert.equal(otherService.listening, true);
+
+  const closed = once(otherService, "close");
+  otherService.close();
+  await closed;
+  assert.equal(await selected(), primary);
 });
 
 test("selections of the same case own separate files and can both read normal fixtures", (t) => {

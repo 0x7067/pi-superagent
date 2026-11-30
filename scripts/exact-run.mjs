@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { appDir } from "./app-tests.mjs";
 import { EXACT_BUN_VERSION } from "./exact-bun.mjs";
 import { detachPackageFiles } from "./exact-file-packages.mjs";
+import { withFixturePort } from "./fixture-port.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const setup = spawnSync("node", [resolve(root, "sandbox/exact-setup.mjs")], {
@@ -101,20 +102,20 @@ async function launch() {
   }
 }
 
-// Different checkouts can hash to the same fixture port. Take the turn through
-// setup and teardown without binding another network port.
-async function launchFixture(port) {
+// Different checkouts can prefer the same fixture port. Take the turn through
+// setup and teardown before an occupied port can be considered foreign.
+async function lockFixturePort(port, run) {
   const { filesystemLock } = await sdk("filesystem.mjs");
   const lockRoot = resolve(homedir(), ".cache/pi-superagent/fixture-ports");
   const lock = `${port}/.lock`;
-  mkdirSync(resolve(lockRoot, port), { recursive: true, mode: 0o700 });
+  mkdirSync(resolve(lockRoot, String(port)), { recursive: true, mode: 0o700 });
   let announced = false;
   for (;;) {
     let acquired = false;
     try {
       return await filesystemLock(lockRoot, lock, () => {
         acquired = true;
-        return launch();
+        return run();
       });
     } catch (error) {
       if (acquired) throw error;
@@ -131,5 +132,18 @@ async function launchFixture(port) {
 }
 
 const fixture = process.env.FIXTURE_URL ? new URL(process.env.FIXTURE_URL) : undefined;
-const port = fixture?.port || (fixture?.protocol === "https:" ? "443" : "80");
-process.exit(await (fixture?.hostname === "127.0.0.1" ? launchFixture(port) : launch()));
+if (fixture?.hostname !== "127.0.0.1") process.exit(await launch());
+
+const preferred = Number(fixture.port);
+process.exit(
+  await withFixturePort(preferred, lockFixturePort, (port) => {
+    if (port !== preferred) {
+      console.error(`Fixture port ${preferred} is occupied, using ${port}`);
+      const origin = `http://127.0.0.1:${port}`;
+      process.env.FIXTURE_URL = origin;
+      process.env.FIXTURE_SOCKET_URL = `ws://127.0.0.1:${port}`;
+      process.env.EXACT_BACKEND_ORIGIN = origin;
+    }
+    return launch();
+  }),
+);
