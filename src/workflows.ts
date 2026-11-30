@@ -15,7 +15,6 @@ import {
 } from "@earendil-works/pi-durable";
 import { createCodemodeTool } from "@earendil-works/pi-durable/codemode";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { obj, str } from "@earendil-works/pi-schema";
 import { ApprovalRules, review } from "./approvals.ts";
 import type { Outward } from "./outward.ts";
 import { SKILLS_DIRECTORY } from "./skills.ts";
@@ -355,17 +354,12 @@ export function createWorkflows(options: {
   /** The outward tools the approvals gate knows, `OUTWARD`'s and the connectors'. */
   readonly outward: Outward;
 }): { readonly extension: ReturnType<typeof defineExtension>; readonly tool: ToolRegistration } {
-  const codemode = createCodemodeTool({ sandbox: options.sandbox, models: false });
   const tool: ToolRegistration = {
+    ...createCodemodeTool({ sandbox: options.sandbox, models: false }),
     name: WORKFLOW_TOOL_NAME,
     description: "Runs a skill's workflow script.",
-    parameters: obj({ code: str() }),
-    // Code Mode's own: it bounds a script's output to its token budget, and the Harness's defaults would cut it again.
-    ...(codemode.outputLimits === undefined ? {} : { outputLimits: codemode.outputLimits }),
     callers: ["tools"],
     deferred: true,
-    replay: "safe",
-    execute: (args: { code: string }, api, context) => codemode.execute(args, api, context),
   };
   const readOnly = hook(ToolTask, {
     beforeTool: async (call, api, context) => {
