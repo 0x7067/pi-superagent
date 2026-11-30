@@ -1,9 +1,9 @@
 import {
   type ApprovalAnswer,
   type ApprovalCard,
-  type ApprovalKind,
   isApprovalAnswer,
   MAX_APPROVAL_BODY_CHARACTERS,
+  parseApprovalCard,
 } from "./approval-protocol.ts";
 import { base64Length } from "./base64.ts";
 import { type BotPicture, isBotPicture, normalizeBotName } from "./bot-identity.ts";
@@ -1026,88 +1026,6 @@ const taskGraphState = (value: unknown): TaskGraphState => {
   throw new Error("Activity task status is invalid");
 };
 
-const APPROVAL_KINDS = new Set<string>([
-  "message",
-  "action",
-  "delete",
-  "payment",
-  "settings",
-  "rule",
-  "question",
-  "extension",
-]);
-
-/**
- * A parked call's card. A card of a kind this client does not know, which a newer server added, reads as no card: the
- * task still shows, and the rest of the snapshot is not refused for it.
- */
-const approvalCard = (value: unknown): ApprovalCard | undefined => {
-  const invalid = () => new Error("Activity task approval is invalid");
-  if (isRecord(value) && typeof value.kind === "string" && !APPROVAL_KINDS.has(value.kind))
-    return undefined;
-  if (
-    !isRecord(value) ||
-    typeof value.kind !== "string" ||
-    typeof value.action !== "string" ||
-    typeof value.title !== "string" ||
-    typeof value.tool !== "string" ||
-    typeof value.offerAlways !== "boolean" ||
-    !Array.isArray(value.inputs) ||
-    (value.target !== undefined && typeof value.target !== "string") ||
-    (value.expiresAt !== undefined && !Number.isFinite(value.expiresAt)) ||
-    (value.askedAt !== undefined && !Number.isFinite(value.askedAt))
-  ) {
-    throw invalid();
-  }
-  const inputs = value.inputs.map((input) => {
-    if (!isRecord(input) || typeof input.label !== "string" || typeof input.value !== "string")
-      throw invalid();
-    return { label: input.label, value: input.value };
-  });
-  const body = value.body;
-  if (
-    body !== undefined &&
-    (!isRecord(body) ||
-      typeof body.field !== "string" ||
-      typeof body.label !== "string" ||
-      typeof body.text !== "string")
-  ) {
-    throw invalid();
-  }
-  const code = value.code;
-  if (
-    code !== undefined &&
-    (!isRecord(code) || typeof code.text !== "string" || typeof code.diff !== "boolean")
-  ) {
-    throw invalid();
-  }
-  return {
-    kind: value.kind as ApprovalKind,
-    action: value.action,
-    ...(value.target === undefined ? {} : { target: value.target as string }),
-    title: value.title,
-    inputs,
-    ...(body === undefined
-      ? {}
-      : {
-          body: {
-            field: (body as { field: string }).field,
-            label: (body as { label: string }).label,
-            text: (body as { text: string }).text,
-          },
-        }),
-    ...(code === undefined
-      ? {}
-      : {
-          code: { text: (code as { text: string }).text, diff: (code as { diff: boolean }).diff },
-        }),
-    tool: value.tool,
-    ...(value.askedAt === undefined ? {} : { askedAt: value.askedAt as number }),
-    ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt as number }),
-    offerAlways: value.offerAlways,
-  };
-};
-
 const parseActivityGraph = (value: unknown): ActivityGraph => {
   if (!isRecord(value) || !isRecord(value.tasks)) throw new Error("Activity graph is invalid");
   const tasks: Record<string, ActivityTask> = {};
@@ -1130,7 +1048,7 @@ const parseActivityGraph = (value: unknown): ActivityGraph => {
       throw new Error("Activity task label is invalid");
     }
     const approval =
-      candidate.approval === undefined ? undefined : approvalCard(candidate.approval);
+      candidate.approval === undefined ? undefined : parseApprovalCard(candidate.approval);
     tasks[key] = {
       id: id as TaskGraphNode["id"],
       kind: candidate.kind,

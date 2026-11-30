@@ -12,15 +12,18 @@ export const DENIED_CALL =
  * they type is the card's body. `extension`: the bot loads an extension it wrote (src/extensions.ts), and the card's
  * `code` is the code the person approves, or its change since they last approved it.
  */
-export type ApprovalKind =
-  | "message"
-  | "action"
-  | "delete"
-  | "payment"
-  | "settings"
-  | "rule"
-  | "question"
-  | "extension";
+const APPROVAL_KINDS = [
+  "message",
+  "action",
+  "delete",
+  "payment",
+  "settings",
+  "rule",
+  "question",
+  "extension",
+] as const;
+
+export type ApprovalKind = (typeof APPROVAL_KINDS)[number];
 
 /** What an outward call would do, as its approval card shows it. */
 export type ApprovalOperation = {
@@ -55,6 +58,67 @@ export type ApprovalCard = ApprovalOperation & {
   /** Whether Always allow may save a rule: not for a change of the rules, and not against an Ask first rule. */
   readonly offerAlways: boolean;
 };
+
+/**
+ * A newer server may send a kind this client does not know. Keep the task and omit its card.
+ * A malformed card of a known kind makes the activity payload invalid.
+ */
+export function parseApprovalCard(value: unknown): ApprovalCard | undefined {
+  const invalid = () => new Error("Activity task approval is invalid");
+  if (!isRecord(value) || typeof value.kind !== "string") throw invalid();
+  const kind = APPROVAL_KINDS.find((candidate) => candidate === value.kind);
+  if (kind === undefined) return undefined;
+
+  const { action, title, tool, offerAlways, target, askedAt, expiresAt, body, code } = value;
+  if (
+    typeof action !== "string" ||
+    typeof title !== "string" ||
+    typeof tool !== "string" ||
+    typeof offerAlways !== "boolean" ||
+    !Array.isArray(value.inputs) ||
+    (target !== undefined && typeof target !== "string") ||
+    (expiresAt !== undefined && (typeof expiresAt !== "number" || !Number.isFinite(expiresAt))) ||
+    (askedAt !== undefined && (typeof askedAt !== "number" || !Number.isFinite(askedAt)))
+  )
+    throw invalid();
+
+  const inputs = value.inputs.map((input: unknown) => {
+    if (!isRecord(input) || typeof input.label !== "string" || typeof input.value !== "string")
+      throw invalid();
+    return { label: input.label, value: input.value };
+  });
+  let cardBody: ApprovalOperation["body"];
+  if (body !== undefined) {
+    if (
+      !isRecord(body) ||
+      typeof body.field !== "string" ||
+      typeof body.label !== "string" ||
+      typeof body.text !== "string"
+    )
+      throw invalid();
+    cardBody = { field: body.field, label: body.label, text: body.text };
+  }
+  let cardCode: ApprovalOperation["code"];
+  if (code !== undefined) {
+    if (!isRecord(code) || typeof code.text !== "string" || typeof code.diff !== "boolean")
+      throw invalid();
+    cardCode = { text: code.text, diff: code.diff };
+  }
+
+  return {
+    kind,
+    action,
+    ...(target === undefined ? {} : { target }),
+    title,
+    inputs,
+    ...(cardBody === undefined ? {} : { body: cardBody }),
+    ...(cardCode === undefined ? {} : { code: cardCode }),
+    tool,
+    ...(askedAt === undefined ? {} : { askedAt }),
+    ...(expiresAt === undefined ? {} : { expiresAt }),
+    offerAlways,
+  };
+}
 
 /** The longest message a person's edit on an approval card may carry. */
 export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
