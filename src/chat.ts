@@ -1,14 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
-import { envApiKeyAuth } from "@earendil-works/pi-ai";
-import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
-import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
-import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { createModels, createProvider, type Models } from "@earendil-works/pi-ai/models";
 import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
 import { opencodeGoProvider } from "@earendil-works/pi-ai/providers/opencode-go";
-import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
-import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
@@ -124,29 +117,23 @@ import { createSlackExtension, SLACK_THREAD_TOOLS } from "./slack.ts";
  * `opendesign/...`, and the session's model migration can change conversations but not checkpoints. Remove it once
  * no unfinished task names `opendesign`.
  */
-function opendesignOnOpencodeGo() {
+function opendesignOnOpencodeGo(provider: ReturnType<typeof opencodeGoProvider>) {
+  const id = "opendesign";
   return createProvider({
-    id: "opendesign",
-    name: "OpenCode Go",
-    auth: { apiKey: envApiKeyAuth("OpenCode API key", ["OPENCODE_API_KEY"]) },
-    models: Object.values(OPENCODE_GO_MODELS).map((model) => ({
-      ...model,
-      provider: "opendesign",
-    })),
-    api: {
-      "anthropic-messages": withOpenCodeSessionHeader(anthropicMessagesApi()),
-      "google-generative-ai": withOpenCodeSessionHeader(googleGenerativeAIApi()),
-      "openai-completions": withOpenCodeSessionHeader(openAICompletionsApi()),
-      "openai-responses": withOpenCodeSessionHeader(openAIResponsesApi()),
-    },
+    id,
+    name: provider.name,
+    auth: provider.auth,
+    models: provider.getModels().map((model) => ({ ...model, provider: id })),
+    api: provider,
   });
 }
 
 const models = createModels();
 models.setProvider(deepseekProvider());
 models.setProvider(openrouterProvider());
-models.setProvider(opencodeGoProvider());
-models.setProvider(opendesignOnOpencodeGo());
+const opencodeGo = opencodeGoProvider();
+models.setProvider(opencodeGo);
+models.setProvider(opendesignOnOpencodeGo(opencodeGo));
 
 export const DEFAULT_MAX_SUBAGENTS = 3;
 
