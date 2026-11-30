@@ -39,7 +39,12 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
 
   mkdirSync(resolve(root, "scripts"));
-  for (const file of ["source-boundaries.mjs", "source-imports.mjs", "source-cycles.mjs"])
+  for (const file of [
+    "source-boundaries.mjs",
+    "source-imports.mjs",
+    "source-cycles.mjs",
+    "architecture-graph.mjs",
+  ])
     copyFileSync(resolve(import.meta.dirname, file), resolve(root, "scripts", file));
   symlinkSync(
     resolve(import.meta.dirname, "../node_modules"),
@@ -88,6 +93,43 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("app/data/mounted-mjs.ts", 'void import("../shared/client/portable.mjs");');
   const mountedJavaScript = check();
   assert.equal(mountedJavaScript.status, 0, mountedJavaScript.stderr);
+
+  // The client allowlist also accepts unresolved paths. Read the graph to prove both edges exist.
+  const commitFixture = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  assert.equal(commitFixture("add", ".").status, 0);
+  const committed = commitFixture(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-qm",
+    "mounted imports",
+  );
+  assert.equal(committed.status, 0, committed.stderr);
+  const graph = spawnSync(process.execPath, ["scripts/architecture-graph.mjs"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(graph.status, 0, graph.stderr);
+  const { edges } = JSON.parse(graph.stdout);
+  assert.deepEqual(
+    edges.filter(({ from }) => from.startsWith("app/data/mounted-")),
+    [
+      {
+        from: "app/data/mounted-js.ts",
+        to: "src/client/view.ts",
+        kind: "import",
+        resolution: "local",
+      },
+      {
+        from: "app/data/mounted-mjs.ts",
+        to: "src/client/portable.mts",
+        kind: "dynamic import",
+        resolution: "local",
+      },
+    ],
+  );
 
   write("src/worker-view.ts", 'export const view = () => import("../app/app.ts");');
   write("test/app-fixture.test.ts", 'import type { Test } from "../app/server/fixture.ts";');
