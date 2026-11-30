@@ -202,7 +202,8 @@ function onLaptop(
  */
 export function createLaptopExtension(laptops: () => Laptops | undefined) {
   const tools = [
-    onLaptop("laptop_bash", createBashTool({ replay: "safe" }) as Base, laptops),
+    // onLaptop routes each call to its existing command key on the named machine.
+    onLaptop("laptop_bash", { ...createBashTool(), replay: "safe" } as Base, laptops),
     onLaptop("laptop_read", createReadTool() as Base, laptops),
     onLaptop("laptop_write", createWriteTool() as Base, laptops),
     onLaptop("laptop_edit", createEditTool() as Base, laptops),

@@ -16,21 +16,33 @@ import {
   createReadTool,
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
+import { arr, lit, obj, str, union } from "@earendil-works/pi-schema";
 import { imageGuardHooks } from "./image-guard.ts";
 import { emptyAnswerHooks } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
 import { SandboxExecutionEnv } from "./sandbox/env.ts";
 
 const readTool = createReadTool();
+const bashTool = createBashTool();
+const sandboxBash = {
+  ...bashTool,
+  // The production sandbox adopts a command under its stable call key when Durable replays it.
+  replay: "safe",
+  execute(args, api, context) {
+    const { env, conversationId, callId } = api;
+    return bashTool.execute(
+      args,
+      env instanceof SandboxExecutionEnv
+        ? { ...api, env: env.forCall(`${conversationId}-${callId}`) }
+        : api,
+      context,
+    );
+  },
+} satisfies typeof bashTool;
 const otherCodingTools: readonly ToolRegistration[] = [
   createWriteTool(),
   createEditTool(),
-  createBashTool({
-    // The production sandbox adopts a command under its stable call key when Durable replays it.
-    replay: "safe",
-    executionEnvironment: ({ env, conversationId, callId }) =>
-      env instanceof SandboxExecutionEnv ? env.forCall(`${conversationId}-${callId}`) : env,
-  }),
+  sandboxBash,
 ];
 const codingTools = [readTool, ...otherCodingTools];
 const codingExtension = defineExtension({
@@ -40,9 +52,28 @@ const codingExtension = defineExtension({
   hooks: [...imageGuardHooks, ...outputCapHooks, ...emptyAnswerHooks],
 });
 
-const scriptRead = wrapTool(readTool, () => ({
-  ...createReadTool({ structuredTextDiagnostics: true }),
+const scriptRead = wrapTool(readTool, (original) => ({
+  ...original,
+  description:
+    "Read a text file or image (jpg, png, gif, webp). Text results carry text and diagnostics, " +
+    "including continuation offsets. Use offset/limit to continue. Pass an image result to image().",
   callers: ["tools"],
+  structuredOutputSchema: union([
+    obj({ type: lit("text"), text: str(), diagnostics: arr(str()) }),
+    obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
+  ]),
+  async execute(args, api, context) {
+    const result = await original.execute(args, api, context);
+    if (typeof result.structuredOutput !== "string") return result;
+    return {
+      ...result,
+      structuredOutput: {
+        type: "text",
+        text: result.structuredOutput,
+        diagnostics: (result.diagnostics ?? []).map(({ message }) => message),
+      },
+    };
+  },
 }));
 
 export type WorkerAgent = {
