@@ -6,32 +6,12 @@ import {
 import {
   isApprovalAnswer,
   MAX_APPROVAL_BODY_CHARACTERS,
+  parkedApprovals,
+  type ParkedApproval,
   type ActivityGraph,
   type ApprovalCard,
   type SecureFormSummary,
 } from "../shared/protocol.ts";
-
-/** A call parked at the approvals gate, as the activity graph carries it, oldest first. */
-type ParkedCall = {
-  readonly taskId: number;
-  readonly conversationId: number;
-  readonly card: ApprovalCard;
-};
-
-const parkedCalls = (activity: ActivityGraph | undefined): ParkedCall[] =>
-  Object.values(activity?.tasks ?? {})
-    .flatMap((task) =>
-      task.approval === undefined
-        ? []
-        : [
-            {
-              taskId: task.id,
-              conversationId: task.conversationId,
-              card: task.approval,
-            },
-          ],
-    )
-    .toSorted((a, b) => a.taskId - b.taskId);
 
 /**
  * What a card's heading says: a message is a draft that waits to be sent, a question waits for an answer, anything else
@@ -63,10 +43,10 @@ const QUICK_KINDS: ReadonlySet<ApprovalCard["kind"]> = new Set(["message", "acti
  * each is stopped until they answer.
  */
 const needsOf = (
-  parked: readonly ParkedCall[],
+  parked: readonly ParkedApproval[],
   forms: readonly SecureFormSummary[],
 ): Result<"follow">["needs"] => [
-  ...parked.map(({ taskId, conversationId, card }) => ({
+  ...parked.map(({ id: taskId, conversationId, approval: card }) => ({
     key: `a-${taskId}`,
     sentence: card.title,
     sub: approvalHeading(card),
@@ -126,7 +106,10 @@ const messageVerb = (action: string): string =>
   MESSAGE_VERBS.find(([pattern]) => pattern.test(action))?.[1] ?? "Post";
 
 /** The card of a parked call: what it would do, its inputs, the message a person may edit, and its answers. */
-const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decisions"][number] => ({
+const approvalDecision = ({
+  id: taskId,
+  approval: card,
+}: ParkedApproval): Result<"follow">["decisions"][number] => ({
   key: `a-${taskId}`,
   identity: `a-${taskId}`,
   title: card.title,
@@ -161,7 +144,7 @@ const approvalDecision = ({ taskId, card }: ParkedCall): Result<"follow">["decis
 /** The calls of the open conversation waiting for the person's OK: its work is stopped until they answer. */
 const decisionsOf = (
   activeId: number,
-  parked: readonly ParkedCall[],
+  parked: readonly ParkedApproval[],
 ): Result<"follow">["decisions"] =>
   parked.filter(({ conversationId }) => conversationId === activeId).map(approvalDecision);
 
@@ -171,7 +154,7 @@ export const approvalView = (
   activity: ActivityGraph | undefined,
   forms: readonly SecureFormSummary[],
 ): Pick<Result<"follow">, "needs" | "decisions" | "forms"> => {
-  const parked = parkedCalls(activity);
+  const parked = parkedApprovals(activity).sort((a, b) => a.id - b.id);
   return {
     needs: needsOf(parked, forms),
     decisions: decisionsOf(activeId, parked),

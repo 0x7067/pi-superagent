@@ -152,6 +152,15 @@ export const MAX_APPROVAL_BODY_CHARACTERS = 20_000;
 export interface ActivityGraph {
   readonly tasks: Readonly<Record<string, ActivityTask>>;
 }
+
+export type ParkedApproval = ActivityTask & { readonly approval: ApprovalCard };
+
+/** The tool calls that still need a person's answer. */
+export const parkedApprovals = (graph?: ActivityGraph): ParkedApproval[] =>
+  Object.values(graph?.tasks ?? {}).filter(
+    (task): task is ParkedApproval => task.approval !== undefined,
+  );
+
 export const MAX_PROMPT_CHARACTERS = 100_000;
 /** What an embedded page may propose to send at once: a click's worth of words, not a document. */
 export const MAX_PAGE_MESSAGE_CHARACTERS = 4_000;
