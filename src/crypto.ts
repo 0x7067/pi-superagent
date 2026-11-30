@@ -14,6 +14,30 @@ export const sha256Hex = async (value: string | ArrayBuffer): Promise<string> =>
 export const randomHex = (size: number): string =>
   hex(crypto.getRandomValues(new Uint8Array(size)));
 
+const HMAC = "HMAC";
+
+const hmacSha256Key = (secret: string, usage: "sign" | "verify"): Promise<CryptoKey> =>
+  crypto.subtle.importKey("raw", encoder.encode(secret), { name: HMAC, hash: "SHA-256" }, false, [
+    usage,
+  ]);
+
+export async function hmacSha256(
+  secret: string,
+  message: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await hmacSha256Key(secret, "sign");
+  return new Uint8Array(await crypto.subtle.sign(HMAC, key, encoder.encode(message)));
+}
+
+export async function verifyHmacSha256(
+  secret: string,
+  message: string,
+  signature: Uint8Array<ArrayBuffer>,
+): Promise<boolean> {
+  const key = await hmacSha256Key(secret, "verify");
+  return crypto.subtle.verify(HMAC, key, signature, encoder.encode(message));
+}
+
 /** Compare fixed-length digests without returning early at the first mismatch. */
 export async function sameSecret(left: string, right: string): Promise<boolean> {
   const [a, b] = await Promise.all([sha256(left), sha256(right)]);

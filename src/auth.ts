@@ -1,6 +1,6 @@
 import { personEmail } from "./identity.ts";
 import { decodeBase64Url, encodeBase64Url } from "./base64.ts";
-import { hex, sameSecret } from "./crypto.ts";
+import { hex, hmacSha256, sameSecret, verifyHmacSha256 } from "./crypto.ts";
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceLabel, olderDevicesOf } from "./devices.ts";
 import type { SessionIndex } from "./session-index.ts";
 
@@ -62,11 +62,6 @@ const PERSON_TOKEN_PREFIX = "pst_";
 /** How long a device token stays valid after it is issued: 90 days. */
 export const PERSON_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 
-const personKey = (secret: string, usage: "sign" | "verify"): Promise<CryptoKey> =>
-  crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
-    usage,
-  ]);
-
 /** The fingerprints of the secrets this isolate has seen, by secret. */
 const keyIds = new Map<string, Promise<string>>();
 
@@ -78,14 +73,7 @@ const keyIds = new Map<string, Promise<string>>();
 export function personKeyId(secret: string): Promise<string> {
   let id = keyIds.get(secret);
   if (id === undefined) {
-    id = (async () => {
-      const mac = await crypto.subtle.sign(
-        "HMAC",
-        await personKey(secret, "sign"),
-        encoder.encode("pi-superagent device key id"),
-      );
-      return hex(new Uint8Array(mac, 0, 8));
-    })();
+    id = hmacSha256(secret, "pi-superagent device key id").then((mac) => hex(mac.subarray(0, 8)));
     keyIds.set(secret, id);
   }
   return id;
@@ -93,12 +81,8 @@ export function personKeyId(secret: string): Promise<string> {
 
 const signPersonToken = async (secret: string, claims: object): Promise<string> => {
   const payload = encodeBase64Url(encoder.encode(JSON.stringify(claims)));
-  const mac = await crypto.subtle.sign(
-    "HMAC",
-    await personKey(secret, "sign"),
-    encoder.encode(payload),
-  );
-  return `${PERSON_TOKEN_PREFIX}${payload}.${encodeBase64Url(new Uint8Array(mac))}`;
+  const mac = await hmacSha256(secret, payload);
+  return `${PERSON_TOKEN_PREFIX}${payload}.${encodeBase64Url(mac)}`;
 };
 
 /** What issuing a device token needs: the secret that signs it and the directory that records it. */
@@ -161,12 +145,7 @@ export async function verifyPersonToken(
     return null;
   }
   // The signature covers the encoded payload, so nothing in the payload is trusted before it verifies.
-  const signed = await crypto.subtle.verify(
-    "HMAC",
-    await personKey(secret, "verify"),
-    mac,
-    encoder.encode(payload),
-  );
+  const signed = await verifyHmacSha256(secret, payload, mac);
   if (!signed) return null;
 
   let claims: Record<string, unknown> | undefined;
