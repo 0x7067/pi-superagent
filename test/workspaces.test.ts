@@ -2,11 +2,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
+import { workspaceDirectory } from "../src/session-index.ts";
 import { SETTINGS_KEYS } from "../src/settings.ts";
 import { Vault } from "../src/vault.ts";
 import { parseServerEventEnvelope, type ServerEvent } from "../src/protocol.ts";
@@ -244,7 +245,7 @@ describe("workspaces without a repository", () => {
       });
   });
 
-  it("counts in the directory what waits for its person, and says nothing while nothing waits", async () => {
+  async function workspaceWaitingForForm() {
     const ana = as(person());
     const { id } = await create(ana);
     const listed = async () =>
@@ -256,7 +257,8 @@ describe("workspaces without a repository", () => {
     expect(await listed()).not.toHaveProperty("pending");
 
     // A bot asked for a key through a Secure Form, as an earlier process of the session did.
-    const session = env.SESSIONS.getByName(workspaceSessionName(id as WorkspaceId));
+    if (!isWorkspaceId(id)) throw new Error("Expected a workspace ID");
+    const session = env.SESSIONS.getByName(workspaceSessionName(id));
     await runInDurableObject(session, async (_instance, state) => {
       await state.blockConcurrencyWhile(async () => {});
       const storage = await openDurableObjectSqliteStorage(state.storage);
@@ -284,8 +286,50 @@ describe("workspaces without a repository", () => {
     });
     await evictDurableObject(session);
 
-    // The session counts it when it opens again, and the directory lists the count.
-    expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(200);
+    return {
+      id,
+      session,
+      listed,
+      async reopen() {
+        expect((await ana(`/api/workspaces/${id}/config`)).status).toBe(200);
+      },
+    };
+  }
+
+  it("counts in the directory what waits for its person, and says nothing while nothing waits", async () => {
+    const { reopen, listed } = await workspaceWaitingForForm();
+    await reopen();
+    await vi.waitFor(async () => expect((await listed())?.pending).toBe(1), { timeout: 10_000 });
+  });
+
+  it("repairs a failed workspace pending count on the next alarm", async () => {
+    const { id, session, reopen, listed } = await workspaceWaitingForForm();
+    const directory = workspaceDirectory(env);
+    await runInDurableObject(directory, (_instance, { storage }) => {
+      storage.sql.exec("CREATE TABLE interrupted_pending_write (id TEXT PRIMARY KEY)");
+      storage.sql
+        .exec(`CREATE TRIGGER interrupt_pending_write BEFORE UPDATE OF pending ON workspaces
+        WHEN NEW.pending = 1 BEGIN
+          INSERT OR IGNORE INTO interrupted_pending_write VALUES (NEW.id);
+          SELECT RAISE(FAIL, 'Interrupted pending count write');
+        END`);
+    });
+    try {
+      await reopen();
+      await vi.waitFor(async () => {
+        const failed = await runInDurableObject(directory, (_instance, { storage }) =>
+          storage.sql.exec("SELECT id FROM interrupted_pending_write WHERE id = ?", id).toArray(),
+        );
+        expect(failed).toEqual([{ id }]);
+      });
+      expect(await listed()).not.toHaveProperty("pending");
+    } finally {
+      await runInDurableObject(directory, (_instance, { storage }) => {
+        storage.sql.exec("DROP TRIGGER interrupt_pending_write");
+        storage.sql.exec("DROP TABLE interrupted_pending_write");
+      });
+    }
+    expect(await runDurableObjectAlarm(session)).toBe(true);
     await vi.waitFor(async () => expect((await listed())?.pending).toBe(1), { timeout: 10_000 });
   });
 

@@ -48,6 +48,7 @@ ending, not silence.
 host what `harness.wake()` says whenever that changes ... The host keeps its alarm armed and calls `resume()` when it
 fires" (Sleeping and Waking Up). A close is not a crash: "a request it stopped is sent again" (Failures and Recovery).
 A storage error is fatal, and reopening is the recovery ("A storage error ends the Harness ... Nothing is retried").
+The session alarm serializes writes for the workspace's single Cloudflare alarm. Workspace erasure seals the session and waits for an active alarm write before removing the alarm. Queued wakes check the seal when they reach storage.
 
 **Documents have scopes and versions.** `defineDoc` takes `scope` (session, conversation, or a task's), `version`,
 `history`, `fork`, and `checkpointWhen`: "required: true stores this change as a complete base, bounding replay"
