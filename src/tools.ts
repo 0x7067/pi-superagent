@@ -17,6 +17,8 @@ import {
   daysProblem,
   firstRunAt,
   nextRecurrenceRunAt,
+  RECURRENCE_UNITS,
+  recurrenceIntervalProblem,
   type ScheduleRecurrence,
   WEEKDAYS,
 } from "./recurrence.ts";
@@ -85,12 +87,6 @@ export const MAX_FOLLOW_UPS_PER_RUN = 2;
 export const MAX_FOLLOW_UP_DEPTH = 3;
 
 /**
- * The shortest interval a recurring instruction repeats at, as Grok Bot's routines must be at least five minutes
- * apart: a tighter loop spends a model turn every few minutes on work nobody reads that often.
- */
-export const MIN_RECURRENCE_MINUTES = 5;
-
-/**
  * How many instructions one bot — one conversation, the main one or a person's chat — may hold at once, paused ones
  * included, as a Grok Bot owns up to 50 routines.
  */
@@ -137,14 +133,8 @@ function validateRecurrence(
   recurrence: ScheduleRecurrence | undefined,
 ): ScheduleRecurrence | undefined {
   if (recurrence === undefined) return undefined;
-  if (
-    recurrence.cadence.unit === "minute" &&
-    recurrence.cadence.interval < MIN_RECURRENCE_MINUTES
-  ) {
-    throw new Error(
-      `A recurring instruction repeats at most every ${MIN_RECURRENCE_MINUTES} minutes; ask for an interval of ${MIN_RECURRENCE_MINUTES} minutes or more`,
-    );
-  }
+  const intervalProblem = recurrenceIntervalProblem(recurrence.cadence);
+  if (intervalProblem !== undefined) throw new Error(intervalProblem);
   let canonical: string;
   try {
     canonical = new Intl.DateTimeFormat("en", { timeZone: recurrence.timezone }).resolvedOptions()
@@ -167,7 +157,7 @@ const recurrenceParameter = () =>
   opt(
     obj({
       cadence: obj({
-        unit: oneOf(["minute", "hour", "day", "week", "month"]),
+        unit: oneOf([...RECURRENCE_UNITS]),
         interval: int({ minimum: 1, maximum: 10_000 }),
       }),
       timezone: str({

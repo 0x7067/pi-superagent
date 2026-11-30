@@ -67,10 +67,21 @@ export const isWeekdays = (value: unknown): value is Weekday[] =>
   new Set(value).size === value.length &&
   value.every((day) => (WEEKDAYS as readonly unknown[]).includes(day));
 
+export const RECURRENCE_UNITS = ["minute", "hour", "day", "week", "month"] as const;
+
 type ScheduleCadence = {
-  readonly unit: "minute" | "hour" | "day" | "week" | "month";
+  readonly unit: (typeof RECURRENCE_UNITS)[number];
   readonly interval: number;
 };
+
+const MIN_RECURRENCE_MINUTES = 5;
+
+/** The shortest interval a routine can repeat at, whether scheduled directly or restored from a template. */
+export function recurrenceIntervalProblem({ unit, interval }: ScheduleCadence): string | undefined {
+  if (unit === "minute" && interval < MIN_RECURRENCE_MINUTES)
+    return `A recurring instruction repeats at most every ${MIN_RECURRENCE_MINUTES} minutes; ask for an interval of ${MIN_RECURRENCE_MINUTES} minutes or more`;
+  return undefined;
+}
 
 export type ScheduleRecurrence = {
   readonly cadence: ScheduleCadence;

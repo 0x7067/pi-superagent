@@ -968,6 +968,17 @@ describe("a stored template", () => {
     expect(read).not.toHaveProperty("agent");
   });
 
+  it("keeps five-minute routines and drops faster ones from a stored template", () => {
+    const routine = (interval: number) => ({
+      instruction: "Check the queue",
+      anchor: NOW,
+      recurrence: { cadence: { unit: "minute", interval }, timezone: "UTC" },
+    });
+    const accepted = routine(5);
+    const template = parseTemplate({ ...OLD_TEMPLATE, routines: [routine(4), accepted] });
+    expect(template?.routines).toEqual([accepted]);
+  });
+
   it("reads with its agent, and is no template when its agent does not hold together", () => {
     expect(parseTemplate({ ...OLD_TEMPLATE, agent: RESEARCHER })?.agent).toEqual(RESEARCHER);
     const agent = { ...RESEARCHER, model: "openrouter/z-ai/glm-5.3-flash" };

@@ -17,6 +17,7 @@ import {
   daysProblem,
   firstRunAt,
   nextRecurrenceRunAt,
+  recurrenceIntervalProblem,
   recurrenceWhen,
   type ScheduleRecurrence,
 } from "./recurrence.ts";
@@ -57,7 +58,7 @@ import {
   type ScheduledInstruction,
 } from "./schedule.ts";
 import { MAX_SKILL_CHARACTERS, readSkill, saveSkill, SkillLibrary } from "./skills.ts";
-import { MIN_RECURRENCE_MINUTES, SCHEDULE_TOOL_NAME } from "./tools.ts";
+import { SCHEDULE_TOOL_NAME } from "./tools.ts";
 import { MAX_WORKFLOW_CHARACTERS, workflowPath, workflowProblem } from "./workflows.ts";
 
 /**
@@ -168,10 +169,7 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
       typeof recurrence?.timezone === "string" &&
       typeof recurrence.cadence?.interval === "number" &&
       typeof recurrence.cadence.unit === "string" &&
-      // A routine repeats at most every five minutes, as one a bot schedules does, wherever the template was made.
-      !(
-        recurrence.cadence.unit === "minute" && recurrence.cadence.interval < MIN_RECURRENCE_MINUTES
-      ) &&
+      recurrenceIntervalProblem(recurrence.cadence) === undefined &&
       daysProblem(recurrence) === undefined &&
       (r.workflow === undefined ||
         (typeof r.workflow === "string" && workflowProblem(r.workflow) === undefined))
