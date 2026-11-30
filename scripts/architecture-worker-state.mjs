@@ -3,7 +3,9 @@ import { parseSync } from "vite";
 import { localImportTargets } from "./source-imports.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" });
-const requested = process.argv[2] ?? "HEAD";
+const args = process.argv.slice(2);
+const check = args.includes("--check");
+const requested = args.find((arg) => arg !== "--check") ?? "HEAD";
 const revision = git("rev-parse", "--verify", "--end-of-options", requested + "^{commit}").trim();
 const files = git("ls-tree", "--full-tree", "-r", "-z", "--name-only", revision, "src")
   .split("\0")
@@ -15,6 +17,8 @@ const documents = [];
 const tasks = [];
 const storageWrites = [];
 const sqliteTables = [];
+const schemaOwners = new Map();
+const schemaErrors = [];
 
 function* nodes(value, parent) {
   if (value === null || typeof value !== "object") return;
@@ -24,11 +28,26 @@ function* nodes(value, parent) {
 }
 
 const property = (object, name) =>
-  object?.properties?.find(({ key }) => key?.name === name || key?.value === name)?.value;
+  object?.properties?.find(
+    ({ type, computed, key }) =>
+      type === "Property" && !computed && (key.name === name || key.value === name),
+  )?.value;
 
-// Read exported strings and flat literal tables. Runtime or computed values stay as source expressions.
+function literalValue(node) {
+  if (node?.type === "Literal") return node.value;
+  if (
+    node?.type === "UnaryExpression" &&
+    (node.operator === "-" || node.operator === "+") &&
+    node.argument.type === "Literal" &&
+    typeof node.argument.value === "number"
+  )
+    return node.operator === "-" ? -node.argument.value : node.argument.value;
+}
+
+// Read exported scalar values and flat literal tables. Runtime or computed values stay as source expressions.
 function exportedLiteral(init) {
-  if (init?.type === "Literal" && typeof init.value === "string") return init.value;
+  const scalar = literalValue(init);
+  if (typeof scalar === "string" || typeof scalar === "number") return scalar;
   if (
     init?.type !== "TSAsExpression" ||
     init.typeAnnotation.typeName?.name !== "const" ||
@@ -129,8 +148,9 @@ for (const [file, { source, program }] of modules) {
       fileDeclarations.add(declaration);
       if (declaration.id.type !== "Identifier") continue;
       topLevelInitializers.add(declaration.init);
-      if (statement.kind === "const" && declaration.init?.type === "Literal")
-        constants.set(declaration.id.name, declaration.init.value);
+      const literal = literalValue(declaration.init);
+      if (statement.kind === "const" && literal !== undefined)
+        constants.set(declaration.id.name, literal);
     }
   }
 
@@ -139,16 +159,13 @@ for (const [file, { source, program }] of modules) {
       ? new Set()
       : possibleShadows(program, fileDeclarations);
   const usesFileBinding = (name, topLevel) => topLevel || !shadows.has(name);
-  const value = (node, topLevel) =>
-    node?.type === "Identifier" && constants.has(node.name) && usesFileBinding(node.name, topLevel)
-      ? constants.get(node.name)
-      : expression(node);
   const importedValue = (name, topLevel) =>
     usesFileBinding(name, topLevel) ? imports.get(name) : undefined;
-  const declaredValue = (node, topLevel) => {
+  const resolvedValue = (node, topLevel) => {
     if (node?.type === "Identifier") {
       const imported = importedValue(node.name, topLevel);
-      if (typeof imported === "string") return imported;
+      if (typeof imported === "string" || typeof imported === "number") return imported;
+      if (usesFileBinding(node.name, topLevel)) return constants.get(node.name);
     }
     if (node?.type === "MemberExpression" && node.object.type === "Identifier") {
       const imported = importedValue(node.object.name, topLevel);
@@ -157,7 +174,11 @@ for (const [file, { source, program }] of modules) {
         : node.property.name;
       if (imported instanceof Map && imported.has(key)) return imported.get(key);
     }
-    return value(node, topLevel);
+    return literalValue(node);
+  };
+  const declaredValue = (node, topLevel) => {
+    const resolved = resolvedValue(node, topLevel);
+    return resolved === undefined ? expression(node) : resolved;
   };
 
   for (const { node, parent } of nodes(program)) {
@@ -176,14 +197,42 @@ for (const [file, { source, program }] of modules) {
           : undefined;
       const definition = node.arguments[0];
       const task = factory === "defineTask";
+      const location = line(binding ?? node);
+      const kindField = property(definition, task ? "name" : "kind");
+      const scopeField = property(definition, "scope");
+      const versionField = property(definition, "version");
       (task ? tasks : documents).push({
         file,
-        line: line(binding ?? node),
+        line: location,
         name: binding?.id.name,
         constructor: factory,
-        kind: declaredValue(property(definition, task ? "name" : "kind"), topLevel),
-        scope: declaredValue(property(definition, "scope"), topLevel),
+        kind: declaredValue(kindField, topLevel),
+        scope: declaredValue(scopeField, topLevel),
+        version: declaredValue(versionField, topLevel),
+        ...(property(definition, "migrate") === undefined ? {} : { migrationDeclared: true }),
       });
+      if (
+        check &&
+        definition?.type === "ObjectExpression" &&
+        definition.properties.every(({ type, computed }) => type === "Property" && !computed)
+      ) {
+        const owner = `${file}:${location}`;
+        const version = resolvedValue(versionField, topLevel);
+        if (version !== undefined && (!Number.isSafeInteger(version) || version < 1))
+          schemaErrors.push(`${owner} schema version must be a positive integer`);
+
+        const kind = resolvedValue(kindField, topLevel);
+        const scope = resolvedValue(scopeField, topLevel);
+        if (typeof kind === "string" && (task || typeof scope === "string")) {
+          const identity = JSON.stringify([factory, kind, task ? undefined : scope]);
+          const first = schemaOwners.get(identity);
+          if (first === undefined) schemaOwners.set(identity, owner);
+          else
+            schemaErrors.push(
+              `duplicate ${task ? "task" : "document"} ${JSON.stringify(kind)} at ${first} and ${owner}`,
+            );
+        }
+      }
     }
     if (node.callee.type !== "MemberExpression") continue;
     const operation = node.callee.property.name;
@@ -205,6 +254,11 @@ for (const [file, { source, program }] of modules) {
         });
     }
   }
+}
+
+if (schemaErrors.length > 0) {
+  console.error(schemaErrors.join("\n"));
+  process.exitCode = 1;
 }
 
 console.log(

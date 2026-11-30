@@ -1,7 +1,8 @@
+import { templateStore } from "./template-store.ts";
 import { jsonResponse as json, noStoreJson } from "./http-response.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
-import { instanceDirectory, sessionIndex, templateStore } from "./session-index.ts";
+import { instanceDirectory, sessionIndex } from "./session-index.ts";
 import { templatePreview } from "./templates.ts";
 import { usernameFromEmail } from "./identity.ts";
 import { ROOT_CONVERSATION_ID } from "./protocol.ts";

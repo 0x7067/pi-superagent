@@ -18,17 +18,26 @@ that boundary.
 Pass a Git revision, for example `origin/main`, to inspect the committed contracts and their recorded violations.
 
 Run `node scripts/architecture-worker-state.mjs` for the Worker state inventory. It records direct pi-durable document and
-task declarations, recognized host storage calls and embedded SQLite table declarations, with their source lines. The inventory resolves local and imported string constants and imported literal tables from the inspected revision. Computed values and names that a nested binding could shadow are reported as source expressions.
+task declarations, including their declared schema versions, explicit document migration hooks, recognized host storage
+calls and embedded SQLite table declarations, with their source lines. The inventory resolves local and imported
+string and number constants and imported string tables from the inspected revision. Computed values and names that
+a nested binding could shadow are reported as source expressions.
 Pass a Git revision to reproduce an earlier inventory. Computed keys and SQL stay as source expressions where
 they can be read statically. Runtime binding targets and state passed through other storage adapters are covered
 by the ownership descriptions below.
+
+Run `node scripts/architecture-worker-state.mjs --check` to check the committed inventory. The script check in
+CI rejects duplicate statically resolved task names and duplicate document kind and scope pairs in the same
+address space. A document family has its own address space with a family key. A statically resolved schema version
+must be a positive integer. The inventory reports explicit migration hooks for tasks and documents.
 
 The app runtime accesses code under `src/` through the host-independent shared
 modules (`approval-rules.ts`, `identity.ts`, `image.ts`, `protocol.ts`, `said.ts` and `teaching-policy.ts`) or `src/client/`. The shared modules stay independent of
 client state and the Worker. Lint checks static imports, re-exports and literal dynamic imports, resolves Exact's
 source mounts, and allows one-way TypeScript type-only references across the runtime boundary. The same graph
 algorithm rejects dependency cycles among project source modules, including cycles through type-only imports. The Worker, app fixture server and Exact build launcher
-have their own runtime dependencies.
+have their own runtime dependencies. The workspace directory stores serialized template rows. The template store
+owns decoding, and lint rejects runtime import paths from the directory to the template implementation.
 
 The app entry point composes the shared workspace session in `app/session.ts` and the feature data sources. The workspace session owns sockets,
 pending commands and page requests. It passes command and snapshot capabilities into individual data sources. Lint

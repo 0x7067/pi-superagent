@@ -202,6 +202,21 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   rmSync(resolve(root, "scripts/tool-a.mjs"));
   rmSync(resolve(root, "scripts/tool-b.mjs"));
 
+  write("src/templates.ts", "export const decode = () => undefined;");
+  write("src/template-directory.ts", 'export type { decode } from "./templates.ts";');
+  write("src/session-index.ts", 'import "./template-directory.js";');
+  const separatedTemplates = check();
+  assert.equal(separatedTemplates.status, 0, separatedTemplates.stderr);
+  write("src/template-directory.ts", 'export const decode = () => import("./templates.js");');
+  const composedTemplates = check();
+  assert.equal(composedTemplates.status, 1, composedTemplates.stderr);
+  assert.match(
+    composedTemplates.stderr,
+    /src\/session-index\.ts -> src\/template-directory\.ts -> src\/templates\.ts/,
+  );
+  for (const file of ["src/session-index.ts", "src/template-directory.ts", "src/templates.ts"])
+    rmSync(resolve(root, file));
+
   write("app/helper.ts", 'import "./server/fixture.ts";');
   write("app/data/machine.ts", 'export { sessionSources } from "../session.ts";');
   write("app/data/search.ts", 'export type Session = typeof import("../session.ts");');

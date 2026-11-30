@@ -1,3 +1,4 @@
+import { templateStore } from "../src/template-store.ts";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -10,7 +11,7 @@ import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
 import { sqlitePageStore } from "../src/pages-store.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
-import { instanceDirectory, sessionIndex, templateStore } from "../src/session-index.ts";
+import { instanceDirectory, sessionIndex } from "../src/session-index.ts";
 import { type BotTemplate, newTemplateCode } from "../src/templates.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
@@ -247,6 +248,40 @@ describe("retiring the shared instances", () => {
     expect(await instanceDirectory(env).instanceRetiring(id)).toBe(false);
     expect(await nimbus.destroyed()).toBe("This workspace was deleted");
     expect(await stored(stub)).toEqual({ keys: [], tables: [], alarm: null });
+  });
+
+  it("keeps the repository reservation and retry marker until retiring the directory entry commits", async () => {
+    const id = crypto.randomUUID();
+    const directory = instanceDirectory(env);
+    await list({ id, repository: 29 });
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER interrupt_retirement BEFORE DELETE ON instances
+        BEGIN SELECT RAISE(ABORT, 'Interrupted instance retirement'); END`);
+    });
+
+    expect(await directory.retireInstances([id])).toBe(1);
+    expect(await runDurableObjectAlarm(directory)).toBe(true);
+    expect(await directory.instanceIds()).toEqual([id]);
+    const reservation = () =>
+      runInDurableObject(directory, (_instance, state) =>
+        state.storage.sql
+          .exec<{ repository: number }>(
+            "SELECT repository FROM instance_repositories WHERE id = ?",
+            id,
+          )
+          .toArray(),
+      );
+    expect(await reservation()).toEqual([{ repository: 29 }]);
+    expect((await stored(directory)).keys).toContain(`retire-instance:${id}`);
+    expect((await stored(directory)).alarm).not.toBeNull();
+
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("DROP TRIGGER interrupt_retirement");
+    });
+    expect(await runDurableObjectAlarm(directory)).toBe(true);
+    expect(await directory.instanceIds()).toEqual([]);
+    expect(await reservation()).toEqual([]);
+    expect((await stored(directory)).keys).toEqual([]);
   });
 
   it("answers at once on a deployment that never had an instance", async () => {

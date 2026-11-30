@@ -16,7 +16,10 @@ import {
   MemoryStorage,
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import { uniqueName } from "./names.ts";
 import { createAgent } from "../src/chat.ts";
 import { BotExtensions, readBotExtensions } from "../src/extensions.ts";
 import { computerId } from "../src/computer.ts";
@@ -962,6 +965,25 @@ describe("an agent a bot shares", () => {
 });
 
 describe("a stored template", () => {
+  it("reads a pre-source row and associates later writes with the original workspace", async () => {
+    const directory = env.SESSION_INDEX.getByName(uniqueName("legacy-template-directory"));
+    const code = newTemplateCode();
+    await runInDurableObject(directory, (_index, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`CREATE TABLE templates (
+        code TEXT PRIMARY KEY, body TEXT NOT NULL, updated_at INTEGER NOT NULL
+      )`);
+      sql.exec("INSERT INTO templates (code, body, updated_at) VALUES (?, ?, ?)", code, "first", 1);
+    });
+    expect(await directory.template(code)).toBe("first");
+    await directory.putTemplate(code, "second", 2, "workspace:first");
+    await directory.putTemplate(code, "third", 3, "workspace:later");
+    await directory.deleteTemplatesFrom("workspace:later");
+    expect(await directory.template(code)).toBe("third");
+    await directory.deleteTemplatesFrom("workspace:first");
+    expect(await directory.template(code)).toBeUndefined();
+  });
+
   it("reads unchanged when a version before agents stored it", () => {
     const read = parseTemplate(JSON.parse(JSON.stringify(OLD_TEMPLATE)));
     expect(read).toEqual(OLD_TEMPLATE);
