@@ -48,7 +48,7 @@ export const scheduleCommands: Pick<
     await host.arm({ ...host.harness.wake(), active: true });
     answer(host, socket, command);
   },
-  "schedule.cancel": (host, socket, command) => control(host, socket, command),
-  "schedule.pause": (host, socket, command) => control(host, socket, command),
-  "schedule.resume": (host, socket, command) => control(host, socket, command),
+  "schedule.cancel": control,
+  "schedule.pause": control,
+  "schedule.resume": control,
 };
