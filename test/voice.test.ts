@@ -17,7 +17,7 @@ import {
 import { createChat } from "../src/person-chat.ts";
 import { transcriptRows } from "../src/client/transcript-rows.ts";
 import {
-  admitVoiceNote,
+  voiceNoteAdmission,
   NO_WORDS,
   type RecordedNote,
   type Transcriber,
@@ -61,7 +61,7 @@ async function openWorkspace(words = "Remind me to call Ana at five.") {
     return { text: ` ${words} `, seconds: 4.4 };
   };
   const deps = { harness, conversation: chat, computer: sandboxes.provider(COMPUTER), transcribe };
-  return { harness, chat, sandboxes, heard, deps };
+  return { harness, chat, sandboxes, heard, deps, admit: voiceNoteAdmission() };
 }
 
 const note = (overrides: Partial<RecordedNote> = {}): RecordedNote => ({
@@ -77,9 +77,9 @@ const note = (overrides: Partial<RecordedNote> = {}): RecordedNote => ({
 describe("a voice note", () => {
   it("reaches the bot as the person's words, once, with the recording kept on the computer", async () => {
     const world = await openWorkspace();
-    const first = await admitVoiceNote(world.deps, note(), context);
+    const first = await world.admit(world.deps, note(), context);
     // The app sends again when it did not hear the answer: the note is neither transcribed nor admitted twice.
-    const again = await admitVoiceNote(world.deps, note(), context);
+    const again = await world.admit(world.deps, note(), context);
     await drain(world.harness);
 
     expect(first.ok && again.ok && first.submissionId === again.submissionId).toBe(true);
@@ -93,7 +93,7 @@ describe("a voice note", () => {
     expect(asked.map(textOf)).toHaveLength(1);
     const said = textOf(asked[0]!);
     const path = /on your computer at (\S+)\./u.exec(said)?.[1];
-    expect(path).toMatch(/^voice\/\d{4}-\d{2}-\d{2}-voice-1\.webm$/u);
+    expect(path).toMatch(/^voice\/\d+-[0-9a-f]{64}\.webm$/u);
     expect(said).toContain("[ana]\n[Voice note, 0:04;");
     expect(said.endsWith("\nRemind me to call Ana at five.")).toBe(true);
     expect(world.sandboxes.files.get(COMPUTER)?.get(`/home/user/${path}`)).toEqual(note().audio);
@@ -124,21 +124,79 @@ describe("a voice note", () => {
     await world.harness.close(context);
   });
 
+  it("joins overlapping retries before transcribing or storing the same note twice", async () => {
+    const world = await openWorkspace();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deps = {
+      ...world.deps,
+      transcribe: async (audio: Uint8Array, type: VoiceType) => {
+        started.resolve();
+        await release.promise;
+        return world.deps.transcribe(audio, type);
+      },
+    };
+    try {
+      const first = world.admit(deps, note(), context);
+      await started.promise;
+      const retry = world.admit(deps, note(), context);
+      await world.harness.commit(() => undefined, context);
+      release.resolve();
+      const [accepted, replayed] = await Promise.all([first, retry]);
+      expect(accepted.ok && replayed.ok && accepted.submissionId === replayed.submissionId).toBe(
+        true,
+      );
+      expect(world.heard).toHaveLength(1);
+      expect(world.sandboxes.files.get(COMPUTER)?.size).toBe(1);
+    } finally {
+      release.resolve();
+      await world.harness.close(context);
+    }
+  });
+
+  it("stores separate recordings for different conversations and request ids", async () => {
+    const world = await openWorkspace();
+    try {
+      const other = (await world.harness.conversation(
+        await world.harness.commit(async (tx) => (await createChat(tx)).id, context),
+        context,
+      ))!;
+      const first = note({ requestId: "test/a", audio: new Uint8Array([1]) });
+      const differentRequest = note({ requestId: "test?a", audio: new Uint8Array([2]) });
+      const differentConversation = note({
+        requestId: first.requestId,
+        audio: new Uint8Array([3]),
+      });
+      await world.admit(world.deps, first, context);
+      await world.admit(world.deps, differentRequest, context);
+      await world.admit({ ...world.deps, conversation: other }, differentConversation, context);
+      const kept = world.sandboxes.files.get(COMPUTER);
+      expect(kept?.size).toBe(3);
+      expect([...kept!.values()]).toEqual([
+        first.audio,
+        differentRequest.audio,
+        differentConversation.audio,
+      ]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
   it("is refused in plain words before it costs a transcription when it is empty, too large or too long", async () => {
     const world = await openWorkspace();
     const refused = await Promise.all([
-      admitVoiceNote(world.deps, note({ requestId: "a", audio: new Uint8Array() }), context),
-      admitVoiceNote(
+      world.admit(world.deps, note({ requestId: "a", audio: new Uint8Array() }), context),
+      world.admit(
         world.deps,
         note({ requestId: "b", audio: new Uint8Array(MAX_VOICE_BYTES + 1) }),
         context,
       ),
-      admitVoiceNote(
+      world.admit(
         world.deps,
         note({ requestId: "c", durationMs: (MAX_VOICE_SECONDS + 2) * 1000 }),
         context,
       ),
-      admitVoiceNote({ ...world.deps, transcribe: undefined }, note({ requestId: "d" }), context),
+      world.admit({ ...world.deps, transcribe: undefined }, note({ requestId: "d" }), context),
     ]);
     expect(refused).toEqual([
       { ok: false, error: VOICE_REFUSALS.empty },
@@ -146,7 +204,7 @@ describe("a voice note", () => {
       { ok: false, error: VOICE_REFUSALS.length },
       { ok: false, error: VOICE_REFUSALS.unavailable },
     ]);
-    const failing = await admitVoiceNote(
+    const failing = await world.admit(
       {
         ...world.deps,
         transcribe: async () => {
@@ -170,7 +228,7 @@ describe("a voice note", () => {
 
   it("says so when nothing was heard", async () => {
     const world = await openWorkspace("   ");
-    await admitVoiceNote(world.deps, note(), context);
+    await world.admit(world.deps, note(), context);
     await drain(world.harness);
     const page = await world.harness.commit(
       (tx) => tx.scanEntries({ conversationId: world.chat.id }, 50),

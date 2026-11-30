@@ -11,7 +11,7 @@ import { promptContent } from "../protocol.ts";
 import { SandboxAssignment } from "../subagents.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "../teach.ts";
 import {
-  admitVoiceNote,
+  type voiceNoteAdmission,
   type RecordedNote,
   type VoiceNoteResult,
   type Transcriber,
@@ -188,15 +188,16 @@ export async function voiceNote(
   input: {
     readonly conversationId: number;
     readonly note: RecordedNote;
+    readonly admit: ReturnType<typeof voiceNoteAdmission>;
     readonly transcribe?: Transcriber;
   },
 ): Promise<VoiceNoteResult> {
-  const { conversationId, note, transcribe } = input;
+  const { conversationId, note, admit, transcribe } = input;
   host.refuseErased();
   const conversation = await host.sessionConversation(conversationId as ConversationId);
   if (conversation === undefined) return { ok: false, error: "No such conversation" };
   await host.arm({ ...host.harness.wake(), active: true });
-  const result = await admitVoiceNote(
+  const result = await admit(
     {
       harness: host.harness,
       conversation,

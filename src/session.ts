@@ -30,7 +30,12 @@ import { modelRef } from "./model-ref.ts";
 import { FAUX_PROVIDER, fauxModels } from "./faux-model.ts";
 import type { SpendState } from "./model-spend.ts";
 import { type InboundEmail } from "./email.ts";
-import { type RecordedNote, type VoiceNoteResult, whisperTranscriber } from "./voice.ts";
+import {
+  type RecordedNote,
+  voiceNoteAdmission,
+  type VoiceNoteResult,
+  whisperTranscriber,
+} from "./voice.ts";
 import {
   type ComputerAction,
   ComputerControls,
@@ -202,6 +207,7 @@ export class Session extends DurableObject<SessionEnv> {
   #computerMarked = false;
   #pages!: PageStore;
   #activity!: WatchHandle<TaskGraph>;
+  readonly #admitVoiceNote = voiceNoteAdmission();
   /** Tags each graph with the conversations its tasks work for, one graph at a time, in the order they came. */
   #tagger!: ActivityTagger;
   #tagging: Promise<unknown> = Promise.resolve();
@@ -1134,6 +1140,7 @@ export class Session extends DurableObject<SessionEnv> {
     return voiceNote(this.#host, {
       conversationId,
       note,
+      admit: this.#admitVoiceNote,
       transcribe: this.env.AI === undefined ? undefined : whisperTranscriber(this.env.AI),
     });
   }
