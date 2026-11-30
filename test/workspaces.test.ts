@@ -11,7 +11,12 @@ import { SETTINGS_KEYS } from "../src/settings.ts";
 import { computerId } from "../src/computer.ts";
 import { Vault } from "../src/vault.ts";
 import { parseServerEventEnvelope, type ServerEvent } from "../src/protocol.ts";
-import { isWorkspaceId, type WorkspaceId, workspaceOwner, workspaceSessionName } from "../src/workspaces.ts";
+import {
+  isWorkspaceId,
+  type WorkspaceId,
+  workspaceOwner,
+  workspaceSessionName,
+} from "../src/workspaces.ts";
 import { uniqueName } from "./names.ts";
 
 type Listed = {
