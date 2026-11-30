@@ -104,7 +104,7 @@ import { hasWorkspace, setPrimaryMode, workspacesFeature } from "./features/work
 import { workspaceReplies } from "./workspace-replies.ts";
 
 import { decodeClientFrame } from "../../src/client-frame.ts";
-import type { ResultCommand } from "../../src/protocol.ts";
+import { resultCommandTypes, type ResultCommand } from "../../src/protocol.ts";
 
 // The session's conversations list the scenario's rows before the chats a person started.
 features.push(
@@ -136,6 +136,9 @@ for (const feature of features) {
     if (Object.hasOwn(commands, command)) throw new Error(`Duplicate fixture command: ${command}`);
   }
   Object.assign(commands, feature.commands);
+}
+for (const command of resultCommandTypes()) {
+  if (!Object.hasOwn(commands, command)) throw new Error(`Missing fixture command: ${command}`);
 }
 
 /** The title the agent gave the repository's session after the work it is for, as `/api/sessions` lists it. */

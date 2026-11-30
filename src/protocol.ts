@@ -1726,6 +1726,9 @@ const resultReaders = {
     | null;
 };
 
+/** The commands that receive a receipt, from the exhaustive receipt reader table. */
+export const resultCommandTypes = (): readonly string[] => Object.keys(resultReaders);
+
 const isResultCommandType = (value: unknown): value is RegisteredResultType =>
   typeof value === "string" && Object.hasOwn(resultReaders, value);
 
