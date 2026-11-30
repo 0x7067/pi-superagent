@@ -16,6 +16,7 @@ import {
   createReadTool,
   createWriteTool,
 } from "@earendil-works/pi-durable/tools";
+import { arr, lit, obj, str, union } from "@earendil-works/pi-schema";
 import { imageGuardHooks } from "./image-guard.ts";
 import { emptyAnswerHooks } from "./empty-answer.ts";
 import { outputCapHooks } from "./output-cap.ts";
@@ -51,9 +52,28 @@ const codingExtension = defineExtension({
   hooks: [...imageGuardHooks, ...outputCapHooks, ...emptyAnswerHooks],
 });
 
-const scriptRead = wrapTool(readTool, () => ({
-  ...createReadTool({ structuredTextDiagnostics: true }),
+const scriptRead = wrapTool(readTool, (original) => ({
+  ...original,
+  description:
+    "Read a text file or image (jpg, png, gif, webp). Text results carry text and diagnostics, " +
+    "including continuation offsets. Use offset/limit to continue. Pass an image result to image().",
   callers: ["tools"],
+  structuredOutputSchema: union([
+    obj({ type: lit("text"), text: str(), diagnostics: arr(str()) }),
+    obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),
+  ]),
+  async execute(args, api, context) {
+    const result = await original.execute(args, api, context);
+    if (typeof result.structuredOutput !== "string") return result;
+    return {
+      ...result,
+      structuredOutput: {
+        type: "text",
+        text: result.structuredOutput,
+        diagnostics: (result.diagnostics ?? []).map(({ message }) => message),
+      },
+    };
+  },
 }));
 
 export type WorkerAgent = {
