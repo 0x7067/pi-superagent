@@ -13,11 +13,9 @@ import {
   type Tx,
 } from "@earendil-works/pi-durable";
 import { chatName, PersonChat, pictureOf } from "./person-chat.ts";
+import { type BotPicture, MAIN_BOT_NAME, MAIN_BOT_PICTURE } from "./bot-identity.ts";
 import {
   BOT_POST_KIND,
-  type BotPicture,
-  MAIN_BOT_NAME,
-  MAIN_BOT_PICTURE,
   MAX_GROUP_BOTS,
   MIN_GROUP_BOTS,
   GROUP_RELAY_KIND,

@@ -25,7 +25,7 @@ import {
   listContactableBots,
   PersonChat,
 } from "../src/person-chat.ts";
-import { BOT_PICTURES } from "../src/protocol.ts";
+import { BOT_PICTURES } from "../src/bot-identity.ts";
 import { crashable } from "./crash.ts";
 import { drain } from "./drain.ts";
 

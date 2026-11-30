@@ -1,5 +1,5 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Bot, Found, Hit, Live, Row, Time, Work, Workspace, botPictures, elapsedShort, fadein, markAt, markOf, needSince, pictureName, routeView, scopePath, spaceLabel, turn, whenShort, Sched, routineWhen from "./shapes.contract"
+use Bot, BotProfileOptions, Found, Hit, Live, Row, Time, Work, Workspace, elapsedShort, fadein, markAt, markOf, needSince, routeView, scopePath, spaceLabel, turn, whenShort, Sched, routineWhen from "./shapes.contract"
 
 shape WorkingBot
   bot: Bot
@@ -465,6 +465,7 @@ component BotRow
     first: bool
     big: bool
   inject
+    botProfile: BotProfileOptions
     askChatDelete: action
     askChatName: action
     filtering: bool
@@ -500,11 +501,11 @@ component BotRow
           button popovertarget=`${menu}-pictures` min-height=(big ? 44 : 28) testId=`${items}-picture-${b.r.id}`
             text "Picture"
           column id=`${menu}-pictures` popover="auto" role="menu" aria-label=`Picture for ${b.r.title}` position-area="right span-bottom"
-            for p in botPictures() key=p
-              button press=setChatPicture(b.r.id, p) popovertarget=menu popovertargetaction="hide" display="flex" align-items="center" gap=10 min-height=(big ? 44 : 28) aria-checked=(p == b.r.picture) role="menuitemradio" testId=`${items}-picture-${b.r.id}-${p}`
+            for choice in botProfile.pictures key=choice.picture
+              button press=setChatPicture(b.r.id, choice.picture) popovertarget=menu popovertargetaction="hide" display="flex" align-items="center" gap=10 min-height=(big ? 44 : 28) aria-checked=(choice.picture == b.r.picture) role="menuitemradio" testId=`${items}-picture-${b.r.id}-${choice.picture}`
                 row color="text.secondary"
-                  BotGlyph(picture=p, size=16)
-                text pictureName(p)
+                  BotGlyph(picture=choice.picture, size=16)
+                text choice.label
           // A bot shared as a template another workspace can import; a group is no bot to share.
           button press=shareBot(b.r.id) popovertarget=menu popovertargetaction="hide" min-height=(big ? 44 : 28) testId=`${items}-share-${b.r.id}`
             text "Share as template"

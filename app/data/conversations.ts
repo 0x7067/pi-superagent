@@ -6,10 +6,15 @@ import {
   type ReceiptCommand,
 } from "../shared/client/command-acknowledgements.ts";
 import {
+  BOT_PICTURE_CHOICES,
+  MAX_BOT_LABEL_CHARACTERS,
+  MAX_BOT_NAME_CHARACTERS,
   defaultBotPicture,
   isBotPicture,
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
+} from "../shared/bot-identity.ts";
+import {
   MAX_PROMPT_CHARACTERS,
   type ChatManageAction,
   type ConversationSummary,
@@ -205,6 +210,7 @@ export const conversationSources = (
   | "pictureChat"
   | "pinChat"
   | "renameChat"
+  | "readBotProfile"
 > => {
   let forkSessionId: string | undefined;
   const create = async (scope: string, command: CreateCommand): Promise<Result<"createChat">> => {
@@ -224,6 +230,11 @@ export const conversationSources = (
   };
 
   return {
+    readBotProfile: () => ({
+      nameCharacters: MAX_BOT_NAME_CHARACTERS,
+      labelCharacters: MAX_BOT_LABEL_CHARACTERS,
+      pictures: BOT_PICTURE_CHOICES.map((choice) => ({ ...choice })),
+    }),
     renameChat: ([scope, conversationId, title]) =>
       manage(scope, conversationId, { kind: "rename", title }),
     archiveChat: ([scope, conversationId, archived]) =>

@@ -18,8 +18,8 @@ import {
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
   MAX_BOT_LABEL_CHARACTERS,
-  MAX_BOT_NAME_CHARACTERS,
-} from "./protocol.ts";
+  normalizeBotName,
+} from "./bot-identity.ts";
 import { isRecord } from "./record.ts";
 import { sessionTitleFromAnswer, sessionTitleInstruction } from "./session-title.ts";
 import { BACKGROUND, textOf } from "./subagents.ts";
@@ -169,9 +169,6 @@ export async function releasePrimaryBot(tx: Tx, conversationId: ConversationId):
   return true;
 }
 
-/** How long a name a person gives a chat may be: a name, not a paragraph. The list draws one line of it. */
-export const MAX_CHAT_NAME_CHARACTERS = MAX_BOT_NAME_CHARACTERS;
-
 /**
  * The name the list and the conversation's heading show for a chat: the person's own while they set one, else the
  * agent's. Trimming is what makes an emptied field the same as a cleared one.
@@ -193,7 +190,7 @@ export type ChatChange =
 export function applyChatChange(chat: PersonChatValue, change: ChatChange, now: number): void {
   switch (change.kind) {
     case "rename": {
-      const name = change.title.trim().slice(0, MAX_CHAT_NAME_CHARACTERS);
+      const name = normalizeBotName(change.title);
       if (name !== "") {
         chat.rename = name;
         return;
@@ -311,7 +308,7 @@ export async function createChat(tx: Tx, identity: BotIdentity = {}): Promise<Co
   const chat = await tx.createConversation({ ownership: { kind: "ownerless" } });
   const doc = await tx.doc(PersonChat, chat.id);
   doc.chat = true;
-  const name = (identity.name ?? "").trim().slice(0, MAX_CHAT_NAME_CHARACTERS);
+  const name = normalizeBotName(identity.name ?? "");
   if (name !== "") doc.rename = name;
   doc.picture = identity.picture ?? defaultBotPicture(chat.id);
   if (identity.template !== undefined) doc.template = identity.template;

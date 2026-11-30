@@ -1,7 +1,7 @@
 import type { Result, Sources } from "../app.contract.d.ts";
 import { buildActivity, type ActivityUnit } from "../shared/client/activity-tree.ts";
+import { MAIN_BOT_NAME } from "../shared/bot-identity.ts";
 import {
-  MAIN_BOT_NAME,
   ROOT_CONVERSATION_ID,
   type ActivityGraph,
   type ConversationSummary,

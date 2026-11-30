@@ -1,4 +1,5 @@
 import { base64Length } from "./base64.ts";
+import { type BotPicture, isBotPicture, normalizeBotName } from "./bot-identity.ts";
 import { readDraftImage, restoreDraft, type Draft, type DraftImage } from "./draft.ts";
 import {
   type ApprovalRulesChange,
@@ -45,48 +46,9 @@ export const REPOSITORY_RESET_CLOSE = "The repository workspace was reset. Reloa
 export const DENIED_CALL =
   "The person denied this, so it was not done. Do not try it again or ask about it until they send another message.";
 
-/**
- * A bot's picture (ADR 0001, "A bot is a chat a person keeps"): one of these characters, which every platform draws
- * without an image to load. Grok Bot lets a person pick a shape and colour for a new Bot's picture
- * (https://docs.x.ai/grok-bot/bots#create-a-bot); a fixed set of emoji is the same choice with nothing to store or
- * generate.
- */
-export const BOT_PICTURES = [
-  "🤖",
-  "🦊",
-  "🦉",
-  "🐙",
-  "🐝",
-  "🌱",
-  "🔭",
-  "📚",
-  "🧭",
-  "🛠️",
-  "🎨",
-  "📈",
-] as const;
-export type BotPicture = (typeof BOT_PICTURES)[number];
-
-/** The main conversation is the workspace's primary bot, and these are its name and picture. */
-export const MAIN_BOT_NAME = "Main";
-export const MAIN_BOT_PICTURE: BotPicture = "🤖";
-
-export const isBotPicture = (value: unknown): value is BotPicture =>
-  typeof value === "string" && (BOT_PICTURES as readonly string[]).includes(value);
-
-/** The picture a bot shows until a person picks one: the same for one conversation everywhere, and Main's never. */
-export const defaultBotPicture = (conversationId: number): BotPicture =>
-  BOT_PICTURES[1 + (conversationId % (BOT_PICTURES.length - 1))]!;
-
 /** A group chat holds a person and this many bots (https://docs.x.ai/grok-bot/chat-and-collaboration#start-a-group-chat). */
 export const MIN_GROUP_BOTS = 2;
 export const MAX_GROUP_BOTS = 6;
-
-/** How long a bot's name may be: a name, not a paragraph. The list draws one line of it. */
-export const MAX_BOT_NAME_CHARACTERS = 80;
-
-/** How long a bot's label may be: a role in a few words, such as `Bookkeeper`, drawn on one line under its name. */
-export const MAX_BOT_LABEL_CHARACTERS = 40;
 
 /** The kinds of the tasks the agent defines, which the Activity tab tells apart. */
 export const TASK_KIND = {
@@ -1603,7 +1565,7 @@ export function parseClientCommand(message: string): ClientCommand {
         throw new InvalidClientCommand("name must be a string");
       if (value.picture !== undefined && !isBotPicture(value.picture))
         throw new InvalidClientCommand("picture must be one of the bot pictures");
-      const name = (value.name ?? "").trim().slice(0, MAX_BOT_NAME_CHARACTERS);
+      const name = normalizeBotName(value.name ?? "");
       let members: number[] | undefined;
       if (value.members !== undefined) {
         if (!Array.isArray(value.members))

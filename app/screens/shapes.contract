@@ -804,10 +804,14 @@ fn botJobs(): StarterTask[] = [
   StarterTask(title="Research and writing", outcome="Gather sources and turn them into a draft.", prompt="Help me research and write. Ask who the audience is and what question to start with. Cite the sources you use and share a draft for me to review.")
 ]
 
-// The pictures a bot may wear, as src/protocol.ts's BOT_PICTURES lists them.
-fn botPictures(): string[] = ["🤖", "🦊", "🦉", "🐙", "🐝", "🌱", "🔭", "📚", "🧭", "🛠️", "🎨", "📈"]
-// What each picture is called where a person picks one: the mark has no words of its own.
-fn pictureName(p: string): string = match ["Robot", "Fox", "Owl", "Octopus", "Bee", "Sprout", "Telescope", "Books", "Compass", "Tools", "Palette", "Chart"].at(botPictures().indexOf(p)) { case some(n) => n, case none => "Robot" }
+shape BotPictureChoice
+  picture: string
+  label: string
+
+shape BotProfileOptions
+  nameCharacters: number
+  labelCharacters: number
+  pictures: BotPictureChoice[]
 
 // A scope is "" for the repository's workspace (under `/repo`) and `ws:<uuid>` for a workspace a person created.
 fn routeView(name: string): string = name.startsWith("repo") ? name.slice(4).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)

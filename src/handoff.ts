@@ -18,7 +18,7 @@ import {
   type BotPicture,
   MAIN_BOT_NAME,
   MAX_BOT_NAME_CHARACTERS,
-} from "./protocol.ts";
+} from "./bot-identity.ts";
 
 /**
  * Bots hand work to each other (ADR 0001), as Grok Bot's do: "A Bot can send an asynchronous message to another Bot. The

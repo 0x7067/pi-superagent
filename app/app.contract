@@ -112,6 +112,7 @@ component App
     blurMessage
     botHooks
     botLibrary
+    botProfile
     botScheds
     callsAll
     calm

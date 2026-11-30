@@ -1,5 +1,5 @@
 use BotGlyph, BotMark, ComputerStill, Icon, Stamp from "./parts.contract"
-use Ack, Hook, Hooks, Lib, Live, Mono, Sched, Still, Time, botPictures, pictureName, routineCadence from "./shapes.contract"
+use Ack, BotProfileOptions, Hook, Hooks, Lib, Live, Mono, Sched, Still, Time, routineCadence from "./shapes.contract"
 
 // Older Workers use the occurrence ID. Send the latest one the app has seen for those versions.
 fn routineOccurrence(rows: Sched[], id: string, routine: string): string = match rows.filter(s => s.routine == routine).at(0) { case some(s) => s.id, case none => id }
@@ -195,6 +195,7 @@ members App
 // A bot's details: its routines, webhooks, library and computer, beside the chat or as a sheet.
 component DetailsPanel
   inject
+    botProfile: BotProfileOptions
     activeGroup: bool
     activeOwn: bool
     activePicture: string
@@ -241,6 +242,7 @@ component DetailsPanel
     testedSchedulePending: bool
     time: Time
     today: string
+  derive activePictureName = match botProfile.pictures.filter(p => p.picture == activePicture).at(0) { case some(p) => p.label, case none => "Robot" }
   view
     // The chat's details panel: the bot (its picture, name, label and Share), its routines, its Library and its
     // computer. Beside the chat on a wide window, over its trailing edge where the window is narrower, and a
@@ -266,18 +268,18 @@ component DetailsPanel
             // person's own.
             column align-items="center" gap=4 padding-top=2 testId="details-identity"
               if activeOwn
-                button popovertarget="details-pictures" appearance="none" padding=0 margin-bottom=6 border-radius="radius.sheet" background-color="transparent" transition="opacity 140ms ease" aria-label=`Change picture: ${pictureName(activePicture)}` testId="details-picture"
+                button popovertarget="details-pictures" appearance="none" padding=0 margin-bottom=6 border-radius="radius.sheet" background-color="transparent" transition="opacity 140ms ease" aria-label=`Change picture: ${activePictureName}` testId="details-picture"
                   :hover
                     opacity=0.8
                   BotMark(picture=activePicture, size=64, ident="details-picture-mark")
                 // The twelve marks as tiles: a tap wears one, under the same picture string the bot keeps.
                 row id="details-pictures" popover="auto" role="menu" aria-label="Picture" display="grid" grid-template-columns="repeat(4, auto)" gap=6 padding=10 border-radius="radius.sheet" box-shadow="shadow.lift" background-color="surface.card"
-                  for p in botPictures() key=p
-                    button press=setChatPicture(live.active, p) popovertarget="details-pictures" popovertargetaction="hide" role="menuitemradio" aria-checked=(p == activePicture) appearance="none" width=(phone ? 48 : 40) height=(phone ? 48 : 40) padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" background-color=(p == activePicture ? "surface.selected" : "surface.chip") color=(p == activePicture ? "text.primary" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label=pictureName(p) title=pictureName(p) testId=`details-picture-${p}`
+                  for choice in botProfile.pictures key=choice.picture
+                    button press=setChatPicture(live.active, choice.picture) popovertarget="details-pictures" popovertargetaction="hide" role="menuitemradio" aria-checked=(choice.picture == activePicture) appearance="none" width=(phone ? 48 : 40) height=(phone ? 48 : 40) padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" background-color=(choice.picture == activePicture ? "surface.selected" : "surface.chip") color=(choice.picture == activePicture ? "text.primary" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label=choice.label title=choice.label testId=`details-picture-${choice.picture}`
                       :hover
                         background-color="surface.hover"
                         color="text.primary"
-                      BotGlyph(picture=p, size=(phone ? 26 : 22))
+                      BotGlyph(picture=choice.picture, size=(phone ? 26 : 22))
               else if activePicture != ""
                 row margin-bottom=6 testId="details-picture"
                   BotMark(picture=activePicture, size=64, ident="details-picture-mark")

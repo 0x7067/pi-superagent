@@ -1,7 +1,7 @@
 // The session's conversations: the rows a scenario lists, what a conversation holds when it is opened or paged, and
 // search across them.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
-import { defaultBotPicture } from "../../../src/protocol.ts";
+import { defaultBotPicture } from "../../../src/bot-identity.ts";
 import { conversationState } from "../conversation-state.ts";
 import { json, send, workspaceSockets, type Feature, type Socket } from "../core.ts";
 import { append, assistant, range, stamp, user } from "../entries.ts";

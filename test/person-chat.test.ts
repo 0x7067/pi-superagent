@@ -4,7 +4,7 @@ import { AgentDoc, Harness, MemoryStorage, ROOT_CONVERSATION_ID } from "@earendi
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { applyChatChange, chatName, createChat, isChat, PersonChat } from "../src/person-chat.ts";
-import { MAX_BOT_LABEL_CHARACTERS } from "../src/protocol.ts";
+import { MAX_BOT_LABEL_CHARACTERS } from "../src/bot-identity.ts";
 import { Anchor, BACKGROUND, stopRunningSubagents, Subagents } from "../src/subagents.ts";
 import { drain } from "./drain.ts";
 
