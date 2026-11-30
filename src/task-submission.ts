@@ -2,6 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import {
   type ConversationHandle,
   type InputSubmissionDraft,
+  LiveDoc,
   type SettledSubmissionRecord,
   SubmissionSettled,
   type TaskRuntime,
@@ -31,9 +32,12 @@ export async function submitTaskInput<I, S, R, H extends object>(
         settled = existing;
         return undefined;
       }
-      // Request deduplication preserves an older submission's notify field. Read those rows after a durable delay.
+      // Deduplication preserves a legacy submission's notify field. Follow its conversation's run when one exists.
       if (existing.notify?.taskId !== notify.taskId || existing.notify.key !== key) {
-        return { status: "sleeping", checkpoint, until: runtime.now() + 1000 };
+        const generation = (await tx.doc(LiveDoc, conversation.id)).run?.taskId;
+        return generation === undefined
+          ? { status: "sleeping", checkpoint, until: runtime.now() + 1000 }
+          : { status: "waiting", checkpoint, on: [generation], policy: "allSettled" };
       }
     }
     return { status: "sleeping", checkpoint, signals: [SubmissionSettled.key(key)] };
