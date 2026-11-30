@@ -1183,8 +1183,8 @@ export class Session extends DurableObject<SessionEnv> {
    * (https://docs.x.ai/grok-bot/bots#delete-a-bot), and an account's its computers and connected apps
    * (https://docs.x.ai/grok-bot/faq#how-do-i-delete-my-grok-bot-account).
    *
-   * First, with no other event in between, the work stops, every socket closes, and what the workspace holds outside
-   * that only its storage names is recorded (`ERASURE`): from then on the session opens nothing. Then the computer,
+   * First the workspace seals and every socket closes. Erasure takes inventory of what the workspace holds outside,
+   * lets admitted work drain, and records the inventory (`ERASURE`). The sealed session opens nothing. Then the computer,
    * the browser's saved profile, the subagents' sandboxes, the shared templates, the email address and the
    * workspace's own index go, and its storage last: chats, memory, routines, triggers and their keys, pages and their
    * share links, connected apps and their sealed secrets, settings. Each step may run again, so a request that failed
@@ -1228,8 +1228,15 @@ export class Session extends DurableObject<SessionEnv> {
     if (erasure === undefined) {
       // Erased before, by this object or before it opened: nothing is left.
       if (this.#erased) return;
-      // A failure here resets the object, which opens again as it was and is erased by the next request.
-      erasure = await this.ctx.blockConcurrencyWhile(() => this.#stopForErasure(resetId));
+      // Sealing the workspace is synchronous. Draining admitted tasks must leave their I/O free to finish.
+      try {
+        erasure = await this.#stopForErasure(resetId);
+      } catch (error) {
+        // Reopen without the in-memory seal so the next attempt can write the journal.
+        reportError("Stopping the workspace for erasure failed", error);
+        this.ctx.abort("Workspace erasure did not record its journal");
+        throw error;
+      }
     }
     if (
       await finishErasure(erasure, {
