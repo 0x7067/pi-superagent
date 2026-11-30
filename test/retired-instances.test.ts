@@ -1,3 +1,4 @@
+import { templateStore } from "../src/template-store.ts";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -10,7 +11,7 @@ import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
 import { sqlitePageStore } from "../src/pages-store.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
-import { instanceDirectory, sessionIndex, templateStore } from "../src/session-index.ts";
+import { instanceDirectory, sessionIndex } from "../src/session-index.ts";
 import { type BotTemplate, newTemplateCode } from "../src/templates.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";

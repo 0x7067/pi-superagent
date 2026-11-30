@@ -1,3 +1,4 @@
+import { templateStore } from "./template-store.ts";
 import { jsonResponse as json } from "./http-response.ts";
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -70,12 +71,7 @@ import {
   removeQueuedConversations,
 } from "./session/conversation-deletions.ts";
 import { removeLegacyConversationsBeforeOpen } from "./session/legacy-conversations.ts";
-import {
-  instanceDirectory,
-  sessionIndex,
-  templateStore,
-  workspaceDirectory,
-} from "./session-index.ts";
+import { instanceDirectory, sessionIndex, workspaceDirectory } from "./session-index.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
 import { BROWSER_PATH, browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";

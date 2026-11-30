@@ -1,3 +1,4 @@
+import { deleteTemplatesFrom, templateStore } from "../template-store.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, Harness } from "@earendil-works/pi-durable";
 import { computerId } from "../computer.ts";
@@ -6,12 +7,7 @@ import { WORKSPACE_DELETED_CLOSE } from "../protocol.ts";
 import type { OutsideReach } from "../reach.ts";
 import type { BrowserComputer } from "../sandbox/browser.ts";
 import type { SandboxKind, SandboxProvider } from "../sandbox/port.ts";
-import {
-  deleteTemplatesFrom,
-  type SessionIndex,
-  sessionIndex,
-  templateStore,
-} from "../session-index.ts";
+import { type SessionIndex, sessionIndex } from "../session-index.ts";
 import { SandboxAssignment } from "../subagents.ts";
 import { CONVERSATION_PAGE_SIZE } from "./host.ts";
 
