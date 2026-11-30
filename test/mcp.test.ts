@@ -26,6 +26,7 @@ import {
   mcpToolName,
   renderMcpServers,
   sdkMcpPort,
+  startCommandServer,
 } from "../src/mcp.ts";
 import MCP_BRIDGE from "../src/mcp-bridge.mjs?raw";
 import { MemorySandboxes } from "./memory-sandbox.ts";
@@ -702,4 +703,18 @@ it("keeps the accepted command bridge alive after rejecting an overlapping dupli
   if (!result.ok) throw new Error(result.error);
   expect(result.view.mcp.map(({ name }) => name)).toEqual(["build-docs"]);
   expect(await servers.listening()).toContain(Number(new URL(result.view.mcp[0]!.url).port));
+});
+
+it("does not treat a foreign listener as the new command bridge", async () => {
+  const sandboxes = new MemorySandboxes();
+  const computer = sandboxes.provider("bridge-race");
+  const foreign = async () => new Response("foreign");
+  sandboxes.onWrite = (_id, path) => {
+    if (path.endsWith(".json")) sandboxes.listening.set("bridge-race", new Map([[8700, foreign]]));
+  };
+  await expect(
+    startCommandServer(computer, "app_new", "node new.mjs", [], async () => {}),
+  ).rejects.toThrow("The command did not start a server");
+  const response = await computer.servers!.fetch(8700, new Request("http://localhost:8700/"));
+  expect(await response.text()).toBe("foreign");
 });

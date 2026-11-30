@@ -653,11 +653,11 @@ export async function relaunchCommandServers(
       }
     }),
   );
-  for (const [at, server] of launched.entries()) {
-    if (answered[at]) continue;
-    await host.release(commandServerOwner(server.id));
-    down.push(server.name);
-  }
+  // A saved bridge may still be installing its command's package. Report the missed deadline and keep the
+  // reservation so a later Refresh can reach it.
+  launched.forEach((server, at) => {
+    if (!answered[at]) down.push(server.name);
+  });
   return down;
 }
 
