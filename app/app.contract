@@ -186,6 +186,7 @@ component App
     customHeaderName
     customHeaderValue
     customName
+    connectorTitleLimit
     customOpen
     customType
     customUrl
