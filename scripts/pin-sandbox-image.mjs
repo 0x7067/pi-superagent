@@ -13,11 +13,10 @@
 // Needs CLOUDFLARE_ACCOUNT_ID and Cloudflare credentials; Docker only to build an image, so the deploy workflow builds
 // on a machine with Docker and deploys anywhere.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { readSandboxBuild, sandboxImages } from "./sandbox-release.mjs";
 
-/** The images, by their key in the containers' `images`: the directory each is built from, and its repository. */
-const IMAGES = [{ key: "browser", dir: "browser", repository: "pi-superagent-browser" }];
 const REGISTRY = "registry.cloudflare.com";
 
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -32,10 +31,7 @@ const run = (command, args, options = {}) =>
 const WRANGLER = resolve("node_modules/.bin/wrangler");
 const wrangler = (...args) => run(WRANGLER, args);
 
-const images = IMAGES.map((image) => ({
-  ...image,
-  tag: run("git", ["rev-parse", `HEAD:${image.dir}`]),
-}));
+const images = sandboxImages(process.cwd(), true);
 const pushed = (image) =>
   JSON.parse(wrangler("containers", "images", "list", "--json", "--filter", image.repository)).some(
     (listed) => listed.name === image.repository && listed.tags.includes(image.tag),
@@ -86,12 +82,7 @@ async function digestOf({ repository, tag }) {
 }
 
 // vite build writes the deploy config and points wrangler at it through .wrangler/deploy/config.json.
-const redirect = resolve(".wrangler/deploy/config.json");
-const configPath = resolve(
-  dirname(redirect),
-  JSON.parse(readFileSync(redirect, "utf8")).configPath,
-);
-const config = JSON.parse(readFileSync(configPath, "utf8"));
+const { configPath, config } = readSandboxBuild();
 for (const image of images) {
   const reference = await digestOf(image);
   let pinned = 0;

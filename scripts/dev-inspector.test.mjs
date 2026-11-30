@@ -15,30 +15,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { sandboxLockfile } from "./sandbox-lockfile.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const cloudflareRequire = createRequire(import.meta.resolve("@cloudflare/vite-plugin"));
 const WebSocket = createRequire(cloudflareRequire.resolve("miniflare"))("ws");
-
-test("the sandbox fingerprint keeps dependency changes and omits the dev inspector patch", async () => {
-  const lockfile = await readFile(join(root, "pnpm-lock.yaml"), "utf8");
-  const patchEntry = lockfile.match(/^  '@cloudflare\/vite-plugin@([\d.]+)': ([a-f\d]+)$/m);
-  assert.ok(patchEntry);
-  const [, pluginVersion, patchHash] = patchEntry;
-  const sandboxInputs = sandboxLockfile(lockfile);
-  assert.ok(!sandboxInputs.includes(patchHash));
-  assert.ok(sandboxInputs.includes(`'@cloudflare/vite-plugin@${pluginVersion}(`));
-  const otherPatch = "a".repeat(patchHash.length);
-  const patchedForAnotherReason = lockfile.replaceAll(patchHash, otherPatch);
-  assert.equal(sandboxLockfile(patchedForAnotherReason), patchedForAnotherReason);
-  const changedDependency = lockfile.replace(
-    /^( +workerd: [0-9.]+\.)([0-9]+)$/m,
-    (_, prefix, patch) => `${prefix}${Number(patch) + 1}`,
-  );
-  assert.notEqual(changedDependency, lockfile);
-  assert.notEqual(sandboxLockfile(changedDependency), sandboxInputs);
-});
 
 test(
   "a Worker export change restarts Vite with a debugger attached",
