@@ -127,8 +127,10 @@ rollback across a Durable Object class change, and a rollback leaves the sandbox
 
 `pnpm deploy:watch [commit]` (default `origin/main`) follows a commit there: it waits for the commit's CI run and
 the deploy that run triggers, printing a line when either changes state, then reads which versions Cloudflare
-serves and exits 0 only when one is tagged with the commit. It needs `gh` and a Wrangler login. `pnpm logs` tails
-the production Worker's log.
+serves. It waits up to an hour for CI and then up to 30 minutes for the deployment. It needs `gh` and reads
+the Cloudflare version tags with a Wrangler login or `CLOUDFLARE_API_TOKEN`. With `PI_SUPERAGENT_TOKEN` or
+`ADMIN_TOKEN`, it gives the session up to an hour after deployment to report the commit. The session version
+is sufficient when Wrangler credentials are unavailable. `pnpm logs` tails the production Worker's log.
 
 Nimbus caches npm packages and its runtimes in three R2 buckets that every instance in the account shares:
 `nimbus-npm-cache`, `nimbus-npm-packument-cache` and `nimbus-runtime-cache-public`. A new account creates them
