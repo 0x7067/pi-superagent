@@ -511,12 +511,13 @@ describe("custom MCP servers", () => {
     // The bridge and its settings are files on the computer; the bridge runs as a server Nimbus keeps.
     const computer = "workspace-1-computer";
     expect(world.sandboxes.text(computer, `/home/user/${MCP_BRIDGE_PATH}`)).toBe(MCP_BRIDGE);
-    expect(
-      JSON.parse(world.sandboxes.text(computer, "/home/user/.pi/mcp/everything.json")!),
-    ).toEqual({ port: 8700, command });
-    expect(world.sandboxes.servers.map((call) => call.command)).toEqual([
-      `node /home/user/${MCP_BRIDGE_PATH} /home/user/.pi/mcp/everything.json`,
-    ]);
+    const launch = world.sandboxes.servers.map((call) => call.command);
+    expect(launch).toHaveLength(1);
+    expect(launch[0]).toMatch(
+      /^node \/home\/user\/.+\/bridge[.]mjs \/home\/user\/\.pi\/mcp\/[\w-]+[.]json$/u,
+    );
+    const config = launch[0]!.split(" ").at(-1)!;
+    expect(JSON.parse(world.sandboxes.text(computer, config)!)).toEqual({ port: 8700, command });
     // Discovery went to the computer's port, never to the internet.
     expect(world.local.seen.map((request) => request.method)).toContain("tools/list");
     expect(world.server.seen).toEqual([]);

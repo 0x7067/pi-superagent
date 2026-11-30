@@ -481,13 +481,18 @@ describe("Recover and Reset of the computer", () => {
     expect(down).toEqual(["local"]);
     // A bridge that never listened within its window is not asked: it is named at once.
     expect(asked).toEqual(["http://localhost:8701/mcp"]);
-    expect(sandboxes.servers.map(({ command }) => command)).toEqual([
-      `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/everything.json`,
-      `node ${HOME}/${MCP_BRIDGE_PATH} ${HOME}/.pi/mcp/local.json`,
-    ]);
+    const configs = sandboxes.servers.map(({ command }) => {
+      const prefix = `node ${HOME}/${MCP_BRIDGE_PATH} `;
+      expect(command.startsWith(prefix)).toBe(true);
+      return command.slice(prefix.length);
+    });
+    expect(new Set(configs).size).toBe(2);
     expect(
-      JSON.parse(sandboxes.text(computerId("w"), `${HOME}/.pi/mcp/everything.json`) ?? "{}"),
-    ).toEqual({ port: 8701, command: "npx -y @modelcontextprotocol/server-everything" });
+      configs.map((config) => JSON.parse(sandboxes.text(computerId("w"), config) ?? "{}")),
+    ).toEqual([
+      { port: 8701, command: "npx -y @modelcontextprotocol/server-everything" },
+      { port: 8702, command: "node ./erased/server.js" },
+    ]);
   });
 });
 

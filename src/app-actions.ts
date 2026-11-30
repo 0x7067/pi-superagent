@@ -285,27 +285,27 @@ export async function addConnector(
   refuseSharedHosts(existing, [host], catalog);
   const account = await tokenAccount(box, credential, { by: input.by });
   const custom: CustomConnector = { type: "api", host, header, prefix };
-  const app: InstalledApp = {
-    id: recordId("app"),
-    name: connectorName(label, takenConnectorNames(existing, catalog)),
-    title: label,
-    custom,
-    accounts: [account],
-    tools: [],
-    instructions: "",
-    listedAt: 0,
-    off: [],
-    by: input.by,
-    at: account.at,
-  };
+  const id = recordId("app");
   await harness.commit(async (tx) => {
     const doc = await tx.doc(Apps);
     if (doc.apps.length >= MAX_APPS)
       throw new AppRefusal(`This workspace already connects ${MAX_APPS} apps; remove one first`);
     refuseSharedHosts(doc.apps, [host], catalog);
-    doc.apps.push(app);
+    doc.apps.push({
+      id,
+      name: connectorName(label, takenConnectorNames(doc.apps, catalog)),
+      title: label,
+      custom,
+      accounts: [account],
+      tools: [],
+      instructions: "",
+      listedAt: 0,
+      off: [],
+      by: input.by,
+      at: account.at,
+    });
   }, context);
-  return { id: app.id, account: account.id, label, hosts: [host] };
+  return { id, account: account.id, label, hosts: [host] };
 }
 
 /** What a person gives in **Add a custom connector**, or a bot in `add_mcp_server`. */
@@ -344,6 +344,20 @@ const listed = (tools: readonly McpTool[]) =>
     inputSchema: tool.inputSchema,
   }));
 
+function refuseCustomConnector(
+  existing: readonly InstalledApp[],
+  title: string,
+  catalog: readonly CatalogEntry[],
+): void {
+  const servers = existing.filter((app) => serverUrl(app, catalog) !== undefined).length;
+  if (servers >= MAX_MCP_SERVERS)
+    throw new AppRefusal(
+      `This workspace already has ${MAX_MCP_SERVERS} MCP servers; remove one first`,
+    );
+  if (existing.some((app) => app.title.toLowerCase() === title.toLowerCase()))
+    throw new AppRefusal(`A connector named ${title} is already added`);
+}
+
 /**
  * Adds a custom connector. A **Remote HTTPS** server is asked for its tools at once: one that answers is
  * **Connected**, one that asks for a sign-in (401) is added **Needs auth** and signs in with OAuth, and one that does
@@ -357,14 +371,7 @@ export async function addCustomConnector(
   const title = connectorTitle(input.name);
   if (title === undefined) throw new AppRefusal("Name the connector in a few words, such as Docs");
   const existing = await readApps(deps.harness, deps.context);
-  const servers = existing.filter((app) => serverUrl(app, catalog) !== undefined).length;
-  if (servers >= MAX_MCP_SERVERS)
-    throw new AppRefusal(
-      `This workspace already has ${MAX_MCP_SERVERS} MCP servers; remove one first`,
-    );
-  const name = connectorName(title, takenConnectorNames(existing, catalog));
-  if (existing.some((app) => app.title.toLowerCase() === title.toLowerCase()))
-    throw new AppRefusal(`A connector named ${title} is already added`);
+  refuseCustomConnector(existing, title, catalog);
   const id = recordId("app");
   const now = Date.now();
   const port = deps.port;
@@ -387,7 +394,7 @@ export async function addCustomConnector(
     });
     const url = await startCommandServer(
       computer,
-      name,
+      id,
       command,
       taken,
       deps.computer?.wait ?? delay,
@@ -430,27 +437,27 @@ export async function addCustomConnector(
   const stop = async () => {
     if (started !== undefined) await deps.computer?.computer?.()?.servers?.stop(started);
   };
-  const app: InstalledApp = {
-    id,
-    name,
-    title,
-    custom,
-    accounts,
-    tools: [],
-    instructions: "",
-    listedAt: 0,
-    off: [],
-    by: input.by,
-    at: now,
-  };
   // Kept before it is asked, so the listing is signed with what it was given; taken away again if it does not answer.
   try {
     await deps.harness.commit(async (tx) => {
       const doc = await tx.doc(Apps);
       if (doc.apps.length >= MAX_APPS)
         throw new AppRefusal(`This workspace already has ${MAX_APPS} apps; remove one first`);
+      refuseCustomConnector(doc.apps, title, catalog);
       refuseSameServer(doc.apps, custom.url, catalog);
-      doc.apps.push(app);
+      doc.apps.push({
+        id,
+        name: connectorName(title, takenConnectorNames(doc.apps, catalog)),
+        title,
+        custom,
+        accounts,
+        tools: [],
+        instructions: "",
+        listedAt: 0,
+        off: [],
+        by: input.by,
+        at: now,
+      });
     }, deps.context);
   } catch (error) {
     await stop();
