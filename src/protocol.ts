@@ -1312,6 +1312,8 @@ export function parseClientCommand(message: string): ClientCommand {
   }
 
   const requestId = requireRequestId(value.requestId, "client");
+  if (!isResultCommandType(value.type))
+    throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   switch (value.type) {
     case "conversation.open": {
       const fromEntryId = optionalId(value.fromEntryId, "fromEntryId");
@@ -1588,8 +1590,6 @@ export function parseClientCommand(message: string): ClientCommand {
         ...(value.confirmed === true ? { confirmed: true as const } : {}),
       };
     }
-    default:
-      throw new InvalidClientCommand(`Unknown command type: ${value.type}`);
   }
 }
 
