@@ -16,7 +16,7 @@ import {
 } from "./approval-rules.ts";
 import { isRecord } from "./record.ts";
 import { isWeekdays, type Weekday } from "./recurrence.ts";
-import { hasHostRequestSeparator, isRequestId, MAX_REQUEST_ID_CHARACTERS } from "./request-ids.ts";
+import { MAX_REQUEST_ID_CHARACTERS, parseRequestId } from "./request-ids.ts";
 import type { SettingsSummary } from "./settings.ts";
 import {
   checkPromptImage,
@@ -790,13 +790,14 @@ export type ServerEvent =
 
 export class InvalidClientCommand extends Error {}
 
-const requireRequestId = (value: unknown): string => {
-  if (!isRequestId(value)) {
-    throw new InvalidClientCommand(
-      `requestId must be a non-empty string of at most ${MAX_REQUEST_ID_CHARACTERS} characters`,
-    );
-  }
-  return value;
+const requireRequestId = (value: unknown, source: "client" | "server"): string => {
+  const parsed = parseRequestId(value, source);
+  if ("id" in parsed) return parsed.id;
+  if (parsed.problem === "host-separator")
+    throw new InvalidClientCommand("requestId may not contain a colon");
+  throw new InvalidClientCommand(
+    `requestId must be a non-empty string of at most ${MAX_REQUEST_ID_CHARACTERS} characters`,
+  );
 };
 
 const requireId = (value: unknown, name: string): number => {
@@ -1310,10 +1311,7 @@ export function parseClientCommand(message: string): ClientCommand {
     };
   }
 
-  const requestId = requireRequestId(value.requestId);
-  // The host's own ids all contain a colon, so a client's id can never be one of them.
-  if (hasHostRequestSeparator(requestId))
-    throw new InvalidClientCommand("requestId may not contain a colon");
+  const requestId = requireRequestId(value.requestId, "client");
   switch (value.type) {
     case "conversation.open": {
       const fromEntryId = optionalId(value.fromEntryId, "fromEntryId");
@@ -1837,7 +1835,7 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       return { type: value.type, conversationId, usernames: value.usernames };
     }
     case "command.result": {
-      const requestId = requireRequestId(value.requestId);
+      const requestId = requireRequestId(value.requestId, "server");
       const { command } = value;
       if (!isResultCommandType(command)) throw new Error("Command result command is invalid");
       if (value.ok === true) {

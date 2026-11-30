@@ -1,12 +1,18 @@
 export const MAX_REQUEST_ID_CHARACTERS = 256;
 const HOST_REQUEST_SEPARATOR = ":";
 
-export function isRequestId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= MAX_REQUEST_ID_CHARACTERS;
+/** Parse client input or a server receipt, which may carry a host-generated id. */
+export function parseRequestId(
+  value: unknown,
+  source: "client" | "server",
+): { readonly id: string } | { readonly problem: "invalid" | "host-separator" } {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_REQUEST_ID_CHARACTERS)
+    return { problem: "invalid" };
+  // Colons keep host-generated submission ids outside the space a client can claim.
+  if (source === "client" && value.includes(HOST_REQUEST_SEPARATOR))
+    return { problem: "host-separator" };
+  return { id: value };
 }
-
-/** Colons keep host-generated submission ids outside the space a client can claim. */
-export const hasHostRequestSeparator = (id: string): boolean => id.includes(HOST_REQUEST_SEPARATOR);
 
 /**
  * The request ids the host makes for submissions nobody typed. Every one is a prefix ending in a colon followed by an

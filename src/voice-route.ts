@@ -2,7 +2,7 @@ import { noStoreJson as reply } from "./http-response.ts";
 import { IDENTITY_HEADER } from "./auth.ts";
 import { boundedBytes } from "./bounded-body.ts";
 import { normalizeUsername } from "./identity.ts";
-import { hasHostRequestSeparator, isRequestId } from "./request-ids.ts";
+import { parseRequestId } from "./request-ids.ts";
 import { MAX_VOICE_BYTES, VOICE_REFUSALS, voiceType } from "./voice-recording.ts";
 import type { RecordedNote, VoiceNoteResult } from "./voice.ts";
 
@@ -25,12 +25,11 @@ export async function voiceNoteRoute(
     return reply({ ok: false, error: "Method not allowed" }, 405, { Allow: "POST" });
   const url = new URL(request.url);
   const conversationId = Number(url.searchParams.get("conversationId"));
-  const requestId = url.searchParams.get("requestId") ?? "";
   const durationMs = Number(url.searchParams.get("durationMs"));
   if (!Number.isSafeInteger(conversationId) || conversationId < 1)
     return reply({ ok: false, error: "conversationId must be a positive integer" }, 400);
-  // The host's own request ids all contain a colon, so a person's can never take one over.
-  if (!isRequestId(requestId) || hasHostRequestSeparator(requestId))
+  const requestId = parseRequestId(url.searchParams.get("requestId"), "client");
+  if ("problem" in requestId)
     return reply({ ok: false, error: "requestId must be a short id without a colon" }, 400);
   const type = voiceType(request.headers.get("Content-Type"));
   if (type === undefined) return reply({ ok: false, error: VOICE_REFUSALS.type }, 415);
@@ -39,7 +38,7 @@ export async function voiceNoteRoute(
   const identity = request.headers.get(IDENTITY_HEADER);
   const author = normalizeUsername(url.searchParams.get("username") ?? "") || fallbackName;
   const result = await session.voiceNote(conversationId, {
-    requestId,
+    requestId: requestId.id,
     author,
     ...(identity === null || identity === "" ? {} : { identity }),
     audio,
