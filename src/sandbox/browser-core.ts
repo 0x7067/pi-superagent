@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { decodeBase64 } from "../base64.ts";
 import { objectField } from "../record.ts";
 /**
@@ -58,8 +59,6 @@ export interface DemonstrationStore extends DemonstrationSink {
   read(): Omit<Demonstration, "endedAt"> | undefined;
   clear(): void;
 }
-
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface BrowserExecResult {
   readonly exitCode: number;
@@ -369,7 +368,7 @@ export class BrowserCore {
       const recorder = this.#recorder;
       this.#recorder = undefined;
       if (recorder !== undefined)
-        await Promise.race([recorder.stop(), wait(LAST_FRAME_MS).then(() => recorder.close())]);
+        await Promise.race([recorder.stop(), delay(LAST_FRAME_MS).then(() => recorder.close())]);
       const kept = this.#host.demonstration.read();
       if (kept === undefined) return undefined;
       this.#host.demonstration.end(this.#host.now());
@@ -392,7 +391,7 @@ export class BrowserCore {
       const recorder = this.#recorder;
       this.#recorder = undefined;
       if (recorder !== undefined)
-        await Promise.race([recorder.stop(), wait(LAST_FRAME_MS).then(() => recorder.close())]);
+        await Promise.race([recorder.stop(), delay(LAST_FRAME_MS).then(() => recorder.close())]);
       this.#host.demonstration.clear();
       return true;
     });

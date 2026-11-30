@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { AppRefusal } from "./app-refusal.ts";
 import type { McpTool } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
@@ -34,7 +35,6 @@ import {
   type McpPort,
   McpSignInNeeded,
   mcpUrl,
-  pause,
   startCommandServer,
 } from "./mcp.ts";
 import { revokeAccount } from "./oauth.ts";
@@ -399,7 +399,7 @@ export async function addCustomConnector(
       name,
       command,
       taken,
-      deps.computer?.wait ?? pause,
+      deps.computer?.wait ?? delay,
     );
     started = computerPort(url);
     custom = { type: "command", command, url: url.href };
