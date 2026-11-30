@@ -1,3 +1,5 @@
+import { isRecord } from "./record.ts";
+
 /**
  * A prepared image a draft holds: the file a person attached, in the host's durable store, as the message will read it.
  * A draft keeps the reference, not the bytes: the session's documents are no file host, and the file is already on the
@@ -59,9 +61,6 @@ export function planDraftWrite(input: {
   }
   return isDraftEmpty(draft) ? { kind: "clear" } : { kind: "save", draft };
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** An attachment reference has metadata only. The device owns the actual file. */
 export function readDraftImage(value: unknown): DraftImage | undefined {

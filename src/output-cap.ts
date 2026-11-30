@@ -1,5 +1,6 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { GenerationTask, hook } from "@earendil-works/pi-durable";
+import { isRecord } from "./record.ts";
 
 /**
  * The most a model may write in one answer: its reasoning and its reply together. pi-durable asks for the model's whole
@@ -26,12 +27,11 @@ const LIMIT_FIELDS: Partial<Record<Api, readonly string[]>> = {
 export function capOutput(model: Model<Api>, payload: unknown): unknown {
   const fields = LIMIT_FIELDS[model.api];
   if (fields === undefined) return undefined;
-  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return undefined;
-  const body = payload as Record<string, unknown>;
-  const field = fields.find((name) => typeof body[name] === "number");
+  if (!isRecord(payload)) return undefined;
+  const field = fields.find((name) => typeof payload[name] === "number");
   if (field === undefined) return undefined;
-  const asked = body[field] as number;
-  return asked <= MAX_OUTPUT_TOKENS ? undefined : { ...body, [field]: MAX_OUTPUT_TOKENS };
+  const asked = payload[field] as number;
+  return asked <= MAX_OUTPUT_TOKENS ? undefined : { ...payload, [field]: MAX_OUTPUT_TOKENS };
 }
 
 /**

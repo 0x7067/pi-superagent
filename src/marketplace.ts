@@ -1,5 +1,6 @@
 import { boundedText } from "./bounded-body.ts";
 import { MAIN_BOT_PICTURE } from "./protocol.ts";
+import { isRecord } from "./record.ts";
 
 /** Rebuild the URL from its public listing slug. Queries, fragments and tracking never reach xAI. */
 export function marketplaceListing(input: string): URL | undefined {
@@ -13,8 +14,8 @@ export function marketplaceListing(input: string): URL | undefined {
 
 const invalid = () => new Error("This listing has a template format this workspace cannot import.");
 const record = (value: unknown): Record<string, unknown> => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
-  return value as Record<string, unknown>;
+  if (!isRecord(value)) throw invalid();
+  return value;
 };
 const list = (value: unknown): Record<string, unknown>[] => {
   if (!Array.isArray(value)) throw invalid();

@@ -1,4 +1,5 @@
 import { parse } from "yaml";
+import { isRecord } from "./record.ts";
 
 /**
  * A workspace's own settings (ADR 0001: "Settings in `.pi/superagent.yml` that are not about a repository (the spend
@@ -23,9 +24,6 @@ export type SettingsDocument = {
 
 /** Every key a workspace's settings document may hold. */
 export const SETTINGS_KEYS = ["maxDailySpend", "record"] as const;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The mapping a settings text holds; every scalar stays text, so `0x7067` is not read as a number. */
 function mapping(text: string): Record<string, unknown> {

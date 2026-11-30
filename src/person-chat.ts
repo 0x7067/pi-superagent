@@ -20,6 +20,7 @@ import {
   MAX_BOT_LABEL_CHARACTERS,
   MAX_BOT_NAME_CHARACTERS,
 } from "./protocol.ts";
+import { isRecord } from "./record.ts";
 import { sessionTitleFromAnswer, sessionTitleInstruction } from "./session-title.ts";
 import { BACKGROUND, textOf } from "./subagents.ts";
 
@@ -49,31 +50,30 @@ export const MAX_AGENT_INSTRUCTIONS = 4_000;
  * only narrows what the bot runs; anything else that is wrong rejects the agent whole, never widening it to the main one.
  */
 export function parseBotAgent(value: unknown): BotAgent | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const v = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
   const names = (list: unknown): string[] | undefined =>
     Array.isArray(list)
       ? list.filter((name): name is string => typeof name === "string").slice(0, MAX_AGENT_NAMES)
       : undefined;
-  const extensions = names(v.extensions);
-  const tools = names(v.tools);
-  if (v.extensions !== undefined && extensions === undefined) return undefined;
-  if (v.tools !== undefined && tools === undefined) return undefined;
+  const extensions = names(value.extensions);
+  const tools = names(value.tools);
+  if (value.extensions !== undefined && extensions === undefined) return undefined;
+  if (value.tools !== undefined && tools === undefined) return undefined;
   if (
-    v.model !== undefined &&
-    (typeof v.model !== "string" || parseModelRef(v.model) === undefined)
+    value.model !== undefined &&
+    (typeof value.model !== "string" || parseModelRef(value.model) === undefined)
   )
     return undefined;
   if (
-    v.instructions !== undefined &&
-    (typeof v.instructions !== "string" || v.instructions.length > MAX_AGENT_INSTRUCTIONS)
+    value.instructions !== undefined &&
+    (typeof value.instructions !== "string" || value.instructions.length > MAX_AGENT_INSTRUCTIONS)
   )
     return undefined;
   return {
     ...(extensions === undefined ? {} : { extensions }),
     ...(tools === undefined ? {} : { tools }),
-    ...(v.model === undefined ? {} : { model: v.model }),
-    ...(v.instructions === undefined ? {} : { instructions: v.instructions }),
+    ...(value.model === undefined ? {} : { model: value.model }),
+    ...(value.instructions === undefined ? {} : { instructions: value.instructions }),
   };
 }
 

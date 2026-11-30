@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { randomHex, sha256Hex } from "./crypto.ts";
 import { TASK_KIND } from "./protocol.ts";
+import { isRecord } from "./record.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { runWorkflow, type WorkGateHooks, workGate, workflowProblem } from "./workflows.ts";
 
@@ -309,9 +310,9 @@ export function attributesFrom(raw: {
     throw new TriggerRefusal("batchMinutes must be a number of minutes");
   let parsedMatch: TriggerMatch | undefined;
   if (match !== undefined) {
-    if (typeof match !== "object" || match === null || Array.isArray(match))
+    if (!isRecord(match))
       throw new TriggerRefusal("match must be an object with from, or path and equals");
-    const { from, path, equals } = match as Record<string, unknown>;
+    const { from, path, equals } = match;
     for (const part of [from, path, equals])
       if (part !== undefined && typeof part !== "string")
         throw new TriggerRefusal("A match's from, path and equals are strings");
@@ -597,9 +598,9 @@ function atPath(value: unknown, path: string): unknown {
       if (!Array.isArray(here)) return undefined;
       here = here[Number(index)];
     } else {
-      if (typeof here !== "object" || here === null || Array.isArray(here)) return undefined;
+      if (!isRecord(here)) return undefined;
       if (!Object.hasOwn(here, name!)) return undefined;
-      here = (here as Record<string, unknown>)[name!];
+      here = here[name!];
     }
   }
   return here;
