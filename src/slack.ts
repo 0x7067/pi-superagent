@@ -4,6 +4,7 @@ import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
+  errorMessage,
   type ConversationId,
   defineDoc,
   defineDocFamily,
@@ -678,7 +679,7 @@ export function createSlackExtension(config: SlackRepliesConfig) {
             answer,
           ).catch((error: unknown) => ({
             ok: false as const,
-            error: error instanceof Error ? error.message : String(error),
+            error: errorMessage(error),
             retryAfterMs: 5_000,
           }));
           if (

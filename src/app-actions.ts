@@ -1,7 +1,7 @@
 import { AppRefusal } from "./app-refusal.ts";
 import type { McpTool } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
-import type { Harness } from "@earendil-works/pi-durable";
+import { errorMessage, type Harness } from "@earendil-works/pi-durable";
 import {
   type AppAccount,
   Apps,
@@ -26,7 +26,6 @@ import {
 import {
   computerPort,
   cut,
-  errorText,
   MAX_DESCRIPTION_CHARACTERS,
   MAX_INSTRUCTIONS_CHARACTERS,
   MAX_MCP_SERVERS,
@@ -495,7 +494,7 @@ export async function addCustomConnector(
     }, deps.context);
     await stop();
     throw new AppRefusal(
-      `${custom.type === "command" ? custom.command : url} did not answer as an MCP server: ${errorText(error)}`,
+      `${custom.type === "command" ? custom.command : url} did not answer as an MCP server: ${errorMessage(error)}`,
     );
   }
 }
@@ -518,7 +517,7 @@ export async function relistApp(
   try {
     answer = await deps.port.list(url, deps.context.abortSignal, account);
   } catch (error) {
-    throw new AppRefusal(`${app.title} did not answer: ${errorText(error)}`);
+    throw new AppRefusal(`${app.title} did not answer: ${errorMessage(error)}`);
   }
   return deps.harness.commit(async (tx) => {
     const doc = await tx.doc(Apps);

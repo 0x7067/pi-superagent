@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
+  errorMessage,
   AgentDoc,
   type ConversationId,
   defineDoc,
@@ -399,9 +400,7 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
             );
             return text(typeof value === "string" ? value : (JSON.stringify(value) ?? "null"));
           } catch (error) {
-            return refused(
-              `${name} failed: ${error instanceof Error ? error.message : String(error)}`,
-            );
+            return refused(`${name} failed: ${errorMessage(error)}`);
           }
         },
       } satisfies ToolRegistration;
@@ -474,7 +473,7 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
       try {
         tools = extensionTools(await runner.describe(hash, code));
       } catch (error) {
-        tools = `it does not load: ${error instanceof Error ? error.message : String(error)}`;
+        tools = `it does not load: ${errorMessage(error)}`;
       }
       if (typeof tools === "string") return refused(`Not loaded: ${tools}.`);
       const taken = clashes(

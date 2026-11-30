@@ -1,3 +1,4 @@
+import { errorMessage } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import {
   err,
@@ -125,7 +126,7 @@ export class SandboxExecutionEnv implements ExecutionEnv {
       return err(
         new FileError(
           "unknown",
-          error instanceof Error ? error.message : String(error),
+          errorMessage(error),
           resolved,
           error instanceof Error ? error : undefined,
         ),
@@ -298,7 +299,7 @@ export class SandboxExecutionEnv implements ExecutionEnv {
       return err(
         new ExecutionError(
           "unknown",
-          error instanceof Error ? error.message : String(error),
+          errorMessage(error),
           error instanceof Error ? error : undefined,
         ),
       );
@@ -409,7 +410,7 @@ export class SandboxExecutionEnv implements ExecutionEnv {
       return err(
         new FileError(
           "unknown",
-          `Could not make a temporary directory: ${error instanceof Error ? error.message : String(error)}`,
+          `Could not make a temporary directory: ${errorMessage(error)}`,
           path,
         ),
       );

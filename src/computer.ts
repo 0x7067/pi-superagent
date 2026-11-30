@@ -1,5 +1,11 @@
 import { diskPercent, diskSizeWords, type DiskUsage } from "./computer-disk.ts";
-import { type ConversationId, defineExtension, section, type Tx } from "@earendil-works/pi-durable";
+import {
+  errorMessage,
+  type ConversationId,
+  defineExtension,
+  section,
+  type Tx,
+} from "@earendil-works/pi-durable";
 import type { LaptopMachine } from "./laptop/protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { SandboxAssignment } from "./subagents.ts";
@@ -177,9 +183,6 @@ export type ComputerView = {
   readonly laptops?: readonly LaptopMachine[];
 };
 
-const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 /**
  * Recover and Reset of the workspace's computer (Grok Bot's Settings → Computer,
  * https://docs.x.ai/grok-bot/computer-and-apps#update-recover-or-reset-the-computer), as Nimbus can do them. Every
@@ -219,7 +222,7 @@ export class ComputerControls {
     try {
       return { ...running, disk: await diskUsage(this.#computer()) };
     } catch (error) {
-      return { ...running, error: `The computer did not answer: ${errorText(error)}` };
+      return { ...running, error: `The computer did not answer: ${errorMessage(error)}` };
     }
   }
 
@@ -252,7 +255,7 @@ export class ComputerControls {
     try {
       return { ok: true, ...(await work(this.#computer())) };
     } catch (error) {
-      return { ok: false, error: errorText(error) };
+      return { ok: false, error: errorMessage(error) };
     } finally {
       this.#running = undefined;
     }

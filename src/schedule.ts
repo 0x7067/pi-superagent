@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
+  errorMessage,
   type CommitChange,
   type ConversationId,
   type Cursor,
@@ -394,7 +395,7 @@ export const DeliverScheduledInstruction = defineTask<
       } catch (error) {
         ended = {
           outcome: "failed",
-          reason: shorten(error instanceof Error ? error.message : String(error)),
+          reason: shorten(errorMessage(error)),
         };
         throw error;
       } finally {

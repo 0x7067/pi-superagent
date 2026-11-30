@@ -329,9 +329,14 @@ index cd14816d10b350d4f621bbfeb930466a1dd891b1..847dda76ee176dc53c9f354117d9e0fd
 -//# sourceMappingURL=transcript.js.map
 \ No newline at end of file
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 01315042a755c9225fd17cf5d31442e51c8afe81..6d32c172bec0d7a96f9b2166d4f5b6d94a79d982 100644
+index 01315042a755c9225fd17cf5d31442e51c8afe81..7f7b63dd861488c07696f61ec4901be11c742355 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
+@@ -3,3 +3,3 @@
+ export { AssistantEntry, CompactionEntry, defineEntry, ResetEntry, SystemEntry, ToolResultEntry, UserEntry, } from "./entries.ts";
+-export { ConversationBusy, ConversationIdle, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.ts";
++export { ConversationBusy, ConversationIdle, errorMessage, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.ts";
+ export { AgentDoc, configure, DEFAULT_COMPACTION_POLICY, DEFAULT_PROGRESS_POLICY, DEFAULT_RESTART_LIMIT, DEFAULT_RETRY_POLICY, } from "./harness/agent.ts";
 @@ -16,6 +16,7 @@ export type { BlockedReason } from "./harness/scheduler.ts";
  export type { TaskGraph, TaskGraphNode, TaskGraphState, TaskGraphWatch } from "./harness/task-graph.ts";
  export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.ts";
@@ -341,9 +346,14 @@ index 01315042a755c9225fd17cf5d31442e51c8afe81..6d32c172bec0d7a96f9b2166d4f5b6d9
  export type { AfterFailedRun, AfterToolsDecision, Agent, AgentChange, AgentState, AnyTask, CompactionHooks, CompactionPolicy, CompactionReason, CompactionResult, CompactionSettings, ContextView, Conversation, ConversationAbortOptions, ConversationCreateOptions, ConversationHandle, ConversationInit, ConversationRetryPolicy, ConversationStreamOptions, ConversationWatch, EnvTarget, Extension, GenerationHooks, HarnessInspection, HarnessOptions, HarnessSettings, HookApi, HookRegistration, HookResult, HooksOf, HookTask, InputEntry, InputSubmissionDraft, ModelRef, NestedToolCall, NestedToolExecutionResult, ProgressPolicy, PromptInput, PromptSection, QueueMode, Registry, RegistryReader, RegistrySnapshot, RunSummary, Settings, SettledSubmissionRecord, SettledTask, Submission, SubmissionDraft, TaskInspection, ToolControl, ToolDiagnostic, ToolExecutionApi, ToolExecutionMode, ToolExecutionResult, ToolHookCall, ToolHooks, ToolNamespace, ToolPark, ToolRegistration, UserInput, Wake, Wrap, YieldDecision, } from "./harness/types.ts";
  export { UsageDoc, type UsageState } from "./harness/usage.ts";
 diff --git a/dist/index.js b/dist/index.js
-index 44f61dbb91df94b18dfffd7180be7be6aa185971..a9f4e0746a56b169356164c263dd946e6ac5f490 100644
+index 44f61dbb91df94b18dfffd7180be7be6aa185971..21288f1cbe3588c6e17204012bd757e1bcfeaaed 100644
 --- a/dist/index.js
 +++ b/dist/index.js
+@@ -2,3 +2,3 @@
+ export { AssistantEntry, CompactionEntry, defineEntry, ResetEntry, SystemEntry, ToolResultEntry, UserEntry, } from "./entries.js";
+-export { ConversationBusy, ConversationIdle, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.js";
++export { ConversationBusy, ConversationIdle, errorMessage, ReadAfterWrite, ReadOnlySession, SessionFailed, StorageRequestError, } from "./errors.js";
+ export { AgentDoc, configure, DEFAULT_COMPACTION_POLICY, DEFAULT_PROGRESS_POLICY, DEFAULT_RESTART_LIMIT, DEFAULT_RETRY_POLICY, } from "./harness/agent.js";
 @@ -13,6 +13,7 @@ export { createRegistry } from "./harness/registry.js";
  export { registryReader } from "./harness/registry-reader.js";
  export { DURABLE_TELEMETRY_SCHEMA } from "./harness/telemetry.js";

@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
+  errorMessage,
   type ConversationId,
   defineDoc,
   defineExtension,
@@ -113,7 +114,7 @@ export function vaultSite(input: string): string {
   try {
     return connectorHost(host.replace(/^www\./iu, ""));
   } catch (error) {
-    throw new AppRefusal(error instanceof Error ? error.message : String(error));
+    throw new AppRefusal(errorMessage(error));
   }
 }
 

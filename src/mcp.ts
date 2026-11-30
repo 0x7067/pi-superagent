@@ -1,11 +1,12 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { JsonObject } from "@earendil-works/pi-durable";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
   AgentDoc,
   type ConversationId,
   defineExtension,
+  errorMessage,
   type Extension,
+  type JsonObject,
   type Registry,
   section,
   type ToolRegistration,
@@ -526,7 +527,7 @@ export function mcpUrl(input: string): URL {
   try {
     connectorHost(url.hostname);
   } catch (error) {
-    throw new AppRefusal(error instanceof Error ? error.message : String(error));
+    throw new AppRefusal(errorMessage(error));
   }
   return url;
 }
@@ -638,9 +639,6 @@ export async function relaunchCommandServers(
   });
   return down;
 }
-
-export const errorText = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
 
 /** What adding or removing a server needs of the workspace's computer, where command servers run. */
 export type McpComputer = {

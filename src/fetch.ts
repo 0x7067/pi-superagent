@@ -1,5 +1,5 @@
 import { obj, str } from "@earendil-works/pi-schema";
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { errorMessage, type ToolRegistration } from "@earendil-works/pi-durable";
 
 export const FETCH_URL_TOOL_NAME = "fetch_url";
 
@@ -66,10 +66,6 @@ export type FetchedPage = {
 
 /** A URL the tool will not read, said plainly to the agent. */
 class RefusedUrl extends Error {}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function isPrivateIpv4(octets: readonly number[]): boolean {
   if (

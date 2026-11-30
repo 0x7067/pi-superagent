@@ -3,7 +3,7 @@ import { randomHex, sha256Hex } from "./crypto.ts";
 import { decodeBase64Url } from "./base64.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
-import { defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-durable";
+import { errorMessage, defineDoc, type Harness, type JsonObject } from "@earendil-works/pi-durable";
 import {
   auth,
   type AuthorizationServerMetadata,
@@ -377,7 +377,7 @@ class SignInProvider implements OAuthClientProvider {
 /** The words of an error the SDK or a provider gave, for a person. */
 const words = (error: unknown): string => {
   if (error instanceof OAuthError) return error.message || error.code;
-  return error instanceof Error ? error.message : String(error);
+  return errorMessage(error);
 };
 
 /** What a person's **Authenticate**, **Reconnect** or **Add Another Account** asks for. */
