@@ -1,3 +1,4 @@
+import { encodeBase64 } from "./base64.ts";
 import { noStoreJson } from "./http-response.ts";
 import { bool, lit, obj, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -81,13 +82,6 @@ async function run(browser: BrowserPort, bot: number, args: readonly string[]): 
   const result = await browser.run(bot, args);
   if (result.exitCode !== 0) throw new Error(result.output || `agent-browser ${args[0]} failed`);
   return result.output;
-}
-
-function base64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
 }
 
 export const BROWSER_GUIDE =
@@ -196,7 +190,7 @@ export function createBrowserTools({ browser, takeOverUrl }: BrowserToolsOptions
     execute: async (_args: object, api) => {
       const block = {
         type: "image" as const,
-        data: base64(await browser.screenshot(botOf(api))),
+        data: encodeBase64(await browser.screenshot(botOf(api))),
         mimeType: "image/png",
       };
       return { output: [block], structuredOutput: block, details: null };

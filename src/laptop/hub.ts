@@ -1,3 +1,4 @@
+import { decodeBase64, encodeBase64 } from "../base64.ts";
 import type {
   SandboxEntry,
   SandboxExecOptions,
@@ -43,16 +44,6 @@ const attachmentOf = (socket: WebSocket): LaptopAttachment["laptop"] | undefined
     ? (value as LaptopAttachment).laptop
     : undefined;
 };
-
-const toBase64 = (bytes: Uint8Array): string => {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-};
-
-const fromBase64 = (text: string): Uint8Array =>
-  Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
 
 /** The connected machines a bot may use, as the Session's tools and Settings read them. */
 export interface Laptops {
@@ -224,13 +215,13 @@ export class LaptopHub implements Laptops {
         )) as SandboxExecResult,
       readBytes: async (path) => {
         const read = (await call({ op: "read", path })) as { base64: string } | null;
-        return read === null ? null : fromBase64(read.base64);
+        return read === null ? null : decodeBase64(read.base64);
       },
       write: async (path, content) => {
         const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
         if (bytes.byteLength > MAX_FILE_BYTES)
           throw new Error(`A file sent to a laptop is at most ${MAX_FILE_BYTES} bytes`);
-        await call({ op: "write", path, base64: toBase64(bytes) });
+        await call({ op: "write", path, base64: encodeBase64(bytes) });
       },
       mkdir: async (path, mode) => {
         await call({ op: "mkdir", path, mode });

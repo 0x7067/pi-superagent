@@ -1,3 +1,4 @@
+import { encodeBase64 } from "../shared/base64.ts";
 // Image preparation for the composer: the picker, paste, and drag-and-drop, and a draft's images.
 import {
   completeImageBytes,
@@ -14,8 +15,6 @@ import {
   type ImageType,
 } from "../shared/protocol.ts";
 import type { Args, Result, Sources, Storage, Store } from "../app.contract.d.ts";
-
-import { base64Of } from "./http.ts";
 
 // ---- Image preparation (picker, paste, and drag-and-drop).
 
@@ -58,7 +57,7 @@ const prepareSingleImage = async (
   } catch {
     return refusedShot("That file could not be read.");
   }
-  const data = base64Of(bytes);
+  const data = encodeBase64(bytes);
   const kind = sniffImageBytes(data);
   if (kind === undefined) return refusedShot(IMAGE_PROBLEMS.unreadable.refusal);
   const whole = completeImageBytes(data, kind);

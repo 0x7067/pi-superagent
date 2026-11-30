@@ -33,13 +33,6 @@ export const textOf = (value: unknown): string => (typeof value === "string" ? v
 export const listOf = (value: unknown): string =>
   Array.isArray(value) ? value.filter((each) => typeof each === "string").join(", ") : "";
 
-export const base64Of = (bytes: Uint8Array): string => {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-};
-
 export const recordsOf = (value: unknown): Record<string, unknown>[] =>
   Array.isArray(value)
     ? value.filter(

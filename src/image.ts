@@ -3,8 +3,10 @@
  * type. The app checks an image as a person attaches it and the server checks it again before storing it, so a bad
  * image is refused in plain words where it was attached. A request checks the images it carries once more: an image an
  * earlier version stored is converted where its bytes allow and dropped with a note where they do not, so a stored
- * image the model cannot read never fails a run. It imports nothing, so the app builds it too.
+ * image the model cannot read never fails a run. The App and the Worker use the same checks.
  */
+
+import { base64Length, decodeBase64 } from "./base64.ts";
 
 /** The image types the model takes inline: PNG, JPEG, WebP and GIF, the four providers accept. */
 export const MODEL_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
@@ -47,9 +49,6 @@ export const imageDroppedNote = (note: string): string => `[An image was not sen
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-/** The base64 characters `bytes` take. */
-const characters = (bytes: number): number => 4 * Math.ceil(bytes / 3);
-
 /** Whether `data` is a multiple of four base64 characters, the only form decoded here. */
 const base64Shape = (data: string): boolean => data.length > 0 && data.length % 4 === 0;
 
@@ -57,9 +56,7 @@ const base64Shape = (data: string): boolean => data.length > 0 && data.length % 
 function headOf(data: string, count = 32): Uint8Array | undefined {
   if (!base64Shape(data)) return undefined;
   try {
-    return Uint8Array.from(atob(data.slice(0, Math.min(data.length, characters(count)))), (c) =>
-      c.charCodeAt(0),
-    );
+    return decodeBase64(data.slice(0, Math.min(data.length, base64Length(count))));
   } catch {
     return undefined;
   }
@@ -69,10 +66,7 @@ function headOf(data: string, count = 32): Uint8Array | undefined {
 function tailOf(data: string, count = 32): Uint8Array | undefined {
   if (!base64Shape(data)) return undefined;
   try {
-    return Uint8Array.from(
-      atob(data.slice(data.length - Math.min(data.length, characters(count)))),
-      (c) => c.charCodeAt(0),
-    );
+    return decodeBase64(data.slice(data.length - Math.min(data.length, base64Length(count))));
   } catch {
     return undefined;
   }
@@ -82,7 +76,7 @@ function tailOf(data: string, count = 32): Uint8Array | undefined {
 function bytesOf(data: string): Uint8Array | undefined {
   if (!base64Shape(data)) return undefined;
   try {
-    return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    return decodeBase64(data);
   } catch {
     return undefined;
   }
@@ -209,7 +203,7 @@ export function completeImageBytes(data: string, type: ModelImageType): boolean 
       const head = headOf(data);
       const size = head === undefined || head.length < 8 ? undefined : uint32LE(head, 4);
       // The RIFF size counts every byte after its own eight.
-      return size !== undefined && characters(size + 8) === data.length;
+      return size !== undefined && base64Length(size + 8) === data.length;
     }
     case "image/gif": {
       const tail = tailOf(data, 8);

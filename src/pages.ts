@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { sameSecret } from "./crypto.ts";
-import { encodeBase64Url } from "./base64url.ts";
+import { encodeBase64Url } from "./base64.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { GRANT_TTL_MS, PERSON_INPUT_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";

@@ -1,3 +1,4 @@
+import { encodeBase64 } from "../shared/base64.ts";
 import type { Result, Sources } from "../app.contract.d.ts";
 import {
   disconnected,
@@ -19,7 +20,7 @@ import {
   type ClientCommand,
   type PromptImage,
 } from "../shared/protocol.ts";
-import { authorized, base64Of, objectOf, origin, scopeApi, textOf } from "./http.ts";
+import { authorized, objectOf, origin, scopeApi, textOf } from "./http.ts";
 import { imageType } from "./images.ts";
 
 type ComposerSession = {
@@ -76,7 +77,7 @@ export const composerSources = (commands: {
       if (bytes.length > MAX_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.size);
       total += bytes.length;
       if (total > MAX_MESSAGE_IMAGE_BYTES) return refuse(IMAGE_REFUSALS.total);
-      images.push({ type: kind, data: base64Of(bytes) });
+      images.push({ type: kind, data: encodeBase64(bytes) });
     }
     if (session.isSubmitting())
       return { ok: false, error: "A prompt submission is already pending" };

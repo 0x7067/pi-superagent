@@ -1,8 +1,9 @@
+import { encodeBase64 } from "../shared/base64.ts";
 // The workspace's browser screen: its stills, the live screen and Teach.
 import type { Result, Sources } from "../app.contract.d.ts";
 import { ROOT_CONVERSATION_ID } from "../shared/protocol.ts";
 import { MAX_DEMONSTRATION_DESCRIPTION, MAX_DEMONSTRATION_MS } from "../shared/teaching-policy.ts";
-import { authorized, base64Of, origin, scopeApi, textOf } from "./http.ts";
+import { authorized, origin, scopeApi, textOf } from "./http.ts";
 
 /**
  * A still of the bot's screen for its details panel, as a picture the app shows inline: read with the person's own
@@ -24,7 +25,7 @@ const readStill = async (
     const type = response.headers.get("Content-Type") ?? "image/jpeg";
     return {
       ...empty,
-      src: `data:${type};base64,${base64Of(new Uint8Array(await response.arrayBuffer()))}`,
+      src: `data:${type};base64,${encodeBase64(new Uint8Array(await response.arrayBuffer()))}`,
     };
   } catch {
     return empty;

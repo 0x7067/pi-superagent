@@ -1,3 +1,4 @@
+import { decodeBase64 } from "../base64.ts";
 /**
  * Teaching a task by demonstration (Grok Bot's "Teach a task",
  * https://docs.x.ai/grok-bot/skills-routines-and-automations#teach-a-workflow-by-demonstration): while a person works in
@@ -153,9 +154,6 @@ type Target = {
   /** The tab that opened this one, when a page did. */
   readonly openerId: string;
 };
-
-const decodeBase64 = (data: string): Uint8Array =>
-  Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
 
 const field = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;

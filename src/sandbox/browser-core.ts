@@ -1,3 +1,4 @@
+import { decodeBase64 } from "../base64.ts";
 /**
  * The workspace's browser, apart from Cloudflare (ADR 0001): a Chrome in a container that stops when nobody uses it,
  * whose profile (sign-ins, cookies, local storage) outlives the container because this object keeps it.
@@ -530,7 +531,7 @@ export class BrowserCore {
         const data =
           typeof shot === "object" && shot !== null ? Reflect.get(shot, "data") : undefined;
         if (typeof data !== "string") throw new Error("Chrome took no picture of the page");
-        return Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
+        return decodeBase64(data);
       }),
     );
   }
@@ -552,9 +553,7 @@ export class BrowserCore {
         });
         const data =
           typeof shot === "object" && shot !== null ? Reflect.get(shot, "data") : undefined;
-        return typeof data === "string"
-          ? Uint8Array.from(atob(data), (character) => character.charCodeAt(0))
-          : undefined;
+        return typeof data === "string" ? decodeBase64(data) : undefined;
       } catch {
         // A Chrome that is starting, closing or hung has no picture to give; the preview says so and looks again.
         return undefined;

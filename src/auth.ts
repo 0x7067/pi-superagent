@@ -1,5 +1,5 @@
 import { personEmail } from "./identity.ts";
-import { decodeBase64Url, encodeBase64Url } from "./base64url.ts";
+import { decodeBase64Url, encodeBase64Url } from "./base64.ts";
 import { hex, sameSecret } from "./crypto.ts";
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceLabel, olderDevicesOf } from "./devices.ts";
 import type { SessionIndex } from "./session-index.ts";
