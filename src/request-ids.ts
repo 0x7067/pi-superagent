@@ -1,3 +1,13 @@
+export const MAX_REQUEST_ID_CHARACTERS = 256;
+const HOST_REQUEST_SEPARATOR = ":";
+
+export function isRequestId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_REQUEST_ID_CHARACTERS;
+}
+
+/** Colons keep host-generated submission ids outside the space a client can claim. */
+export const hasHostRequestSeparator = (id: string): boolean => id.includes(HOST_REQUEST_SEPARATOR);
+
 /**
  * The request ids the host makes for submissions nobody typed. Every one is a prefix ending in a colon followed by an
  * identifier, and a person's request id may not contain a colon, so a person can neither take over a host submission
@@ -28,4 +38,4 @@ export const HOST_REQUEST_PREFIX = {
    * never the person's word (src/pages.ts, `admitPageMessage`).
    */
   page: "page:",
-} as const;
+} as const satisfies Record<string, `${string}${typeof HOST_REQUEST_SEPARATOR}`>;

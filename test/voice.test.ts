@@ -7,17 +7,19 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
 import { IDENTITY_HEADER } from "../src/auth.ts";
+import { parseClientCommand, parseServerEventEnvelope, personInput } from "../src/protocol.ts";
 import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
-  personInput,
+  VOICE_EXTENSIONS,
   VOICE_REFUSALS,
+  voiceType,
   type VoiceType,
-} from "../src/protocol.ts";
+} from "../src/voice-recording.ts";
 import { createChat } from "../src/person-chat.ts";
 import { transcriptRows } from "../src/client/transcript-rows.ts";
 import {
-  admitVoiceNote,
+  voiceNoteAdmission,
   NO_WORDS,
   type RecordedNote,
   type Transcriber,
@@ -61,7 +63,7 @@ async function openWorkspace(words = "Remind me to call Ana at five.") {
     return { text: ` ${words} `, seconds: 4.4 };
   };
   const deps = { harness, conversation: chat, computer: sandboxes.provider(COMPUTER), transcribe };
-  return { harness, chat, sandboxes, heard, deps };
+  return { harness, chat, sandboxes, heard, deps, admit: voiceNoteAdmission() };
 }
 
 const note = (overrides: Partial<RecordedNote> = {}): RecordedNote => ({
@@ -77,9 +79,9 @@ const note = (overrides: Partial<RecordedNote> = {}): RecordedNote => ({
 describe("a voice note", () => {
   it("reaches the bot as the person's words, once, with the recording kept on the computer", async () => {
     const world = await openWorkspace();
-    const first = await admitVoiceNote(world.deps, note(), context);
+    const first = await world.admit(world.deps, note(), context);
     // The app sends again when it did not hear the answer: the note is neither transcribed nor admitted twice.
-    const again = await admitVoiceNote(world.deps, note(), context);
+    const again = await world.admit(world.deps, note(), context);
     await drain(world.harness);
 
     expect(first.ok && again.ok && first.submissionId === again.submissionId).toBe(true);
@@ -93,7 +95,7 @@ describe("a voice note", () => {
     expect(asked.map(textOf)).toHaveLength(1);
     const said = textOf(asked[0]!);
     const path = /on your computer at (\S+)\./u.exec(said)?.[1];
-    expect(path).toMatch(/^voice\/\d{4}-\d{2}-\d{2}-voice-1\.webm$/u);
+    expect(path).toMatch(/^voice\/\d+-[0-9a-f]{64}\.webm$/u);
     expect(said).toContain("[ana]\n[Voice note, 0:04;");
     expect(said.endsWith("\nRemind me to call Ana at five.")).toBe(true);
     expect(world.sandboxes.files.get(COMPUTER)?.get(`/home/user/${path}`)).toEqual(note().audio);
@@ -124,21 +126,79 @@ describe("a voice note", () => {
     await world.harness.close(context);
   });
 
+  it("joins overlapping retries before transcribing or storing the same note twice", async () => {
+    const world = await openWorkspace();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deps = {
+      ...world.deps,
+      transcribe: async (audio: Uint8Array, type: VoiceType) => {
+        started.resolve();
+        await release.promise;
+        return world.deps.transcribe(audio, type);
+      },
+    };
+    try {
+      const first = world.admit(deps, note(), context);
+      await started.promise;
+      const retry = world.admit(deps, note(), context);
+      await world.harness.commit(() => undefined, context);
+      release.resolve();
+      const [accepted, replayed] = await Promise.all([first, retry]);
+      expect(accepted.ok && replayed.ok && accepted.submissionId === replayed.submissionId).toBe(
+        true,
+      );
+      expect(world.heard).toHaveLength(1);
+      expect(world.sandboxes.files.get(COMPUTER)?.size).toBe(1);
+    } finally {
+      release.resolve();
+      await world.harness.close(context);
+    }
+  });
+
+  it("stores separate recordings for different conversations and request ids", async () => {
+    const world = await openWorkspace();
+    try {
+      const other = (await world.harness.conversation(
+        await world.harness.commit(async (tx) => (await createChat(tx)).id, context),
+        context,
+      ))!;
+      const first = note({ requestId: "test/a", audio: new Uint8Array([1]) });
+      const differentRequest = note({ requestId: "test?a", audio: new Uint8Array([2]) });
+      const differentConversation = note({
+        requestId: first.requestId,
+        audio: new Uint8Array([3]),
+      });
+      await world.admit(world.deps, first, context);
+      await world.admit(world.deps, differentRequest, context);
+      await world.admit({ ...world.deps, conversation: other }, differentConversation, context);
+      const kept = world.sandboxes.files.get(COMPUTER);
+      expect(kept?.size).toBe(3);
+      expect([...kept!.values()]).toEqual([
+        first.audio,
+        differentRequest.audio,
+        differentConversation.audio,
+      ]);
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
   it("is refused in plain words before it costs a transcription when it is empty, too large or too long", async () => {
     const world = await openWorkspace();
     const refused = await Promise.all([
-      admitVoiceNote(world.deps, note({ requestId: "a", audio: new Uint8Array() }), context),
-      admitVoiceNote(
+      world.admit(world.deps, note({ requestId: "a", audio: new Uint8Array() }), context),
+      world.admit(
         world.deps,
         note({ requestId: "b", audio: new Uint8Array(MAX_VOICE_BYTES + 1) }),
         context,
       ),
-      admitVoiceNote(
+      world.admit(
         world.deps,
         note({ requestId: "c", durationMs: (MAX_VOICE_SECONDS + 2) * 1000 }),
         context,
       ),
-      admitVoiceNote({ ...world.deps, transcribe: undefined }, note({ requestId: "d" }), context),
+      world.admit({ ...world.deps, transcribe: undefined }, note({ requestId: "d" }), context),
     ]);
     expect(refused).toEqual([
       { ok: false, error: VOICE_REFUSALS.empty },
@@ -146,7 +206,7 @@ describe("a voice note", () => {
       { ok: false, error: VOICE_REFUSALS.length },
       { ok: false, error: VOICE_REFUSALS.unavailable },
     ]);
-    const failing = await admitVoiceNote(
+    const failing = await world.admit(
       {
         ...world.deps,
         transcribe: async () => {
@@ -170,7 +230,7 @@ describe("a voice note", () => {
 
   it("says so when nothing was heard", async () => {
     const world = await openWorkspace("   ");
-    await admitVoiceNote(world.deps, note(), context);
+    await world.admit(world.deps, note(), context);
     await drain(world.harness);
     const page = await world.harness.commit(
       (tx) => tx.scanEntries({ conversationId: world.chat.id }, 50),
@@ -199,6 +259,28 @@ describe("a voice note", () => {
     ]);
     expect(VOICE_MODEL).toBe("@cf/openai/whisper-large-v3-turbo");
   });
+});
+
+it("preserves the saved extensions for each accepted media type", () => {
+  const accepted = {
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "aac",
+    "audio/mpeg": "mp3",
+    "audio/wav": "wav",
+  };
+  expect(VOICE_EXTENSIONS).toEqual(accepted);
+  expect(
+    Object.keys(accepted).map((type) => voiceType(` ${type.toUpperCase()} ;codec=known`)),
+  ).toEqual(Object.keys(accepted));
+  expect(["application/ogg", "constructor", "", null].map((type) => voiceType(type))).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
 });
 
 describe("the voice note route", () => {
@@ -240,6 +322,51 @@ describe("the voice note route", () => {
         },
       },
     ]);
+  });
+
+  const uploadWithId = (id: string) =>
+    post(`conversationId=3&requestId=${encodeURIComponent(id)}`, new Uint8Array([1]), {
+      "Content-Type": "audio/webm",
+    });
+  const commandWithId = (requestId: string) =>
+    JSON.stringify({ type: "conversation.create", requestId });
+
+  it("accepts the largest client request id over both HTTP and the socket", async () => {
+    const { calls, port } = session();
+    const requestId = "x".repeat(256);
+    expect((await voiceNoteRoute(uploadWithId(requestId), port, "Guest")).status).toBe(200);
+    expect(calls.map(({ note }) => note.requestId)).toEqual([requestId]);
+    expect(parseClientCommand(commandWithId(requestId))).toMatchObject({ requestId });
+  });
+
+  it.each([
+    ["", "non-empty string"],
+    ["x".repeat(257), "at most 256 characters"],
+    ["trigger:host-delivery", "may not contain a colon"],
+  ])(
+    "rejects the client request id %s over both HTTP and the socket",
+    async (requestId, reason) => {
+      const { calls, port } = session();
+      const response = await voiceNoteRoute(uploadWithId(requestId), port, "Guest");
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        ok: false,
+        error: "requestId must be a short id without a colon",
+      });
+      expect(calls).toEqual([]);
+      expect(() => parseClientCommand(commandWithId(requestId))).toThrow(reason);
+    },
+  );
+
+  it("preserves a reserved host request id in a server receipt", () => {
+    const receipt = {
+      type: "command.result",
+      command: "conversation.create",
+      requestId: "trigger:host-delivery",
+      ok: true,
+      conversationId: 3,
+    };
+    expect(parseServerEventEnvelope(JSON.stringify(receipt))).toEqual(receipt);
   });
 
   it("cancels an upload that crosses the limit across chunks before contacting the session", async () => {

@@ -37,18 +37,16 @@ import worker from "../src/index.ts";
 import { namesAnotherRepository } from "../src/session-index.ts";
 import {
   type ClientCommand,
-  IMAGE_REFUSALS,
   InvalidClientCommand,
   MAX_CLIENT_FRAME_CHARACTERS,
   MAX_CLIENT_REPORT,
-  MAX_IMAGE_BYTES,
   parseClientCommand,
   parseServerEventEnvelope,
   promptContent,
   queuedInputs,
   type ScheduledSummary,
 } from "../src/protocol.ts";
-import { IMAGE_PROBLEMS } from "../src/image.ts";
+import { IMAGE_PROBLEMS, IMAGE_REFUSALS, MAX_IMAGE_BYTES } from "../src/image.ts";
 import { HOST_REQUEST_PREFIX } from "../src/request-ids.ts";
 import { PNG_IMAGE } from "./images.ts";
 import { DeliverScheduledInstruction, PausedSchedules, RoutineRuns } from "../src/schedule.ts";

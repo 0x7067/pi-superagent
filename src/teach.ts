@@ -7,10 +7,9 @@ import {
   MAX_IMAGE_BYTES,
   MAX_IMAGES_PER_MESSAGE,
   MAX_MESSAGE_IMAGE_BYTES,
-  PERSON_INPUT_KIND,
   type PromptImage,
-  promptContent,
-} from "./protocol.ts";
+} from "./image.ts";
+import { PERSON_INPUT_KIND, promptContent } from "./protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import type {
   Demonstration,

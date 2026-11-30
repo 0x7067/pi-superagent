@@ -9,13 +9,18 @@ import {
 } from "./approval-rules.ts";
 import { isRecord } from "./record.ts";
 import { isWeekdays, type Weekday } from "./recurrence.ts";
+import { hasHostRequestSeparator, isRequestId, MAX_REQUEST_ID_CHARACTERS } from "./request-ids.ts";
 import type { SettingsSummary } from "./settings.ts";
 import {
   checkPromptImage,
   imageDroppedNote,
   IMAGE_PROBLEMS,
-  MODEL_IMAGE_TYPES,
-  type ModelImageType,
+  IMAGE_REFUSALS,
+  isModelImageType,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGES_PER_MESSAGE,
+  MAX_MESSAGE_IMAGE_BYTES,
+  type PromptImage,
 } from "./image.ts";
 import { assertValidOp, type Op } from "@earendil-works/chord/delta";
 import { UserEntry } from "@earendil-works/pi-durable/entries";
@@ -152,52 +157,14 @@ export const MAX_PROMPT_CHARACTERS = 100_000;
 export const MAX_PAGE_MESSAGE_CHARACTERS = 4_000;
 /** How long the grant a signed-in person opens a private Library item with stays good (src/pages.ts mints it). */
 export const GRANT_TTL_MS = 12 * 60 * 60 * 1000;
-export const MAX_REQUEST_ID_CHARACTERS = 256;
 /** Entries one `conversation.entries` command may ask for. */
 export const MAX_ENTRY_PAGE = 100;
-
-/**
- * The image types the app's picker offers. Anything else a person attaches is converted to one of them or refused by
- * its name, before it costs a frame or a row of storage.
- */
-export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
-
-/**
- * The image types a message may carry: the app's three, and GIF. Each is one the model takes inline, and the bytes of
- * every image are checked against it: see `checkPromptImage`.
- */
-export type ImageType = ModelImageType;
-
-/** An image a person attached to a message: its type, and its bytes in base64. */
-export type PromptImage = {
-  readonly type: ImageType;
-  readonly data: string;
-};
 
 /** An image as a message carries it for display: its media type, and its bytes in base64. */
 export interface ImagePart {
   readonly type: string;
   readonly data: string;
 }
-
-/**
- * What one message may carry: a Durable Object's row and a socket frame are not a file host. Four images of 256 KB are
- * a phone's photo downscaled by the app, and 512 KB in all keeps a message's entry under the storage's row limit.
- */
-export const MAX_IMAGES_PER_MESSAGE = 4;
-export const MAX_IMAGE_BYTES = 256 * 1024;
-export const MAX_MESSAGE_IMAGE_BYTES = 512 * 1024;
-
-/** The characters `bytes` take in base64, padded as each image's own block is. */
-
-/** Why an image cannot be sent, in a person's words: the server's refusal is the one the app shows. */
-export const IMAGE_REFUSALS = {
-  type: "An image must be a PNG, JPEG, WebP or GIF.",
-  size: `An image can be at most ${MAX_IMAGE_BYTES / 1024} KB.`,
-  total: `The images of one message can be at most ${MAX_MESSAGE_IMAGE_BYTES / 1024} KB in all.`,
-  count: `A message can carry at most ${MAX_IMAGES_PER_MESSAGE} images.`,
-  convert: "That image could not be turned into a PNG, JPEG or WebP.",
-} as const;
 
 // JSON may escape each prompt code unit as six characters.
 export const MAX_CLIENT_FRAME_CHARACTERS =
@@ -238,48 +205,6 @@ function userInputImages(content: unknown): ImagePart[] {
     return image === undefined ? [] : [image];
   });
 }
-
-/**
- * A voice note a person records in the app: the recording goes to the Worker over HTTP (a socket frame is no file
- * host), Workers AI transcribes it, and the bot receives the transcript as the person's message, with the recording
- * kept on the workspace's computer. Five minutes is a message, not a meeting; the bytes bound holds five minutes of
- * any codec a browser or phone records speech in (Opus near 32 kb/s, AAC near 64 kb/s) with room to spare.
- */
-export const MAX_VOICE_SECONDS = 300;
-export const MAX_VOICE_BYTES = 4 * 1024 * 1024;
-/** The containers a recorder writes: WebM or Ogg (Opus) on the web, MP4 (AAC) on Apple and Android, and plain WAV. */
-export const VOICE_TYPES = [
-  "audio/webm",
-  "audio/ogg",
-  "audio/mp4",
-  "audio/x-m4a",
-  "audio/aac",
-  "audio/mpeg",
-  "audio/wav",
-] as const;
-export type VoiceType = (typeof VOICE_TYPES)[number];
-
-/** The media type of a recording, without its parameters (`audio/webm;codecs=opus` is `audio/webm`), or undefined. */
-export function voiceType(contentType: string | null | undefined): VoiceType | undefined {
-  const bare = (contentType ?? "").split(";")[0]!.trim().toLowerCase();
-  return VOICE_TYPES.find((type) => type === bare);
-}
-
-/** Why a voice note cannot be sent, in a person's words: the server's refusal is the one the app shows. */
-export const VOICE_REFUSALS = {
-  type: "That recording is not audio the transcriber takes.",
-  size: `A voice note can be at most ${MAX_VOICE_BYTES / (1024 * 1024)} MB.`,
-  length: `A voice note can be at most ${MAX_VOICE_SECONDS / 60} minutes long.`,
-  empty: "That recording is empty.",
-  unavailable: "Voice notes are not set up for this workspace.",
-  failed: "The voice note could not be transcribed. Try again, or type the message.",
-} as const;
-
-/** A voice note's length as the transcript shows it: 0:42, 4:05. */
-export const voiceLength = (seconds: number): string => {
-  const whole = Math.max(0, Math.round(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-};
 
 /** What a person's message keeps of the voice note it was: its length, and where the recording is on the computer. */
 export interface VoiceNote {
@@ -946,7 +871,7 @@ export type ServerEvent =
 export class InvalidClientCommand extends Error {}
 
 const requireRequestId = (value: unknown): string => {
-  if (typeof value !== "string" || value.length === 0 || value.length > MAX_REQUEST_ID_CHARACTERS) {
+  if (!isRequestId(value)) {
     throw new InvalidClientCommand(
       `requestId must be a non-empty string of at most ${MAX_REQUEST_ID_CHARACTERS} characters`,
     );
@@ -984,13 +909,13 @@ function parsePromptImages(value: unknown): PromptImage[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new InvalidClientCommand("images must be a list");
   if (value.length > MAX_IMAGES_PER_MESSAGE) throw new InvalidClientCommand(IMAGE_REFUSALS.count);
-  const given: { readonly type: ImageType; readonly data: string }[] = [];
+  const given: PromptImage[] = [];
   let total = 0;
   for (const image of value) {
     if (!isRecord(image) || typeof image.type !== "string") {
       throw new InvalidClientCommand(IMAGE_REFUSALS.type);
     }
-    if (!(MODEL_IMAGE_TYPES as readonly string[]).includes(image.type)) {
+    if (!isModelImageType(image.type)) {
       throw new InvalidClientCommand(IMAGE_REFUSALS.type);
     }
     if (typeof image.data !== "string") throw new InvalidClientCommand(IMAGE_REFUSALS.type);
@@ -999,7 +924,7 @@ function parsePromptImages(value: unknown): PromptImage[] {
     if (bytes > MAX_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.size);
     total += bytes;
     if (total > MAX_MESSAGE_IMAGE_BYTES) throw new InvalidClientCommand(IMAGE_REFUSALS.total);
-    given.push({ type: image.type as ImageType, data: image.data });
+    given.push({ type: image.type, data: image.data });
   }
   // The bounds above decide first, so a message too large for its row is refused as that, whatever its images hold.
   return given.map((image) => {
@@ -1549,7 +1474,8 @@ export function parseClientCommand(message: string): ClientCommand {
 
   const requestId = requireRequestId(value.requestId);
   // The host's own ids all contain a colon, so a client's id can never be one of them.
-  if (requestId.includes(":")) throw new InvalidClientCommand("requestId may not contain a colon");
+  if (hasHostRequestSeparator(requestId))
+    throw new InvalidClientCommand("requestId may not contain a colon");
   switch (value.type) {
     case "conversation.open": {
       const fromEntryId = optionalId(value.fromEntryId, "fromEntryId");

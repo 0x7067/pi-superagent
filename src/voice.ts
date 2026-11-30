@@ -4,14 +4,17 @@ import type { Conversation, Harness, SubmissionId } from "@earendil-works/pi-dur
 import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
-  PERSON_INPUT_KIND,
+  VOICE_EXTENSIONS,
   VOICE_REFUSALS,
   type VoiceType,
   voiceLength,
-} from "./protocol.ts";
+} from "./voice-recording.ts";
+import { PERSON_INPUT_KIND } from "./protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { reportError } from "./worker-log.ts";
+import { sha256Hex } from "./crypto.ts";
+import { KeyedSerialQueue } from "./serial.ts";
 
 /**
  * Workers AI's Whisper large-v3-turbo, the current Whisper model of its speech-to-text list
@@ -64,16 +67,6 @@ export type VoiceNoteResult =
   | { readonly ok: true; readonly submissionId: SubmissionId; readonly text?: string }
   | { readonly ok: false; readonly error: string };
 
-const EXTENSIONS: Readonly<Record<VoiceType, string>> = {
-  "audio/webm": "webm",
-  "audio/ogg": "ogg",
-  "audio/mp4": "m4a",
-  "audio/x-m4a": "m4a",
-  "audio/aac": "aac",
-  "audio/mpeg": "mp3",
-  "audio/wav": "wav",
-};
-
 /** What is wrong with a recording before it costs a transcription, in a person's words; undefined when nothing is. */
 export function voiceNoteProblem(
   note: Pick<RecordedNote, "audio" | "durationMs">,
@@ -94,12 +87,21 @@ export const voiceNoteContent = (author: string, seconds: number, path: string, 
   `[${author}]\n[Voice note, ${voiceLength(seconds)}; the recording is on your computer at ${path}. ` +
   `What it says, transcribed:]\n${text}`;
 
+/** One workspace's in-flight uploads, keyed by the same conversation and request as the stored receipt. */
+export function voiceNoteAdmission() {
+  const uploads = new KeyedSerialQueue<string>();
+  return (deps: Parameters<typeof admitVoiceNote>[0], note: RecordedNote, context: Context) =>
+    uploads.run(`${deps.conversation.id}:${note.requestId}`, () =>
+      admitVoiceNote(deps, note, context),
+    );
+}
+
 /**
  * Admits a voice note as the person's message: the recording is transcribed once, kept on the workspace's computer,
  * and admitted under the request id the app gave it, so a retried upload neither transcribes nor lands twice. The
  * transcript shows the person's words with the note's length; the bot reads them with where the recording is.
  */
-export async function admitVoiceNote(
+async function admitVoiceNote(
   deps: {
     readonly harness: Harness;
     readonly conversation: Conversation;
@@ -128,7 +130,7 @@ export async function admitVoiceNote(
   const seconds = heard.seconds ?? note.durationMs / 1000;
   const text = heard.text.trim() || NO_WORDS;
   const at = Date.now();
-  const path = `${VOICE_DIRECTORY}/${new Date(at).toISOString().slice(0, 10)}-${note.requestId.replace(/[^A-Za-z0-9_-]/gu, "_")}.${EXTENSIONS[note.type]}`;
+  const path = `${VOICE_DIRECTORY}/${conversation.id}-${await sha256Hex(note.requestId)}.${VOICE_EXTENSIONS[note.type]}`;
   // Without a computer the words still arrive: the recording is what is lost, and the bot is told where it is not.
   const kept =
     deps.computer === undefined

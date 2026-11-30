@@ -6,22 +6,16 @@ import {
   IMAGE_PROBLEMS,
   MAX_IMAGE_SIDE,
   sniffImageBytes,
-} from "../shared/image.ts";
-import {
   IMAGE_REFUSALS,
-  IMAGE_TYPES,
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
-  type ImageType,
-} from "../shared/protocol.ts";
+  pickerImageType,
+} from "../shared/image.ts";
 import type { Args, Result, Sources, Storage, Store } from "../app.contract.d.ts";
 
 // ---- Image preparation (picker, paste, and drag-and-drop).
 
 const MAX_IMAGE_DIMENSION = 1280;
-
-export const imageType = (type: string): ImageType | undefined =>
-  IMAGE_TYPES.find((each) => each === type);
 
 const basenameOf = (path: string): string => path.split("/").at(-1) ?? "image";
 
@@ -62,7 +56,7 @@ const prepareSingleImage = async (
   if (kind === undefined) return refusedShot(IMAGE_PROBLEMS.unreadable.refusal);
   const whole = completeImageBytes(data, kind);
   const pixels = imagePixels(data, kind);
-  const sendable = imageType(kind);
+  const sendable = pickerImageType(kind);
   const tooLarge =
     pixels === undefined || pixels.width > MAX_IMAGE_SIDE || pixels.height > MAX_IMAGE_SIDE;
   if (whole && !tooLarge && sendable !== undefined && bytes.length <= MAX_IMAGE_BYTES) {
