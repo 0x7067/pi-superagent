@@ -1,3 +1,4 @@
+import { diskPercent, diskSizeWords, type DiskUsage } from "./computer-disk.ts";
 import { type ConversationId, defineExtension, section, type Tx } from "@earendil-works/pi-durable";
 import type { LaptopMachine } from "./laptop/protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
@@ -68,25 +69,14 @@ export type ComputerUse = {
   readonly take: () => Promise<boolean>;
 };
 
-/** The computer's disk: bytes taken, against the most it holds (Nimbus's is the 10 GB a Durable Object stores). */
-export type DiskUsage = { readonly used: number; readonly total: number };
-
 /** A file or folder on the computer, and the bytes it takes. */
 export type DiskEntry = { readonly path: string; readonly bytes: number };
 
-/**
- * When the computer is almost full: a bot tells the person once at this share of the disk used, as Grok Bot's does
- * (https://docs.x.ai/grok-bot/computer-and-apps#work-with-files), and is told again only after the disk fell below
- * {@link DISK_CLEAR_PERCENT}, so a disk that hovers at the line is not a notice on every look.
- */
-export const DISK_FULL_PERCENT = 90;
+/** The Worker rearms the warning only once disk use falls below this percentage. */
 export const DISK_CLEAR_PERCENT = 85;
 
 /** How many of the biggest entries the notice names. */
 const BIGGEST_COUNT = 5;
-
-export const diskPercent = ({ used, total }: DiskUsage): number =>
-  total <= 0 ? 0 : Math.round((used / total) * 100);
 
 /**
  * `df -k /`'s line for `/`: Nimbus reports its SQLite filesystem's size as the storage limit and its available
@@ -146,25 +136,17 @@ export async function biggestEntries(computer: Pick<SandboxPort, "exec">): Promi
   return parseBiggest(result.stdout);
 }
 
-/** Bytes as a person reads them: `4.1 GB`, `730.0 MB`, `12 KB`. */
-export const sizeWords = (bytes: number): string =>
-  bytes >= 1e9
-    ? `${(bytes / 1e9).toFixed(1)} GB`
-    : bytes >= 1e6
-      ? `${(bytes / 1e6).toFixed(1)} MB`
-      : `${Math.ceil(bytes / 1e3)} KB`;
-
 /**
- * What the main conversation's bot is told when the computer crossed {@link DISK_FULL_PERCENT}: the disk and its
+ * What the main conversation's bot is told when the computer crossed the almost-full threshold: the disk and its
  * biggest entries, to tell the person once and offer to delete. Deleting is the bot's own work on the computer, after
  * the person's yes in the chat: the notice deletes nothing.
  */
 export const lowDiskReport = (disk: DiskUsage, biggest: readonly DiskEntry[]): string =>
-  `[computer] The workspace's computer is almost full: ${sizeWords(disk.used)} of ${sizeWords(disk.total)} used ` +
+  `[computer] The workspace's computer is almost full: ${diskSizeWords(disk.used)} of ${diskSizeWords(disk.total)} used ` +
   `(${diskPercent(disk)}%). ` +
   (biggest.length === 0
     ? "No single file or folder of a megabyte or more stands out. "
-    : `Its biggest files and folders: ${biggest.map(({ path, bytes }) => `${path} (${sizeWords(bytes)})`).join(", ")}. `) +
+    : `Its biggest files and folders: ${biggest.map(({ path, bytes }) => `${path} (${diskSizeWords(bytes)})`).join(", ")}. `) +
   "Tell the person once, in one short message, naming these with their sizes, and offer to delete them. Delete " +
   "nothing unless they say yes, and then only what they said yes to. Your conversations are not on the computer, " +
   "so no cleanup touches them.";

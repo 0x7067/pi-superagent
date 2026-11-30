@@ -1,6 +1,7 @@
 // Settings → Computer: the workspace's computer, and this Mac's laptop connector.
 import { type Child, type ChildEvent, processStatus, spawn } from "@exact/child-process";
 import type { Result, Sources } from "../app.contract.d.ts";
+import { DISK_FULL_PERCENT, diskPercent, diskSizeWords } from "../shared/computer-disk.ts";
 import { authorized, origin, scopeApi, textOf } from "./http.ts";
 
 /** The workspace's computer as Settings → Computer shows it (src/computer-route.ts). */
@@ -9,9 +10,7 @@ type MachineView = Result<"readMachine">;
 const emptyMachine = (error = ""): MachineView => ({
   ok: false,
   error,
-  used: "",
-  total: "",
-  percent: 0,
+  disk: null,
   running: "",
   notice: "",
   unrestored: "",
@@ -34,32 +33,27 @@ const laptopsOf = (value: unknown): MachineView["laptops"] =>
       })
     : [];
 
-/** Bytes as src/computer.ts says them: `4.1 GB`, `730.0 MB`, `12 KB`. */
-const sizeWords = (bytes: number): string =>
-  bytes >= 1e9
-    ? `${(bytes / 1e9).toFixed(1)} GB`
-    : bytes >= 1e6
-      ? `${(bytes / 1e6).toFixed(1)} MB`
-      : `${Math.ceil(bytes / 1e3)} KB`;
+const diskOf = (value: unknown): MachineView["disk"] => {
+  if (value === null || typeof value !== "object" || !("used" in value) || !("total" in value))
+    return null;
+  const { used, total } = value;
+  if (typeof used !== "number" || typeof total !== "number") return null;
+  const percent = diskPercent({ used, total });
+  return {
+    used: diskSizeWords(used),
+    total: diskSizeWords(total),
+    percent,
+    almostFull: percent >= DISK_FULL_PERCENT,
+  };
+};
 
 const machineOf = (body: unknown, notice = ""): MachineView => {
   const record = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
-  const disk =
-    typeof record.disk === "object" && record.disk !== null
-      ? (record.disk as Record<string, unknown>)
-      : undefined;
-  const used = typeof disk?.used === "number" ? disk.used : undefined;
-  const total = typeof disk?.total === "number" ? disk.total : undefined;
   const error = textOf(record.error);
   return {
     ok: error === "",
     error,
-    used: used === undefined || total === undefined ? "" : sizeWords(used),
-    total: used === undefined || total === undefined ? "" : sizeWords(total),
-    percent:
-      used === undefined || total === undefined || total <= 0
-        ? 0
-        : Math.round((used / total) * 100),
+    disk: diskOf(record.disk),
     running: record.running === "recover" || record.running === "reset" ? record.running : "",
     notice,
     unrestored: "",

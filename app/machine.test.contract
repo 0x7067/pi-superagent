@@ -66,6 +66,27 @@ test "a computer that is almost full says so beside its disk"
   expect text "machine-disk-used" == "9.3 GB of 10.0 GB used · 93%"
   expect text "machine-disk-full" == "Almost full: your bot names the biggest files and folders in chat and offers to delete them. Nothing is deleted unless you say yes."
 
+test "a refresh during reset keeps the last disk reading"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo/machine"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-machine-full"}
+  reload
+  clock settle
+  clock data
+  expect text "machine-disk-used" == "9.3 GB of 10.0 GB used · 93%"
+  expect tree has "machine-disk-full"
+  request POST "/test/mode" {"machine": "reset"}
+  tap "machine-laptops-refresh"
+  clock data
+  clock settle
+  expect text "machine-running" == "Resetting the computer…"
+  expect disabled "machine-recover-button"
+  expect disabled "machine-reset-button"
+  expect text "machine-disk-used" == "9.3 GB of 10.0 GB used · 93%"
+  expect tree has "machine-disk-full"
+
 test "a reset under way says so in place of the disk, holds both actions, and shows the disk once it is done"
   time-zone "UTC"
   locale "en-US"

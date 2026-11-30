@@ -307,13 +307,11 @@ component App
     machineError
     machineLaptops
     machineNotice
-    machinePercent
+    machineDisk
     machineReadPending
     machineRunning
     machineServersDown
-    machineTotal
     machineUnrestored
-    machineUsed
     made
     madePending
     mainBots
