@@ -79,7 +79,9 @@ const wordsIn = (message: Message): string => {
 
 describe("scheduled instructions", () => {
   /** A session that carries out scheduled instructions, with a clock the test moves to reach a waiting deadline. */
-  const openScheduledSession = async (responses: AssistantMessage[]) => {
+  const openScheduledSession = async (
+    responses: Parameters<ReturnType<typeof fauxProvider>["setResponses"]>[0],
+  ) => {
     const faux = fauxProvider();
     faux.setResponses(responses);
     const models = createModels();
@@ -138,6 +140,49 @@ describe("scheduled instructions", () => {
     };
     return { harness, root, deliver, followUpOf, reach };
   };
+
+  it.each([false, true])(
+    "settles a routine once after an active turn (legacy submission %s)",
+    async (legacy) => {
+      const answer = Promise.withResolvers<void>();
+      const world = await openScheduledSession([
+        async () => {
+          await answer.promise;
+          return fauxAssistantMessage([fauxText("Check complete.")]);
+        },
+      ]);
+      const id = "schedule:in-flight";
+      const instruction = "Check the delivery once";
+      try {
+        const previous = legacy
+          ? await world.root.submit({ type: "input", content: instruction, requestId: id }, context)
+          : undefined;
+        const task = await world.deliver({ id, instruction });
+        world.harness.resume();
+        await expect
+          .poll(async () => (await world.harness.getTask(task, context))?.state)
+          .toMatchObject({ status: "sleeping", checkpoint: { phase: "deliver" } });
+        const state = (await world.harness.getTask(task, context))?.state;
+        if (state?.status !== "sleeping")
+          throw new Error("The delivery must release its invocation");
+        expect(state.until).toBe(legacy ? NOW + 1000 : undefined);
+
+        answer.resolve();
+        await previous?.wait(context);
+        const receipt = legacy
+          ? await world.reach(task)
+          : await world.harness.waitForTask(task, context);
+        expect(receipt.state.outcome.status).toBe("completed");
+        const messages = (await world.root.context(context)).messages;
+        expect(messages.filter((message) => message.role === "user")).toHaveLength(1);
+        expect(messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+        expect(await world.harness.snapshot(ScheduleDeliveries, context)).toEqual({ active: [] });
+      } finally {
+        answer.resolve();
+        await world.harness.close(context);
+      }
+    },
+  );
 
   it("lets a scheduled check schedule one follow-up, and runs it at its own deadline", async () => {
     const world = await openScheduledSession([

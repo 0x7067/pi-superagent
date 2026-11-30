@@ -666,12 +666,12 @@ describe("background subagents", () => {
       await holding.promise;
       // Steps 2 and 3 arrived inside the window, so a flush sleeps until it ends. Move the clock there and wake
       // the sleep as the host's alarm would.
-      const flush = (
-        await harness.commit((tx) => tx.scanTasks({ status: "sleeping" }, 10), context)
-      ).items[0]!;
       clock += PROGRESS_THROTTLE_MS;
       harness.resume();
-      await harness.waitForTask(flush.id, context);
+      const newest = "[subagent sa1 · indexer] progress: step 3";
+      await expect
+        .poll(async () => (await mainTranscript(harness, main)).join("\n"))
+        .toContain(newest);
 
       const transcript = (await mainTranscript(harness, main)).join("\n");
       expect(transcript).toContain("[subagent sa1 · indexer] progress: step 1");
@@ -679,6 +679,9 @@ describe("background subagents", () => {
       expect(transcript).not.toContain("progress: step 2");
       release.resolve();
       await settle(harness, main, ["sa1"]);
+      expect(
+        (await mainTranscript(harness, main)).filter((line) => line.includes(newest)),
+      ).toHaveLength(1);
     } finally {
       release.resolve();
       await harness.close(context);

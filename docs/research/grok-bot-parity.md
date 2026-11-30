@@ -132,8 +132,7 @@ From the installed package's `dist/` and README (1.5.2), and the 1.6.0 tarball:
   it searched for.
 - `afterTool`, `afterRun`, `onYield`: memory written after a turn; "save this as a skill" after a task.
 - `readOnly` Harness: a viewer that recovers and writes nothing.
-- 1.6.0: signals, gates (`beforeTool` → park), tools that park, `SubmissionDraft.notify` (which replaces the patch's
-  `waitForSubmissionCheckpoint`), `onAbort: "keep"`. Breaking: `runEndTask` → `hookTask`, `Extension.namespace`, and a
+- 1.6.0: signals, gates (`beforeTool` → park), tools that park, `SubmissionDraft.notify` with a built-in settlement signal, `onAbort: "keep"`. Breaking: `runEndTask` → `hookTask`, `Extension.namespace`, and a
   1.6.0 database cannot be reopened by 1.5.2.
 
 ## What Nimbus gives that is unused today

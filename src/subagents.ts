@@ -21,7 +21,7 @@ import { guardExtension } from "./guard.ts";
 import type { SpendGate } from "./model-spend.ts";
 import type { SandboxKind, SandboxProvider } from "./sandbox/port.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
-import { waitForSubmissionCheckpoint } from "@earendil-works/pi-durable";
+import { submitTaskInput } from "./task-submission.ts";
 import { TASK_KIND } from "./protocol.ts";
 
 export const REPORT_TOOL_NAME = "report_to_parent";
@@ -452,18 +452,15 @@ export function createSubagentExtensions(
             : await runtime.conversation(record.conversationId, context);
         let settled: SettledSubmissionRecord | undefined;
         if (child !== undefined && record !== undefined) {
-          const submission = await child.submit(
+          settled = await submitTaskInput(
+            runtime,
+            child,
             {
               type: "input",
               content: task.input.message,
               whenBusy: "followUp",
               requestId: `${HOST_REQUEST_PREFIX.subagentRun}${task.id}${attempt === 0 ? "" : `+${attempt}`}`,
             },
-            context,
-          );
-          settled = await waitForSubmissionCheckpoint(
-            runtime,
-            submission.id,
             task.state.checkpoint,
             context,
           );
