@@ -53,6 +53,22 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   const valid = check();
   assert.equal(valid.status, 0, valid.stderr);
 
+  write("scripts/pick-module.mjs", "export const pick = (name) => import(name);");
+  write("app/data/computer.ts", "void import(`../shared/teaching-policy.ts`);");
+  const literal = check();
+  assert.equal(literal.status, 0, literal.stderr);
+  write("src/computed.ts", 'const target = "../app/app.ts"; void import(target);');
+  write(
+    "app/data/computed.ts",
+    "export const pick = (name: string) => import(`../shared/${name}.ts`);",
+  );
+  const computed = check();
+  assert.equal(computed.status, 1, computed.stderr);
+  assert.match(computed.stderr, /src\/computed\.ts:1.*dynamic import.*literal specifier/);
+  assert.match(computed.stderr, /app\/data\/computed\.ts:1.*dynamic import.*literal specifier/);
+  rmSync(resolve(root, "src/computed.ts"));
+  rmSync(resolve(root, "app/data/computed.ts"));
+
   write("app/data/unmounted.ts", 'export { durationMs } from "../../src/teaching-policy.ts";');
   write("app/data/unmounted-type.ts", 'export type View = import("/src/worker.ts").View;');
   const unmounted = check();

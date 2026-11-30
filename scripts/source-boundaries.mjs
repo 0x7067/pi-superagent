@@ -46,7 +46,18 @@ for (const file of files) {
   const clientRuntime = app || isClient(file) || shared.has(file);
 
   const source = readFileSync(join(root, file), "utf8");
-  for (const { specifier, kind } of importsOf(file, source)) {
+  const productSource =
+    (file.startsWith("src/") || file.startsWith("app/")) && file !== "app/exact.mjs";
+  const onComputedImport = productSource
+    ? (offset) => {
+        const line = source.slice(0, offset).split("\n").length;
+        console.error(
+          `source boundary: ${file}:${line} uses a dynamic import without a literal specifier. The dependency graph needs the module path.`,
+        );
+        process.exitCode = 1;
+      }
+    : undefined;
+  for (const { specifier, kind } of importsOf(file, source, onComputedImport)) {
     const targets = localImportTargets(file, specifier, mounts, kind);
     const resolved = targets.find((path) => files.has(path));
     if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });

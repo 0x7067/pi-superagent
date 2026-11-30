@@ -3,8 +3,8 @@ import { parseSync } from "vite";
 
 export const isSourceModule = (path) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(path);
 
-/** Inline TypeScript import types are AST nodes and do not appear in the parser's module summary. */
-function inlineTypeImports(program) {
+/** Imports inside expressions and types have their resolved string values on the AST. */
+function expressionImports(program, onComputedImport) {
   const imports = [];
   const pending = [program];
   while (pending.length > 0) {
@@ -14,6 +14,17 @@ function inlineTypeImports(program) {
     } else if (node !== null && typeof node === "object") {
       if (node.type === "TSImportType" && typeof node.source?.value === "string")
         imports.push({ specifier: node.source.value, kind: "type" });
+      if (node.type === "ImportExpression") {
+        const argument = node.source;
+        const specifier =
+          argument.type === "TemplateLiteral" && argument.expressions.length === 0
+            ? argument.quasis[0]?.value.cooked
+            : argument.type === "Literal"
+              ? argument.value
+              : undefined;
+        if (typeof specifier === "string") imports.push({ specifier, kind: "dynamic import" });
+        else onComputedImport?.(node.start);
+      }
       for (const child of Object.values(node)) pending.push(child);
     }
   }
@@ -21,7 +32,7 @@ function inlineTypeImports(program) {
 }
 
 /** Static module references, including inline import types, literal dynamic imports and Exact component imports. */
-export function importsOf(file, source) {
+export function importsOf(file, source, onComputedImport) {
   if (/\.(contract|forma)$/u.test(file))
     return [...source.matchAll(/^[\t ]*use[^\n]*? from ["']([^"']+)["']/gmu)].map((match) => ({
       specifier: match[1],
@@ -52,11 +63,7 @@ export function importsOf(file, source) {
           : [],
       ),
     ),
-    ...module.dynamicImports.flatMap(({ moduleRequest: { start, end } }) => {
-      const literal = /^(["'`])([^"'`]+)\1$/u.exec(source.slice(start, end));
-      return literal ? [{ specifier: literal[2], kind: "dynamic import" }] : [];
-    }),
-    ...(isTypeScript ? inlineTypeImports(parsed.program) : []),
+    ...expressionImports(parsed.program, onComputedImport),
   ];
 }
 
