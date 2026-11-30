@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  type AppsAnswer,
-  appsApi,
-  type AppsRequest,
-  appsRoute,
-  type AppsView,
-} from "../src/workspace-apps.ts";
+import { appsApi, appsRoute } from "../src/apps-route.ts";
+import type { AppsAnswer, AppsRequest, AppsView } from "../src/workspace-apps.ts";
 
 const VIEW: AppsView = {
   ready: true,

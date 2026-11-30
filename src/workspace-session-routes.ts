@@ -10,7 +10,7 @@ import type { BrowserComputer } from "./sandbox/browser.ts";
 import { spendRoute } from "./spend-route.ts";
 import { triggerApi } from "./trigger-routes.ts";
 import { voiceNoteRoute } from "./voice-route.ts";
-import { appsApi, appsRoute } from "./workspace-apps.ts";
+import { appsApi, appsRoute } from "./apps-route.ts";
 import { repoSessionName, type WorkspaceId, workspaceSessionName } from "./workspaces.ts";
 
 type Scope =
