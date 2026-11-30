@@ -599,8 +599,7 @@ async function launchBridge(
  * Computer → Reset): their bridges went with its files, and the servers stay the workspace's. Each command runs as it
  * did when its server was added, so one that fetches its package (`npx -y …`) fetches it again, and one that needs a
  * file the reset erased does not start. Each is then asked for its tools, as adding it did, all at once and each within
- * the start window adding one has: answers the names of the servers that did not answer, for the person to fix or add
- * again.
+ * the start window adding one has: names the servers that did not answer in time so their tools can be refreshed.
  */
 export async function relaunchCommandServers(
   computer: SandboxPort,

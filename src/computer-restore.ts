@@ -13,7 +13,7 @@ import type { RestoreOutcome } from "./computer.ts";
  * skills' files, written from their saved text through the path a save takes, and the bridges of the MCP servers a
  * person added by command, which start again on their ports and are asked for their tools (`mcp`). A part that fails
  * leaves the reset done and is named: the skills it could not write, for the person to save again, and the servers
- * that did not answer, for the person to fix or add again.
+ * that did not answer in time, so the person can refresh their tools in Connect apps.
  */
 export async function restoreComputer(
   harness: DocumentReader & Pick<Harness, "commit">,
