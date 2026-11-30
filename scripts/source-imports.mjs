@@ -60,12 +60,18 @@ export function importsOf(file, source) {
   ];
 }
 
+/** Resolve the written path before applying Exact source mounts or inferring extensions. */
+export function localImportPath(file, specifier) {
+  const fromRoot = specifier.startsWith("/") && !specifier.startsWith("//");
+  if (!fromRoot && !specifier.startsWith(".")) return undefined;
+  const path = specifier.split("?")[0];
+  return fromRoot ? posix.normalize(path).slice(1) : posix.join(posix.dirname(file), path);
+}
+
 /** Possible tracked paths for a local import, relative to its importer or the bundler root. */
 export function localImportTargets(file, specifier, mounts, kind) {
-  const fromRoot = specifier.startsWith("/") && !specifier.startsWith("//");
-  if (!fromRoot && !specifier.startsWith(".")) return [];
-  const path = specifier.split("?")[0];
-  let target = fromRoot ? posix.normalize(path).slice(1) : posix.join(posix.dirname(file), path);
+  let target = localImportPath(file, specifier);
+  if (target === undefined) return [];
   if (file.startsWith("app/") && target.startsWith("app/")) {
     const [, mount, ...path] = target.split("/");
     if (Object.hasOwn(mounts, mount)) target = posix.join("app", mounts[mount], ...path);

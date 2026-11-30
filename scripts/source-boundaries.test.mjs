@@ -29,8 +29,9 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("app/app.json", JSON.stringify({ typescript: { sources: { shared: "../src" } } }));
   write("app/app.ts", 'import "./shared/client/view"; import "./session.ts";');
   write("app/session.ts", "export const sessionSources = () => ({});");
-  write("app/server/fixture.ts", 'import "../shared/worker.ts";');
+  write("app/server/fixture.ts", 'import "../../src/worker.ts";');
   write("app/data/computer.ts", 'import "../shared/teaching-policy.ts";');
+  write("app/data/view.ts", 'export type View = import("../shared/worker.ts").View;');
   write("src/teaching-policy.ts", "export const durationMs = 600_000;");
   write("src/client/view.ts", 'export { image } from "../protocol.ts";');
   write("src/protocol.ts", 'export { image } from "./image.ts";');
@@ -51,6 +52,15 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
     spawnSync(process.execPath, ["scripts/source-boundaries.mjs"], { cwd: root, encoding: "utf8" });
   const valid = check();
   assert.equal(valid.status, 0, valid.stderr);
+
+  write("app/data/unmounted.ts", 'export { durationMs } from "../../src/teaching-policy.ts";');
+  write("app/data/unmounted-type.ts", 'export type View = import("/src/worker.ts").View;');
+  const unmounted = check();
+  assert.equal(unmounted.status, 1, unmounted.stderr);
+  assert.match(unmounted.stderr, /app\/data\/unmounted\.ts.*Exact source mount/);
+  assert.match(unmounted.stderr, /app\/data\/unmounted-type\.ts.*Exact source mount/);
+  rmSync(resolve(root, "app/data/unmounted.ts"));
+  rmSync(resolve(root, "app/data/unmounted-type.ts"));
 
   write("src/worker-view.ts", 'export const view = () => import("../app/app.ts");');
   write("test/app-fixture.test.ts", 'import type { Test } from "../app/server/fixture.ts";');

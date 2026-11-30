@@ -3,7 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
 import { dependencyCycles } from "./source-cycles.mjs";
-import { importsOf, isSourceModule, localImportTargets } from "./source-imports.mjs";
+import {
+  importsOf,
+  isSourceModule,
+  localImportPath,
+  localImportTargets,
+} from "./source-imports.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
@@ -56,6 +61,17 @@ for (const file of files) {
     if (!file.startsWith("app/") && target?.startsWith("app/")) {
       console.error(
         `source boundary: ${file} imports ${target}. App modules belong to Exact and its fixture.`,
+      );
+      process.exitCode = 1;
+      continue;
+    }
+    const written =
+      app && kind !== "Exact" && resolved !== undefined
+        ? localImportPath(file, specifier)
+        : undefined;
+    if (written !== undefined && !written.startsWith("app/")) {
+      console.error(
+        `source boundary: ${file} imports ${JSON.stringify(specifier)} outside the App. Use a configured Exact source mount.`,
       );
       process.exitCode = 1;
       continue;
