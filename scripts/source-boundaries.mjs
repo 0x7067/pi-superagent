@@ -97,7 +97,7 @@ for (const file of files) {
     }
     if (productSource && kind !== "type" && targets.length > 0 && resolved === undefined) {
       console.error(
-        `source boundary: ${file} imports ${JSON.stringify(specifier)}, which does not resolve to a local file.`,
+        `source boundary: ${file} imports ${JSON.stringify(specifier)}, which does not resolve to a Git-visible local file.`,
       );
       process.exitCode = 1;
       continue;

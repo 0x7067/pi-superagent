@@ -1,7 +1,17 @@
 import { posix } from "node:path";
-import { parseSync } from "vite";
+import { parseSync, resolveConfig } from "vite";
 
-export const isSourceModule = (path) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(path);
+const {
+  resolve: { extensions: runtimeExtensions },
+} = await resolveConfig({ configFile: false, envFile: false, logLevel: "silent" }, "build");
+const typeExtensions = [
+  ".ts",
+  ".tsx",
+  ".d.ts",
+  ...runtimeExtensions.filter((ext) => ext !== ".ts" && ext !== ".tsx"),
+];
+
+export const isSourceModule = (path) => /\.(?:[cm]?[jt]s|[jt]sx|contract|forma)$/u.test(path);
 
 /** Imports inside expressions and types have their resolved string values on the AST. */
 function expressionImports(program, onComputedImport) {
@@ -39,9 +49,8 @@ export function importsOf(file, source, onComputedImport) {
       kind: "Exact",
     }));
 
-  const isTypeScript = /\.[cm]?ts$/u.test(file);
   const isDeclaration = /\.d\.[cm]?ts$/u.test(file);
-  const parsed = parseSync(file, source, { lang: isTypeScript ? "ts" : "js" });
+  const parsed = parseSync(file, source);
   const { module } = parsed;
   return [
     ...module.staticImports.map((entry) => ({
@@ -93,13 +102,10 @@ export function localImportTargets(file, specifier, mounts, kind) {
     return typeOnly ? [source, `${base}.d${typed}`, target] : [target, source];
   }
   if (extension !== "") return [target];
+  const extensions = typeOnly ? typeExtensions : runtimeExtensions;
   return [
     target,
-    target + ".ts",
-    ...(typeOnly ? [target + ".d.ts"] : []),
-    target + ".mjs",
-    target + ".js",
-    posix.join(target, "index.ts"),
-    ...(typeOnly ? [posix.join(target, "index.d.ts")] : []),
+    ...extensions.map((ext) => target + ext),
+    ...extensions.map((ext) => posix.join(target, "index" + ext)),
   ];
 }

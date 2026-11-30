@@ -384,7 +384,7 @@ An empty selection, an unavailable base, a removed or renamed Worker input, or a
 Documentation, browser shard weights, and source size limits stay out of Worker test selection. So do added, modified and deleted App
 contracts, styles, App entry and session sources, data sources, and fixture TypeScript. Exact runs their checks.
 Source-boundary lint rejects imports into `app/` from outside it, including type imports. Local runtime imports
-under `src/` and `app/` must resolve in the checkout. Exact generates the App's type declarations during its build.
+under `src/` and `app/` must resolve to a checked-in or non-ignored local file. Exact generates the App's type declarations during its build.
 Use `pnpm architecture:graph [commit]` to inspect the tracked source edges and dependency cycles for a revision.
 Changes to shared files under `src/` still select Worker tests even if the pull request also changes the App. Main
 always runs the full suite.
