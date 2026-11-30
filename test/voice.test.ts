@@ -7,13 +7,15 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
 import { computerId } from "../src/computer.ts";
 import { IDENTITY_HEADER } from "../src/auth.ts";
+import { personInput } from "../src/protocol.ts";
 import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
-  personInput,
+  VOICE_EXTENSIONS,
   VOICE_REFUSALS,
+  voiceType,
   type VoiceType,
-} from "../src/protocol.ts";
+} from "../src/voice-recording.ts";
 import { createChat } from "../src/person-chat.ts";
 import { transcriptRows } from "../src/client/transcript-rows.ts";
 import {
@@ -257,6 +259,28 @@ describe("a voice note", () => {
     ]);
     expect(VOICE_MODEL).toBe("@cf/openai/whisper-large-v3-turbo");
   });
+});
+
+it("preserves the saved extensions for each accepted media type", () => {
+  const accepted = {
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+    "audio/mp4": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "aac",
+    "audio/mpeg": "mp3",
+    "audio/wav": "wav",
+  };
+  expect(VOICE_EXTENSIONS).toEqual(accepted);
+  expect(
+    Object.keys(accepted).map((type) => voiceType(` ${type.toUpperCase()} ;codec=known`)),
+  ).toEqual(Object.keys(accepted));
+  expect(["application/ogg", "constructor", "", null].map((type) => voiceType(type))).toEqual([
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
 });
 
 describe("the voice note route", () => {

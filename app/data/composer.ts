@@ -13,13 +13,15 @@ import {
   MAX_IMAGE_BYTES,
   MAX_MESSAGE_IMAGE_BYTES,
   MAX_PROMPT_CHARACTERS,
+  type ClientCommand,
+  type PromptImage,
+} from "../shared/protocol.ts";
+import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
   VOICE_REFUSALS,
   voiceType,
-  type ClientCommand,
-  type PromptImage,
-} from "../shared/protocol.ts";
+} from "../shared/voice-recording.ts";
 import { authorized, objectOf, origin, scopeApi, textOf } from "./http.ts";
 import { imageType } from "./images.ts";
 

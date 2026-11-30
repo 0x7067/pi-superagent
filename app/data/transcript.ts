@@ -15,7 +15,7 @@ import {
   summarizeWorkCapsule,
   toolTarget,
 } from "../shared/client/work-capsules.ts";
-import { voiceLength } from "../shared/protocol.ts";
+import { voiceLength } from "../shared/voice-recording.ts";
 import { plainText } from "../shared/said.ts";
 import { recordOf } from "./http.ts";
 import { photosOf } from "./images.ts";

@@ -2,12 +2,8 @@ import { noStoreJson as reply } from "./http-response.ts";
 import { IDENTITY_HEADER } from "./auth.ts";
 import { boundedBytes } from "./bounded-body.ts";
 import { normalizeUsername } from "./identity.ts";
-import {
-  MAX_REQUEST_ID_CHARACTERS,
-  MAX_VOICE_BYTES,
-  VOICE_REFUSALS,
-  voiceType,
-} from "./protocol.ts";
+import { MAX_REQUEST_ID_CHARACTERS } from "./protocol.ts";
+import { MAX_VOICE_BYTES, VOICE_REFUSALS, voiceType } from "./voice-recording.ts";
 import type { RecordedNote, VoiceNoteResult } from "./voice.ts";
 
 /** The session a voice note is for: the one call of it the route makes. */

@@ -25,6 +25,7 @@ const shared = new Set([
   "src/recurrence.ts",
   "src/said.ts",
   "src/teaching-policy.ts",
+  "src/voice-recording.ts",
 ]);
 const isClient = (file) => file.startsWith("src/client/");
 const isAppSource = (file) =>

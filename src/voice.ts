@@ -4,11 +4,12 @@ import type { Conversation, Harness, SubmissionId } from "@earendil-works/pi-dur
 import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
-  PERSON_INPUT_KIND,
+  VOICE_EXTENSIONS,
   VOICE_REFUSALS,
   type VoiceType,
   voiceLength,
-} from "./protocol.ts";
+} from "./voice-recording.ts";
+import { PERSON_INPUT_KIND } from "./protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { reportError } from "./worker-log.ts";
@@ -65,16 +66,6 @@ export type RecordedNote = {
 export type VoiceNoteResult =
   | { readonly ok: true; readonly submissionId: SubmissionId; readonly text?: string }
   | { readonly ok: false; readonly error: string };
-
-const EXTENSIONS: Readonly<Record<VoiceType, string>> = {
-  "audio/webm": "webm",
-  "audio/ogg": "ogg",
-  "audio/mp4": "m4a",
-  "audio/x-m4a": "m4a",
-  "audio/aac": "aac",
-  "audio/mpeg": "mp3",
-  "audio/wav": "wav",
-};
 
 /** What is wrong with a recording before it costs a transcription, in a person's words; undefined when nothing is. */
 export function voiceNoteProblem(
@@ -139,7 +130,7 @@ async function admitVoiceNote(
   const seconds = heard.seconds ?? note.durationMs / 1000;
   const text = heard.text.trim() || NO_WORDS;
   const at = Date.now();
-  const path = `${VOICE_DIRECTORY}/${conversation.id}-${await sha256Hex(note.requestId)}.${EXTENSIONS[note.type]}`;
+  const path = `${VOICE_DIRECTORY}/${conversation.id}-${await sha256Hex(note.requestId)}.${VOICE_EXTENSIONS[note.type]}`;
   // Without a computer the words still arrive: the recording is what is lost, and the bot is told where it is not.
   const kept =
     deps.computer === undefined
