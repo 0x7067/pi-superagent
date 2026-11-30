@@ -1,6 +1,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { bool, int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import {
+  errorMessage,
   type AgentChange,
   AssistantEntry,
   type ConversationId,
@@ -516,7 +517,7 @@ export function createSubagentExtensions(
             await options.sandboxes(record.sandboxId).destroy(`subagent ${record.id} finished`);
           } catch (error) {
             // The result still reaches the main agent; an idle sandbox costs nothing and is destroyed by its next stop.
-            runtime.report(error instanceof Error ? error : new Error(String(error)));
+            runtime.report(error instanceof Error ? error : new Error(errorMessage(error)));
           }
         }
         const report = task.state.checkpoint.report;

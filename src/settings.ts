@@ -1,3 +1,4 @@
+import { errorMessage } from "@earendil-works/pi-durable";
 import { parse } from "yaml";
 import { isRecord } from "./record.ts";
 
@@ -31,7 +32,7 @@ function mapping(text: string): Record<string, unknown> {
   try {
     raw = parse(text, { schema: "failsafe" });
   } catch (error) {
-    throw new Error(`settings: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`settings: ${errorMessage(error)}`);
   }
   if (!isRecord(raw)) throw new Error("settings: a mapping of settings is expected");
   return raw;
@@ -68,7 +69,7 @@ export function parseSettings(
       );
     return { ok: true, settings: values(raw), keys };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, error: errorMessage(error) };
   }
 }
 
@@ -87,7 +88,7 @@ export function readSettings(text: string | undefined): {
   } catch (error) {
     return {
       settings: { record: false },
-      problem: error instanceof Error ? error.message : String(error),
+      problem: errorMessage(error),
     };
   }
 }

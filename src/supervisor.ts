@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
+  errorMessage,
   type Conversation,
   type SubmissionId,
   defineDoc,
@@ -542,7 +543,7 @@ export function createSupervisorExtension(deps: SupervisorDeps): SupervisorExten
       if (created) harness.resume();
       return { armed: true };
     } catch (error) {
-      return { armed: false, reason: error instanceof Error ? error.message : String(error) };
+      return { armed: false, reason: errorMessage(error) };
     }
   }
 

@@ -400,6 +400,31 @@ describe("Recover and Reset of the computer", () => {
     expect(controls.running).toBe(undefined);
   });
 
+  it("returns a computer error even when the rejection has no string conversion", async () => {
+    const sandboxes = new MemorySandboxes();
+    const computer = sandboxes.provider(computerId("w"));
+    const failure: unknown = Object.create(null);
+    const unreachable = {
+      ...computer,
+      exec: async () => {
+        throw failure;
+      },
+      destroy: async () => {
+        throw failure;
+      },
+    };
+    const controls = new ComputerControls(() => unreachable);
+
+    expect(await controls.view()).toEqual({
+      error: "The computer did not answer: [object Object]",
+    });
+    expect(await controls.reset("reset in a test")).toEqual({
+      ok: false,
+      error: "[object Object]",
+    });
+    expect(controls.running).toBe(undefined);
+  });
+
   it("starts the command MCP servers again on the erased computer, and names the ones that do not answer", async () => {
     const sandboxes = new MemorySandboxes();
     const computer = sandboxes.provider(computerId("w"));

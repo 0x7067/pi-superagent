@@ -1,4 +1,4 @@
-import type { ToolRegistration } from "@earendil-works/pi-durable";
+import { errorMessage, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApiAnswer, GitHubPort } from "./client.ts";
 
@@ -338,7 +338,7 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     } catch (error) {
       return {
         status: 0,
-        body: `could not reach GitHub: ${error instanceof Error ? error.message : String(error)}`,
+        body: `could not reach GitHub: ${errorMessage(error)}`,
       };
     }
   };

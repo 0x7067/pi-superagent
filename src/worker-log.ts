@@ -1,3 +1,5 @@
+import { errorMessage } from "@earendil-works/pi-durable";
+
 type LogLevel = "log" | "error";
 type LogDetails = Readonly<Record<string, unknown>> & { readonly message?: never };
 
@@ -13,9 +15,5 @@ export function reportError(
   details: LogDetails = {},
   level: LogLevel = "error",
 ): void {
-  logEvent(
-    message,
-    { ...details, error: error instanceof Error ? error.message : String(error) },
-    level,
-  );
+  logEvent(message, { ...details, error: errorMessage(error) }, level);
 }
