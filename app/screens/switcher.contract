@@ -37,7 +37,7 @@ members App
   derive pillWidth = min(156, 50 + 9 * botName(live.active, allRows).length)
   derive chipRoom = floor((viewport.width - 24 - 51 - pillWidth - 8 - (live.active == mainId ? 0 : 52)) / 52)
   derive slots = min(3 + max(0, floor((viewport.width - 390) / 52)), max(1, live.active == mainId ? chipRoom : chipRoom + 1))
-  derive ranked = sortBy(bots.filter(b => b.tier > 0 and b.r.id != mainId), b => b.tier * 100000000000000 + b.order)
+  derive ranked = sortBy(bots.filter(b => b.tier > 0 and b.r.id != mainId), b => b.rank)
   derive topChips = ranked.slice(0, slots).map(b => b.r.id)
   derive activeIn = live.active != 0 and allRows.filter(r => r.id == live.active).length > 0
   derive activeSig = match allRows.filter(r => r.id == live.active).at(0) { case some(r) => phraseSig(r.phrase), case none => "" }

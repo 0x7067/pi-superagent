@@ -70,7 +70,7 @@ members App
   derive roster = bots.filter(b => b.r.treeRoot == 0)
   derive waitingBranches = bots.filter(b => b.r.treeRoot != 0 and (b.tier == 1 or b.tier == 2))
   derive waitingRoots = waitingBranches.map(b => b.r.treeRoot)
-  derive needBots = sortBy(roster.filter(b => b.tier == 1 or b.tier == 2 or waitingRoots.includes(b.r.id)), b => b.tier * 100000000000000 + b.order)
+  derive needBots = sortBy(roster.filter(b => b.tier == 1 or b.tier == 2 or waitingRoots.includes(b.r.id)), b => b.rank)
   derive needSet = needBots.map(b => b.r.id)
   derive workBots = sortBy(roster.filter(b => runIds.includes(b.r.id) and not needSet.includes(b.r.id)), b => markAt(markOf(since, `r|${b.r.id}|`)))
   derive hasWorkingBots = ownsActivity and workBots.length > 0
