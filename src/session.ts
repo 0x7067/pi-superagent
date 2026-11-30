@@ -123,6 +123,7 @@ import {
   setConnectionState,
 } from "./session/sockets.ts";
 import { approvalCommands } from "./session/approvals.ts";
+import { SessionAlarm } from "./session/alarm.ts";
 import { refreshStoredAgents } from "./session/agent-configuration.ts";
 import { chatCommands } from "./session/chats.ts";
 import { ConversationRows } from "./session/conversation-rows.ts";
@@ -152,7 +153,6 @@ const deviceIssuedAt = (request: Request): number | undefined => {
 };
 
 /** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
-const HEARTBEAT_MS = 60_000;
 /** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
 const waitingCards = (graph: ActivityGraph): number =>
   Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
@@ -214,7 +214,10 @@ export class Session extends DurableObject<SessionEnv> {
   #waitingWrite: Promise<unknown> = Promise.resolve();
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
-  #alarmWrites: Promise<void> = Promise.resolve();
+  readonly #alarm = new SessionAlarm(this.ctx.storage, {
+    isOpen: () => !this.#erased && !this.#deletionBegun,
+    canApplyPendingDeletion: (wake) => this.#canApplyPendingDeletion(wake),
+  });
   #pendingDeletion = false;
   /**
    * The conversations a person removed in this object's life: their rows go at once, and every read of them — the
@@ -296,7 +299,7 @@ export class Session extends DurableObject<SessionEnv> {
     requireConversation: (id) => this.#requireConversation(id),
     dispatch: (socket, command) => this.#handleCommand(socket, command),
     onIdle: async () => {
-      if (this.#pendingDeletion) await this.#arm(this.#harness.wake());
+      if (this.#pendingDeletion) await this.#alarm.arm(this.#harness.wake());
     },
   });
 
@@ -351,7 +354,7 @@ export class Session extends DurableObject<SessionEnv> {
       },
       deleteTemplate: (code) => templateStore(this.env).delete(code),
       refuseErased: () => this.#refuseErased(),
-      arm: (wake) => this.#arm(wake),
+      arm: (wake) => this.#alarm.arm(wake),
       connection: (socket) => connectionState(socket),
       send: (socket, event) => this.#sockets.send(socket, event),
       setTyping: (socket, typing) => this.#sockets.setTyping(socket, typing),
@@ -475,11 +478,7 @@ export class Session extends DurableObject<SessionEnv> {
     }
     // A fallback before anything can throw: an object whose open or recovery fails is started again. A workspace being
     // deleted is woken by the erasure, not by itself.
-    if (!this.#deletionBegun) {
-      const fallback = Date.now() + HEARTBEAT_MS;
-      const current = await this.ctx.storage.getAlarm();
-      if (current === null || current > fallback) await this.ctx.storage.setAlarm(fallback);
-    }
+    await this.#alarm.ensureRecoveryWake();
 
     const storage = await openDurableObjectSqliteStorage(this.ctx.storage);
     const deletion = await removeQueuedConversations(storage, this.ctx.storage);
@@ -613,7 +612,7 @@ export class Session extends DurableObject<SessionEnv> {
         // Called after open and whenever the next wake changes. With `onWake`, the Harness keeps no timer for
         // sleeps: the alarm calls `resume()`. A failed alarm write resets the object; it arms again on restart.
         onWake: (wake) => {
-          void this.#arm(wake).catch(() => this.ctx.abort("Alarm write failed"));
+          void this.#alarm.arm(wake).catch(() => this.ctx.abort("Alarm write failed"));
           // Nothing armed at all — no live task, no sleep, no alarm: the session fixes that here, at the next
           // opportunity, instead of watching nothing in silence.
           if (!wake.active && wake.at === undefined) void this.#supervise();
@@ -720,7 +719,7 @@ export class Session extends DurableObject<SessionEnv> {
       if (deletion?.changed && this.#sockets.hasConnections())
         await this.#broadcastSessionSnapshot();
       // Armed before `resume()` runs anything, as for any call that can start work.
-      await this.#arm(harness.wake());
+      await this.#alarm.arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
       harness.resume();
       // The session's next look is armed: one durable task, which an earlier instance's sleep carries or which starts
@@ -1069,7 +1068,7 @@ export class Session extends DurableObject<SessionEnv> {
   async slackEvent(request: SlackRequest): Promise<SlackEventOutcome> {
     this.#refuseErased();
     // Armed before admitting work, as for a prompt.
-    await this.#arm({ ...this.#harness.wake(), active: true });
+    await this.#alarm.arm({ ...this.#harness.wake(), active: true });
     return receiveSlackEvent(
       this.#harness,
       this.#agent.secrets,
@@ -1157,7 +1156,7 @@ export class Session extends DurableObject<SessionEnv> {
     await enqueueConversationDeletion(this.ctx.storage, id, options.fromApp === true);
     if (options.fromApp === true) this.#deleting.add(id);
     this.#pendingDeletion = true;
-    await this.#arm(this.#harness.wake());
+    await this.#alarm.arm(this.#harness.wake());
     await this.#closeScreen(id);
   }
 
@@ -1280,6 +1279,7 @@ export class Session extends DurableObject<SessionEnv> {
         // A socket that closed on its own needs nothing.
       }
     }
+    await this.#alarm.settled();
     return recordErasure(
       this.#harness,
       this.ctx.storage,
@@ -1310,14 +1310,14 @@ export class Session extends DurableObject<SessionEnv> {
       });
     }
     // Armed before `resume()` can start work, as on open.
-    await this.#arm({ ...this.#harness.wake(), active: true });
+    await this.#alarm.arm({ ...this.#harness.wake(), active: true });
     this.#harness.resume();
     // The session's supervisor keeps its own schedule: an alarm carries the sleep it left, and one that is missing —
     // a fault took it, or nothing was armed — starts again here rather than going quiet.
     await this.#supervise();
     // Alarms are at-least-once, and `onWake` repeats no unchanged wake: an early or spurious alarm would otherwise
     // leave the heartbeat armed with nothing to do. `wake()` already counts the work `resume()` made runnable.
-    await this.#arm(this.#harness.wake());
+    await this.#alarm.arm(this.#harness.wake());
   }
 
   override async webSocketMessage(socket: WebSocket, message: WSMessage): Promise<void> {
@@ -1503,31 +1503,5 @@ export class Session extends DurableObject<SessionEnv> {
     } catch (error) {
       reportError("Arming the session supervisor failed", error);
     }
-  }
-
-  /**
-   * The one alarm: the earliest sleep, the supervisor's next look, or a recovery heartbeat while work can run,
-   * whichever comes first.
-   */
-  #arm(wake: Wake): Promise<void> {
-    // A wake the closing Harness reports after the erasure began, or one of a workspace being deleted, sets no alarm.
-    if (this.#erased || this.#deletionBegun) return Promise.resolve();
-    // Serialized, so an older wake cannot overwrite a newer, earlier deadline.
-    const write = this.#alarmWrites.then(async () => {
-      const heartbeat = wake.active ? Date.now() + HEARTBEAT_MS : undefined;
-      // `wake.at` is on the Harness clock, which is the default `Date.now`.
-      const deletion = this.#canApplyPendingDeletion(wake) ? Date.now() + 1_000 : undefined;
-      const at = [heartbeat, wake.at, deletion]
-        .filter((candidate): candidate is number => candidate !== undefined)
-        .reduce<number | undefined>(
-          (earliest, candidate) =>
-            earliest === undefined || candidate < earliest ? candidate : earliest,
-          undefined,
-        );
-      if (at === undefined) await this.ctx.storage.deleteAlarm();
-      else await this.ctx.storage.setAlarm(at);
-    });
-    this.#alarmWrites = write.catch(() => undefined);
-    return write;
   }
 }
