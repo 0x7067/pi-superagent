@@ -1,4 +1,4 @@
-import { defaultBotPicture, MAIN_BOT_PICTURE } from "../../../src/protocol.ts";
+import { defaultBotPicture, MAIN_BOT_PICTURE } from "../../../src/bot-identity.ts";
 // A person's message: prompt.submit, as the Worker takes one into a conversation, a group or a page's bot.
 //   GET /test/prompt/<conversationId>/<encoded text>  200 only when the last prompt.submit says so.
 //   GET /test/prompt-images/<n>                       200 only when the last prompt.submit carried n images.

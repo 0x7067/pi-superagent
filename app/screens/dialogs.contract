@@ -1,5 +1,5 @@
 use BotMark, Icon from "./parts.contract"
-use ChatMade, Live, Row, scopePath from "./shapes.contract"
+use BotProfileOptions, ChatMade, Live, Row, scopePath from "./shapes.contract"
 
 shape ChatChange
   scope: string
@@ -11,7 +11,13 @@ shape PrimaryBotChange
   ok: bool
   error: string
 
+shape GroupBotLimits
+  minimum: number
+  maximum: number
+
 members App
+  resource botProfile = readBotProfile() as shape BotProfileOptions
+  resource groupBotLimits = readGroupBotLimits() as shape GroupBotLimits
   state primaryPicker = 0
   state primaryScope = ""
   state primaryPick = 1
@@ -49,6 +55,8 @@ members App
   // The bots a group can hold: Main and every bot a person keeps, never another group.
   derive groupCandidates = live.rows.filter(r => r.picture != "" and not r.group)
   derive groupPicked = groupCandidates.filter(r => groupPick.includes(`|${r.id}|`))
+  derive groupSizeAllowed = groupPicked.length >= groupBotLimits.minimum and groupPicked.length <= groupBotLimits.maximum
+  derive groupSizeHint = `Pick bots (${groupBotLimits.minimum}–${groupBotLimits.maximum}). Each reads what you write here and answers in its own name.`
   // The group sheet's list of bots scrolls in what the window leaves after its name, hint and buttons, so they stay in
   // view however many bots there are.
   derive groupListRoom = max(132, min(352, viewport.height - 300))
@@ -162,7 +170,7 @@ members App
   action toggleGroupBot(id: number)
     groupPick = groupPick.includes(`|${id}|`) ? groupPick.replaceAll(`|${id}|`, "|") : `${groupPick}${id}|`
   action createGroup
-    if live.status == "live" and not madePending and groupPicked.length >= 2 and groupPicked.length <= 6
+    if live.status == "live" and not madePending and groupSizeAllowed
       send made = createGroupChat(openId, groupName.trim(), groupPicked.map(r => r.id))
       close("new-group")
   action createBot
@@ -198,6 +206,7 @@ members App
 // The dialogs that create, import, name, label and delete chats, and replace the primary bot.
 component BotDialogs
   inject
+    botProfile: BotProfileOptions
     chatAimedTitle: string
     chatNameDraft: string
     confirmChatDelete: action
@@ -213,6 +222,8 @@ component BotDialogs
     groupName: string
     groupPick: string
     groupPicked: Row[]
+    groupSizeAllowed: bool
+    groupSizeHint: string
     importBot: action
     importDraft: string
     labelDraft: string
@@ -234,7 +245,7 @@ component BotDialogs
   view
     // The platform's own prompt for a bot's label: its role in a few words. Empty words take the label away.
     dialog id="bot-label" role="alertdialog" aria-label="Label"
-      input value=labelDraft input=editLabel placeholder="Such as Bookkeeper" aria-label="Label" maxlength=40 autofocus=true testId="bot-label-input"
+      input value=labelDraft input=editLabel placeholder="Such as Bookkeeper" aria-label="Label" maxlength=botProfile.labelCharacters autofocus=true testId="bot-label-input"
       text "A few words for what this bot does, shown under its name. Leave it empty for none." font-size=13 color="text.secondary" testId="bot-label-hint"
       button press=saveLabel commandfor="bot-label" command="close" testId="bot-label-save"
         text "Save"
@@ -279,7 +290,7 @@ component BotDialogs
                     BotMark(picture=r.picture, size=24, ident=`picker-picture-${r.id}`)
                     text r.title
         text "Create a bot" font-size=(focusedBotSetup ? 17 : 14) font-weight=600 role="heading" aria-level=(focusedBotSetup ? 2 : 3)
-        input value=newBotDraft input=editNewBot submit=createBot placeholder="Name" aria-label="Bot name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-bot-input"
+        input value=newBotDraft input=editNewBot submit=createBot placeholder="Name" aria-label="Bot name" maxlength=botProfile.nameCharacters min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-bot-input"
         text "Give it its job in your first message, and ask it to remember. Left empty, the name comes from that message." font-size=13 color="text.secondary" testId="new-bot-hint"
         row gap=8 justify-content="flex-end"
           button commandfor="new-bot" command="close" buttonStyle="bordered" testId="new-bot-cancel"
@@ -292,8 +303,8 @@ component BotDialogs
         background-color="scrim.modal"
       column gap=12
         text "New group chat" font-size=17 font-weight=600 role="heading" aria-level=2
-        input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=80 min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
-        text "Pick two to six bots. Each reads what you write here and answers in its own name." font-size=13 color="text.secondary" testId="new-group-hint"
+        input value=groupName input=editGroupName placeholder="Name" aria-label="Group name" maxlength=botProfile.nameCharacters min-height=44 padding="0 14px" border-radius="radius.row" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.well" testId="new-group-name"
+        text groupSizeHint font-size=13 color="text.secondary" testId="new-group-hint"
         scroll overflow-y="auto" max-height=groupListRoom testId="new-group-list"
           column gap=4
             for r in groupCandidates key=r.id
@@ -305,7 +316,7 @@ component BotDialogs
         row gap=8 justify-content="flex-end"
           button commandfor="new-group" command="close" buttonStyle="bordered" testId="new-group-cancel"
             text "Cancel"
-          button press=createGroup disabled=(groupPicked.length < 2 or groupPicked.length > 6) buttonStyle="bordered-prominent" testId="new-group-create"
+          button press=createGroup disabled=(not groupSizeAllowed) buttonStyle="bordered-prominent" testId="new-group-create"
             text `Create with ${groupPicked.length} ${groupPicked.length == 1 ? "bot" : "bots"}`
     dialog id="import-bot" aria-label="Import a bot" padding=24 border-radius="radius.float" max-width="26rem" width="100%"
       ::backdrop
@@ -325,7 +336,7 @@ component BotDialogs
     // The platform's own name prompt: a chat of the person's own, named in place. Empty words clear the name, and
     // the chat is then the agent's to name again from the person's next message.
     dialog id="chat-name" role="alertdialog" aria-label="Name this chat"
-      input value=chatNameDraft input=editChatName placeholder="Name" aria-label="Chat name" maxlength=80 autofocus=true testId="chat-name-input"
+      input value=chatNameDraft input=editChatName placeholder="Name" aria-label="Chat name" maxlength=botProfile.nameCharacters autofocus=true testId="chat-name-input"
       text "Leave it empty and the agent names this chat again from your next message." font-size=13 color="text.secondary" testId="chat-name-hint"
       button press=saveChatName commandfor="chat-name" command="close" testId="chat-name-save"
         text "Save"

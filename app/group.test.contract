@@ -211,3 +211,28 @@ test "the group sheet fits the window with thirty bots: the list scrolls and Cre
   clock settle
   expect layout "new-group-list" height <= 132
   expect layout "new-group" height <= 390
+
+test "the group dialog accepts six distinct bots and disables Create for seven"
+  at "/repo"
+  size 1440x900
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "new-bot"
+  clock settle
+  tap "picker-group"
+  clock settle
+  expect text "new-group-hint" == "Pick bots (2–6). Each reads what you write here and answers in its own name."
+  tap "new-group-bot-1"
+  expect disabled "new-group-create"
+  tap "new-group-bot-28"
+  tap "new-group-bot-27"
+  tap "new-group-bot-26"
+  tap "new-group-bot-25"
+  tap "new-group-bot-24"
+  expect enabled "new-group-create"
+  tap "new-group-bot-23"
+  expect disabled "new-group-create"
+  tap "new-group-bot-23"
+  expect enabled "new-group-create"

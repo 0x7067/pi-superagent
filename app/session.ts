@@ -18,13 +18,13 @@ import {
   type SessionState,
 } from "./shared/client/session-state.ts";
 import { TranscriptRanges, type TranscriptRead } from "@earendil-works/pi-durable/transcript";
+import { MAIN_BOT_NAME } from "./shared/bot-identity.ts";
 import {
   MAX_ENTRY_PAGE,
   MAX_PAGE_MESSAGE_CHARACTERS,
   ROOT_CONVERSATION_ID,
   DEVICE_SIGNED_OUT,
   REPOSITORY_RESET_CLOSE,
-  MAIN_BOT_NAME,
   parseServerEventEnvelope,
   type ClientCommand,
 } from "./shared/protocol.ts";

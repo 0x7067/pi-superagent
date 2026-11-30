@@ -48,7 +48,7 @@ import {
   MAIN_BOT_NAME,
   MAIN_BOT_PICTURE,
   MAX_BOT_NAME_CHARACTERS,
-} from "./protocol.ts";
+} from "./bot-identity.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
   DeliverScheduledInstruction,

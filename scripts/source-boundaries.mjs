@@ -15,6 +15,7 @@ const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).type
 const shared = new Set([
   "src/approval-rules.ts",
   "src/base64.ts",
+  "src/bot-identity.ts",
   "src/computer-disk.ts",
   "src/draft.ts",
   "src/identity.ts",

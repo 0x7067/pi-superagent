@@ -1,5 +1,5 @@
 import { boundedText } from "./bounded-body.ts";
-import { MAIN_BOT_PICTURE } from "./protocol.ts";
+import { MAIN_BOT_PICTURE } from "./bot-identity.ts";
 import { isRecord } from "./record.ts";
 
 /** Rebuild the URL from its public listing slug. Queries, fragments and tracking never reach xAI. */

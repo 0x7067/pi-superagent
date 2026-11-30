@@ -59,8 +59,6 @@ export type { ApprovalCard };
 
 /** An approval raised by work no person is in expires after 30 minutes. */
 export const BACKGROUND_EXPIRY_MS = 30 * 60_000;
-/** The longest message body a person's edit may carry in a decision; a signal value lives in its task's record. */
-export const MAX_EDITED_BODY = MAX_APPROVAL_BODY_CHARACTERS;
 
 /** The person's answer to one parked call. `dismissed`: they sent a new message instead of answering. */
 export const ApprovalDecision = defineSignal({
@@ -865,7 +863,10 @@ export async function decideApproval(
   // A question is answered with words: Send with none is no answer.
   if (card.kind === "question" && input.decision === "allow" && !input.body?.trim())
     return "invalid";
-  if (input.body !== undefined && (card.body === undefined || input.body.length > MAX_EDITED_BODY))
+  if (
+    input.body !== undefined &&
+    (card.body === undefined || input.body.length > MAX_APPROVAL_BODY_CHARACTERS)
+  )
     return "invalid";
   const edited = input.body !== undefined && input.body !== card.body?.text;
   const result = await tx.signal(input.taskId, ApprovalDecision, DECISION_KEY, {

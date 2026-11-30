@@ -74,6 +74,7 @@ component App
     aimSchedule
     allRows
     approvalBody
+    approvalBodyLimit
     approvalDetailsOpen
     approvalError
     approvalRuleCount
@@ -112,6 +113,7 @@ component App
     blurMessage
     botHooks
     botLibrary
+    botProfile
     botScheds
     callsAll
     calm
@@ -272,6 +274,8 @@ component App
     grabReleased
     groupCandidates
     groupListRoom
+    groupSizeAllowed
+    groupSizeHint
     groupName
     groupPick
     groupPicked

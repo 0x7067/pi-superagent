@@ -6,7 +6,7 @@
 // two, Planning (chat 41). Main and Research each have a
 // routine (Research's recurring, with two runs; Main's once), Research with a webhook routine, the Library of
 // s-library, and Main's turn that hands the person the browser's screen. Its browser answers as the Worker's does:
-import { defaultBotPicture, isBotPicture } from "../../../src/protocol.ts";
+import { defaultBotPicture, isBotPicture } from "../../../src/bot-identity.ts";
 import { clearConversationState, conversationState } from "../conversation-state.ts";
 import { send, sendWorkspaceSnapshot, type Feature } from "../core.ts";
 import { workspaceReplyFor } from "../workspace-replies.ts";

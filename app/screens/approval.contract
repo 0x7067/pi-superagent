@@ -19,6 +19,7 @@ fn isApproval(target: ApprovalTarget, scope: string, identity: string): bool = t
 fn approvalBodyFor(edit: option<ApprovalEdit>, scope: string, d: Decision): string = match edit { case some(e) => isApproval(e.target, scope, d.identity) ? e.body : d.body, case none => d.body }
 
 members App
+  resource approvalBodyLimit = readApprovalBodyLimit() as shape number
   state answered: ApprovalTarget[] = []
   state decisionCursor = 0
   state approvalAnswering: option<ApprovalTarget> = none
@@ -102,6 +103,7 @@ component ApprovalCard
     d: Decision
   inject
     approvalBody: string
+    approvalBodyLimit: number
     approvalDetailsOpen: bool
     approvalError: string
     availableDecisions: Decision[]
@@ -164,7 +166,7 @@ component ApprovalCard
           // read-only insets above, which says what it is to a screen reader alone.
           if d.editable
             column gap=4
-              textarea value=approvalBody input=editApproval(d.identity) placeholder=d.bodyLabel rows=2 field-sizing="content" max-height=160 maxlength=20000 aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
+              textarea value=approvalBody input=editApproval(d.identity) placeholder=d.bodyLabel rows=2 field-sizing="content" max-height=160 maxlength=approvalBodyLimit aria-label=d.bodyLabel outline="none" width="100%" box-sizing="border-box" min-height=(phone ? 44 : 40) padding="9px 12px" border-radius="radius.card" border-width=1 border-style="solid" border-color="line.strong" background-color="surface.card" color="text.primary" font-size=(phone ? 16 : 15) line-height="22px" id="approval-body" testId="approval-body"
                 :focus-visible
                   border-color="focus.ring"
                   box-shadow="shadow.ring"
