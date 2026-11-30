@@ -62,6 +62,16 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("app/data/computer.ts", "void import(`../shared/teaching-policy.ts`);");
   const literal = check();
   assert.equal(literal.status, 0, literal.stderr);
+  write("src/directory-import.ts", 'export { handler } from "./handlers";');
+  write("src/handlers/index.js", "export const handler = 1;");
+  write("src/package-import.ts", 'export { handler } from "./packaged-handlers";');
+  write("src/packaged-handlers/package.json", '{"main":"./entry.js"}');
+  write("src/packaged-handlers/entry.js", "export const handler = 1;");
+  write("app/data/generated.ts", 'import type { Sources } from "../app.contract.d.ts";');
+  const buildInputs = check();
+  assert.equal(buildInputs.status, 0, buildInputs.stderr);
+  write("src/handlers/index.ts", "export const handler = 2;");
+
   write("src/computed.ts", 'const target = "../app/app.ts"; void import(target);');
   write(
     "app/data/computed.ts",
@@ -94,7 +104,7 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   const mountedJavaScript = check();
   assert.equal(mountedJavaScript.status, 0, mountedJavaScript.stderr);
 
-  // The client allowlist also accepts unresolved paths. Read the graph to prove both edges exist.
+  // Verify the graph records the inferred TypeScript paths for both JavaScript specifiers.
   const commitFixture = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
   assert.equal(commitFixture("add", ".").status, 0);
   const committed = commitFixture(
@@ -114,6 +124,17 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   });
   assert.equal(graph.status, 0, graph.stderr);
   const { edges } = JSON.parse(graph.stdout);
+  assert.deepEqual(
+    edges.filter(({ from }) => from === "src/directory-import.ts"),
+    [
+      {
+        from: "src/directory-import.ts",
+        to: "src/handlers/index.js",
+        kind: "re-export",
+        resolution: "local",
+      },
+    ],
+  );
   assert.deepEqual(
     edges.filter(({ from }) => from.startsWith("app/data/mounted-")),
     [
