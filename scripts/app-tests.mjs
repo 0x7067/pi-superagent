@@ -78,19 +78,24 @@ export const appTests = (directory = appDir) =>
           const own = new Set(rest.map((line) => setting(line.trim())));
           const carried = settings.filter((line) => !own.has(setting(line)));
           const text = [first, ...carried.map((line) => `  ${line}`), ...rest].join("\n");
-          return { name: caseName(first), text: `${text}\n` };
+          return { file, name: caseName(first), text: `${text}\n` };
         });
     });
 
-/** The tests of shard `index` (1-based) of `count`, in file order. */
-export const shardTests = (tests, index, count) => {
+/** The recorded or average duration of each test, in file order. */
+export const estimateTestTimes = (tests) => {
   const recorded = existsSync(timesFile) ? JSON.parse(readFileSync(timesFile, "utf8")) : {};
   const known = tests.map((test) => recorded[test.name]).filter(Number.isFinite);
   const average = known.length > 0 ? known.reduce((sum, ms) => sum + ms, 0) / known.length : 1;
+  return tests.map((test) => recorded[test.name] ?? average);
+};
+
+/** The tests of shard `index` (1-based) of `count`, in file order. */
+export const shardTests = (tests, index, count) => {
   const totals = Array.from({ length: count }, () => 0);
   const owner = new Map();
-  const longestFirst = tests
-    .map((test, at) => ({ at, ms: recorded[test.name] ?? average }))
+  const longestFirst = estimateTestTimes(tests)
+    .map((ms, at) => ({ at, ms }))
     .sort((a, b) => b.ms - a.ms || a.at - b.at);
   for (const { at, ms } of longestFirst) {
     const emptiest = totals.indexOf(Math.min(...totals));

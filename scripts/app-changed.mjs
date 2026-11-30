@@ -7,7 +7,8 @@
 // app/screens/<name>.contract, app/data/<name>.ts and app/server/features/<name>.ts; its tests are
 // app/<name>.test.contract and each test file whose `// covers:` line names it. Any other app input, or a feature no
 // test covers, prints "true". An existing shared input can also focus the run when all of its App
-// import paths go through named features. Main runs every test whatever changed, so a regression one screen's change makes in
+// import paths go through named features. A selection above a third of the estimated suite time runs in parallel shards.
+// Main runs every test whatever changed, so a regression one screen's change makes in
 // another is found there at the latest.
 //
 // The app's sources are found by following its imports from its entry points, and the scripts that build and test it
@@ -16,6 +17,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { appTests, estimateTestTimes } from "./app-tests.mjs";
 import { importsOf, localImportTargets } from "./source-imports.mjs";
 
 const base = process.argv[2];
@@ -144,6 +146,21 @@ const focusedTests = (paths) => {
     const covering = tests.filter((test) => test.covers.has(name));
     if (covering.length === 0) return undefined;
     for (const test of covering) chosen.add(test.path);
+  }
+  const cases = appTests();
+  const durations = estimateTestTimes(cases);
+  let focusedMs = 0;
+  let totalMs = 0;
+  for (const [index, test] of cases.entries()) {
+    const ms = durations[index];
+    totalMs += ms;
+    if (chosen.has(`app/${test.file}`)) focusedMs += ms;
+  }
+  if (focusedMs * 3 > totalMs) {
+    console.error(
+      "app tests use parallel shards: selection exceeds a third of estimated suite time",
+    );
+    return undefined;
   }
   return [...chosen].sort().join(" ");
 };

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 
-test("the app selector follows the mounted sources from feature files and detects their deletion", (t) => {
+test("the app selector follows mounted sources and shards expensive selections", (t) => {
   const root = mkdtempSync(resolve(tmpdir(), "app-changed-test-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const git = (...args) =>
@@ -61,6 +61,7 @@ test("the app selector follows the mounted sources from feature files and detect
   write("sandbox/exact-setup.mjs");
   for (const file of [
     "app-changed.mjs",
+    "app-tests.mjs",
     "source-imports.mjs",
     "architecture-graph.mjs",
     "source-cycles.mjs",
@@ -178,6 +179,27 @@ test("the app selector follows the mounted sources from feature files and detect
   assert.equal(selected(), "true");
 
   git("rm", "src/example.ts");
+  commit();
+  assert.equal(selected(), "true");
+
+  write("app/entry.test.contract", 'test "entry" {}\n');
+  write("app/reload.test.contract", 'test "reload" {}\n');
+  write("app/example.test.contract", 'test "example" {}\n');
+  write("app/linked.test.contract", '// covers: other\ntest "slow case" {}\n');
+  write(
+    "app/test-times.json",
+    JSON.stringify({ entry: 1, reload: 1, example: 1, "slow case": 10 }),
+  );
+  commit();
+
+  write("app/example.test.contract", 'test "example" {}\n// changed\n');
+  commit();
+  assert.equal(
+    selected(),
+    "app/entry.test.contract app/example.test.contract app/reload.test.contract",
+  );
+
+  write("app/linked.test.contract", '// covers: other\ntest "slow case" {}\n// changed\n');
   commit();
   assert.equal(selected(), "true");
 });
