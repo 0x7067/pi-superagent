@@ -1,4 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
+import { EmailAddressDirectory } from "./email-address-directory.ts";
+import { TemplateDirectory } from "./template-directory.ts";
 import { WorkspaceDirectory, type WorkspaceDeletion } from "./workspace-directory.ts";
 import {
   DeviceDirectory,
@@ -86,6 +88,8 @@ const shownTitle = (row: StoredSession, repo: string): string | undefined => {
  * one object remembers each session that was created, opened or prompted.
  */
 export class SessionIndex extends DurableObject<Env> {
+  readonly #mail = new EmailAddressDirectory(this.ctx.storage.sql);
+  readonly #templates = new TemplateDirectory(this.ctx.storage.sql);
   readonly #workspaces = new WorkspaceDirectory({
     storage: this.ctx.storage,
     erase: (id) => this.env.SESSIONS.getByName(workspaceSessionName(id)).eraseWorkspace(),
@@ -246,103 +250,32 @@ export class SessionIndex extends DurableObject<Env> {
     return done;
   }
 
-  /**
-   * Email addresses, in the directory object: each workspace's one local part, for good (src/email.ts). A random part
-   * after the readable one keeps the address from being guessed from the workspace's name.
-   */
-  #emailDirectory() {
-    const sql = this.ctx.storage.sql;
-    sql.exec(`CREATE TABLE IF NOT EXISTS email_addresses (
-      local TEXT PRIMARY KEY,
-      session TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL
-    )`);
-    return sql;
-  }
-
-  /** The local part of a workspace's address: the one it was given, or a new one made from `readable`. */
   emailAddress(session: string, readable: string, at: number): string {
-    const sql = this.#emailDirectory();
-    for (;;) {
-      const kept = sql
-        .exec<{ local: string }>("SELECT local FROM email_addresses WHERE session = ?", session)
-        .toArray()[0];
-      if (kept !== undefined) return kept.local;
-      const letters = "abcdefghijkmnpqrstuvwxyz23456789";
-      const random = [...crypto.getRandomValues(new Uint8Array(8))]
-        .map((byte) => letters[byte % letters.length])
-        .join("");
-      // A local part taken by another workspace is drawn again; the session's own row, once written, is the answer.
-      sql.exec(
-        "INSERT INTO email_addresses (local, session, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-        `${readable}-${random}`,
-        session,
-        at,
-      );
-    }
+    return this.#mail.emailAddress(session, readable, at);
   }
 
-  /** Forgets a deleted workspace's address: mail to it is refused from now on, as to one that never existed. */
   forgetEmailAddress(session: string): void {
-    this.#emailDirectory().exec("DELETE FROM email_addresses WHERE session = ?", session);
+    this.#mail.forgetEmailAddress(session);
   }
 
-  /** The workspace an address's local part (without its `+tag`) belongs to. */
   emailWorkspace(local: string): string | undefined {
-    return this.#emailDirectory()
-      .exec<{ session: string }>("SELECT session FROM email_addresses WHERE local = ?", local)
-      .toArray()[0]?.session;
-  }
-
-  #templatesReady = false;
-
-  /**
-   * Bot templates (src/templates.ts), kept by the one object `templateStore` names: a template outlives the bot that
-   * shared it, and any workspace of the deployment reads it by its code. `source` is the session that published it,
-   * so deleting that workspace deletes its templates; a row from before it was kept has none.
-   */
-  #templates() {
-    const sql = this.ctx.storage.sql;
-    if (this.#templatesReady) return sql;
-    sql.exec(`CREATE TABLE IF NOT EXISTS templates (
-      code TEXT PRIMARY KEY,
-      body TEXT NOT NULL,
-      updated_at INTEGER NOT NULL,
-      source TEXT
-    )`);
-    const columns = sql
-      .exec<{ name: string }>("PRAGMA table_info(templates)")
-      .toArray()
-      .map(({ name }) => name);
-    if (!columns.includes("source")) sql.exec("ALTER TABLE templates ADD COLUMN source TEXT");
-    sql.exec("CREATE INDEX IF NOT EXISTS templates_by_source ON templates (source)");
-    this.#templatesReady = true;
-    return sql;
+    return this.#mail.emailWorkspace(local);
   }
 
   putTemplate(code: string, body: string, at: number, source?: string): void {
-    this.#templates().exec(
-      "INSERT INTO templates (code, body, updated_at, source) VALUES (?, ?, ?, ?) ON CONFLICT (code) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at, source = COALESCE(templates.source, excluded.source)",
-      code,
-      body,
-      at,
-      source ?? null,
-    );
+    this.#templates.putTemplate(code, body, at, source);
   }
 
   template(code: string): string | undefined {
-    return this.#templates()
-      .exec<{ body: string }>("SELECT body FROM templates WHERE code = ?", code)
-      .toArray()[0]?.body;
+    return this.#templates.template(code);
   }
 
   deleteTemplate(code: string): void {
-    this.#templates().exec("DELETE FROM templates WHERE code = ?", code);
+    this.#templates.deleteTemplate(code);
   }
 
-  /** Deletes every template a session published: its links stop working. */
   deleteTemplatesFrom(source: string): void {
-    this.#templates().exec("DELETE FROM templates WHERE source = ?", source);
+    this.#templates.deleteTemplatesFrom(source);
   }
 
   #devices: DeviceDirectory | undefined;
@@ -397,7 +330,7 @@ export class SessionIndex extends DurableObject<Env> {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.#workspaces.resetSchema();
-    this.#templatesReady = false;
+    this.#templates.resetSchema();
     this.#devices = undefined;
     this.#sessionsTable();
   }
