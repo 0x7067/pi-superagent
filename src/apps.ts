@@ -6,6 +6,7 @@ import {
   type JsonObject,
 } from "@earendil-works/pi-durable";
 import { type CatalogEntry, catalogEntry } from "./catalog.ts";
+import { connectorName } from "./connector-title.ts";
 
 /**
  * The workspace's apps (docs/adr/0002-connectors.md): an app is a catalog entry or a custom connector, and an account
@@ -401,21 +402,6 @@ export const LegacyMcpServers = defineDoc<{ servers: LegacyServer[] }>({
   checkpointWhen: () => false,
 });
 
-/** The short name of a custom connector made from a connector's label: "Linear API" → `linear-api`. */
-export function shortName(title: string, taken: ReadonlySet<string>): string {
-  const base =
-    title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/gu, "-")
-      .replace(/^-+|-+$/gu, "")
-      .replace(/^[^a-z]+/u, "")
-      .slice(0, 16)
-      .replace(/-+$/u, "") || "app";
-  let name = base;
-  for (let n = 2; taken.has(name); n++) name = `${base}-${n}`;
-  return name;
-}
-
 /** The apps today's connectors and servers become (ADR 0002, "Migration of today's connectors"). */
 export function migratedApps(
   connectors: readonly LegacyConnector[],
@@ -478,7 +464,7 @@ export function migratedApps(
       apps.push({ ...base, name: connector.kind, title: connector.label, catalog: connector.kind });
       continue;
     }
-    const name = shortName(connector.label, taken);
+    const name = connectorName(connector.label, taken);
     taken.add(name);
     apps.push({
       ...base,
