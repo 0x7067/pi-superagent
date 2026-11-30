@@ -3,9 +3,9 @@ import { type Authorization, withVerifiedIdentity } from "./auth.ts";
 import { usernameFromEmail } from "./identity.ts";
 import { workspaceDirectory } from "./session-index.ts";
 import { workspaceSessionRoute } from "./workspace-session-routes.ts";
-import { BROWSER_PATH } from "./browser.ts";
 import { laptopRoute } from "./laptop/route.ts";
 import {
+  BROWSER_PATH,
   isWorkspaceId,
   REPO_SESSION_ID,
   type WorkspaceId,

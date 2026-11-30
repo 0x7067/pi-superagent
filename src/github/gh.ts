@@ -1,3 +1,4 @@
+import { objectField } from "../record.ts";
 import { errorMessage, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApiAnswer, GitHubPort } from "./client.ts";
@@ -72,11 +73,6 @@ function json(body: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-/** One field of a JSON value, as an object or `undefined`. */
-function field(value: unknown, key: string): unknown {
-  return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 }
 
 const list = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
@@ -346,7 +342,7 @@ export function createGhRunner(deps: GhDeps): GhRunner {
   /** GitHub's own message for a status that is not ok, as gh prints it. */
   const failure = (answer: ApiAnswer): GhResult | undefined => {
     if (answer.status >= 200 && answer.status < 300) return undefined;
-    const message = text(field(json(answer.body), "message"));
+    const message = text(objectField(json(answer.body), "message"));
     const said =
       answer.status === 0
         ? answer.body
@@ -362,10 +358,10 @@ export function createGhRunner(deps: GhDeps): GhRunner {
 
   /** The runs of a commit, as the run list shows them. */
   const runLines = (data: unknown): string =>
-    list(field(data, "workflow_runs"))
+    list(objectField(data, "workflow_runs"))
       .map((run) => {
-        const id = num(field(run, "id"));
-        return `- ${text(field(run, "name"))} ${stateWords(field(run, "status"), field(run, "conclusion"))} · id ${id ?? "?"} · ${text(field(run, "html_url"))}`;
+        const id = num(objectField(run, "id"));
+        return `- ${text(objectField(run, "name"))} ${stateWords(objectField(run, "status"), objectField(run, "conclusion"))} · id ${id ?? "?"} · ${text(objectField(run, "html_url"))}`;
       })
       .join("\n");
 
@@ -376,24 +372,26 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     if (failed !== undefined) return failed;
     const { data, stdout } = asJson(found);
     const lines = [
-      `${text(field(data, "name"))} ${stateWords(field(data, "status"), field(data, "conclusion"))} · ${text(field(data, "html_url"))}`,
-      `commit ${text(field(data, "head_sha"))}, event ${text(field(data, "event"))}`,
+      `${text(objectField(data, "name"))} ${stateWords(objectField(data, "status"), objectField(data, "conclusion"))} · ${text(objectField(data, "html_url"))}`,
+      `commit ${text(objectField(data, "head_sha"))}, event ${text(objectField(data, "event"))}`,
     ];
     const jobs = await read(`${commit}/actions/runs/${intent.id}/jobs?per_page=100`);
     const jobsFailure = failure(jobs);
     const jobLines: string[] = [];
     let failing: { readonly id: number; readonly name: string; readonly step: string } | undefined;
     if (jobsFailure === undefined) {
-      for (const job of list(field(json(jobs.body), "jobs"))) {
-        const id = num(field(job, "id"));
-        const name = text(field(job, "name"));
-        jobLines.push(`- ${name}: ${stateWords(field(job, "status"), field(job, "conclusion"))}`);
-        const steps = list(field(job, "steps"));
-        const bad = steps.find((step) => isFailed(field(step, "conclusion")));
+      for (const job of list(objectField(json(jobs.body), "jobs"))) {
+        const id = num(objectField(job, "id"));
+        const name = text(objectField(job, "name"));
+        jobLines.push(
+          `- ${name}: ${stateWords(objectField(job, "status"), objectField(job, "conclusion"))}`,
+        );
+        const steps = list(objectField(job, "steps"));
+        const bad = steps.find((step) => isFailed(objectField(step, "conclusion")));
         if (bad !== undefined)
-          jobLines.push(`  step ${JSON.stringify(text(field(bad, "name")))} failed`);
-        if (failing === undefined && id !== undefined && isFailed(field(job, "conclusion")))
-          failing = { id, name, step: text(field(bad ?? steps.at(-1), "name")) };
+          jobLines.push(`  step ${JSON.stringify(text(objectField(bad, "name")))} failed`);
+        if (failing === undefined && id !== undefined && isFailed(objectField(job, "conclusion")))
+          failing = { id, name, step: text(objectField(bad ?? steps.at(-1), "name")) };
       }
       lines.push(jobLines.length === 0 ? "no job of this run was read" : jobLines.join("\n"));
     } else {
@@ -429,33 +427,33 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     if (failed !== undefined) return failed;
     const { data } = asJson(found);
     const state =
-      field(data, "merged") === true
+      objectField(data, "merged") === true
         ? "merged"
-        : text(field(data, "state")) === "closed"
+        : text(objectField(data, "state")) === "closed"
           ? "closed"
-          : field(data, "draft") === true
+          : objectField(data, "draft") === true
             ? "draft"
             : "open";
     const lines = [
-      `#${intent.number} ${text(field(data, "title"))} [${state}] · ${text(field(data, "html_url"))}`,
-      `${text(field(field(data, "base"), "ref"))} ← ${text(field(field(data, "head"), "ref"))} · +${num(field(data, "additions")) ?? 0} -${num(field(data, "deletions")) ?? 0} · ${num(field(data, "changed_files")) ?? 0} file(s)`,
+      `#${intent.number} ${text(objectField(data, "title"))} [${state}] · ${text(objectField(data, "html_url"))}`,
+      `${text(objectField(objectField(data, "base"), "ref"))} ← ${text(objectField(objectField(data, "head"), "ref"))} · +${num(objectField(data, "additions")) ?? 0} -${num(objectField(data, "deletions")) ?? 0} · ${num(objectField(data, "changed_files")) ?? 0} file(s)`,
     ];
-    if (oneLine(field(data, "body")) !== "") lines.push(oneLine(field(data, "body")));
-    const sha = text(field(field(data, "head"), "sha"));
+    if (oneLine(objectField(data, "body")) !== "") lines.push(oneLine(objectField(data, "body")));
+    const sha = text(objectField(objectField(data, "head"), "sha"));
     if (sha !== "" && state === "open") {
       const checks = await read(`${commit}/commits/${sha}/check-runs?per_page=20`);
       const checksFailure = failure(checks);
       if (checksFailure !== undefined)
         lines.push(`its checks could not be read: ${checksFailure.stderr}`);
       else {
-        const runs = list(field(json(checks.body), "check_runs"));
+        const runs = list(objectField(json(checks.body), "check_runs"));
         lines.push(
           runs.length === 0
             ? "no check ran for its head"
             : `checks: ${runs
                 .map(
                   (check) =>
-                    `${text(field(check, "name"))} ${stateWords(field(check, "status"), field(check, "conclusion"))}`,
+                    `${text(objectField(check, "name"))} ${stateWords(objectField(check, "status"), objectField(check, "conclusion"))}`,
                 )
                 .join("; ")}`,
         );
@@ -470,16 +468,16 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     const failed = failure(found);
     if (failed !== undefined) return failed;
     const { data } = asJson(found);
-    const labels = list(field(data, "labels"))
-      .map((label) => text(field(label, "name")))
+    const labels = list(objectField(data, "labels"))
+      .map((label) => text(objectField(label, "name")))
       .filter((name) => name !== "");
     const lines = [
-      `#${intent.number} ${text(field(data, "title"))} [${text(field(data, "state"))}] · ${text(field(data, "html_url"))}`,
+      `#${intent.number} ${text(objectField(data, "title"))} [${text(objectField(data, "state"))}] · ${text(objectField(data, "html_url"))}`,
     ];
-    if (field(data, "pull_request") !== undefined)
+    if (objectField(data, "pull_request") !== undefined)
       lines.push("this number is a pull request; gh pr view reads it as one");
     if (labels.length > 0) lines.push(`labels: ${labels.join(", ")}`);
-    if (oneLine(field(data, "body")) !== "") lines.push(oneLine(field(data, "body")));
+    if (oneLine(objectField(data, "body")) !== "") lines.push(oneLine(objectField(data, "body")));
     return { command: "", exitCode: 0, stdout: lines.join("\n"), data };
   };
 
@@ -529,7 +527,7 @@ export function createGhRunner(deps: GhDeps): GhRunner {
         const failed = failure(found);
         // A commit GitHub does not hold is reported as its own refusal, never as a commit without runs.
         if (failed !== undefined) return { ...failed, command: line };
-        query = `&head_sha=${encodeURIComponent(text(field(json(found.body), "sha")))}`;
+        query = `&head_sha=${encodeURIComponent(text(objectField(json(found.body), "sha")))}`;
       }
       const answer = await read(`${commit}/actions/runs?per_page=${intent.limit}${query}`);
       const failed = failure(answer);

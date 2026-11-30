@@ -24,7 +24,7 @@ import {
   parkedApprovals,
 } from "../src/approvals.ts";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import {
   BotExtensions,
   lineDiff,

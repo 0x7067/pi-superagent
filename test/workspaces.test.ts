@@ -8,10 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
 import { SETTINGS_KEYS } from "../src/settings.ts";
-import { computerId } from "../src/computer.ts";
 import { Vault } from "../src/vault.ts";
 import { parseServerEventEnvelope, type ServerEvent } from "../src/protocol.ts";
 import {
+  computerId,
   isWorkspaceId,
   type WorkspaceId,
   workspaceOwner,

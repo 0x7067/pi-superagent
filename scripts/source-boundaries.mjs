@@ -106,29 +106,52 @@ for (const file of files) {
   }
 }
 
-// The directory owns serialized rows. Only the template store composes those rows with the decoder.
-const sessionIndex = "src/session-index.ts";
 const runtimeImports = new Map();
 for (const { from, to, kind } of edges) {
   if (kind === "type") continue;
   if (!runtimeImports.has(from)) runtimeImports.set(from, []);
   runtimeImports.get(from).push(to);
 }
-const visited = new Set([sessionIndex]);
-const paths = [[sessionIndex]];
-for (const path of paths) {
-  const file = path.at(-1);
-  if (file === "src/templates.ts") {
-    console.error(
-      `source boundary: the directory reaches the template decoder through ${path.join(" -> ")}. Compose decoding in the template store.`,
-    );
-    process.exitCode = 1;
-    break;
-  }
-  for (const target of runtimeImports.get(file) ?? []) {
-    if (visited.has(target)) continue;
-    visited.add(target);
-    paths.push([...path, target]);
+
+const runtimeBoundaries = [
+  {
+    // The directory owns serialized rows. The template store composes them with the decoder.
+    entry: "src/session-index.ts",
+    forbidden: new Set(["src/templates.ts"]),
+    message: "the directory reaches the template decoder",
+    instruction: "Compose decoding in the template store.",
+  },
+  {
+    // Signed-in workspace HTTP dispatch calls execution through typed Session RPCs.
+    entry: "src/workspace-routes.ts",
+    forbidden: new Set([
+      "src/apps.ts",
+      "src/browser.ts",
+      "src/chat.ts",
+      "src/pages.ts",
+      "src/session.ts",
+      "src/templates.ts",
+      "src/triggers.ts",
+    ]),
+    message: "workspace HTTP runtime reaches an execution module",
+    instruction: "Use a Session RPC.",
+  },
+];
+for (const { entry, forbidden, message, instruction } of runtimeBoundaries) {
+  const visited = new Set([entry]);
+  const paths = [[entry]];
+  for (const path of paths) {
+    const file = path.at(-1);
+    if (forbidden.has(file)) {
+      console.error(`source boundary: ${message} through ${path.join(" -> ")}. ${instruction}`);
+      process.exitCode = 1;
+      continue;
+    }
+    for (const target of runtimeImports.get(file) ?? []) {
+      if (visited.has(target)) continue;
+      visited.add(target);
+      paths.push([...path, target]);
+    }
   }
 }
 

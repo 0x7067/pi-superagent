@@ -13,7 +13,6 @@ import { configure, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
 import worker from "../src/index.ts";
 import { sqlitePageStore } from "../src/pages-store.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
@@ -21,7 +20,12 @@ import type { LibraryItemSummary } from "../src/protocol.ts";
 import { sessionIndex, workspaceDirectory } from "../src/session-index.ts";
 import { type BotTemplate, newTemplateCode } from "../src/templates.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
-import { repoSessionName, workspaceSessionName, type WorkspaceId } from "../src/workspaces.ts";
+import {
+  computerId,
+  repoSessionName,
+  workspaceSessionName,
+  type WorkspaceId,
+} from "../src/workspaces.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { uniqueName } from "./names.ts";
 

@@ -2,7 +2,7 @@
 
 **Result.** Before this change, an embedded page did not draw in the iOS or macOS app. WebKit refused the frame because
 the page's `frame-ancestors 'self'` did not match the frame's real ancestor, and so no `postMessage` could reach the
-app either. The page now carries `frame-ancestors 'self' exact.invalid` (`NATIVE_FRAME_ANCESTOR` in `src/pages.ts`).
+app either. The page now carries `frame-ancestors 'self' exact.invalid` (`NATIVE_FRAME_ANCESTOR` in `src/pages-route.ts`).
 With that header, the frame draws and its post reaches the app on both platforms. A shared link keeps
 `frame-ancestors 'none'`.
 

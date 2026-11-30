@@ -1,9 +1,12 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { triggerCall } from "../src/trigger-routes.ts";
+import {
+  BACKLOG_RETRY_SECONDS,
+  MAX_TRIGGER_PAYLOAD_BYTES,
+  triggerCall,
+} from "../src/trigger-routes.ts";
 import type { WorkspaceLookupEnv } from "../src/workspace-session.ts";
-import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "../src/triggers.ts";
 import { uniqueName } from "./names.ts";
 
 type Made = {

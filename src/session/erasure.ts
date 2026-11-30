@@ -1,7 +1,7 @@
 import { deleteTemplatesFrom, templateStore } from "../template-store.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, Harness } from "@earendil-works/pi-durable";
-import { computerId } from "../computer.ts";
+import { computerId } from "../workspaces.ts";
 import { PersonChat } from "../person-chat.ts";
 import { WORKSPACE_DELETED_CLOSE } from "../protocol.ts";
 import type { OutsideReach } from "../reach.ts";

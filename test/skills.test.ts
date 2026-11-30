@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import { MAX_SKILLS, SkillLibrary, skillFile } from "../src/skills.ts";
 import { crashable } from "./crash.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";

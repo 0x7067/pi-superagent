@@ -1,3 +1,4 @@
+import { objectField } from "../record.ts";
 import { decodeBase64 } from "../base64.ts";
 /**
  * Teaching a task by demonstration (Grok Bot's "Teach a task",
@@ -155,8 +156,6 @@ type Target = {
   readonly openerId: string;
 };
 
-const field = (value: unknown, key: string): unknown =>
-  typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
 /** One recording, on one DevTools connection. A connection that closes ends it; the sink keeps what it recorded. */
@@ -266,38 +265,38 @@ export class DemonstrationRecorder {
     } catch {
       return;
     }
-    const id = field(message, "id");
+    const id = objectField(message, "id");
     if (typeof id === "number") {
       const waiter = this.#waiting.get(id);
       this.#waiting.delete(id);
       waiter?.(message);
       return;
     }
-    const params = field(message, "params");
-    switch (field(message, "method")) {
+    const params = objectField(message, "params");
+    switch (objectField(message, "method")) {
       case "Target.targetCreated":
       case "Target.targetInfoChanged":
-        this.#target(field(params, "targetInfo"));
+        this.#target(objectField(params, "targetInfo"));
         return;
       case "Target.targetDestroyed":
-        this.#pages.delete(text(field(params, "targetId")));
+        this.#pages.delete(text(objectField(params, "targetId")));
         return;
       case "Target.attachedToTarget": {
-        const sessionId = text(field(params, "sessionId"));
-        const targetId = text(field(field(params, "targetInfo"), "targetId"));
+        const sessionId = text(objectField(params, "sessionId"));
+        const targetId = text(objectField(objectField(params, "targetInfo"), "targetId"));
         if (sessionId === "" || targetId === "") return;
         this.#sessions.set(targetId, sessionId);
         void this.#instrument(sessionId);
         return;
       }
       case "Runtime.bindingCalled": {
-        if (field(params, "name") !== BINDING) return;
-        const sessionId = text(field(message, "sessionId"));
+        if (objectField(params, "name") !== BINDING) return;
+        const sessionId = text(objectField(message, "sessionId"));
         const targetId = [...this.#sessions].find(([, each]) => each === sessionId)?.[0];
         const page = targetId === undefined ? undefined : this.#pages.get(targetId);
         if (page !== undefined && this.#unnamed.delete(page.targetId) && /^https?:/u.test(page.url))
           this.#step({ kind: "page", at: this.#now(), url: page.url, title: page.title });
-        this.#action(text(field(params, "payload")), page?.url ?? "");
+        this.#action(text(objectField(params, "payload")), page?.url ?? "");
         return;
       }
     }
@@ -305,11 +304,11 @@ export class DemonstrationRecorder {
 
   #target(info: unknown): void {
     const target: Target = {
-      targetId: text(field(info, "targetId")),
-      type: text(field(info, "type")),
-      url: text(field(info, "url")),
-      title: text(field(info, "title")),
-      openerId: text(field(info, "openerId")),
+      targetId: text(objectField(info, "targetId")),
+      type: text(objectField(info, "type")),
+      url: text(objectField(info, "url")),
+      title: text(objectField(info, "title")),
+      openerId: text(objectField(info, "openerId")),
     };
     if (target.type !== "page" || target.targetId === "") return;
     const known = this.#pages.get(target.targetId);
@@ -343,8 +342,8 @@ export class DemonstrationRecorder {
     if (screen === undefined || this.#asked.has(targetId)) return;
     this.#asked.add(targetId);
     const windowOf = async (id: string) =>
-      field(
-        field(await this.#call("Browser.getWindowForTarget", { targetId: id }), "result"),
+      objectField(
+        objectField(await this.#call("Browser.getWindowForTarget", { targetId: id }), "result"),
         "windowId",
       );
     const [its, screens] = await Promise.all([windowOf(targetId), windowOf(screen)]);
@@ -357,9 +356,9 @@ export class DemonstrationRecorder {
     this.#pages.set(targetId, {
       targetId,
       type: "page",
-      url: text(field(info, "url")),
-      title: text(field(info, "title")),
-      openerId: text(field(info, "openerId")),
+      url: text(objectField(info, "url")),
+      title: text(objectField(info, "title")),
+      openerId: text(objectField(info, "openerId")),
     });
     void this.#call("Target.attachToTarget", { targetId, flatten: true });
   }
@@ -382,13 +381,13 @@ export class DemonstrationRecorder {
     } catch {
       return;
     }
-    const kind = field(reported, "kind");
-    const raw = field(reported, "target");
+    const kind = objectField(reported, "kind");
+    const raw = objectField(reported, "target");
     const target: StepTarget = {
-      tag: text(field(raw, "tag")).slice(0, 20) || "element",
+      tag: text(objectField(raw, "tag")).slice(0, 20) || "element",
       ...Object.fromEntries(
         (["role", "label", "name", "id", "type", "href"] as const).flatMap((key) => {
-          const value = field(raw, key);
+          const value = objectField(raw, key);
           return typeof value === "string" && value !== "" ? [[key, value.slice(0, 300)]] : [];
         }),
       ),
@@ -402,7 +401,7 @@ export class DemonstrationRecorder {
         target.type?.toLowerCase() === "password" ||
         secretField([target.name, target.id].filter((word) => word !== undefined).join(" "))
           ? undefined
-          : field(reported, "value");
+          : objectField(reported, "value");
       this.#step({
         kind,
         at,
@@ -411,7 +410,7 @@ export class DemonstrationRecorder {
         ...(typeof value === "string" ? { value: value.slice(0, 200) } : {}),
       });
     } else if (kind === "key")
-      this.#step({ kind, at, url, target, key: text(field(reported, "key")).slice(0, 20) });
+      this.#step({ kind, at, url, target, key: text(objectField(reported, "key")).slice(0, 20) });
   }
 
   /** A picture of the tab, unless it has left `url` since: its picture is then the next page's. */
@@ -431,7 +430,7 @@ export class DemonstrationRecorder {
       { format: "jpeg", quality: 50, optimizeForSpeed: true },
       sessionId,
     );
-    const data = field(field(answer, "result"), "data");
+    const data = objectField(objectField(answer, "result"), "data");
     if (typeof data !== "string") return;
     this.#sink.frame({ at: this.#now(), url: page.url, jpeg: decodeBase64(data) });
   }

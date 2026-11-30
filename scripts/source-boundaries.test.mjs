@@ -147,6 +147,31 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   rmSync(resolve(root, "scripts/view.mjs"));
   rmSync(resolve(root, "test/absolute-view.test.ts"));
 
+  write("src/session.ts", "export type Session = { id: string };");
+  write("src/browser.ts", "export const startModelTools = true;");
+  write(
+    "src/browser-route.ts",
+    'import type { Session } from "./session.ts"; export const route = 1;',
+  );
+  write("src/workspace-routes.ts", 'export { route } from "./browser-route.ts";');
+  const routes = check();
+  assert.equal(routes.status, 0, routes.stderr);
+  write("src/browser-route.ts", 'export const route = () => import("./browser.js");');
+  const routeRuntime = check();
+  assert.equal(routeRuntime.status, 1, routeRuntime.stderr);
+  assert.match(
+    routeRuntime.stderr,
+    /workspace HTTP runtime.*src\/workspace-routes\.ts -> src\/browser-route\.ts -> src\/browser\.ts/,
+  );
+
+  for (const file of [
+    "src/workspace-routes.ts",
+    "src/browser-route.ts",
+    "src/browser.ts",
+    "src/session.ts",
+  ])
+    rmSync(resolve(root, file));
+
   write("src/runtime-a.ts", 'export * from "./runtime-b.ts";');
   write("src/runtime-b.ts", 'export const later = () => import("./runtime-a.ts");');
   const cyclic = check();

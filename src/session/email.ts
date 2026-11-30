@@ -2,7 +2,7 @@
 // the bot it is for (src/email.ts, src/email-route.ts).
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
-import { computerId } from "../computer.ts";
+import { computerId } from "../workspaces.ts";
 import { deliverEmail, type EmailSender, type InboundEmail, WorkspaceEmail } from "../email.ts";
 import { sessionIndex } from "../session-index.ts";
 import type { SessionHost } from "./host.ts";

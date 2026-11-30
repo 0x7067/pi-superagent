@@ -11,7 +11,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { ComputerControls, computerId, parseBiggest, parseDf } from "../src/computer.ts";
+import { ComputerControls, parseBiggest, parseDf } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import { DISK_FULL_PERCENT } from "../src/computer-disk.ts";
 import { MCP_BRIDGE_PATH, type McpPort, relaunchCommandServers } from "../src/mcp.ts";
 import { drain } from "./drain.ts";

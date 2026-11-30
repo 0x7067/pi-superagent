@@ -37,8 +37,6 @@ import { runWorkflow, type WorkGateHooks, workGate, workflowProblem } from "./wo
 
 /** The longest instruction a trigger carries: a request, not a document. */
 export const MAX_TRIGGER_INSTRUCTION_CHARACTERS = 4_000;
-/** The largest body a call may post; a bigger one is refused with 413, never cut. */
-export const MAX_TRIGGER_PAYLOAD_BYTES = 64 * 1024;
 /** How many triggers one bot may hold, so a run cannot make them without end. */
 export const MAX_TRIGGERS_PER_CONVERSATION = 20;
 /** The longest delivery id a sender's header may carry before it is hashed into the request id. */
@@ -58,8 +56,6 @@ export const MAX_TRIGGER_BATCH_BYTES = 256 * 1024;
  * room. Their document is written as one value, which a Durable Object refuses over 2 MB.
  */
 export const MAX_OPEN_BATCHES_BYTES = 1024 * 1024;
-/** How long a sender refused for a full backlog is asked to wait before it retries. */
-export const BACKLOG_RETRY_SECONDS = 60;
 /** The longest a match's sender, path or value may be. */
 const MAX_MATCH_CHARACTERS = 256;
 

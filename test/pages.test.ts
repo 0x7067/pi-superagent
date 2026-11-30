@@ -1,3 +1,4 @@
+import { GRANT_TTL_MS } from "../src/protocol.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -11,10 +12,9 @@ import {
 import { type Conversation, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import {
   embeddedPage,
-  GRANT_TTL_MS,
   Library,
   resolveCapability,
   signGrant,

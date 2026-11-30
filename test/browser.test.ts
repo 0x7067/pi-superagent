@@ -15,7 +15,8 @@ import {
   MemoryStorage,
 } from "@earendil-works/pi-durable";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type BrowserPort, browserRoute } from "../src/browser.ts";
+import type { BrowserPort } from "../src/browser.ts";
+import { browserRoute } from "../src/browser-route.ts";
 import type { BrowserComputer } from "../src/sandbox/browser.ts";
 import { secretBox } from "../src/secrets.ts";
 import { saveLogin } from "../src/vault.ts";

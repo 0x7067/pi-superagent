@@ -42,7 +42,6 @@ import {
   ComputerControls,
   type ComputerOutcome,
   type ComputerView,
-  computerId,
 } from "./computer.ts";
 import {
   isChat,
@@ -55,6 +54,8 @@ import {
 import { readDraft } from "./drafts.ts";
 import { githubClient, type GitHubPort } from "./github/client.ts";
 import {
+  BROWSER_PATH,
+  computerId,
   REPO_SESSION_ID,
   REPO_SESSION_PREFIX,
   repoSessionName,
@@ -73,7 +74,7 @@ import {
 import { removeLegacyConversationsBeforeOpen } from "./session/legacy-conversations.ts";
 import { instanceDirectory, sessionIndex, workspaceDirectory } from "./session-index.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
-import { BROWSER_PATH, browserPort } from "./browser.ts";
+import { browserPort } from "./browser.ts";
 import { NIMBUS_CONFIG, nimbusSandboxes } from "./sandbox/nimbus.ts";
 import type { SandboxProvider } from "./sandbox/port.ts";
 import { Nimbus } from "@nimbus-sh/sdk/sandbox";
@@ -90,13 +91,9 @@ import {
 import { Library, LIBRARY_KIND, type PageStore } from "./pages.ts";
 import { sqlitePageStore } from "./pages-store.ts";
 import { ScheduledList } from "./schedule.ts";
+import { SLACK_EVENTS_HOOK } from "./trigger-path.ts";
 import { type EventOutcome, type TriggerEvent } from "./triggers.ts";
-import {
-  receiveSlackEvent,
-  SLACK_EVENTS_HOOK,
-  type SlackEventOutcome,
-  type SlackRequest,
-} from "./slack.ts";
+import { receiveSlackEvent, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
 import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
 import { type DemonstrationInput, type DemonstrationResult } from "./teach.ts";

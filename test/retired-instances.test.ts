@@ -8,7 +8,7 @@ import { configure, Harness } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgent } from "../src/chat.ts";
-import { computerId } from "../src/computer.ts";
+import { computerId } from "../src/workspaces.ts";
 import { sqlitePageStore } from "../src/pages-store.ts";
 import { createChat, PersonChat } from "../src/person-chat.ts";
 import { instanceDirectory, sessionIndex } from "../src/session-index.ts";

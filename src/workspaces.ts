@@ -43,6 +43,12 @@ export function workspaceFromSessionName(name?: string): WorkspaceId | undefined
   return isWorkspaceId(id) ? id : undefined;
 }
 
+/** The shared computer and browser use the same name derived from the workspace's Durable Object ID. */
+export const computerId = (sessionKey: string): string => `${sessionKey}-computer`;
+
+/** Where a workspace's take-over page lives, under the path that admits its people. */
+export const BROWSER_PATH = "computer/";
+
 /** A public route's workspace address, before the directory checks that the workspace exists. */
 export type WorkspaceSelector =
   | { readonly kind: "repo" }
