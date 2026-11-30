@@ -85,8 +85,11 @@ const SaveReceipt = defineDoc<{ save: number }>({
   checkpointWhen: () => false,
 });
 
-/** A name is a path segment and a word a person says: lowercase letters, digits and hyphens. */
-const NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
+
+/** A skill name is a path segment and a word a person says: lowercase letters, digits and hyphens. */
+export const isSkillName = (name: string): boolean => SKILL_NAME.test(name);
+
 export const MAX_SKILLS = 100;
 export const MAX_SKILL_CHARACTERS = 20_000;
 
@@ -176,7 +179,7 @@ export async function saveSkill(
   once = true,
 ): Promise<SkillSaveOutcome> {
   const refuse = (message: string): SkillSaveOutcome => ({ saved: false, message });
-  if (!NAME.test(args.name)) {
+  if (!isSkillName(args.name)) {
     return refuse(
       "Not saved: a skill's name is lowercase letters, digits and hyphens, such as weekly-summary.",
     );

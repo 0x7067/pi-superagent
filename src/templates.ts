@@ -57,9 +57,9 @@ import {
   routineOf,
   type ScheduledInstruction,
 } from "./schedule.ts";
-import { MAX_SKILL_CHARACTERS, readSkill, saveSkill, SkillLibrary } from "./skills.ts";
+import { isSkillName, MAX_SKILL_CHARACTERS, readSkill, saveSkill, SkillLibrary } from "./skills.ts";
 import { SCHEDULE_TOOL_NAME } from "./tools.ts";
-import { MAX_WORKFLOW_CHARACTERS, workflowPath, workflowProblem } from "./workflows.ts";
+import { MAX_WORKFLOW_CHARACTERS, readWorkflow } from "./workflows.ts";
 
 /**
  * A bot shared as a template (ADR 0001: "A template is how a bot starts"), as Grok Bot shares one
@@ -130,7 +130,6 @@ export const newTemplateCode = (): string => {
 export const templateCodeOf = (words: string): string | undefined =>
   /t_[a-z0-9]{10}/u.exec(words.trim())?.[0];
 
-const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 /** A stored template, read back: anything that does not hold together is no template. */
 export function parseTemplate(value: unknown): BotTemplate | undefined {
   if (typeof value !== "object" || value === null) return undefined;
@@ -145,7 +144,7 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
   const skills = v.skills.flatMap((each) => {
     const s = each as Record<string, unknown>;
     return typeof s?.name === "string" &&
-      SKILL_NAME.test(s.name) &&
+      isSkillName(s.name) &&
       typeof s.description === "string" &&
       typeof s.instructions === "string" &&
       s.instructions.length <= MAX_SKILL_CHARACTERS &&
@@ -171,8 +170,7 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
       typeof recurrence.cadence.unit === "string" &&
       recurrenceIntervalProblem(recurrence.cadence) === undefined &&
       daysProblem(recurrence) === undefined &&
-      (r.workflow === undefined ||
-        (typeof r.workflow === "string" && workflowProblem(r.workflow) === undefined))
+      (r.workflow === undefined || (typeof r.workflow === "string" && isSkillName(r.workflow)))
       ? [
           {
             instruction: r.instruction,
@@ -251,25 +249,6 @@ export function describeTemplate(template: BotTemplate): string {
 const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
 /** A call that changed nothing: the model reads why, and a program reads `isError`. */
 const refused = (value: string) => ({ ...text(value), isError: true });
-
-/** A skill's `workflow.js` on the computer: its script, `undefined` when it keeps none, or why it cannot be read. */
-async function readWorkflow(
-  env: ExecutionEnv | undefined,
-  skill: string,
-  context: Context,
-): Promise<string | undefined | { readonly problem: string }> {
-  if (env === undefined) return undefined;
-  const file = await env.readTextFile(workflowPath(skill), context);
-  if (!file.ok)
-    return file.error.code === "not_found"
-      ? undefined
-      : { problem: `the computer could not read ${workflowPath(skill)}: ${file.error.message}` };
-  if (file.value.length > MAX_WORKFLOW_CHARACTERS)
-    return {
-      problem: `${workflowPath(skill)} is longer than ${MAX_WORKFLOW_CHARACTERS} characters`,
-    };
-  return file.value;
-}
 
 /**
  * The routines a bot's live deliveries carry, one per routine: while an occurrence runs, the next one it armed is live
@@ -407,17 +386,17 @@ async function onboardingOf(
     const alone = standalone.some(({ name }) => name === skill)
       ? " It came with no routine: once installed, it runs only when a routine or trigger names the skill."
       : "";
-    const path = workflowPath(skill);
     const file = await readWorkflow(env, skill, context);
+    const path = file.path;
     // The file is the workspace's whenever it is there: something of the workspace may already run it.
     const where = notAdded.includes(skill)
       ? `This workspace keeps its own skill ${skill}: save this one, adapted, as a skill of another name.`
-      : file === undefined
+      : file.kind === "missing"
         ? `${path} is free: write the adapted script there.`
-        : file === script
+        : file.kind === "code" && file.code === script
           ? `${path} already holds this same script, which something of this workspace may run: use it as ` +
             "it is, or save an adapted one as a skill of another name."
-          : `${typeof file === "object" ? file.problem : `${path} holds another script`}, which something ` +
+          : `${file.kind === "failed" ? file.reason : `${path} holds another script`}, which something ` +
             "of this workspace may run: leave it, and save this one, adapted, as a skill of another name.";
     // A script cannot close its own block early: the marker inside it is broken by a zero-width space.
     const body = script.replaceAll(SCRIPT_CLOSE, "template-script>>​>");
@@ -680,12 +659,16 @@ export function createTemplateTools(access: TemplateAccess): ToolRegistration[] 
               )
             : text(`Not shared: no skill of the library is named ${name}.`);
         const workflow = await readWorkflow(api.env, name, context);
-        if (typeof workflow === "object") return refused(`Not shared: ${workflow.problem}.`);
-        if (workflow === undefined && needed.has(name))
+        if (workflow.kind === "failed") return refused(`Not shared: ${workflow.reason}.`);
+        if (workflow.kind === "missing" && needed.has(name))
           return refused(
-            `Not shared: a routine runs the skill ${name}'s workflow, and ${workflowPath(name)} is not on the computer.`,
+            `Not shared: a routine runs the skill ${name}'s workflow, and ${workflow.path} is not on the computer.`,
           );
-        skills.push({ name, ...saved, ...(workflow === undefined ? {} : { workflow }) });
+        skills.push({
+          name,
+          ...saved,
+          ...(workflow.kind === "code" ? { workflow: workflow.code } : {}),
+        });
       }
       // The agent given here, checked against what this deployment runs; omitted, the bot's own; null, none.
       const given = args.agent === null ? undefined : args.agent && parseBotAgent(args.agent);
