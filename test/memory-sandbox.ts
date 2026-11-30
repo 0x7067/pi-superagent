@@ -37,6 +37,7 @@ export class MemorySandboxes {
   readonly listening = new Map<string, Map<number, (request: Request) => Promise<Response>>>();
   /** Commands started as servers, each also among `calls`. */
   readonly servers: ExecCall[] = [];
+  readonly #reservations = new Map<string, Map<number, string>>();
   /**
    * What a command started as a server serves: the port it listens on and how it answers. `read` reads the sandbox's
    * files. None by default: the command listens on no port.
@@ -96,8 +97,26 @@ export class MemorySandboxes {
         },
       },
       servers: {
-        start: async (command, options) => {
-          const call = { sandboxId: id, command, ...options };
+        reserve: async (owner, port) => {
+          let held = this.#reservations.get(id);
+          if (held === undefined) this.#reservations.set(id, (held = new Map()));
+          if (held.get(port) === owner) return true;
+          if (held.has(port) || this.listening.get(id)?.has(port)) return false;
+          held.set(port, owner);
+          return true;
+        },
+        release: async (owner) => {
+          const held = this.#reservations.get(id);
+          for (const [port, current] of held ?? []) {
+            if (current !== owner) continue;
+            held!.delete(port);
+            this.listening.get(id)?.delete(port);
+            return true;
+          }
+          return false;
+        },
+        start: async (command, _owner) => {
+          const call = { sandboxId: id, command };
           this.calls.push(call);
           this.servers.push(call);
           const server = this.serve(call, (path) => this.text(id, path));
@@ -106,7 +125,10 @@ export class MemorySandboxes {
           if (ports === undefined) this.listening.set(id, (ports = new Map()));
           ports.set(server.port, server.fetch);
         },
-        listening: async () => [...(this.listening.get(id)?.keys() ?? [])],
+        listening: async (owner) =>
+          [...(this.listening.get(id)?.keys() ?? [])].filter(
+            (port) => owner === undefined || this.#reservations.get(id)?.get(port) === owner,
+          ),
         stop: async (listened) => this.listening.get(id)?.delete(listened) ?? false,
         fetch: async (listened, request) =>
           (await this.listening.get(id)?.get(listened)?.(request)) ??
@@ -174,6 +196,7 @@ export class MemorySandboxes {
         this.files.delete(id);
         this.directories.delete(id);
         this.listening.delete(id);
+        this.#reservations.delete(id);
         for (const [key, run] of this.#runs)
           if (key.startsWith(`${id}/`)) {
             run.failed = true;

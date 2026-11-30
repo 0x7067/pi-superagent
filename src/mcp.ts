@@ -556,20 +556,26 @@ export async function startCommandServer(
   if (servers === undefined)
     throw new AppRefusal("This workspace's computer cannot run a server for a command");
   const busy = new Set([...(await servers.listening()), ...taken]);
-  let port = FIRST_BRIDGE_PORT;
-  while (busy.has(port)) port++;
-  if (port > LAST_BRIDGE_PORT)
-    throw new AppRefusal("Every port for command servers is taken; remove one first");
-  await launchBridge(computer, servers, appId, port, command);
-  for (let waited = 0; !(await servers.listening()).includes(port); waited += 500) {
-    if (waited >= BRIDGE_START_MS) {
-      await servers.stop(port);
-      throw new AppRefusal(`The command did not start a server on the computer: ${command}`);
+  const owner = commandServerOwner(appId);
+  for (let port = FIRST_BRIDGE_PORT; port <= LAST_BRIDGE_PORT; port++) {
+    if (busy.has(port) || !(await servers.reserve(owner, port))) continue;
+    try {
+      await launchBridge(computer, servers, appId, port, command);
+      for (let waited = 0; !(await servers.listening(owner)).includes(port); waited += 500) {
+        if (waited >= BRIDGE_START_MS)
+          throw new AppRefusal(`The command did not start a server on the computer: ${command}`);
+        await wait(500);
+      }
+      return new URL(`http://localhost:${port}/mcp`);
+    } catch (error) {
+      await servers.release(owner);
+      throw error;
     }
-    await wait(500);
   }
-  return new URL(`http://localhost:${port}/mcp`);
+  throw new AppRefusal("Every port for command servers is taken; remove one first");
 }
+
+export const commandServerOwner = (appId: string): string => `mcp:${appId}`;
 
 /** Puts the bridge and its settings on the computer and starts it, on `port`, running `command`. */
 async function launchBridge(
@@ -582,7 +588,10 @@ async function launchBridge(
   const config = `${computer.root}/${bridgeConfigPath(appId)}`;
   await computer.write(`${computer.root}/${MCP_BRIDGE_PATH}`, MCP_BRIDGE);
   await computer.write(config, `${JSON.stringify({ port, command })}\n`);
-  await servers.start(`node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`);
+  await servers.start(
+    `node ${computer.root}/${MCP_BRIDGE_PATH} ${config}`,
+    commandServerOwner(appId),
+  );
 }
 
 /**
@@ -611,10 +620,16 @@ export async function relaunchCommandServers(
   const down: string[] = [];
   const launched: typeof commands = [];
   for (const server of commands) {
+    const owner = commandServerOwner(server.id);
     try {
+      if (!(await host.reserve(owner, server.port))) {
+        down.push(server.name);
+        continue;
+      }
       await launchBridge(computer, host, server.id, server.port, server.command);
       launched.push(server);
     } catch {
+      await host.release(owner);
       down.push(server.name);
     }
   }
@@ -622,7 +637,11 @@ export async function relaunchCommandServers(
   // and that answer gets the same window again. The reset waits for the slowest one, not their sum.
   const answered = await Promise.all(
     launched.map(async (server) => {
-      for (let waited = 0; !(await host.listening()).includes(server.port); waited += 500) {
+      for (
+        let waited = 0;
+        !(await host.listening(commandServerOwner(server.id))).includes(server.port);
+        waited += 500
+      ) {
         if (waited >= BRIDGE_START_MS) return false;
         await wait(500);
       }
@@ -634,9 +653,11 @@ export async function relaunchCommandServers(
       }
     }),
   );
-  launched.forEach((server, at) => {
-    if (!answered[at]) down.push(server.name);
-  });
+  for (const [at, server] of launched.entries()) {
+    if (answered[at]) continue;
+    await host.release(commandServerOwner(server.id));
+    down.push(server.name);
+  }
   return down;
 }
 

@@ -156,6 +156,8 @@ export type CustomConnector =
       readonly command: string;
       /** Where the bridge answers on the computer: `http://localhost:<port>/mcp`. */
       readonly url: string;
+      /** New bridges own a sandbox reservation. Old installs have only their listening port. */
+      readonly reservedPort?: true;
     }
   | {
       readonly type: "api";

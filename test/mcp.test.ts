@@ -636,3 +636,70 @@ describe("custom MCP servers", () => {
     expect(world.server.seen.length).toBe(before);
   });
 });
+
+function overlapCommandPortReads(appsHost: AppsHost) {
+  const computer = appsHost.computer?.();
+  const servers = computer?.servers;
+  if (computer === undefined || servers === undefined) throw new Error("A sandbox is needed");
+  const bothChecked = Promise.withResolvers<void>();
+  let checks = 0;
+  const host = {
+    ...appsHost,
+    computer: () => ({
+      ...computer,
+      servers: {
+        ...servers,
+        listening: async (owner) => {
+          if (owner !== undefined) return servers.listening(owner);
+          checks++;
+          if (checks === 2) bothChecked.resolve();
+          if (checks <= 2) {
+            await bothChecked.promise;
+            return [];
+          }
+          return servers.listening();
+        },
+      },
+    }),
+  };
+  return { host, servers };
+}
+
+it("gives two concurrent command connectors distinct sandbox listeners", async () => {
+  const world = await openWorkspace();
+  const { host } = overlapCommandPortReads(world.host);
+  const add = (name: string, command: string) =>
+    appsOperation(host, { op: "add-mcp", input: { name, command }, by: "ada" });
+  const added = await Promise.all([
+    add("Build Docs", "node first.mjs"),
+    add("Build+Docs", "node second.mjs"),
+  ]);
+  expect(added.every(({ ok }) => ok)).toBe(true);
+  const result = await appsOperation(world.host, { op: "view" });
+  if (!result.ok) throw new Error(result.error);
+  expect(result.view.mcp.map(({ name }) => name).sort()).toEqual(["build-docs", "build-docs-2"]);
+  expect(new Set(world.sandboxes.servers.map(({ command }) => command)).size).toBe(2);
+  expect(result.view.mcp.map(({ url }) => url).sort()).toEqual([
+    "http://localhost:8700/mcp",
+    "http://localhost:8701/mcp",
+  ]);
+});
+
+it("keeps the accepted command bridge alive after rejecting an overlapping duplicate title", async () => {
+  const world = await openWorkspace();
+  const { host, servers } = overlapCommandPortReads(world.host);
+  const add = (name: string, command: string) =>
+    appsOperation(host, { op: "add-mcp", input: { name, command }, by: "ada" });
+  const added = await Promise.all([
+    add("Build Docs", "node first.mjs"),
+    add("Build Docs", "node second.mjs"),
+  ]);
+  expect(added.filter(({ ok }) => ok)).toHaveLength(1);
+  expect(added.find(({ ok }) => !ok)).toMatchObject({
+    error: "A connector named Build Docs is already added",
+  });
+  const result = await appsOperation(world.host, { op: "view" });
+  if (!result.ok) throw new Error(result.error);
+  expect(result.view.mcp.map(({ name }) => name)).toEqual(["build-docs"]);
+  expect(await servers.listening()).toContain(Number(new URL(result.view.mcp[0]!.url).port));
+});

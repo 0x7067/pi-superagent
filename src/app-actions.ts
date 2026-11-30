@@ -37,6 +37,7 @@ import {
   McpSignInNeeded,
   mcpUrl,
   startCommandServer,
+  commandServerOwner,
 } from "./mcp.ts";
 import { revokeAccount } from "./oauth.ts";
 import { recordId, type SecretBox } from "./secrets.ts";
@@ -400,7 +401,7 @@ export async function addCustomConnector(
       deps.computer?.wait ?? delay,
     );
     started = computerPort(url);
-    custom = { type: "command", command, url: url.href };
+    custom = { type: "command", command, url: url.href, reservedPort: true };
   } else {
     const url = mcpUrl(input.url);
     const local = computerPort(url) !== undefined;
@@ -435,7 +436,8 @@ export async function addCustomConnector(
     }
   }
   const stop = async () => {
-    if (started !== undefined) await deps.computer?.computer?.()?.servers?.stop(started);
+    if (started !== undefined)
+      await deps.computer?.computer?.()?.servers?.release(commandServerOwner(id));
   };
   // Kept before it is asked, so the listing is signed with what it was given; taken away again if it does not answer.
   try {
@@ -587,7 +589,13 @@ export async function removeApp(deps: AppsDeps, id: string): Promise<boolean> {
   }, deps.context);
   const started =
     app.custom?.type === "command" ? computerPort(new URL(app.custom.url)) : undefined;
-  if (removed && started !== undefined) await deps.computer?.computer?.()?.servers?.stop(started);
+  if (removed && started !== undefined && app.custom?.type === "command") {
+    const servers = deps.computer?.computer?.()?.servers;
+    // A reset also reserves legacy apps' saved ports. Release the owner first, and only use the old port-addressed
+    // removal for a legacy listener that still has no reservation.
+    const previouslyOwned = await servers?.release(commandServerOwner(id));
+    if (app.custom.reservedPort !== true && previouslyOwned === false) await servers?.stop(started);
+  }
   return removed;
 }
 
