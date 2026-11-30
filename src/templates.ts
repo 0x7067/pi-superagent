@@ -13,11 +13,9 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import {
   anchorRecurrence,
   cadenceWords,
-  copyRecurrence,
-  daysProblem,
   firstRunAt,
   nextRecurrenceRunAt,
-  recurrenceIntervalProblem,
+  parseRecurrence,
   recurrenceWhen,
   type ScheduleRecurrence,
 } from "./recurrence.ts";
@@ -49,6 +47,7 @@ import {
   MAIN_BOT_PICTURE,
   MAX_BOT_NAME_CHARACTERS,
 } from "./bot-identity.ts";
+import { isRecord } from "./record.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
   DeliverScheduledInstruction,
@@ -161,22 +160,22 @@ export function parseTemplate(value: unknown): BotTemplate | undefined {
       : [];
   });
   const routines = v.routines.flatMap((each) => {
-    const r = each as Record<string, unknown>;
-    const recurrence = r?.recurrence as ScheduleRecurrence | undefined;
-    return typeof r?.instruction === "string" &&
-      typeof r.anchor === "number" &&
-      typeof recurrence?.timezone === "string" &&
-      typeof recurrence.cadence?.interval === "number" &&
-      typeof recurrence.cadence.unit === "string" &&
-      recurrenceIntervalProblem(recurrence.cadence) === undefined &&
-      daysProblem(recurrence) === undefined &&
-      (r.workflow === undefined || (typeof r.workflow === "string" && isSkillName(r.workflow)))
+    if (!isRecord(each)) return [];
+    const { instruction, anchor, recurrence, workflow } = each;
+    if (
+      typeof instruction !== "string" ||
+      typeof anchor !== "number" ||
+      (workflow !== undefined && (typeof workflow !== "string" || !isSkillName(workflow)))
+    )
+      return [];
+    const parsed = parseRecurrence(recurrence, "stored");
+    return parsed.ok
       ? [
           {
-            instruction: r.instruction,
-            recurrence: copyRecurrence(recurrence),
-            anchor: r.anchor,
-            ...(r.workflow === undefined ? {} : { workflow: r.workflow as string }),
+            instruction,
+            anchor,
+            recurrence: parsed.recurrence,
+            ...(workflow === undefined ? {} : { workflow }),
           },
         ]
       : [];

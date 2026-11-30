@@ -1036,6 +1036,35 @@ describe("a stored template", () => {
     expect(template?.routines).toEqual([accepted]);
   });
 
+  it("drops unusable stored schedules and preserves a valid wall-clock schedule", () => {
+    const routine = (recurrence: unknown) => ({
+      instruction: "Check the queue",
+      anchor: NOW,
+      recurrence,
+    });
+    const valid = {
+      cadence: { unit: "day", interval: 1 },
+      timezone: "US/Eastern",
+      days: ["mon", "fri"],
+      time: "08:30",
+    };
+    const longest = { cadence: { unit: "hour", interval: 10_000 }, timezone: "UTC" };
+    const invalid = [
+      { cadence: { unit: "hour", interval: 10_001 }, timezone: "UTC" },
+      { cadence: { unit: "hour", interval: Number.MAX_SAFE_INTEGER }, timezone: "UTC" },
+      { ...valid, cadence: { unit: "year", interval: 1 }, days: undefined },
+      { ...valid, cadence: { unit: "hour", interval: 1.5 }, days: undefined },
+      { ...valid, cadence: { unit: "day", interval: 0 }, days: undefined },
+      { ...valid, timezone: "Invalid/Zone" },
+      { ...valid, time: ["08:30"] },
+    ];
+    const template = parseTemplate({
+      ...OLD_TEMPLATE,
+      routines: [...invalid.map(routine), routine(valid), routine(longest)],
+    });
+    expect(template?.routines).toEqual([routine(valid), routine(longest)]);
+  });
+
   it("reads with its agent, and is no template when its agent does not hold together", () => {
     expect(parseTemplate({ ...OLD_TEMPLATE, agent: RESEARCHER })?.agent).toEqual(RESEARCHER);
     const agent = { ...RESEARCHER, model: "openrouter/z-ai/glm-5.3-flash" };
