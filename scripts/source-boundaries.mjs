@@ -106,6 +106,32 @@ for (const file of files) {
   }
 }
 
+// The directory owns serialized rows. Only the template store composes those rows with the decoder.
+const sessionIndex = "src/session-index.ts";
+const runtimeImports = new Map();
+for (const { from, to, kind } of edges) {
+  if (kind === "type") continue;
+  if (!runtimeImports.has(from)) runtimeImports.set(from, []);
+  runtimeImports.get(from).push(to);
+}
+const visited = new Set([sessionIndex]);
+const paths = [[sessionIndex]];
+for (const path of paths) {
+  const file = path.at(-1);
+  if (file === "src/templates.ts") {
+    console.error(
+      `source boundary: the directory reaches the template decoder through ${path.join(" -> ")}. Compose decoding in the template store.`,
+    );
+    process.exitCode = 1;
+    break;
+  }
+  for (const target of runtimeImports.get(file) ?? []) {
+    if (visited.has(target)) continue;
+    visited.add(target);
+    paths.push([...path, target]);
+  }
+}
+
 for (const cycle of dependencyCycles(files, edges, true)) {
   console.error(`source boundary: dependency cycle among ${cycle.join(", ")}.`);
   process.exitCode = 1;

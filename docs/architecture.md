@@ -36,7 +36,8 @@ modules (`approval-rules.ts`, `identity.ts`, `image.ts`, `protocol.ts`, `said.ts
 client state and the Worker. Lint checks static imports, re-exports and literal dynamic imports, resolves Exact's
 source mounts, and allows one-way TypeScript type-only references across the runtime boundary. The same graph
 algorithm rejects dependency cycles among project source modules, including cycles through type-only imports. The Worker, app fixture server and Exact build launcher
-have their own runtime dependencies.
+have their own runtime dependencies. The workspace directory stores serialized template rows. The template store
+owns decoding, and lint rejects runtime import paths from the directory to the template implementation.
 
 The app entry point composes the shared workspace session in `app/session.ts` and the feature data sources. The workspace session owns sockets,
 pending commands and page requests. It passes command and snapshot capabilities into individual data sources. Lint
