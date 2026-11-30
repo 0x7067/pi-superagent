@@ -26,6 +26,11 @@ Pass a Git revision to reproduce an earlier inventory. Computed keys and SQL sta
 they can be read statically. Runtime binding targets and state passed through other storage adapters are covered
 by the ownership descriptions below.
 
+Run `node scripts/architecture-worker-state.mjs --check` to check the committed inventory. The script check in
+CI rejects duplicate statically resolved task names and duplicate document kind and scope pairs in the same
+address space. A document family has its own address space with a family key. A statically resolved schema version
+must be a positive integer. The inventory reports explicit migration hooks for tasks and documents.
+
 The app runtime accesses code under `src/` through the host-independent shared
 modules (`approval-rules.ts`, `identity.ts`, `image.ts`, `protocol.ts`, `said.ts` and `teaching-policy.ts`) or `src/client/`. The shared modules stay independent of
 client state and the Worker. Lint checks static imports, re-exports and literal dynamic imports, resolves Exact's
