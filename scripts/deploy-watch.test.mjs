@@ -5,7 +5,9 @@ import { test } from "node:test";
 
 const tag = "eb43ea75451c";
 
-if (process.env.DEPLOY_WATCH_TEST_CLOCK === "1") {
+const stalled = process.env.DEPLOY_WATCH_TEST_CLOCK;
+
+if (stalled !== undefined) {
   const require = createRequire(import.meta.url);
   const timers = require("node:timers/promises");
   const commands = require("node:child_process");
@@ -29,7 +31,8 @@ if (process.env.DEPLOY_WATCH_TEST_CLOCK === "1") {
         const workflow = args[args.indexOf("--workflow") + 1];
         assert.ok(workflow === "ci.yml" || workflow === "deploy.yml");
         const ci = workflow === "ci.yml";
-        const completed = now >= (ci ? ciFinished : deployFinished);
+        const phase = ci ? "CI" : "deploy";
+        const completed = stalled !== phase && now >= (ci ? ciFinished : deployFinished);
         return JSON.stringify([
           {
             event: ci ? "push" : "workflow_run",
@@ -57,7 +60,7 @@ if (process.env.DEPLOY_WATCH_TEST_CLOCK === "1") {
   globalThis.WebSocket = class {
     addEventListener(event, callback) {
       if (event !== "message") return;
-      const version = now >= sessionUpdated ? tag : "old-release";
+      const version = stalled !== "session" && now >= sessionUpdated ? tag : "old-release";
       queueMicrotask(() =>
         callback({
           data: JSON.stringify({ type: "session.snapshot", session: { version } }),
@@ -68,8 +71,8 @@ if (process.env.DEPLOY_WATCH_TEST_CLOCK === "1") {
   };
   syncBuiltinESMExports();
 } else {
-  test("the deployment watcher gives CI, deploy and session updates separate windows", () => {
-    const result = spawnSync(
+  const watch = (scenario) =>
+    spawnSync(
       process.execPath,
       ["--import", import.meta.filename, "scripts/deploy-watch.mjs", tag],
       {
@@ -78,17 +81,31 @@ if (process.env.DEPLOY_WATCH_TEST_CLOCK === "1") {
         timeout: 5_000,
         env: {
           ...process.env,
-          DEPLOY_WATCH_TEST_CLOCK: "1",
+          DEPLOY_WATCH_TEST_CLOCK: scenario,
           CLOUDFLARE_API_TOKEN: "",
           PI_SUPERAGENT_TOKEN: "test-token",
         },
       },
     );
 
+  test("the deployment watcher gives CI, deploy and session updates separate windows", () => {
+    const result = watch("success");
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);
     assert.match(result.stdout, /CI: completed/);
     assert.match(result.stdout, /deploy: completed/);
     assert.match(result.stdout, new RegExp(`live: ${tag} serves 100% of traffic`));
     assert.match(result.stdout, new RegExp(`session: runs ${tag}`));
   });
+
+  for (const [phase, timeoutMessage] of [
+    ["CI", /CI still in_progress after 60 minutes/u],
+    ["deploy", /deploy still in_progress after 30 minutes/u],
+    ["session", /session still runs old-release/u],
+  ]) {
+    test(`the deployment watcher times out when ${phase} remains pending`, () => {
+      const result = watch(phase);
+      assert.equal(result.status, 1, result.error?.message ?? result.stdout);
+      assert.match(result.stderr, timeoutMessage);
+    });
+  }
 }
