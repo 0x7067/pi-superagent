@@ -61,9 +61,10 @@ import {
   repoSessionName,
   type WorkspaceId,
   type WorkspaceSelector,
-  RETIRED_INSTANCE_PREFIX,
   retiredInstanceFromSessionName,
+  retiredInstanceSessionName,
   workspaceFromSessionName,
+  workspaceSessionName,
 } from "./workspaces.ts";
 import { readSettings, settingsSummary } from "./settings.ts";
 import { purgeRetiredWorkBeforeOpen, retireWorkItems } from "./retired-work.ts";
@@ -255,10 +256,10 @@ export class Session extends DurableObject<SessionEnv> {
 
   get #index() {
     if (this.#workspace !== undefined)
-      return this.env.SESSION_INDEX.getByName(`workspace:${this.#workspace}`);
+      return this.env.SESSION_INDEX.getByName(workspaceSessionName(this.#workspace));
     // A retired instance's own index held its GitHub App's credentials and its model sign-ins; its erasure empties it.
     if (this.#retiredInstance !== undefined)
-      return this.env.SESSION_INDEX.getByName(`${RETIRED_INSTANCE_PREFIX}${this.#retiredInstance}`);
+      return this.env.SESSION_INDEX.getByName(retiredInstanceSessionName(this.#retiredInstance));
     return sessionIndex(this.env);
   }
 
