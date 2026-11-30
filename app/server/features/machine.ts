@@ -74,7 +74,7 @@ async function machineAnswer(request: Request, path: string, workspace: string):
     // s-machine-partial: the reset could not write one saved skill back, and one command server did not answer.
     return json(
       mode.scenario === "s-machine-partial"
-        ? { ok: true, unrestored: ["weekly-summary"], serversDown: ["linear"] }
+        ? { ok: true, unrestored: ["weekly-summary"], serversDown: ["Linear workspace tools"] }
         : { ok: true },
     );
   }

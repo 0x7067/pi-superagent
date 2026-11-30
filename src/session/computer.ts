@@ -19,7 +19,7 @@ const computerLine = (
   const servers =
     serversDown.length === 0
       ? ""
-      : ` These MCP servers added by command did not answer once started again, and need fixing or adding again: ${serversDown.join(", ")}.`;
+      : ` No response after reset from ${serversDown.join(", ")}. Try Refresh tools in Connect apps. If it still fails, fix or re-add the connector.`;
   return `The computer was reset by ${by}: it was erased, files and installed tools included, and ${skills}.${servers}`;
 };
 
