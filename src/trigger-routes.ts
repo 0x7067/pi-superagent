@@ -2,14 +2,20 @@ import { noStoreJson as reply } from "./http-response.ts";
 import { boundedText } from "./bounded-body.ts";
 import { findWorkspaceSession, type WorkspaceLookupEnv } from "./workspace-session.ts";
 import type { Session } from "./session.ts";
-import { BACKLOG_RETRY_SECONDS, MAX_TRIGGER_PAYLOAD_BYTES } from "./triggers.ts";
-import { SLACK_EVENTS_HOOK, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
+import { SLACK_EVENTS_HOOK } from "./trigger-path.ts";
+import type { SlackEventOutcome, SlackRequest } from "./slack.ts";
 import { reportError } from "./worker-log.ts";
 
 /**
  * The HTTP side of event triggers: the public route a sender calls, and the signed-in route a person manages a
  * workspace's triggers through. The Session holds the triggers; these only find the workspace and shape the answer.
  */
+
+/** The largest body a call may post; a bigger one is refused with 413, never cut. */
+export const MAX_TRIGGER_PAYLOAD_BYTES = 64 * 1024;
+
+/** How long a sender refused for a full backlog is asked to wait before it retries. */
+export const BACKLOG_RETRY_SECONDS = 60;
 
 /**
  * The public path a trigger's calls take: `/api/hooks/<id>`, with `?workspace=<uuid>` for a workspace a person

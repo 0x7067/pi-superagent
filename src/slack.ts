@@ -59,8 +59,6 @@ import { reportError } from "./worker-log.ts";
 /** The tools a Slack thread's bot has: ending a check without an answer, and reading a public web page. */
 export const SLACK_THREAD_TOOLS: readonly string[] = ["reply", "nothing_to_report", "fetch_url"];
 
-/** The path segment of the events URL under `/api/hooks/`. A trigger's id is `<n>-<hex>`, so it never collides. */
-export const SLACK_EVENTS_HOOK = "slack";
 /** Slack's own bound: a request whose timestamp is further than five minutes from now may be a replay. */
 export const MAX_SLACK_SKEW_SECONDS = 5 * 60;
 /** `chat.postMessage` takes up to 12,000 characters of `markdown_text`; a longer answer is cut, and the cut is said. */

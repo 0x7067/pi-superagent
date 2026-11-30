@@ -90,13 +90,9 @@ import {
 import { Library, LIBRARY_KIND, type PageStore } from "./pages.ts";
 import { sqlitePageStore } from "./pages-store.ts";
 import { ScheduledList } from "./schedule.ts";
+import { SLACK_EVENTS_HOOK } from "./trigger-path.ts";
 import { type EventOutcome, type TriggerEvent } from "./triggers.ts";
-import {
-  receiveSlackEvent,
-  SLACK_EVENTS_HOOK,
-  type SlackEventOutcome,
-  type SlackRequest,
-} from "./slack.ts";
+import { receiveSlackEvent, type SlackEventOutcome, type SlackRequest } from "./slack.ts";
 import { OutsideReach } from "./reach.ts";
 import { secretBox } from "./secrets.ts";
 import { type DemonstrationInput, type DemonstrationResult } from "./teach.ts";
