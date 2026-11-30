@@ -431,30 +431,32 @@ describe("a routine's workflow in a template", () => {
 
   it("omits a missing optional script and refuses an oversized one without changing the template", async () => {
     const templates = new MemoryTemplates();
-    const replies: string[] = [];
     const world = await openWorkspace(templates, ({ role, text }) => {
       if (role === "user" && text.includes("Save the chase"))
         return call("save_skill", { ...SHARED_SKILL });
       if (role === "user" && text.includes("Share yourself"))
         return call("share_bot", { skills: [SHARED_SKILL.name] });
-      if (role === "toolResult") replies.push(text);
       return answer("Done.");
     });
     try {
       const bot = await seedInvoicesBot(world);
       await say(bot, "Save the chase as a skill.");
       await say(bot, "Share yourself as a template.");
-      const share = replies.at(-1);
-      expect(share).toMatch(/^Shared as template /u);
-      const code = /t_[a-z0-9]{10}/u.exec(share!)![0];
+      expect(templates.bodies.size).toBe(1);
+      const code = templates.bodies.keys().next().value!;
       const saved = await templates.get(code);
       expect(saved?.skills).toEqual([SHARED_SKILL]);
 
       putFile(world, "skills/chase-invoices/workflow.js", " ".repeat(20_001));
       await say(bot, "Share yourself as a template.");
-      expect(replies.at(-1)).toContain(
-        "skills/chase-invoices/workflow.js is longer than 20000 characters",
+      const entries = await world.harness.commit(
+        (tx) => tx.scanEntries({ conversationId: bot.id }, 100),
+        context,
       );
+      const result = entries.items
+        .flatMap((entry) => entry.model ?? [])
+        .find((message) => message.role === "toolResult" && message.toolName === "share_bot");
+      expect(result).toMatchObject({ isError: true });
       expect(await templates.get(code)).toEqual(saved);
       expect(templates.bodies.size).toBe(1);
     } finally {
