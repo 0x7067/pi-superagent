@@ -119,7 +119,7 @@ component MachineScreen
         if machineServersDown != ""
           column gap=4 role="alert" font-size=13 color="signal.wait" testId="machine-servers-down-row"
             row gap=4 flex-wrap="wrap"
-              text "MCP servers that did not answer"
+              text "No response from"
               text machineServersDown font-weight=600 overflow-wrap="anywhere" testId="machine-servers-down"
             text "Try Refresh tools in Connect apps."
         column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-disk"
