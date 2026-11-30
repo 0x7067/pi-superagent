@@ -18,6 +18,7 @@ import {
   type TextLineReader,
 } from "@earendil-works/pi-durable/env";
 import type { SandboxExecOptions, SandboxExecResult, SandboxPort } from "./port.ts";
+import { resolvePosixPath, shellQuote } from "./posix.ts";
 
 /** Where temporary directories go on a sandbox: its own `/tmp`, which every sandbox image has. */
 const TEMP_ROOT = "/tmp";
@@ -55,21 +56,7 @@ const realClock: WaitClock = {
 const notSupported = <T>(operation: string, path?: string): Result<T, FileError> =>
   err(new FileError("not_supported", `${operation} is not supported in a remote sandbox`, path));
 
-/** POSIX path resolution: `.` and `..` folded, no trailing slash. */
-export function resolvePosixPath(cwd: string, path: string): string {
-  const parts: string[] = [];
-  for (const part of (path.startsWith("/") ? path : `${cwd}/${path}`).split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === "..") parts.pop();
-    else parts.push(part);
-  }
-  return `/${parts.join("/")}`;
-}
-
 const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
-
-/** Quotes one word for `sh`. */
-export const shellQuote = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 
 /**
  * A pi-durable execution environment over a remote sandbox. It implements what the coding tools use (read, write,

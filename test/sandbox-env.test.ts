@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { describe, expect, it } from "vitest";
-import { resolvePosixPath, SandboxExecutionEnv, type WaitClock } from "../src/sandbox/env.ts";
+import { SandboxExecutionEnv, type WaitClock } from "../src/sandbox/env.ts";
+import { resolvePosixPath } from "../src/sandbox/posix.ts";
 import type { SandboxExecResult } from "../src/sandbox/port.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 
