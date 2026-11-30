@@ -24,6 +24,7 @@ import {
   MCP_BRIDGE_PATH,
   mcpRegistry,
   mcpToolName,
+  relaunchCommandServers,
   renderMcpServers,
   sdkMcpPort,
   startCommandServer,
@@ -717,4 +718,39 @@ it("does not treat a foreign listener as the new command bridge", async () => {
   ).rejects.toThrow("The command did not start a server");
   const response = await computer.servers!.fetch(8700, new Request("http://localhost:8700/"));
   expect(await response.text()).toBe("foreign");
+});
+
+it("refreshes a saved command connector after a reset probe times out", async () => {
+  const world = await openWorkspace();
+  try {
+    const installed = await appsOperation(world.host, {
+      op: "add-mcp",
+      input: { name: "Delayed", command: "node delayed.mjs" },
+      by: "ada",
+    });
+    if (!installed.ok) throw new Error(installed.error);
+    const id = installed.view.mcp[0]!.id;
+    const computer = world.host.computer!()!;
+    await computer.destroy("reset in a test");
+    const saved = serversOf(await readApps(world.harness, context), CATALOG);
+    const mcp = world.host.mcpPort();
+    expect(
+      await relaunchCommandServers(
+        computer,
+        saved,
+        {
+          ...mcp,
+          list: async () => {
+            throw new Error("The package is still installing");
+          },
+        },
+        async () => {},
+      ),
+    ).toEqual(["delayed"]);
+
+    const refreshed = await appsOperation(world.host, { op: "refresh-mcp", id });
+    expect(refreshed.ok && refreshed.view.mcp[0]?.tools).toEqual(["search"]);
+  } finally {
+    await world.harness.close(context);
+  }
 });
