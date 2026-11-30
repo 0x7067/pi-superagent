@@ -121,7 +121,7 @@ component MachineScreen
             row gap=4 flex-wrap="wrap"
               text "No response from"
               text machineServersDown font-weight=600 overflow-wrap="anywhere" testId="machine-servers-down"
-            text "Try Refresh tools in Connect apps."
+            text "Try Refresh tools in Connect apps. If it still fails, fix or re-add the connector."
         column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-disk"
           text "Disk" font-size=12 font-weight=600 color="text.secondary"
           match machineDisk

@@ -37,8 +37,10 @@ export async function restoreComputer(
   }
   let serversDown: readonly string[] = [];
   try {
-    const servers = serversOf(await readApps(harness, context), CATALOG);
-    serversDown = await relaunchCommandServers(computer, servers, mcp, wait);
+    const apps = await readApps(harness, context);
+    const titles = new Map(apps.map(({ id, title }) => [id, title]));
+    const failed = await relaunchCommandServers(computer, serversOf(apps, CATALOG), mcp, wait);
+    serversDown = failed.map((id) => titles.get(id) ?? id);
   } catch (error) {
     report("Starting the command servers again after a reset failed", error);
     serversDown = ["the MCP servers added by command"];

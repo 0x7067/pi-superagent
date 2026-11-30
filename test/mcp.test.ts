@@ -18,13 +18,13 @@ import { describe, expect, it } from "vitest";
 import { addConnector } from "../src/app-actions.ts";
 import { Apps, readApps, serversOf } from "../src/apps.ts";
 import { CATALOG } from "../src/catalog.ts";
+import { restoreComputer } from "../src/computer-restore.ts";
 import { createConnectorExtension, readSigners, signingFetch } from "../src/connectors.ts";
 import {
   computerMcpFetch,
   MCP_BRIDGE_PATH,
   mcpRegistry,
   mcpToolName,
-  relaunchCommandServers,
   renderMcpServers,
   sdkMcpPort,
   startCommandServer,
@@ -732,21 +732,24 @@ it("refreshes a saved command connector after a reset probe times out", async ()
     const id = installed.view.mcp[0]!.id;
     const computer = world.host.computer!()!;
     await computer.destroy("reset in a test");
-    const saved = serversOf(await readApps(world.harness, context), CATALOG);
     const mcp = world.host.mcpPort();
     expect(
-      await relaunchCommandServers(
+      await restoreComputer(
+        world.harness,
         computer,
-        saved,
+        context,
         {
           ...mcp,
           list: async () => {
             throw new Error("The package is still installing");
           },
         },
+        (message, error) => {
+          throw new Error(message, { cause: error });
+        },
         async () => {},
       ),
-    ).toEqual(["delayed"]);
+    ).toEqual({ serversDown: ["Delayed"] });
 
     const refreshed = await appsOperation(world.host, { op: "refresh-mcp", id });
     expect(refreshed.ok && refreshed.view.mcp[0]?.tools).toEqual(["search"]);

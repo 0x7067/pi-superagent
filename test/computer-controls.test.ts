@@ -480,7 +480,7 @@ describe("Recover and Reset of the computer", () => {
       async () => {},
     );
 
-    expect(down).toEqual(["local", "slow"]);
+    expect(down).toEqual(["mcp_local", "mcp_slow"]);
     expect(await computer.servers!.listening()).toContain(8703);
     // A bridge that never listened within its window is not asked: it is named at once.
     expect(asked).toEqual(["http://localhost:8701/mcp", "http://localhost:8703/mcp"]);

@@ -19,7 +19,7 @@ const computerLine = (
   const servers =
     serversDown.length === 0
       ? ""
-      : ` No response after reset from ${serversDown.join(", ")}. Try Refresh tools in Connect apps.`;
+      : ` No response after reset from ${serversDown.join(", ")}. Try Refresh tools in Connect apps. If it still fails, fix or re-add the connector.`;
   return `The computer was reset by ${by}: it was erased, files and installed tools included, and ${skills}.${servers}`;
 };
 

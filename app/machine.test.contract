@@ -147,7 +147,7 @@ test "a reset that could not put everything back names the skills and servers to
   request GET "/test/received/machine.reset/1"
   // The reset names, by name, the skill it could not write back and the server that did not answer.
   expect text "machine-unrestored" == "weekly-summary"
-  expect text "machine-servers-down" == "linear"
+  expect text "machine-servers-down" == "Linear workspace tools"
   expect text "machine-disk-used" == "200.0 MB of 10.0 GB used · 2%"
 
 test "a reset's outcome stays with its sheet: opening the sheet again starts from that computer alone"

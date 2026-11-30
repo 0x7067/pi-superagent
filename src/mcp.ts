@@ -599,7 +599,7 @@ async function launchBridge(
  * Computer → Reset): their bridges went with its files, and the servers stay the workspace's. Each command runs as it
  * did when its server was added, so one that fetches its package (`npx -y …`) fetches it again, and one that needs a
  * file the reset erased does not start. Each is then asked for its tools, as adding it did, all at once and each within
- * the start window adding one has: names the servers that did not answer in time so their tools can be refreshed.
+ * the start window adding one has: returns the app IDs whose servers did not answer in time so the caller can name them.
  */
 export async function relaunchCommandServers(
   computer: SandboxPort,
@@ -612,24 +612,24 @@ export async function relaunchCommandServers(
     const port = server.transport === "command" ? computerPort(new URL(server.url)) : undefined;
     return port === undefined || server.command === undefined
       ? []
-      : [{ id: server.id, name: server.name, port, command: server.command, url: server.url }];
+      : [{ id: server.id, port, command: server.command, url: server.url }];
   });
   if (commands.length === 0) return [];
-  if (host === undefined) return commands.map(({ name }) => name);
+  if (host === undefined) return commands.map(({ id }) => id);
   const down: string[] = [];
   const launched: typeof commands = [];
   for (const server of commands) {
     const owner = commandServerOwner(server.id);
     try {
       if (!(await host.reserve(owner, server.port))) {
-        down.push(server.name);
+        down.push(server.id);
         continue;
       }
       await launchBridge(computer, host, server.id, server.port, server.command);
       launched.push(server);
     } catch {
       await host.release(owner);
-      down.push(server.name);
+      down.push(server.id);
     }
   }
   // All at once, each in the start window adding one gives it: a bridge that listens by then is asked for its tools,
@@ -655,7 +655,7 @@ export async function relaunchCommandServers(
   // A saved bridge may still be installing its command's package. Report the missed deadline and keep the
   // reservation so a later Refresh can reach it.
   launched.forEach((server, at) => {
-    if (!answered[at]) down.push(server.name);
+    if (!answered[at]) down.push(server.id);
   });
   return down;
 }
