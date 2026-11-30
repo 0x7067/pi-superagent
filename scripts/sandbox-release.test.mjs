@@ -46,6 +46,7 @@ function fixture(t) {
   write(configPath, JSON.stringify(manifest));
   write(worker + "/index.js", "export default 1;");
   write(worker + "/chunk.js", "export const value = 1;");
+  write(worker + "/chunk.js.map", '{"version":3,"sources":["src/sandbox/initial.ts"]}');
   write("dist-sandboxes/client/data.bin", Buffer.from([0, 1, 2]));
   write("browser/Dockerfile", "FROM scratch\n");
   write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n");
@@ -63,6 +64,7 @@ test("the sandbox release follows the selected bundle, assets, and effective con
 
   write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n# agent-only dependency change\n");
   write("dist-sandboxes/other-worker/wrangler.json", "{}");
+  write(worker + "/.vite/manifest.json", '{"path":"/another/checkout/module.js"}');
   write(
     configPath,
     JSON.stringify({
@@ -77,6 +79,9 @@ test("the sandbox release follows the selected bundle, assets, and effective con
   write(worker + "/chunk.js", "export const value = 2;");
   assert.notEqual(await tag(), initial);
   write(worker + "/chunk.js", "export const value = 1;");
+  write(worker + "/chunk.js.map", '{"version":3,"sources":["src/sandboxes.ts"]}');
+  assert.notEqual(await tag(), initial);
+  write(worker + "/chunk.js.map", '{"version":3,"sources":["src/sandbox/initial.ts"]}');
   write("dist-sandboxes/client/data.bin", Buffer.from([0, 1, 3]));
   assert.notEqual(await tag(), initial);
   write("dist-sandboxes/client/data.bin", Buffer.from([0, 1, 2]));

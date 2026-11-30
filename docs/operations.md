@@ -105,18 +105,18 @@ pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                     
 pnpm sandboxes:deploy                                                                            # again: retires what the agent stopped binding
 ```
 
-`pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) tags the release with a digest of the built Worker,
-its static assets, its effective Wrangler configuration, and its browser image inputs. With `--pin`, the image's
-committed directory supplies its registry tag. Local deploys use the image's on-disk directory. A live version
-with the same release tag skips deployment once all container applications exist. The first run after changing
-the fingerprint format deploys once to record the new tag.
+`pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of
+the generated Worker modules, source maps, public assets, effective Wrangler configuration, and browser image
+tag. The build minifies module output and gives dependency sources stable names in source maps. Vite's build
+manifest stays out of the release digest. With `--pin`, the browser image comes from the committed `browser/`
+tree and the registry. When the live Worker carries that tag and its container application exists, the deploy
+skips the upload.
 
 Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
 `CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that
-commit. It builds an image only when its directory (`sandbox/`, `browser/`) changed: `scripts/pin-sandbox-image.mjs`
-tags each image with its directory's git tree hash and points the sandbox Worker's deploy at the pushed images by
-digest. Only that build needs Docker, so it runs on a virtual
-machine (`denguinho-vm`) and only then; the deploy itself runs in the CI image. Secrets still go up by hand.
+commit. It builds the browser image when the registry lacks the tag for the committed `browser/` tree.
+`scripts/pin-sandbox-image.mjs` points the sandbox Worker deploy at the pushed image by digest. Only the image build needs Docker, so it runs
+on the `denguinho-vm` virtual machine. The deploy runs in the CI image. Secrets still go up by hand.
 
 A deploy proves itself before it stays. The workflow tags the version with its commit, then asks the new version
 for the session list, which names the tag it runs (`version`), and opens the repository's session. When either

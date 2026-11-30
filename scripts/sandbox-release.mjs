@@ -79,6 +79,8 @@ function sortObjectKeys(_key, value) {
 export async function sandboxReleaseTag(build, pinImages) {
   const { root, output, configPath, config, worker, assets } = build;
   const files = new Set(buildFiles(worker));
+  // Vite uses this manifest during the build. Wrangler does not upload it with the Worker.
+  files.delete(join(worker, ".vite", "manifest.json"));
   if (assets !== undefined) for (const file of buildFiles(assets)) files.add(file);
 
   // The Vite plugin records where it read the source config. Neither path is deployed.
