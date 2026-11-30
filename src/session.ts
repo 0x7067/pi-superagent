@@ -152,7 +152,6 @@ const deviceIssuedAt = (request: Request): number | undefined => {
   return request.headers.has(DEVICE_ISSUED_HEADER) && Number.isFinite(value) ? value : undefined;
 };
 
-/** While work can run, the alarm stays this far ahead, so an evicted instance is woken to resume it. */
 /** The cards waiting for the person in an activity graph: the parked calls the app's Needs you lists. */
 const waitingCards = (graph: ActivityGraph): number =>
   Object.values(graph.tasks).filter((task) => task.approval !== undefined).length;
@@ -210,8 +209,8 @@ export class Session extends DurableObject<SessionEnv> {
    * shows it without opening each one.
    */
   readonly #waiting = { cards: 0, forms: 0 };
-  #waitingReported: number | undefined;
-  #waitingWrite: Promise<unknown> = Promise.resolve();
+  #waitingDelivered: number | undefined;
+  #waitingWrite: Promise<void> = Promise.resolve();
   /** Instructions waiting for their time, by schedule id; kept current from the commits. */
   readonly #scheduled = new ScheduledList();
   readonly #alarm = new SessionAlarm(this.ctx.storage, {
@@ -842,14 +841,23 @@ export class Session extends DurableObject<SessionEnv> {
   /** Counts what waits for the person, and tells a person's workspace directory when the sum changed. */
   #countWaiting(kind: "cards" | "forms", count: number): void {
     this.#waiting[kind] = count;
+    void this.#reportWaiting();
+  }
+
+  #reportWaiting(): Promise<void> {
     const workspace = this.#workspace;
-    const pending = this.#waiting.cards + this.#waiting.forms;
-    if (workspace === undefined || pending === this.#waitingReported) return;
-    this.#waitingReported = pending;
-    // One write at a time, in the order the counts came, so the directory ends on the last one.
+    if (workspace === undefined) return this.#waitingWrite;
+    // Read the current count when the previous write finishes, and remember it only on success.
     this.#waitingWrite = this.#waitingWrite
-      .then(() => workspaceDirectory(this.env).setWorkspacePending(workspace, pending))
+      .then(async () => {
+        if (this.#erased || this.#deletionBegun) return;
+        const pending = this.#waiting.cards + this.#waiting.forms;
+        if (pending === this.#waitingDelivered) return;
+        await workspaceDirectory(this.env).setWorkspacePending(workspace, pending);
+        this.#waitingDelivered = pending;
+      })
       .catch((error: unknown) => reportError("Reporting what waits for the person failed", error));
+    return this.#waitingWrite;
   }
 
   /** Where the session's title is kept: a person's workspace keeps it in the directory its person's list reads. */
@@ -1318,6 +1326,8 @@ export class Session extends DurableObject<SessionEnv> {
     // Alarms are at-least-once, and `onWake` repeats no unchanged wake: an early or spurious alarm would otherwise
     // leave the heartbeat armed with nothing to do. `wake()` already counts the work `resume()` made runnable.
     await this.#alarm.arm(this.#harness.wake());
+    // Repair a failed directory write on the next normal wake, even when the count stays the same.
+    await this.#reportWaiting();
   }
 
   override async webSocketMessage(socket: WebSocket, message: WSMessage): Promise<void> {
