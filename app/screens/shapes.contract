@@ -535,12 +535,16 @@ shape AppItem
 // The workspace's computer as Settings → Computer shows it (src/computer-route.ts): its disk in words, the action under
 // way ("recover", "reset" or ""), what the last action did, and what a reset could not put back: the saved skills and
 // the command MCP servers, each a list of names.
-shape Machine
-  ok: bool
-  error: string
+shape DiskDisplay
   used: string
   total: string
   percent: number
+  almostFull: bool
+
+shape Machine
+  ok: bool
+  error: string
+  disk: option<DiskDisplay>
   running: string
   notice: string
   unrestored: string

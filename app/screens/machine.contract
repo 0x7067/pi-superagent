@@ -1,5 +1,5 @@
 use SheetHeader from "./parts.contract"
-use Laptop, LaptopLink, Machine, Mono, routeView from "./shapes.contract"
+use DiskDisplay, Laptop, LaptopLink, Machine, Mono, routeView from "./shapes.contract"
 
 members App
   // Whether this Mac runs the laptop connector, and for which workspace: it reconnects at every launch until turned off.
@@ -7,9 +7,7 @@ members App
   state laptopScope = "" persist
   // Settings → Computer: its disk, the action under way, what the last one did, and the one a person is confirming.
   state machineError = ""
-  state machineUsed = ""
-  state machineTotal = ""
-  state machinePercent = 0
+  state machineDisk: option<DiskDisplay> = none
   state machineRunning = ""
   state machineNotice = ""
   state machineUnrestored = ""
@@ -34,9 +32,7 @@ members App
     machineNotice = ""
     machineUnrestored = ""
     machineServersDown = ""
-    machineUsed = ""
-    machineTotal = ""
-    machinePercent = 0
+    machineDisk = none
     machineRunning = ""
     machineLaptops = []
     if not pending(machineRead)
@@ -51,10 +47,7 @@ members App
         machineError = r.ok ? "" : r.error
         machineRunning = r.running
         machineLaptops = r.laptops
-        if r.used != ""
-          machineUsed = r.used
-          machineTotal = r.total
-          machinePercent = r.percent
+        machineDisk = match r.disk { case some(d) => some(d), case none => machineDisk }
         if r.notice != ""
           machineNotice = r.notice
       case none
@@ -79,10 +72,7 @@ members App
       case some(r)
         machineError = r.ok ? "" : r.error
         machineRunning = r.running
-        if r.used != ""
-          machineUsed = r.used
-          machineTotal = r.total
-          machinePercent = r.percent
+        machineDisk = match r.disk { case some(d) => some(d), case none => machineDisk }
         if r.notice != ""
           machineNotice = r.notice
         machineUnrestored = r.unrestored
@@ -105,13 +95,11 @@ component MachineScreen
     machineError: string
     machineLaptops: Laptop[]
     machineNotice: string
-    machinePercent: number
+    machineDisk: option<DiskDisplay>
     machineReadPending: bool
     machineRunning: string
     machineServersDown: string
-    machineTotal: string
     machineUnrestored: string
-    machineUsed: string
     scopeId: string
     toggleLaptop: action
   view
@@ -134,14 +122,15 @@ component MachineScreen
             text machineServersDown font-weight=600 overflow-wrap="anywhere" testId="machine-servers-down"
         column gap=8 padding="10px 12px" border-radius="radius.card" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-disk"
           text "Disk" font-size=12 font-weight=600 color="text.secondary"
-          if machineUsed != ""
-            text `${machineUsed} of ${machineTotal} used · ${machinePercent}%` font-size=14 color="text.primary" testId="machine-disk-used"
-            row height=6 border-radius="radius.pill" background-color="surface.chip" overflow="hidden" aria-hidden=true
-              row height=6 width=`${machinePercent}%` border-radius="radius.pill" background-color=(machinePercent >= 90 ? "signal.wait" : "fill.accent")
-            if machinePercent >= 90
-              text "Almost full: your bot names the biggest files and folders in chat and offers to delete them. Nothing is deleted unless you say yes." font-size=13 color="signal.wait" testId="machine-disk-full"
-          else
-            text (machineReadPending ? "Reading the disk…" : "Not read.") font-size=13 color="text.tertiary" testId="machine-disk-unread"
+          match machineDisk
+            case some(d)
+              text `${d.used} of ${d.total} used · ${d.percent}%` font-size=14 color="text.primary" testId="machine-disk-used"
+              row height=6 border-radius="radius.pill" background-color="surface.chip" overflow="hidden" aria-hidden=true
+                row height=6 width=`${d.percent}%` border-radius="radius.pill" background-color=(d.almostFull ? "signal.wait" : "fill.accent")
+              if d.almostFull
+                text "Almost full: your bot names the biggest files and folders in chat and offers to delete them. Nothing is deleted unless you say yes." font-size=13 color="signal.wait" testId="machine-disk-full"
+            case none
+              text (machineReadPending ? "Reading the disk…" : "Not read.") font-size=13 color="text.tertiary" testId="machine-disk-unread"
         if machineRunning != ""
           text (machineRunning == "reset" ? "Resetting the computer…" : "Recovering the computer…") role="status" font-size=13 color="signal.wait" testId="machine-running"
         row gap=12 align-items="center" padding="10px 12px" border-radius="radius.row" background-color="surface.well" border-width=1 border-style="solid" border-color="line.hair" testId="machine-recover"
