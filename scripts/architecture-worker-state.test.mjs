@@ -53,12 +53,30 @@ function registerLocal(LOCAL_KEY: string, storage: DurableObjectStorage, names: 
 `,
   );
   git("add", "src");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--no-gpg-sign",
+    "-qm",
+    "fixture",
+  );
   const revision = git("rev-parse", "HEAD").trim();
   writeFileSync(worker, "");
   writeFileSync(protocol, 'export const KINDS = { deliver: "wrong.current" } as const;\n');
   git("add", "src");
-  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "empty");
+  git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--no-gpg-sign",
+    "-qm",
+    "empty",
+  );
   writeFileSync(worker, "export const changed = true;");
   const inventory = (cwd) =>
     JSON.parse(
