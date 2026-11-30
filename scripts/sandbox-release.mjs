@@ -1,79 +1,101 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createReadStream, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
-import { unstable_readConfig } from "wrangler";
-import { sandboxLockfile } from "./sandbox-lockfile.mjs";
-import { importsOf, localImportTargets } from "./source-imports.mjs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-const CONFIG = "wrangler.sandboxes.jsonc";
 export const SANDBOX_BUILD_CONFIG = "vite.sandboxes.config.ts";
+const IMAGES = [{ key: "browser", dir: "browser", repository: "pi-superagent-browser" }];
 
-function runtimeInputs(root) {
-  const files = new Set();
-  const pending = [root];
-  while (pending.length > 0) {
-    const file = pending.pop();
-    if (files.has(file)) continue;
-    files.add(file);
-    if (!/\.[cm]?[jt]sx?$/u.test(file)) continue;
-    for (const { specifier, kind } of importsOf(file, readFileSync(file, "utf8"))) {
-      if (kind === "type") continue;
-      const targets = localImportTargets(file, specifier, {});
-      if (targets.length === 0) continue;
-      const target = targets.find((path) => statSync(path, { throwIfNoEntry: false })?.isFile());
-      if (target === undefined)
-        throw new Error(`Cannot fingerprint the sandbox build: ${file} imports ${specifier}`);
-      pending.push(target);
-    }
-  }
-  files.delete(root);
-  return [root, ...[...files].sort()];
+function inside(path, directory) {
+  const nested = relative(directory, path);
+  return nested !== "" && nested !== ".." && !nested.startsWith(".." + sep) && !isAbsolute(nested);
 }
 
-/** Git tree hashes of on-disk inputs. An isolated index leaves the person's staged work alone. */
-function workingTree(paths) {
-  const dir = mkdtempSync(join(tmpdir(), "sandbox-tree-"));
+/** Read the Worker Wrangler's Vite plugin just built, including its actual asset directory. */
+export function readSandboxBuild(root = process.cwd()) {
+  const output = resolve(root, "dist-sandboxes");
+  const redirect = resolve(root, ".wrangler/deploy/config.json");
+  const configPath = resolve(
+    dirname(redirect),
+    JSON.parse(readFileSync(redirect, "utf8")).configPath,
+  );
+  const worker = dirname(configPath);
+  if (basename(configPath) !== "wrangler.json" || dirname(worker) !== output) {
+    throw new Error("The Wrangler deploy redirect does not select a Worker in dist-sandboxes");
+  }
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  if (config.no_bundle !== true) {
+    throw new Error("The sandbox release requires the Vite build to set no_bundle");
+  }
+  const assets =
+    config.assets?.directory === undefined ? undefined : resolve(worker, config.assets.directory);
+  if (assets !== undefined && !inside(assets, output)) {
+    throw new Error("The sandbox assets directory must be within dist-sandboxes");
+  }
+  return { root, output, configPath, config, worker, assets };
+}
+
+/** Use the same image tree tags for the registry and the Worker release. */
+export function sandboxImages(root, pinned) {
+  const git = (args, env) => execFileSync("git", args, { cwd: root, env, encoding: "utf8" }).trim();
+  if (pinned)
+    return IMAGES.map((image) => ({ ...image, tag: git(["rev-parse", `HEAD:${image.dir}`]) }));
+
+  // A hand deploy builds the on-disk Docker context. Leave the person's Git index alone.
+  const temporary = mkdtempSync(join(tmpdir(), "sandbox-images-"));
   try {
-    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
-    const git = (...args) => execFileSync("git", args, { encoding: "utf8", env }).trim();
-    git("read-tree", "HEAD");
-    git("add", "--all", "--", ...paths);
-    const tree = git("write-tree");
-    return Object.fromEntries(paths.map((path) => [path, git("rev-parse", `${tree}:${path}`)]));
+    const env = { ...process.env, GIT_INDEX_FILE: join(temporary, "index") };
+    git(["read-tree", "HEAD"], env);
+    git(["add", "--all", "--", ...IMAGES.map(({ dir }) => dir)], env);
+    const tree = git(["write-tree"], env);
+    return IMAGES.map((image) => ({ ...image, tag: git(["rev-parse", `${tree}:${image.dir}`]) }));
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(temporary, { recursive: true, force: true });
   }
 }
 
-/** A release tag covers runtime source edges and the inputs supplied outside the module graph. */
-export function sandboxReleaseTag(name, pinImage, environment = process.env.CLOUDFLARE_ENV) {
-  const { main } = unstable_readConfig({ config: CONFIG, env: environment || undefined });
-  if (main === undefined) throw new Error(`${CONFIG} does not name a sandbox Worker entry point`);
-  const paths = [
-    ...runtimeInputs(relative(process.cwd(), main)),
-    CONFIG,
-    ...runtimeInputs(SANDBOX_BUILD_CONFIG),
-    "pnpm-lock.yaml",
-    ...(pinImage ? [] : ["browser"]),
-  ];
-  const inputs = workingTree([...new Set(paths)]);
-  inputs["pnpm-lock.yaml"] = execFileSync(
-    "git",
-    ["hash-object", "--path=pnpm-lock.yaml", "--stdin"],
-    {
-      input: sandboxLockfile(readFileSync("pnpm-lock.yaml", "utf8")),
-      encoding: "utf8",
-    },
-  ).trim();
-  if (pinImage)
-    inputs.browser = execFileSync("git", ["rev-parse", "HEAD:browser"], {
-      encoding: "utf8",
-    }).trim();
+function buildFiles(directory) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return buildFiles(path);
+    if (entry.isFile()) return [path];
+    throw new Error(`Unexpected sandbox build output: ${path}`);
+  });
+}
 
-  const digest = createHash("sha256");
-  digest.update(`${name}\0`);
-  for (const [path, hash] of Object.entries(inputs)) digest.update(`${path}\0${hash}\0`);
-  return digest.digest("hex").slice(0, 12);
+function sortObjectKeys(_key, value) {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, value[key]]),
+    );
+  }
+  return value;
+}
+
+/** Fingerprint the effective config, uploaded files, and container image identities. */
+export async function sandboxReleaseTag(build, pinImages) {
+  const { root, output, configPath, config, worker, assets } = build;
+  const files = new Set(buildFiles(worker));
+  if (assets !== undefined) for (const file of buildFiles(assets)) files.add(file);
+
+  // The Vite plugin records where it read the source config. Neither path is deployed.
+  const { configPath: _generated, userConfigPath: _source, ...effective } = config;
+  const release = createHash("sha256");
+  release.update(JSON.stringify(["config", effective], sortObjectKeys));
+
+  for (const file of [...files].sort()) {
+    if (file === configPath) continue;
+    const content = createHash("sha256");
+    for await (const bytes of createReadStream(file)) content.update(bytes);
+    release.update(
+      JSON.stringify([relative(output, file).split(sep).join("/"), content.digest("hex")]),
+    );
+  }
+  for (const { key, repository, tag } of sandboxImages(root, pinImages)) {
+    release.update(JSON.stringify(["image", key, repository, tag]));
+  }
+  return release.digest("hex").slice(0, 12);
 }

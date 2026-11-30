@@ -8,15 +8,13 @@
 //   --dry-run   build and compare, and say whether it would deploy, without deploying.
 // CLOUDFLARE_ENV=verify deploys the verification copy's sandboxes (pi-superagent-sandboxes-verify).
 //
-// The version is tagged with a digest of what the build reads: the same inputs give the same digest, so a live
-// version with that tag is already this build.
+// The release tag describes the built Worker, assets and container image inputs.
 import { execFileSync, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { SANDBOX_BUILD_CONFIG, sandboxReleaseTag } from "./sandbox-release.mjs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { readSandboxBuild, SANDBOX_BUILD_CONFIG, sandboxReleaseTag } from "./sandbox-release.mjs";
 
 const WRANGLER = resolve("node_modules/.bin/wrangler");
-const OUT = resolve("dist-sandboxes");
 const pin = process.argv.includes("--pin");
 const preview = process.argv.includes("--dry-run");
 
@@ -32,13 +30,10 @@ const run = (command, args, inherit = false, env = resolvedEnv) =>
 
 run(resolve("node_modules/.bin/vite"), ["build", "-c", SANDBOX_BUILD_CONFIG], true, process.env);
 
-const workerDir = readdirSync(OUT).find((name) => name !== "client");
-if (workerDir === undefined) throw new Error(`${OUT} holds no built Worker`);
-const configPath = join(OUT, workerDir, "wrangler.json");
-const config = JSON.parse(readFileSync(configPath, "utf8"));
-const name = config.name;
-
-const tag = sandboxReleaseTag(name, pin, _environment);
+const build = readSandboxBuild();
+const { configPath, config } = build;
+const { name } = config;
+const tag = await sandboxReleaseTag(build, pin);
 
 /** The versions the Worker serves; none before its first deploy, when wrangler finds no such Worker. */
 const liveVersions = () => {

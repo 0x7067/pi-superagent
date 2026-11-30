@@ -105,10 +105,11 @@ pnpm run deploy && pnpm exec wrangler secret bulk .dev.vars                     
 pnpm sandboxes:deploy                                                                            # again: retires what the agent stopped binding
 ```
 
-`pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) builds the sandbox Worker and tags it with a digest of what
-the build reads, as it is on disk: `src/sandboxes.ts`, `src/sandbox/`, its Wrangler and Vite configuration, the
-lockfile, `sandbox/` and `browser/` (with `--pin`, the committed directories, whose images the registry holds). When the live
-version carries that tag it deploys nothing, so running it on every deploy of the agent leaves the sandboxes alone unless they changed.
+`pnpm sandboxes:deploy` (`scripts/deploy-sandboxes.mjs`) tags the release with a digest of the built Worker,
+its static assets, its effective Wrangler configuration, and its browser image inputs. With `--pin`, the image's
+committed directory supplies its registry tag. Local deploys use the image's on-disk directory. A live version
+with the same release tag skips deployment once all container applications exist. The first run after changing
+the fingerprint format deploys once to record the new tag.
 
 Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
 `CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that
