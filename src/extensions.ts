@@ -25,6 +25,7 @@ import {
 } from "./approvals.ts";
 import { sha256Hex } from "./crypto.ts";
 import type { ApprovalCard } from "./protocol.ts";
+import { isRecord } from "./record.ts";
 import { enableBeforeLaptopTools } from "./laptop/tools.ts";
 
 /**
@@ -169,8 +170,7 @@ class Bridge extends RpcTarget {
   call(name: unknown, args: unknown): Promise<JsonValue> {
     if (typeof name !== "string") throw new Error("A tool's name is a string.");
     const input = args === undefined ? {} : (JSON.parse(JSON.stringify(args)) as unknown);
-    if (typeof input !== "object" || input === null || Array.isArray(input))
-      throw new Error(`The arguments of ${name} are one object.`);
+    if (!isRecord(input)) throw new Error(`The arguments of ${name} are one object.`);
     return this.#bridge.call(name, input as JsonObject);
   }
 }

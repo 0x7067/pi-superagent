@@ -1,5 +1,6 @@
 import { Marked, type Token, type Tokens } from "marked";
 import { botPost, turnOpener } from "./protocol.ts";
+import { isRecord } from "./record.ts";
 
 /**
  * What a chat's row in the sidebar says under its name: one line of the last thing its bot said, as Grok Bot's roster
@@ -139,6 +140,3 @@ const decodeEntities = (text: string): string =>
       return { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " }[lower] ?? whole;
     },
   );
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);

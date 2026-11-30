@@ -3,8 +3,8 @@ import { parseSync } from "vite";
 
 export const isSourceModule = (path) => /\.(?:[cm]?[jt]s|contract|forma)$/u.test(path);
 
-/** Inline TypeScript import types are AST nodes and do not appear in the parser's module summary. */
-function inlineTypeImports(program) {
+/** Imports inside expressions and types have their resolved string values on the AST. */
+function expressionImports(program, onComputedImport) {
   const imports = [];
   const pending = [program];
   while (pending.length > 0) {
@@ -14,6 +14,17 @@ function inlineTypeImports(program) {
     } else if (node !== null && typeof node === "object") {
       if (node.type === "TSImportType" && typeof node.source?.value === "string")
         imports.push({ specifier: node.source.value, kind: "type" });
+      if (node.type === "ImportExpression") {
+        const argument = node.source;
+        const specifier =
+          argument.type === "TemplateLiteral" && argument.expressions.length === 0
+            ? argument.quasis[0]?.value.cooked
+            : argument.type === "Literal"
+              ? argument.value
+              : undefined;
+        if (typeof specifier === "string") imports.push({ specifier, kind: "dynamic import" });
+        else onComputedImport?.(node.start);
+      }
       for (const child of Object.values(node)) pending.push(child);
     }
   }
@@ -21,7 +32,7 @@ function inlineTypeImports(program) {
 }
 
 /** Static module references, including inline import types, literal dynamic imports and Exact component imports. */
-export function importsOf(file, source) {
+export function importsOf(file, source, onComputedImport) {
   if (/\.(contract|forma)$/u.test(file))
     return [...source.matchAll(/^[\t ]*use[^\n]*? from ["']([^"']+)["']/gmu)].map((match) => ({
       specifier: match[1],
@@ -52,30 +63,34 @@ export function importsOf(file, source) {
           : [],
       ),
     ),
-    ...module.dynamicImports.flatMap(({ moduleRequest: { start, end } }) => {
-      const literal = /^(["'`])([^"'`]+)\1$/u.exec(source.slice(start, end));
-      return literal ? [{ specifier: literal[2], kind: "dynamic import" }] : [];
-    }),
-    ...(isTypeScript ? inlineTypeImports(parsed.program) : []),
+    ...expressionImports(parsed.program, onComputedImport),
   ];
+}
+
+/** Resolve the written path before applying Exact source mounts or inferring extensions. */
+export function localImportPath(file, specifier) {
+  const fromRoot = specifier.startsWith("/") && !specifier.startsWith("//");
+  if (!fromRoot && !specifier.startsWith(".")) return undefined;
+  const path = specifier.split("?")[0];
+  return fromRoot ? posix.normalize(path).slice(1) : posix.join(posix.dirname(file), path);
 }
 
 /** Possible tracked paths for a local import, relative to its importer or the bundler root. */
 export function localImportTargets(file, specifier, mounts, kind) {
-  const fromRoot = specifier.startsWith("/") && !specifier.startsWith("//");
-  if (!fromRoot && !specifier.startsWith(".")) return [];
-  const path = specifier.split("?")[0];
-  let target = fromRoot ? posix.normalize(path).slice(1) : posix.join(posix.dirname(file), path);
+  let target = localImportPath(file, specifier);
+  if (target === undefined) return [];
   if (file.startsWith("app/") && target.startsWith("app/")) {
     const [, mount, ...path] = target.split("/");
     if (Object.hasOwn(mounts, mount)) target = posix.join("app", mounts[mount], ...path);
   }
   const extension = posix.extname(target);
   const typeOnly = kind === "type";
-  if (typeOnly && /^\.[cm]?js$/u.test(extension)) {
+  if (/^\.[cm]?js$/u.test(extension)) {
     const base = target.slice(0, -extension.length);
     const typed = extension.replace(/js$/u, "ts");
-    return [base + typed, `${base}.d${typed}`, target];
+    const source = base + typed;
+    // TypeScript looks for types first. Vite prefers a real JavaScript file, then its TypeScript source.
+    return typeOnly ? [source, `${base}.d${typed}`, target] : [target, source];
   }
   if (extension !== "") return [target];
   return [

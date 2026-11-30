@@ -6,6 +6,7 @@ import {
   type ApprovalRulesSummary,
   MAX_APPROVAL_RULE_CHARACTERS,
 } from "./approval-rules.ts";
+import { isRecord } from "./record.ts";
 import type { SettingsSummary } from "./settings.ts";
 import {
   checkPromptImage,
@@ -1084,9 +1085,6 @@ export type ServerEvent =
     };
 
 export class InvalidClientCommand extends Error {}
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 const requireRequestId = (value: unknown): string => {
   if (typeof value !== "string" || value.length === 0 || value.length > MAX_REQUEST_ID_CHARACTERS) {

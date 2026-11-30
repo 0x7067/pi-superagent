@@ -8,6 +8,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import { parkedApproval, parkedAtGate } from "./approvals.ts";
 import { type ActivityGraph, type ActivityTask, type ApprovalCard, TASK_KIND } from "./protocol.ts";
+import { isRecord } from "./record.ts";
 import { Subagents } from "./subagents.ts";
 
 /** What the tagger reads of the session: a task's input, and the documents that say which conversation it serves. */
@@ -24,9 +25,6 @@ export interface ActivityReader {
 
 /** What the tagger adds to a task: the conversation it works for, and the work's name when that has no other. */
 type Tag = { readonly subject: number; readonly label?: string };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * The conversation a task works for, when the engine files it under another: a subagent's tasks under the one that

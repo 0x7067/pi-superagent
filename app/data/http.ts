@@ -1,5 +1,7 @@
 // What every HTTP source shares: the Worker's origin, a device token's header and a scope's API path.
 
+import { isRecord } from "../shared/record.ts";
+
 /** The Worker's origin: app.ts reads it from the build's settings, where only its own top-level consts can, and sets it
  * before any source runs. */
 export let origin = "https://backend.invalid";
@@ -49,9 +51,7 @@ export const blankless = (value: string): string | undefined =>
 export const recordOf = (json: string): Record<string, unknown> => {
   try {
     const value: unknown = JSON.parse(json);
-    return typeof value === "object" && value !== null && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {};
+    return isRecord(value) ? value : {};
   } catch {
     return {};
   }

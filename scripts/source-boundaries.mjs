@@ -3,7 +3,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { join, resolve } from "node:path";
 import { dependencyCycles } from "./source-cycles.mjs";
-import { importsOf, isSourceModule, localImportTargets } from "./source-imports.mjs";
+import {
+  importsOf,
+  isSourceModule,
+  localImportPath,
+  localImportTargets,
+} from "./source-imports.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
@@ -15,6 +20,7 @@ const shared = new Set([
   "src/identity.ts",
   "src/image.ts",
   "src/protocol.ts",
+  "src/record.ts",
   "src/said.ts",
   "src/teaching-policy.ts",
 ]);
@@ -40,7 +46,18 @@ for (const file of files) {
   const clientRuntime = app || isClient(file) || shared.has(file);
 
   const source = readFileSync(join(root, file), "utf8");
-  for (const { specifier, kind } of importsOf(file, source)) {
+  const productSource =
+    (file.startsWith("src/") || file.startsWith("app/")) && file !== "app/exact.mjs";
+  const onComputedImport = productSource
+    ? (offset) => {
+        const line = source.slice(0, offset).split("\n").length;
+        console.error(
+          `source boundary: ${file}:${line} uses a dynamic import without a literal specifier. The dependency graph needs the module path.`,
+        );
+        process.exitCode = 1;
+      }
+    : undefined;
+  for (const { specifier, kind } of importsOf(file, source, onComputedImport)) {
     const targets = localImportTargets(file, specifier, mounts, kind);
     const resolved = targets.find((path) => files.has(path));
     if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
@@ -55,6 +72,17 @@ for (const file of files) {
     if (!file.startsWith("app/") && target?.startsWith("app/")) {
       console.error(
         `source boundary: ${file} imports ${target}. App modules belong to Exact and its fixture.`,
+      );
+      process.exitCode = 1;
+      continue;
+    }
+    const written =
+      app && kind !== "Exact" && resolved !== undefined
+        ? localImportPath(file, specifier)
+        : undefined;
+    if (written !== undefined && !written.startsWith("app/")) {
+      console.error(
+        `source boundary: ${file} imports ${JSON.stringify(specifier)} outside the App. Use a configured Exact source mount.`,
       );
       process.exitCode = 1;
       continue;

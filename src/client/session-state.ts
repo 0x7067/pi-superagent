@@ -42,6 +42,7 @@ import {
   type VoiceNote,
   type FromPage,
 } from "../protocol.ts";
+import { isRecord } from "../record.ts";
 import type { SettingsSummary } from "../settings.ts";
 
 /** An image a message carries, as its entry stored it: its type, and its bytes in base64. */
@@ -749,6 +750,3 @@ function assistantText(content: readonly unknown[]): string {
     .filter(Boolean)
     .join("\n");
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);

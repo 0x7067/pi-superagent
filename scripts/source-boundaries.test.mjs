@@ -29,8 +29,9 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("app/app.json", JSON.stringify({ typescript: { sources: { shared: "../src" } } }));
   write("app/app.ts", 'import "./shared/client/view"; import "./session.ts";');
   write("app/session.ts", "export const sessionSources = () => ({});");
-  write("app/server/fixture.ts", 'import "../shared/worker.ts";');
+  write("app/server/fixture.ts", 'import "../../src/worker.ts";');
   write("app/data/computer.ts", 'import "../shared/teaching-policy.ts";');
+  write("app/data/view.ts", 'export type View = import("../shared/worker.ts").View;');
   write("src/teaching-policy.ts", "export const durationMs = 600_000;");
   write("src/client/view.ts", 'export { image } from "../protocol.ts";');
   write("src/protocol.ts", 'export { image } from "./image.ts";');
@@ -38,7 +39,12 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("src/worker.ts", 'import "cloudflare:workers"; export type View = string;');
 
   mkdirSync(resolve(root, "scripts"));
-  for (const file of ["source-boundaries.mjs", "source-imports.mjs", "source-cycles.mjs"])
+  for (const file of [
+    "source-boundaries.mjs",
+    "source-imports.mjs",
+    "source-cycles.mjs",
+    "architecture-graph.mjs",
+  ])
     copyFileSync(resolve(import.meta.dirname, file), resolve(root, "scripts", file));
   symlinkSync(
     resolve(import.meta.dirname, "../node_modules"),
@@ -51,6 +57,80 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
     spawnSync(process.execPath, ["scripts/source-boundaries.mjs"], { cwd: root, encoding: "utf8" });
   const valid = check();
   assert.equal(valid.status, 0, valid.stderr);
+
+  write("scripts/pick-module.mjs", "export const pick = (name) => import(name);");
+  write("app/data/computer.ts", "void import(`../shared/teaching-policy.ts`);");
+  const literal = check();
+  assert.equal(literal.status, 0, literal.stderr);
+  write("src/computed.ts", 'const target = "../app/app.ts"; void import(target);');
+  write(
+    "app/data/computed.ts",
+    "export const pick = (name: string) => import(`../shared/${name}.ts`);",
+  );
+  const computed = check();
+  assert.equal(computed.status, 1, computed.stderr);
+  assert.match(computed.stderr, /src\/computed\.ts:1.*dynamic import.*literal specifier/);
+  assert.match(computed.stderr, /app\/data\/computed\.ts:1.*dynamic import.*literal specifier/);
+  rmSync(resolve(root, "src/computed.ts"));
+  rmSync(resolve(root, "app/data/computed.ts"));
+
+  write("app/data/unmounted.ts", 'export { durationMs } from "../../src/teaching-policy.ts";');
+  write("app/data/unmounted-type.ts", 'export type View = import("/src/worker.ts").View;');
+  write("app/data/unmounted-js.ts", 'import "../../src/client/view.js";');
+  write("app/data/unmounted-mjs.ts", 'void import("../../src/client/portable.mjs");');
+  write("src/client/portable.mts", "export const portable = true;");
+  const unmounted = check();
+  assert.equal(unmounted.status, 1, unmounted.stderr);
+  assert.match(unmounted.stderr, /app\/data\/unmounted\.ts.*Exact source mount/);
+  assert.match(unmounted.stderr, /app\/data\/unmounted-type\.ts.*Exact source mount/);
+  assert.match(unmounted.stderr, /app\/data\/unmounted-js\.ts.*Exact source mount/);
+  assert.match(unmounted.stderr, /app\/data\/unmounted-mjs\.ts.*Exact source mount/);
+  rmSync(resolve(root, "app/data/unmounted-js.ts"));
+  rmSync(resolve(root, "app/data/unmounted-mjs.ts"));
+  rmSync(resolve(root, "app/data/unmounted.ts"));
+  rmSync(resolve(root, "app/data/unmounted-type.ts"));
+  write("app/data/mounted-js.ts", 'import "../shared/client/view.js";');
+  write("app/data/mounted-mjs.ts", 'void import("../shared/client/portable.mjs");');
+  const mountedJavaScript = check();
+  assert.equal(mountedJavaScript.status, 0, mountedJavaScript.stderr);
+
+  // The client allowlist also accepts unresolved paths. Read the graph to prove both edges exist.
+  const commitFixture = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  assert.equal(commitFixture("add", ".").status, 0);
+  const committed = commitFixture(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--no-gpg-sign",
+    "-qm",
+    "mounted imports",
+  );
+  assert.equal(committed.status, 0, committed.stderr);
+  const graph = spawnSync(process.execPath, ["scripts/architecture-graph.mjs"], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  assert.equal(graph.status, 0, graph.stderr);
+  const { edges } = JSON.parse(graph.stdout);
+  assert.deepEqual(
+    edges.filter(({ from }) => from.startsWith("app/data/mounted-")),
+    [
+      {
+        from: "app/data/mounted-js.ts",
+        to: "src/client/view.ts",
+        kind: "import",
+        resolution: "local",
+      },
+      {
+        from: "app/data/mounted-mjs.ts",
+        to: "src/client/portable.mts",
+        kind: "dynamic import",
+        resolution: "local",
+      },
+    ],
+  );
 
   write("src/worker-view.ts", 'export const view = () => import("../app/app.ts");');
   write("test/app-fixture.test.ts", 'import type { Test } from "../app/server/fixture.ts";');

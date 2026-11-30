@@ -1,5 +1,4 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
 import {
   ROOT_CONVERSATION_ID,
   type ConversationId,
@@ -9,6 +8,7 @@ import {
   type TaskId,
 } from "@earendil-works/pi-durable";
 import type { SqliteStorage } from "@earendil-works/pi-durable/storage/sqlite";
+import { isRecord } from "./record.ts";
 import { SandboxAssignment } from "./subagents.ts";
 
 /** The task kinds the work-item machinery defined: its runs, its triage, its deliveries and its hand-back expiry. */
@@ -27,10 +27,7 @@ const RETIRED_WORK_PURGED = "retired-coding-state-purged";
 /** The statuses of a task that has not ended. */
 const LIVE_STATUSES = ["pending", "running", "waiting", "sleeping", "completing"] as const;
 
-const isRecord = (value: JsonValue | undefined): value is { readonly [key: string]: JsonValue } =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const conversationOf = (value: JsonValue | undefined): ConversationId | undefined =>
+const conversationOf = (value: unknown): ConversationId | undefined =>
   isRecord(value) &&
   typeof value.conversationId === "number" &&
   Number.isSafeInteger(value.conversationId)
