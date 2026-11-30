@@ -4,14 +4,16 @@ import {
   type CommandAcknowledgements,
 } from "../shared/client/command-acknowledgements.ts";
 import {
-  isApprovalAnswer,
-  MAX_APPROVAL_BODY_CHARACTERS,
   parkedApprovals,
   type ParkedApproval,
   type ActivityGraph,
-  type ApprovalCard,
   type SecureFormSummary,
 } from "../shared/protocol.ts";
+import {
+  isApprovalAnswer,
+  MAX_APPROVAL_BODY_CHARACTERS,
+  type ApprovalCard,
+} from "../shared/approval-protocol.ts";
 
 /**
  * What a card's heading says: a message is a draft that waits to be sent, a question waits for an answer, anything else

@@ -13,6 +13,7 @@ import {
 const root = resolve(import.meta.dirname, "..");
 const mounts = JSON.parse(readFileSync(join(root, "app/app.json"), "utf8")).typescript.sources;
 const shared = new Set([
+  "src/approval-protocol.ts",
   "src/approval-rules.ts",
   "src/base64.ts",
   "src/bot-identity.ts",

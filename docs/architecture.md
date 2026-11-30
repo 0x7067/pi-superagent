@@ -572,6 +572,7 @@ plain words, and it costs nothing.
 - [`src/sandboxes.ts`](../src/sandboxes.ts): the sandbox Worker's entry: the Nimbus and browser classes the agent binds by `script_name`.
 - [`src/sandbox/browser.ts`](../src/sandbox/browser.ts), [`browser-core.ts`](../src/sandbox/browser-core.ts): the workspace's browser Durable Object and its logic. [`browser/Dockerfile`](../browser/Dockerfile) is its image; [`src/browser.ts`](../src/browser.ts) holds the bots' tools and the take-over page.
 - [`src/protocol.ts`](../src/protocol.ts): the commands, summaries and limits the Worker and the app share.
+- [`src/approval-protocol.ts`](../src/approval-protocol.ts): approval cards, answers and the transcript record of a decision.
 - [`src/client/`](../src/client): the session reducer, transcript and activity logic the app reuses; no Node, no DOM.
 - [`app/app.contract`](../app/app.contract): the web app's root: its routes, the gates before a workspace opens, the stack of screens, and the state several screens share, which it `provide`s.
 - [`app/screens/`](../app/screens): one file per screen, a component the root shows, with the state, derives, actions and tasks only that screen uses: the home list, the chat (whose regions are the composer, the approval card, the details panel and the computer), Activity, the Library, the settings screens and the dialogs. [`shapes.contract`](../app/screens/shapes.contract) holds the shapes and fns several files need, [`parts.contract`](../app/screens/parts.contract) the leaf components.

@@ -1,7 +1,7 @@
 // What a transcript draws of its entries, as plain rows: the labels, the tool executions with their results, the
 // times, the paragraphs. Portable (no React, no Node), so the Exact app shares it; src/client/Transcript.tsx is the
 // behavior it follows. A row carries no markup: the view decides how to lay it out.
-import { DENIED_CALL } from "../protocol.ts";
+import { DENIED_CALL } from "../approval-protocol.ts";
 import type {
   ToolProgress,
   TranscriptEntry,

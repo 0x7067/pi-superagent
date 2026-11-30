@@ -1,6 +1,6 @@
 import type { TranscriptView } from "@earendil-works/pi-durable";
 import { describe, expect, it, vi } from "vitest";
-import { DENIED_CALL } from "../src/protocol.ts";
+import { DENIED_CALL } from "../src/approval-protocol.ts";
 import { conversationSnapshot, type TranscriptEntry } from "../src/client/session-state.ts";
 import {
   carriesWords,
