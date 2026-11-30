@@ -7,6 +7,7 @@ import {
   MAX_APPROVAL_RULE_CHARACTERS,
 } from "./approval-rules.ts";
 import { isRecord } from "./record.ts";
+import { isWeekdays, type Weekday } from "./recurrence.ts";
 import type { SettingsSummary } from "./settings.ts";
 import {
   checkPromptImage,
@@ -242,110 +243,6 @@ export const MAX_CLIENT_FRAME_CHARACTERS =
   MAX_IMAGES_PER_MESSAGE * (base64Length(MAX_IMAGE_BYTES) + 64) +
   MAX_REQUEST_ID_CHARACTERS +
   1024;
-/** The days of the week a routine can be restricted to, Monday first, as a recurrence stores them. */
-export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
-export type Weekday = (typeof WEEKDAYS)[number];
-
-const WEEKDAY_NAMES: Readonly<Record<Weekday, string>> = {
-  mon: "Mon",
-  tue: "Tue",
-  wed: "Wed",
-  thu: "Thu",
-  fri: "Fri",
-  sat: "Sat",
-  sun: "Sun",
-};
-
-/** Which named group a set of days is: all seven, Monday to Friday, the weekend, or none of them. */
-const daysGroup = (days: readonly Weekday[]): "all" | "weekdays" | "weekends" | undefined => {
-  const has = (each: readonly Weekday[]) =>
-    new Set(days).size === each.length && each.every((day) => days.includes(day));
-  if (has(WEEKDAYS)) return "all";
-  if (has(["mon", "tue", "wed", "thu", "fri"])) return "weekdays";
-  if (has(["sat", "sun"])) return "weekends";
-  return undefined;
-};
-
-/** The listed days by their short names, Monday first: `Mon, Wed, Fri`. */
-const dayNames = (days: readonly Weekday[]): string =>
-  WEEKDAYS.filter((day) => days.includes(day))
-    .map((day) => WEEKDAY_NAMES[day])
-    .join(", ");
-
-/** The days a routine runs on, as a row's label starts: `Weekdays`, `Weekends`, `Every day`, `Mon, Wed, Fri`. */
-export function daysLabel(days: readonly Weekday[]): string {
-  const group = daysGroup(days);
-  if (group === "all") return "Every day";
-  if (group === "weekdays") return "Weekdays";
-  if (group === "weekends") return "Weekends";
-  return dayNames(days);
-}
-
-/** The days a routine runs on, inside a sentence: `every day`, `on weekdays`, `on Mon, Wed, Fri`. */
-export function daysPhrase(days: readonly Weekday[]): string {
-  const group = daysGroup(days);
-  if (group === "all") return "every day";
-  if (group === "weekdays") return "on weekdays";
-  if (group === "weekends") return "on weekends";
-  return `on ${dayNames(days)}`;
-}
-
-/**
- * The days as a summary's `every` reads after `Every `, for a client that predates `days`: `weekday`, `weekend day`,
- * `day`, `Mon, Wed, Fri`.
- */
-export function daysEvery(days: readonly Weekday[]): string {
-  const group = daysGroup(days);
-  if (group === "all") return "day";
-  if (group === "weekdays") return "weekday";
-  if (group === "weekends") return "weekend day";
-  return dayNames(days);
-}
-
-const SCHEDULED_INSTRUCTION_PREFIX = "Scheduled instruction due now: ";
-const RECURRENCE_NOTE_PREFIX = "\n\nThis instruction recurs.";
-const TRIAL_NOTE =
-  "\n\nThis is a one-time test of the existing routine. Carry it out once and leave its schedule in place.";
-
-/** Input submitted when a scheduled instruction is due. Self-contained; no system-prompt support needed. */
-export function formatScheduledInstruction(scheduled: {
-  readonly id: string;
-  readonly instruction: string;
-  readonly trial?: true;
-  readonly recurrence?: {
-    readonly cadence: {
-      readonly unit: "minute" | "hour" | "day" | "week" | "month";
-      readonly interval: number;
-    };
-    readonly timezone: string;
-    readonly days?: readonly Weekday[];
-    readonly time?: string;
-  };
-}): string {
-  const text = `${SCHEDULED_INSTRUCTION_PREFIX}${scheduled.instruction}`;
-  if (scheduled.trial) return `${text}${TRIAL_NOTE}`;
-  if (scheduled.recurrence === undefined) return text;
-  const {
-    cadence: { interval, unit },
-    days,
-    time,
-  } = scheduled.recurrence;
-  const repeats =
-    days === undefined
-      ? `every ${interval} ${unit}${interval === 1 ? "" : "s"}`
-      : `${daysPhrase(days)}${time === undefined ? "" : ` at ${time}`}`;
-  return `${text}${RECURRENCE_NOTE_PREFIX} It repeats ${repeats} in ${scheduled.recurrence.timezone}. Its next occurrence is already scheduled, so nothing has to be scheduled to keep it going. Carry it out, then end this check by calling nothing_to_report on its own, or by replying when there is something to tell. A check that must look again may schedule a follow-up of itself instead: two in a run and three in a chain at most, because work nobody asked for must not multiply.`;
-}
-
-/** The instruction text of a scheduled delivery input, or `undefined` for ordinary input. */
-export function parseScheduledInstruction(content: string): string | undefined {
-  if (!content.startsWith(SCHEDULED_INSTRUCTION_PREFIX)) return undefined;
-  const text = content.slice(SCHEDULED_INSTRUCTION_PREFIX.length);
-  if (text.endsWith(TRIAL_NOTE)) return text.slice(0, -TRIAL_NOTE.length);
-  const note = text.lastIndexOf(RECURRENCE_NOTE_PREFIX);
-  return note === -1 ? text : text.slice(0, note);
-}
-
 /** An image part of user input content, as pi-ai's user message holds it: its type, and its bytes as base64. */
 const partImage = (value: unknown): ImagePart | undefined =>
   isRecord(value) &&
@@ -1584,13 +1481,6 @@ const parseForms = (value: unknown): SecureFormSummary[] => {
     };
   });
 };
-
-/** A non-empty list of distinct days of the week. */
-export const isWeekdays = (value: unknown): value is Weekday[] =>
-  Array.isArray(value) &&
-  value.length > 0 &&
-  new Set(value).size === value.length &&
-  value.every((day) => (WEEKDAYS as readonly unknown[]).includes(day));
 
 const parseScheduled = (value: unknown): ScheduledSummary[] => {
   if (!Array.isArray(value)) throw new Error("Scheduled payload is invalid");

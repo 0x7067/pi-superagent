@@ -11,6 +11,7 @@ import {
   type Task,
   type Tx,
 } from "@earendil-works/pi-durable";
+import { recurrenceWhen } from "./recurrence.ts";
 import { biggestEntries, DISK_CLEAR_PERCENT, diskUsage, lowDiskReport } from "./computer.ts";
 import { DISK_FULL_PERCENT, diskPercent, type DiskUsage } from "./computer-disk.ts";
 import type { SpendGate } from "./model-spend.ts";
@@ -18,7 +19,6 @@ import type { SandboxPort } from "./sandbox/port.ts";
 import { TASK_KIND } from "./protocol.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import {
-  recurrenceWhen,
   type EndedDelivery,
   endedDeliveries,
   type LiveDelivery,

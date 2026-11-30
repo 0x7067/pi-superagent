@@ -16,23 +16,27 @@ import {
   type TaskId,
 } from "@earendil-works/pi-durable";
 import { describe, expect, it } from "vitest";
+import {
+  daysLabel,
+  firstRunAt,
+  formatScheduledInstruction,
+  nextRecurrenceRunAt,
+  type ScheduleRecurrence,
+  type Weekday,
+} from "../src/recurrence.ts";
 import { createAgent } from "../src/chat.ts";
 import { MUTE_CHECK_MS } from "../src/model-spend.ts";
-import { daysLabel, formatScheduledInstruction, type Weekday } from "../src/protocol.ts";
 import { drain } from "./drain.ts";
 import {
   cancelInstruction,
   DeliverScheduledInstruction,
-  firstRunAt,
   liveDeliveries,
-  nextRecurrenceRunAt,
   PausedSchedules,
   pauseInstruction,
   ScheduleDeliveries,
   RoutineRuns,
   routineOf,
   ScheduledList,
-  type ScheduleRecurrence,
   type ScheduledInstruction,
   testInstruction,
   stopDuplicateDelivery,
