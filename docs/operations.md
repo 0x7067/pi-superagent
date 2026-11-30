@@ -402,4 +402,5 @@ files (`app/screens/<name>.contract`, `app/data/<name>.ts`, `app/server/features
 instead, in one job, the tests of those features and the smoke set (`entry` and `reload`): a feature's tests are
 `app/<name>.test.contract` and each test file whose first line `// covers: …` names it. An existing shared source can also use the focused
 run if each App and fixture import path crosses a tested feature file. A source that reaches an entry directly, a
-shared source deletion, or a feature with no declared tests keeps the full run. Main runs every app test.
+shared source deletion, or a feature with no declared tests keeps the full run. Selections that exceed a third
+of the estimated suite time use the parallel jobs to avoid an oversized single job. Main runs every app test.

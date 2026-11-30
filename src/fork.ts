@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { sha256Hex } from "./crypto.ts";
 import { inheritComputer } from "./computer.ts";
+import { ellipsize } from "./display-text.ts";
 import { BotExtensions, extensionToolsOf } from "./extensions.ts";
 import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import { Anchor, BACKGROUND } from "./subagents.ts";
@@ -60,10 +61,8 @@ export const ForkTitles = defineDoc<{ readonly forks: Record<string, { readonly 
  * How a fork's first request names it: the first line of what the person asked for, as dated labels in the app read
  * it, cut to a line.
  */
-export const forkTitle = (direction: string): string => {
-  const said = direction.split("\n")[0]!.trim();
-  return said.length > 80 ? `${said.slice(0, 79)}…` : said;
-};
+export const forkTitle = (direction: string): string =>
+  ellipsize((direction.split("\n", 1)[0] ?? "").trim(), 80);
 
 /**
  * Forks a message a person picked in the app into a conversation of its own: the fork keeps the history up to the

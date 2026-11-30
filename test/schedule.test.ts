@@ -1300,6 +1300,16 @@ describe("the list of scheduled instructions", () => {
     expect(list.list()).toEqual([]);
   });
 
+  it("keeps the first line of a schedule title well-formed at its limit", () => {
+    const list = new ScheduledList();
+    const prefix = "a".repeat(118);
+    list.track(task("schedule:title", NOW + 1_000, { instruction: `${prefix}🚀 again\nnext` }));
+    const [scheduled] = list.list();
+    expect(Array.from(scheduled!.title, (character) => character.codePointAt(0))).toEqual(
+      Array.from(`${prefix}…`, (character) => character.codePointAt(0)),
+    );
+  });
+
   it("ignores other tasks and shortens a long first line to a title", () => {
     const list = new ScheduledList();
     expect(list.track(task("other", NOW + 1_000, { kind: "app.other" }))).toBe(false);

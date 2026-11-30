@@ -57,7 +57,7 @@ import { defaultBotPicture } from "../src/bot-identity.ts";
 import { PERSON_INPUT_KIND } from "../src/protocol.ts";
 import { PromptIdentitiesDoc } from "../src/prompt-identity.ts";
 import { parkedApprovals } from "../src/approvals.ts";
-import { forkFromApp } from "../src/fork.ts";
+import { forkFromApp, ForkTitles } from "../src/fork.ts";
 import { enqueueConversationDeletion } from "../src/session/conversation-deletions.ts";
 
 type ProtocolMessage = {
@@ -1890,6 +1890,43 @@ describe("chat application", () => {
       harness.snapshot(AgentDoc, id, BACKGROUND_CONTEXT),
     );
     expect(reopened?.model).toEqual(model);
+  });
+
+  it("stores a valid fork title when the first line cuts through an emoji", async () => {
+    const context = BACKGROUND_CONTEXT;
+    const model = { provider: "faux", modelId: "faux-1" };
+    const models = createModels();
+    const faux = fauxProvider();
+    faux.setResponses([fauxAssistantMessage([fauxText("On the fork")])]);
+    models.setProvider(faux.provider);
+    const options = { ...createChatHarnessOptions(), models };
+    const firstLine = "a".repeat(78);
+    const sessionId = uniqueName("fork-title");
+
+    await seedSession(sessionId, options, async (harness) => {
+      const root = await openRoot(harness, { model, tools: [] });
+      const entry = await harness.commit(
+        (tx) => tx.appendEntry(root.id, { kind: "app.test-entry", data: "fork point" }),
+        context,
+      );
+      const fork = await forkFromApp(
+        harness,
+        {
+          conversationId: root.id,
+          entryId: entry.id,
+          direction: `${firstLine}😀 follows\nSecond line`,
+          by: "Alice",
+        },
+        context,
+      );
+      await harness.waitForIdle(context);
+      const title = await harness.commit(
+        async (tx) => (await tx.doc(ForkTitles)).forks[String(fork.conversationId)]?.title,
+        context,
+      );
+      const codePoints = (value: string) => Array.from(value, (char) => char.codePointAt(0));
+      expect(codePoints(title ?? "")).toEqual(codePoints(`${firstLine}…`));
+    });
   });
 
   it("recovers a fork interrupted before its first turn and gives an identical new draft its own branch", async () => {

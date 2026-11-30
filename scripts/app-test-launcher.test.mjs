@@ -142,7 +142,7 @@ test("a named selection uses the decoded title Exact reports", (t) => {
 `;
   writeFileSync(resolve(directory, "example.test.contract"), authored);
   assert.deepEqual(appTests(directory), [
-    { name: 'quoted "word", path \\logs, and 🔑', text: authored },
+    { file: "example.test.contract", name: 'quoted "word", path \\logs, and 🔑', text: authored },
   ]);
 });
 
