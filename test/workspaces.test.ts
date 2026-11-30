@@ -11,7 +11,7 @@ import { SETTINGS_KEYS } from "../src/settings.ts";
 import { computerId } from "../src/computer.ts";
 import { Vault } from "../src/vault.ts";
 import { parseServerEventEnvelope, type ServerEvent } from "../src/protocol.ts";
-import { type WorkspaceId, workspaceSessionName } from "../src/workspaces.ts";
+import { isWorkspaceId, type WorkspaceId, workspaceOwner, workspaceSessionName } from "../src/workspaces.ts";
 import { uniqueName } from "./names.ts";
 
 type Listed = {
@@ -58,6 +58,90 @@ describe("workspaces without a repository", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("migrates old workspace rows and retries the whole schema upgrade if a backfill fails", async () => {
+    const directory = env.SESSION_INDEX.getByName(uniqueName("legacy-workspace-directory"));
+    const owner = workspaceOwner({ via: "access", email: person() });
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    if (!isWorkspaceId(first) || !isWorkspaceId(second))
+      throw new Error("Expected two workspace ids");
+    await runInDurableObject(directory, (_index, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+        title TEXT, created_at INTEGER NOT NULL
+      )`);
+      sql.exec(
+        "INSERT INTO workspaces (id, owner, created_at) VALUES (?, ?, 100), (?, ?, 200)",
+        first,
+        owner,
+        second,
+        owner,
+      );
+      sql.exec(`CREATE TRIGGER interrupt_backfill BEFORE UPDATE ON workspaces
+        BEGIN SELECT RAISE(ABORT, 'Interrupted workspace migration'); END`);
+    });
+
+    await expect(Promise.resolve(directory.listWorkspaces(owner))).rejects.toThrow(
+      "Interrupted workspace migration",
+    );
+    const columns = await runInDurableObject(directory, (_index, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TRIGGER interrupt_backfill");
+      return sql
+        .exec<{ name: string }>("PRAGMA table_info(workspaces)")
+        .toArray()
+        .map(({ name }) => name);
+    });
+    expect(columns).toEqual(["id", "owner", "name", "title", "created_at"]);
+    expect(await directory.listWorkspaces(owner)).toEqual([
+      { id: second, title: "Workspace 2", createdAt: 200 },
+      { id: first, title: "My workspace", createdAt: 100 },
+    ]);
+    await directory.setWorkspacePending(second, 3);
+    expect(await directory.ownedWorkspace(owner, second)).toMatchObject({
+      title: "Workspace 2",
+      pending: 3,
+    });
+  });
+
+  it("repairs an interrupted legacy backfill without renumbering a workspace already listed", async () => {
+    const directory = env.SESSION_INDEX.getByName(uniqueName("partial-workspace-directory"));
+    const owner = workspaceOwner({ via: "access", email: person() });
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    const named = crypto.randomUUID();
+    await runInDurableObject(directory, (_index, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+        title TEXT, created_at INTEGER NOT NULL, deleting_at INTEGER,
+        pending INTEGER NOT NULL DEFAULT 0, ordinal INTEGER NOT NULL DEFAULT 0
+      )`);
+      sql.exec(
+        `INSERT INTO workspaces (id, owner, created_at, ordinal)
+        VALUES (?, ?, 100, 0), (?, ?, 200, 0), (?, ?, 300, 5)`,
+        first,
+        owner,
+        second,
+        owner,
+        named,
+        owner,
+      );
+    });
+    expect(await directory.listWorkspaces(owner)).toEqual([
+      { id: named, title: "Workspace 5", createdAt: 300 },
+      { id: second, title: "Workspace 7", createdAt: 200 },
+      { id: first, title: "Workspace 6", createdAt: 100 },
+    ]);
+    await evictDurableObject(directory);
+    expect((await directory.listWorkspaces(owner)).map(({ title }) => title)).toEqual([
+      "Workspace 5",
+      "Workspace 7",
+      "Workspace 6",
+    ]);
   });
 
   it("names an unnamed workspace by when it was made, and keeps that name when another is named or deleted", async () => {

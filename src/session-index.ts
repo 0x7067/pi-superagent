@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { KeyedSerialQueue } from "./serial.ts";
+import { WorkspaceDirectory, type WorkspaceDeletion } from "./workspace-directory.ts";
 import {
   DeviceDirectory,
   type DeviceListing,
@@ -9,7 +9,6 @@ import {
 } from "./devices.ts";
 import { newTemplateCode, parseTemplate, type TemplateStore } from "./templates.ts";
 import {
-  placeholderName,
   RETIRED_INSTANCE_PREFIX,
   type WorkspaceId,
   type WorkspaceOwner,
@@ -36,35 +35,6 @@ const DELETION_RETRY_MS = 5 * 60_000;
 
 /** Marks a specific legacy instance for the directory's erasure alarm. */
 const RETIRE_INSTANCE = "retire-instance:";
-
-/** What became of a request to delete a workspace (`SessionIndex.deleteWorkspace`). */
-export type WorkspaceDeletion =
-  /** Nothing of it is left. */
-  | "deleted"
-  /** It is gone from every route; the directory finishes releasing what it held in the background. */
-  | "pending"
-  /** The person holds no workspace by this id. */
-  | "absent";
-
-/** A workspace as the directory keeps it. */
-type WorkspaceRow = {
-  readonly id: WorkspaceId;
-  readonly name: string;
-  readonly title: string | null;
-  readonly created_at: number;
-  readonly pending: number;
-  readonly ordinal: number;
-};
-
-const workspaceSummary = (row: WorkspaceRow): WorkspaceSummary => {
-  const title = row.name !== "" ? row.name : (row.title ?? "");
-  return {
-    id: row.id,
-    title: title !== "" ? title : placeholderName(row.ordinal),
-    createdAt: row.created_at,
-    ...(row.pending > 0 ? { pending: row.pending } : {}),
-  };
-};
 
 /**
  * A word of a title that is shaped like a repository: `owner/name` in GitHub's characters — the owner's letters,
@@ -116,17 +86,17 @@ const shownTitle = (row: StoredSession, repo: string): string | undefined => {
  * one object remembers each session that was created, opened or prompted.
  */
 export class SessionIndex extends DurableObject<Env> {
+  readonly #workspaces = new WorkspaceDirectory({
+    storage: this.ctx.storage,
+    erase: (id) => this.env.SESSIONS.getByName(workspaceSessionName(id)).eraseWorkspace(),
+    arm: () => this.#armErasure(),
+  });
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#sessionsTable();
     if (ctx.id.name === WORKSPACE_DIRECTORY_NAME) {
-      void ctx.blockConcurrencyWhile(async () => {
-        // An older Worker could mark a deletion and stop before writing its alarm.
-        const pending = this.#workspaceDirectory()
-          .exec("SELECT 1 FROM workspaces WHERE deleting_at IS NOT NULL LIMIT 1")
-          .toArray();
-        if (pending.length > 0) await this.#armErasure();
-      });
+      void ctx.blockConcurrencyWhile(() => this.#workspaces.restoreDeletions());
     }
   }
 
@@ -152,169 +122,45 @@ export class SessionIndex extends DurableObject<Env> {
     }
   }
 
-  #workspacesReady = false;
-
-  /**
-   * Only the workspace directory uses this table: the workspaces people created, and whose each one is. A row with
-   * `deleting_at` is a workspace its person deleted whose erasure has not finished: no route reaches it, no list shows
-   * it, and its session opens only to be erased.
-   */
-  #workspaceDirectory() {
-    const sql = this.ctx.storage.sql;
-    if (this.#workspacesReady) return sql;
-    sql.exec(`CREATE TABLE IF NOT EXISTS workspaces (
-      id TEXT PRIMARY KEY,
-      owner TEXT NOT NULL,
-      name TEXT NOT NULL DEFAULT '',
-      title TEXT,
-      created_at INTEGER NOT NULL,
-      deleting_at INTEGER
-    )`);
-    sql.exec("CREATE INDEX IF NOT EXISTS workspaces_by_owner ON workspaces (owner, created_at)");
-    // The ids of deleted workspaces, and nothing else of them: an id is never given again, so a create request replayed
-    // after a deletion does not reopen a session that still holds itself deleted.
-    sql.exec("CREATE TABLE IF NOT EXISTS deleted_workspaces (id TEXT PRIMARY KEY)");
-    // `deleting_at` came after the table did.
-    const columns = sql
-      .exec<{ name: string }>("PRAGMA table_info(workspaces)")
-      .toArray()
-      .map(({ name }) => name);
-    if (!columns.includes("deleting_at"))
-      sql.exec("ALTER TABLE workspaces ADD COLUMN deleting_at INTEGER");
-    // `pending` came later still: what waits for the person in it, as its session last counted.
-    if (!columns.includes("pending"))
-      sql.exec("ALTER TABLE workspaces ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
-    // `ordinal` came after that: which of its person's workspaces each one is, in the order they were made, given once
-    // so its placeholder name never shifts. Those made before it are numbered by when they were made.
-    if (!columns.includes("ordinal")) {
-      sql.exec("ALTER TABLE workspaces ADD COLUMN ordinal INTEGER NOT NULL DEFAULT 0");
-      sql.exec(`UPDATE workspaces SET ordinal = (
-        SELECT COUNT(*) FROM workspaces AS earlier
-        WHERE earlier.owner = workspaces.owner
-          AND (earlier.created_at < workspaces.created_at
-            OR (earlier.created_at = workspaces.created_at AND earlier.id <= workspaces.id))
-      )`);
-    }
-    sql.exec(
-      "CREATE INDEX IF NOT EXISTS workspaces_erasing ON workspaces (id) WHERE deleting_at IS NOT NULL",
-    );
-    this.#workspacesReady = true;
-    return sql;
-  }
-
-  /**
-   * Records a workspace for its person. Creating one with an id that already exists is the same request repeated, and
-   * answers the workspace it made; an id another person holds, or one being or once deleted, answers nothing.
-   */
   createWorkspace(
     owner: WorkspaceOwner,
     id: WorkspaceId,
     name: string,
     at: number,
   ): WorkspaceSummary | undefined {
-    const sql = this.#workspaceDirectory();
-    if (sql.exec("SELECT 1 FROM deleted_workspaces WHERE id = ?", id).toArray().length > 0)
-      return undefined;
-    sql.exec(
-      `INSERT INTO workspaces (id, owner, name, created_at, ordinal)
-        VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM workspaces WHERE owner = ?))
-        ON CONFLICT (id) DO NOTHING`,
-      id,
-      owner,
-      name,
-      at,
-      owner,
-    );
-    return this.ownedWorkspace(owner, id);
+    return this.#workspaces.createWorkspace(owner, id, name, at);
   }
 
   ownedWorkspace(owner: WorkspaceOwner, id: WorkspaceId): WorkspaceSummary | undefined {
-    const row = this.#workspaceDirectory()
-      .exec<WorkspaceRow>(
-        "SELECT id, name, title, created_at, pending, ordinal FROM workspaces WHERE owner = ? AND id = ? AND deleting_at IS NULL",
-        owner,
-        id,
-      )
-      .toArray()[0];
-    return row === undefined ? undefined : workspaceSummary(row);
+    return this.#workspaces.ownedWorkspace(owner, id);
   }
 
   listWorkspaces(owner: WorkspaceOwner): WorkspaceSummary[] {
-    return this.#workspaceDirectory()
-      .exec<WorkspaceRow>(
-        "SELECT id, name, title, created_at, pending, ordinal FROM workspaces WHERE owner = ? AND deleting_at IS NULL ORDER BY created_at DESC, id",
-        owner,
-      )
-      .toArray()
-      .map(workspaceSummary);
+    return this.#workspaces.listWorkspaces(owner);
   }
 
-  /** Whether a workspace with this id was created and not deleted, whoever holds it: what a public call may ask. */
   hasWorkspace(id: WorkspaceId): boolean {
-    return (
-      this.#workspaceDirectory()
-        .exec("SELECT 1 FROM workspaces WHERE id = ? AND deleting_at IS NULL", id)
-        .toArray().length === 1
-    );
+    return this.#workspaces.hasWorkspace(id);
   }
 
-  /**
-   * What the directory holds of a workspace, for its session as it opens: `live`, `deleting` while its erasure runs,
-   * or `absent` for an id nobody created or one whose deletion finished, whose session opens nothing.
-   */
   workspaceState(id: WorkspaceId): "live" | "deleting" | "absent" {
-    const row = this.#workspaceDirectory()
-      .exec<{ deleting_at: number | null }>("SELECT deleting_at FROM workspaces WHERE id = ?", id)
-      .toArray()[0];
-    return row === undefined ? "absent" : row.deleting_at === null ? "live" : "deleting";
+    return this.#workspaces.workspaceState(id);
   }
 
-  /** The title a workspace's main bot gave it; a name its person gave wins over it in the list. */
   workspaceTitle(id: WorkspaceId): string | undefined {
-    const row = this.#workspaceDirectory()
-      .exec<{ title: string | null }>("SELECT title FROM workspaces WHERE id = ?", id)
-      .toArray()[0];
-    return row?.title ?? undefined;
+    return this.#workspaces.workspaceTitle(id);
   }
 
   setWorkspaceTitle(id: WorkspaceId, title: string): void {
-    this.#workspaceDirectory().exec("UPDATE workspaces SET title = ? WHERE id = ?", title, id);
+    this.#workspaces.setWorkspaceTitle(id, title);
   }
 
-  /** What waits for the person in a workspace, as its session counts it, so their list shows it without opening it. */
   setWorkspacePending(id: WorkspaceId, pending: number): void {
-    this.#workspaceDirectory().exec("UPDATE workspaces SET pending = ? WHERE id = ?", pending, id);
+    this.#workspaces.setWorkspacePending(id, pending);
   }
 
-  /** One erasure of a workspace at a time: a second request waits for the first and reads what it left. */
-  readonly #deletions = new KeyedSerialQueue<WorkspaceId>();
-
-  /**
-   * Deletes a person's workspace and everything it holds (https://docs.x.ai/grok-bot/bots#delete-a-bot). The row is
-   * marked first, so from that moment no route reaches the workspace and no list shows it; then its session erases
-   * itself and what it holds outside (`Session.eraseWorkspace`), and the row goes last. An erasure that fails is
-   * finished by this object's alarm, so the person's request is never what keeps it going. Asking again while it runs
-   * waits for it and answers the same.
-   */
-  async deleteWorkspace(owner: WorkspaceOwner, id: WorkspaceId): Promise<WorkspaceDeletion> {
-    const sql = this.#workspaceDirectory();
-    const marked = await this.ctx.storage.transaction(async () => {
-      const row = sql
-        .exec<{ deleting_at: number | null }>(
-          "SELECT deleting_at FROM workspaces WHERE owner = ? AND id = ?",
-          owner,
-          id,
-        )
-        .toArray()[0];
-      if (row === undefined) return false;
-      // The alarm and marker commit together. A repeat can also recover an older marker without an alarm.
-      await this.#armErasure();
-      if (row.deleting_at === null)
-        sql.exec("UPDATE workspaces SET deleting_at = ? WHERE id = ?", Date.now(), id);
-      return true;
-    });
-    if (!marked) return "absent";
-    return (await this.#finishDeletion(id)) ? "deleted" : "pending";
+  deleteWorkspace(owner: WorkspaceOwner, id: WorkspaceId): Promise<WorkspaceDeletion> {
+    return this.#workspaces.deleteWorkspace(owner, id);
   }
 
   /** Schedule the next attempt, preserving an earlier wake for other erasures. */
@@ -322,27 +168,6 @@ export class SessionIndex extends DurableObject<Env> {
     const at = Date.now() + delay;
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > at) await this.ctx.storage.setAlarm(at);
-  }
-
-  /** Erases a marked workspace and removes its row; false when the erasure failed, to be tried again. */
-  #finishDeletion(id: WorkspaceId): Promise<boolean> {
-    return this.#deletions.run(id, async () => {
-      if (this.workspaceState(id) !== "deleting") return true;
-      try {
-        await this.env.SESSIONS.getByName(workspaceSessionName(id)).eraseWorkspace();
-      } catch (error) {
-        reportError("Erasing a deleted workspace failed; the directory tries again", error, {
-          workspace: id,
-        });
-        return false;
-      }
-      this.ctx.storage.transactionSync(() => {
-        const sql = this.#workspaceDirectory();
-        sql.exec("INSERT INTO deleted_workspaces (id) VALUES (?) ON CONFLICT DO NOTHING", id);
-        sql.exec("DELETE FROM workspaces WHERE id = ? AND deleting_at IS NOT NULL", id);
-      });
-      return true;
-    });
   }
 
   /** Whether this object holds a table by this name: each directory keeps only its own. */
@@ -361,12 +186,7 @@ export class SessionIndex extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     let left = false;
     if (this.#holds("instances") && !(await this.#eraseInstances())) left = true;
-    if (this.#holds("workspaces")) {
-      const marked = this.#workspaceDirectory()
-        .exec<{ id: WorkspaceId }>("SELECT id FROM workspaces WHERE deleting_at IS NOT NULL")
-        .toArray();
-      for (const { id } of marked) if (!(await this.#finishDeletion(id))) left = true;
-    }
+    if (this.#holds("workspaces") && !(await this.#workspaces.retryDeletions())) left = true;
     if (left) await this.#armErasure();
   }
 
@@ -576,7 +396,7 @@ export class SessionIndex extends DurableObject<Env> {
   async erase(): Promise<void> {
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
-    this.#workspacesReady = false;
+    this.#workspaces.resetSchema();
     this.#templatesReady = false;
     this.#devices = undefined;
     this.#sessionsTable();
