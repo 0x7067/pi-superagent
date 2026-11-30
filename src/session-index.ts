@@ -17,7 +17,8 @@ import {
   type WorkspaceSummary,
   workspaceSessionName,
 } from "./workspaces.ts";
-import { logEvent, reportError } from "./worker-log.ts";
+import { RetiredInstanceDirectory } from "./retired-instance-directory.ts";
+import { hasTable } from "./directory-schema.ts";
 
 /** One session as the landing page lists it. */
 export type SessionListing = {
@@ -34,9 +35,6 @@ const WORKSPACE_DIRECTORY_NAME = "workspace-directory";
 
 /** How long the directory waits before it tries again to finish a workspace's deletion that a request could not. */
 const DELETION_RETRY_MS = 5 * 60_000;
-
-/** Marks a specific legacy instance for the directory's erasure alarm. */
-const RETIRE_INSTANCE = "retire-instance:";
 
 /**
  * A word of a title that is shaped like a repository: `owner/name` in GitHub's characters — the owner's letters,
@@ -88,6 +86,11 @@ const shownTitle = (row: StoredSession, repo: string): string | undefined => {
  * one object remembers each session that was created, opened or prompted.
  */
 export class SessionIndex extends DurableObject<Env> {
+  readonly #retired = new RetiredInstanceDirectory({
+    storage: this.ctx.storage,
+    erase: (id) => this.env.SESSIONS.getByName(`${RETIRED_INSTANCE_PREFIX}${id}`).eraseWorkspace(),
+    arm: (delay) => this.#armErasure(delay),
+  });
   readonly #mail = new EmailAddressDirectory(this.ctx.storage.sql);
   readonly #templates = new TemplateDirectory(this.ctx.storage.sql);
   readonly #workspaces = new WorkspaceDirectory({
@@ -174,80 +177,28 @@ export class SessionIndex extends DurableObject<Env> {
     if (alarm === null || alarm > at) await this.ctx.storage.setAlarm(at);
   }
 
-  /** Whether this object holds a table by this name: each directory keeps only its own. */
-  #holds(table: string): boolean {
-    return (
-      this.ctx.storage.sql
-        .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table)
-        .toArray().length === 1
-    );
-  }
-
   /**
    * Finishes what a request could not: the workspace deletions, and the erasure of the retired shared instances
    * (`retireInstances`). Comes back while anything is left.
    */
   override async alarm(): Promise<void> {
     let left = false;
-    if (this.#holds("instances") && !(await this.#eraseInstances())) left = true;
-    if (this.#holds("workspaces") && !(await this.#workspaces.retryDeletions())) left = true;
+    if (!(await this.#retired.retryDeletions())) left = true;
+    if (hasTable(this.ctx.storage.sql, "workspaces") && !(await this.#workspaces.retryDeletions()))
+      left = true;
     if (left) await this.#armErasure();
   }
 
-  /** Queue erasure only for the legacy instances an operator explicitly selected. */
-  async retireInstances(ids: readonly string[]): Promise<number> {
-    return this.ctx.storage.transaction(async () => {
-      const available = new Set(this.instanceIds());
-      const queued = [...new Set(ids)].filter((id) => available.has(id));
-      if (queued.length === 0) return 0;
-      await this.#armErasure(1000);
-      await this.ctx.storage.put(
-        Object.fromEntries(queued.map((id) => [`${RETIRE_INSTANCE}${id}`, true])),
-      );
-      return queued.length;
-    });
+  retireInstances(ids: readonly string[]): Promise<number> {
+    return this.#retired.retireInstances(ids);
   }
 
-  /** The ids of the retired shared instances still to be erased: what an operator's read across all sessions walks. */
   instanceIds(): string[] {
-    if (!this.#holds("instances")) return [];
-    return this.ctx.storage.sql
-      .exec<{ id: string }>("SELECT id FROM instances ORDER BY created_at, id")
-      .toArray()
-      .map(({ id }) => id);
+    return this.#retired.instanceIds();
   }
 
-  /** Whether the shared instance `id` is still to be erased: its session opens only for that. */
   instanceRetiring(id: string): boolean {
-    return (
-      this.#holds("instances") &&
-      this.ctx.storage.sql.exec("SELECT 1 FROM instances WHERE id = ?", id).toArray().length === 1
-    );
-  }
-
-  /** Erases each approved instance; false leaves an unsuccessful erasure queued for retry. */
-  async #eraseInstances(): Promise<boolean> {
-    const queued = await this.ctx.storage.list({ prefix: RETIRE_INSTANCE });
-    let done = true;
-    for (const key of queued.keys()) {
-      const id = key.slice(RETIRE_INSTANCE.length);
-      try {
-        if (this.instanceRetiring(id)) {
-          await this.env.SESSIONS.getByName(`${RETIRED_INSTANCE_PREFIX}${id}`).eraseWorkspace();
-          if (this.#holds("instance_repositories"))
-            this.ctx.storage.sql.exec("DELETE FROM instance_repositories WHERE id = ?", id);
-          this.ctx.storage.sql.exec("DELETE FROM instances WHERE id = ?", id);
-          logEvent("Erased a retired shared instance", { instance: id });
-        }
-        await this.ctx.storage.delete(key);
-      } catch (error) {
-        done = false;
-        reportError("Erasing a retired shared instance failed; the directory tries again", error, {
-          instance: id,
-        });
-      }
-    }
-    return done;
+    return this.#retired.instanceRetiring(id);
   }
 
   emailAddress(session: string, readable: string, at: number): string {

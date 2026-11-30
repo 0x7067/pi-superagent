@@ -249,6 +249,40 @@ describe("retiring the shared instances", () => {
     expect(await stored(stub)).toEqual({ keys: [], tables: [], alarm: null });
   });
 
+  it("keeps the repository reservation and retry marker until retiring the directory entry commits", async () => {
+    const id = crypto.randomUUID();
+    const directory = instanceDirectory(env);
+    await list({ id, repository: 29 });
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER interrupt_retirement BEFORE DELETE ON instances
+        BEGIN SELECT RAISE(ABORT, 'Interrupted instance retirement'); END`);
+    });
+
+    expect(await directory.retireInstances([id])).toBe(1);
+    expect(await runDurableObjectAlarm(directory)).toBe(true);
+    expect(await directory.instanceIds()).toEqual([id]);
+    const reservation = () =>
+      runInDurableObject(directory, (_instance, state) =>
+        state.storage.sql
+          .exec<{ repository: number }>(
+            "SELECT repository FROM instance_repositories WHERE id = ?",
+            id,
+          )
+          .toArray(),
+      );
+    expect(await reservation()).toEqual([{ repository: 29 }]);
+    expect((await stored(directory)).keys).toContain(`retire-instance:${id}`);
+    expect((await stored(directory)).alarm).not.toBeNull();
+
+    await runInDurableObject(directory, (_instance, state) => {
+      state.storage.sql.exec("DROP TRIGGER interrupt_retirement");
+    });
+    expect(await runDurableObjectAlarm(directory)).toBe(true);
+    expect(await directory.instanceIds()).toEqual([]);
+    expect(await reservation()).toEqual([]);
+    expect((await stored(directory)).keys).toEqual([]);
+  });
+
   it("answers at once on a deployment that never had an instance", async () => {
     expect(await instanceDirectory(env).retireInstances([crypto.randomUUID()])).toBe(0);
     expect((await stored(instanceDirectory(env))).alarm).toBeNull();
