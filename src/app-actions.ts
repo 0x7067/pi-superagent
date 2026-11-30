@@ -1,3 +1,4 @@
+import { copyDocumentValue } from "./document-draft.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { AppRefusal } from "./app-refusal.ts";
 import { connectorTitle } from "./connector-title.ts";
@@ -11,7 +12,6 @@ import {
   type InstalledApp,
   MAX_ACCOUNTS_PER_APP,
   MAX_APPS,
-  plain,
   readApps,
   serverUrl,
   signInOf,
@@ -172,7 +172,7 @@ export async function installApp(
   return deps.harness.commit(async (tx) => {
     const doc = await tx.doc(Apps);
     const same = doc.apps.find((each) => each.catalog === entry.id);
-    if (same !== undefined) return plain(same) as InstalledApp;
+    if (same !== undefined) return copyDocumentValue(same);
     if (entry.connect.kind === "mcp") refuseSameServer(doc.apps, entry.connect.url, catalog);
     if (doc.apps.length >= MAX_APPS)
       throw new AppRefusal(`This workspace already has ${MAX_APPS} apps; remove one first`);
@@ -225,7 +225,7 @@ export async function saveTokenAccount(
       refuseSharedHosts(doc.apps, tokenHosts(app, catalog), catalog, app.id);
       app.accounts.push(account);
     } else app.accounts[index] = { ...account, label: account.label || app.accounts[index]!.label };
-    return plain(app) as InstalledApp;
+    return copyDocumentValue(app);
   }, deps.context);
 }
 
@@ -472,7 +472,7 @@ export async function addCustomConnector(
       stored.tools = listed(answer.tools);
       stored.instructions = cut(answer.instructions, MAX_INSTRUCTIONS_CHARACTERS);
       stored.listedAt = Date.now();
-      return plain(stored) as InstalledApp;
+      return copyDocumentValue(stored);
     }, deps.context);
   } catch (error) {
     if (error instanceof McpSignInNeeded && custom.type === "remote" && accounts.length === 0)
@@ -482,7 +482,7 @@ export async function addCustomConnector(
         if (stored === undefined)
           throw new AppRefusal("The connector was removed while it was added");
         stored.custom = { ...custom, oauth: true };
-        return plain(stored) as InstalledApp;
+        return copyDocumentValue(stored);
       }, deps.context);
     await deps.harness.commit(async (tx) => {
       const doc = await tx.doc(Apps);
@@ -522,7 +522,7 @@ export async function relistApp(
     stored.tools = listed(answer.tools);
     stored.instructions = cut(answer.instructions, MAX_INSTRUCTIONS_CHARACTERS);
     stored.listedAt = Date.now();
-    return plain(stored) as InstalledApp;
+    return copyDocumentValue(stored);
   }, deps.context);
 }
 
@@ -538,7 +538,7 @@ export async function setToolsOff(
     if (stored === undefined) return undefined;
     const names = new Set(stored.tools.map((tool) => tool.name));
     stored.off = [...new Set(off)].filter((name) => names.has(name));
-    return plain(stored) as InstalledApp;
+    return copyDocumentValue(stored);
   }, deps.context);
 }
 

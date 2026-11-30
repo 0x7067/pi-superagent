@@ -1,3 +1,4 @@
+import { copyDocumentValue } from "./document-draft.ts";
 import type { Context } from "@earendil-works/chord/context";
 import {
   errorMessage,
@@ -95,7 +96,7 @@ export async function liveBotExtensions(tx: Tx): Promise<ApprovedExtension[]> {
     if ((await tx.conversation(each.owner as ConversationId)) === undefined)
       state.extensions.splice(state.extensions.indexOf(each), 1);
   }
-  return JSON.parse(JSON.stringify(state.extensions)) as ApprovedExtension[];
+  return copyDocumentValue(state.extensions);
 }
 
 /** The name a tool of `extension` has among the bot's tools. */
@@ -562,7 +563,7 @@ export function botExtensionsRegistry(options: BotExtensionsOptions): BotExtensi
         .map((tool) => extensionToolName(name, tool.name))
         .filter((each) => !names.includes(each));
       await enable(tx, owner, names, dropped);
-      return { approved: JSON.parse(JSON.stringify(state.extensions)) as ApprovedExtension[] };
+      return { approved: copyDocumentValue(state.extensions) };
     }, context);
     if ("taken" in outcome)
       return refused(

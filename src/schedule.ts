@@ -1,3 +1,4 @@
+import { copyDocumentValue } from "./document-draft.ts";
 import type { Context } from "@earendil-works/chord/context";
 import {
   errorMessage,
@@ -894,12 +895,8 @@ const removePaused = (
   );
   if (index === -1) return undefined;
   const [removed] = paused.paused.splice(index, 1);
-  return removed === undefined ? undefined : copyInstruction(removed);
+  return removed === undefined ? undefined : copyDocumentValue(removed);
 };
-
-/** A plain copy of an instruction read from a draft, which is settled when its commit returns. */
-const copyInstruction = (instruction: ScheduledInstruction): ScheduledInstruction =>
-  JSON.parse(JSON.stringify(instruction)) as ScheduledInstruction;
 
 /** What a pause found: the instruction it paused, one already paused, one running now with nothing after it, or none. */
 export type PauseOutcome =
@@ -926,7 +923,7 @@ export async function pauseInstruction(
         (conversationId === undefined || each.conversationId === conversationId),
     );
   const already = mine(requested);
-  if (already !== undefined) return { kind: "already", instruction: copyInstruction(already) };
+  if (already !== undefined) return { kind: "already", instruction: copyDocumentValue(already) };
   const live = (await liveDeliveries(tx, conversationId)).filter(({ cancelled }) => !cancelled);
   const found = findDelivery(live, requested);
   if (found === undefined) return { kind: "missing" };
@@ -939,11 +936,11 @@ export async function pauseInstruction(
     if (successor === undefined || successor.started) return { kind: "running-once" };
     const successorPaused = mine(successor.instruction.id);
     if (successorPaused !== undefined) {
-      return { kind: "already", instruction: copyInstruction(successorPaused) };
+      return { kind: "already", instruction: copyDocumentValue(successorPaused) };
     }
     target = successor;
   }
-  const instruction = copyInstruction(target.instruction);
+  const instruction = copyDocumentValue(target.instruction);
   paused.paused.push(instruction);
   return { kind: "paused", instruction };
 }
@@ -1016,7 +1013,7 @@ async function pausedInstructions(tx: Tx): Promise<ScheduledInstruction[]> {
   for (const each of [...paused.paused]) {
     if ((await tx.conversation(each.conversationId)) === undefined) removePaused(paused, each.id);
   }
-  return paused.paused.map(copyInstruction);
+  return paused.paused.map(copyDocumentValue);
 }
 
 /** One line a person reads: what it will do, when it is next due, and its cadence. */

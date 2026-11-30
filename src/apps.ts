@@ -346,12 +346,6 @@ export function serversOf(
   });
 }
 
-/**
- * A plain copy of a value a commit hands out: its drafts are gone once the commit returns, and a draft is a proxy
- * that `structuredClone` refuses.
- */
-export const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-
 export async function readApps(
   reader: Pick<DocumentReader, "snapshot">,
   context: Context,
