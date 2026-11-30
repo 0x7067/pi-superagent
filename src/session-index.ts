@@ -10,7 +10,7 @@ import {
   type Revocation,
 } from "./devices.ts";
 import {
-  RETIRED_INSTANCE_PREFIX,
+  retiredInstanceSessionName,
   type WorkspaceId,
   type WorkspaceOwner,
   type WorkspaceSummary,
@@ -87,7 +87,7 @@ const shownTitle = (row: StoredSession, repo: string): string | undefined => {
 export class SessionIndex extends DurableObject<Env> {
   readonly #retired = new RetiredInstanceDirectory({
     storage: this.ctx.storage,
-    erase: (id) => this.env.SESSIONS.getByName(`${RETIRED_INSTANCE_PREFIX}${id}`).eraseWorkspace(),
+    erase: (id) => this.env.SESSIONS.getByName(retiredInstanceSessionName(id)).eraseWorkspace(),
     arm: (delay) => this.#armErasure(delay),
   });
   readonly #mail = new EmailAddressDirectory(this.ctx.storage.sql);

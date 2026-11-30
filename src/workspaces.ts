@@ -10,7 +10,8 @@ import { personEmail } from "./identity.ts";
  * - `instance:<uuid>`: a retired shared instance's workspace. It opens only to be erased
  *   (`SessionIndex.retireInstances`), and opens nothing once it is.
  *
- * Every rule that depends on the kind is read from here, so the rest of the code asks one question.
+ * A workspace created by a person and a retired instance use the same name for their own SessionIndex object.
+ * Construct and recognize these persisted names here.
  */
 
 /** Prefix of the session that serves a repository through the GitHub connector. */
@@ -26,7 +27,7 @@ export const repoSessionName = (repo: string): string =>
   `${REPO_SESSION_PREFIX}${repo.toLowerCase()}`;
 
 /** Prefix of a workspace a person created. */
-export const WORKSPACE_PREFIX = "workspace:";
+const WORKSPACE_PREFIX = "workspace:";
 
 export type WorkspaceId = string & { readonly __brand: "WorkspaceId" };
 
@@ -55,7 +56,9 @@ export type WorkspaceSelector =
   | { readonly kind: "workspace"; readonly id: string };
 
 /** Prefix of a retired shared instance's workspace. */
-export const RETIRED_INSTANCE_PREFIX = "instance:";
+const RETIRED_INSTANCE_PREFIX = "instance:";
+
+export const retiredInstanceSessionName = (id: string): string => `${RETIRED_INSTANCE_PREFIX}${id}`;
 
 /** The id a retired shared instance's session name carries. */
 export function retiredInstanceFromSessionName(name?: string): string | undefined {
