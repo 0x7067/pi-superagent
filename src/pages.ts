@@ -11,8 +11,8 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
-import { hmacSha256, sameSecret } from "./crypto.ts";
-import { encodeBase64Url } from "./base64.ts";
+import { hmacSha256, verifyHmacSha256 } from "./crypto.ts";
+import { decodeBase64Url, encodeBase64Url } from "./base64.ts";
 import { admitPrompt } from "./prompt-identity.ts";
 import { isShareToken } from "./page-paths.ts";
 import { GRANT_TTL_MS, PERSON_INPUT_KIND } from "./protocol.ts";
@@ -540,9 +540,11 @@ export async function resolveCapability(
   if (parts.length !== 3 || library.key === "") return undefined;
   const [id, expiry, signature] = parts as [string, string, string];
   if (!/^\d+$/u.test(expiry) || Number(expiry) <= now) return undefined;
-  const expected = encodeBase64Url(await hmacSha256(library.key, `${id}.${expiry}`));
-  if (expected.length !== signature.length) return undefined;
-  return (await sameSecret(expected, signature))
+  // A page grant has one spelling: 32 bytes in unpadded, canonical Base64URL.
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(signature)) return undefined;
+  const mac = decodeBase64Url(signature);
+  if (encodeBase64Url(mac) !== signature) return undefined;
+  return (await verifyHmacSha256(library.key, `${id}.${expiry}`, mac))
     ? library.items.find((item) => item.id === id)
     : undefined;
 }

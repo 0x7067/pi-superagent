@@ -1,6 +1,6 @@
 import { objectField } from "./record.ts";
 import { AppRefusal } from "./app-refusal.ts";
-import { hex, hmacSha256, sha256Hex } from "./crypto.ts";
+import { sha256Hex, verifyHmacSha256 } from "./crypto.ts";
 import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
@@ -124,8 +124,6 @@ const SlackThreadIndex = defineDocFamily<{ conversationId?: ConversationId }, nu
   checkpointWhen: () => false,
 });
 
-const encoder = new TextEncoder();
-
 /** What Slack sent: the raw body, and the two headers its signature is made of. */
 export type SlackRequest = {
   readonly body: string;
@@ -147,13 +145,12 @@ export async function verifySlackSignature(
   if (timestamp === null || !/^\d{1,12}$/u.test(timestamp)) return "bad";
   if (signature === null || !/^v0=[0-9a-f]{64}$/u.test(signature)) return "bad";
   if (Math.abs(nowSeconds - Number(timestamp)) > MAX_SLACK_SKEW_SECONDS) return "stale";
-  const mac = await hmacSha256(secret, `v0:${timestamp}:${request.body}`);
-  const expected = encoder.encode(`v0=${hex(mac)}`);
-  const presented = encoder.encode(signature);
-  return expected.byteLength === presented.byteLength &&
-    crypto.subtle.timingSafeEqual(expected, presented)
-    ? "ok"
-    : "bad";
+  const mac = new Uint8Array(32);
+  for (let byte = 0; byte < mac.length; byte++) {
+    const start = 3 + byte * 2;
+    mac[byte] = Number.parseInt(signature.slice(start, start + 2), 16);
+  }
+  return (await verifyHmacSha256(secret, `v0:${timestamp}:${request.body}`, mac)) ? "ok" : "bad";
 }
 
 /** A message that reaches a bot: who wrote it where, and the thread it belongs to. */
