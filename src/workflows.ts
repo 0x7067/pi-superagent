@@ -139,8 +139,38 @@ export const RunningWorkflows = defineDoc<{ scripts: number[] }>({
 });
 
 const MAX_REASON_CHARACTERS = 500;
-const shorten = (text: string): string =>
-  text.length <= MAX_REASON_CHARACTERS ? text : `${text.slice(0, MAX_REASON_CHARACTERS - 1)}…`;
+const shorten = (text: string, limit = MAX_REASON_CHARACTERS): string =>
+  text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
+
+type WorkflowFile =
+  | { readonly kind: "code"; readonly path: string; readonly code: string }
+  | { readonly kind: "missing" | "failed"; readonly path: string; readonly reason: string };
+
+/** Read a skill's workflow under its shared size limit. A missing script is distinct from one that cannot be used. */
+export async function readWorkflow(
+  env: ExecutionEnv | undefined,
+  skill: string,
+  context: Context,
+  readErrorLimit = Infinity,
+): Promise<WorkflowFile> {
+  const path = workflowPath(skill);
+  if (env === undefined)
+    return { kind: "missing", path, reason: "this conversation has no computer" };
+  const file = await env.readTextFile(path, context);
+  if (!file.ok)
+    return {
+      kind: file.error.code === "not_found" ? "missing" : "failed",
+      path,
+      reason: `the computer could not read ${path}: ${shorten(file.error.message, readErrorLimit)}`,
+    };
+  if (file.value.length > MAX_WORKFLOW_CHARACTERS)
+    return {
+      kind: "failed",
+      path,
+      reason: `${path} is longer than ${MAX_WORKFLOW_CHARACTERS} characters`,
+    };
+  return { kind: "code", path, code: file.value };
+}
 
 /**
  * Runs a skill's workflow for the host task, once: a rerun of the host task's phase finds the run it started and reads
@@ -156,19 +186,9 @@ export async function runWorkflow<S>(
   let started = await readRun(runtime, context);
   if (started === undefined) {
     const env = await runtime.env(context);
-    if (env === undefined) return { kind: "failed", reason: "this conversation has no computer" };
-    const file = await env.readTextFile(workflowPath(run.skill), context);
-    if (!file.ok)
-      return {
-        kind: "failed",
-        reason: `the computer could not read ${workflowPath(run.skill)}: ${shorten(file.error.message)}`,
-      };
-    if (file.value.length > MAX_WORKFLOW_CHARACTERS)
-      return {
-        kind: "failed",
-        reason: `${workflowPath(run.skill)} is longer than ${MAX_WORKFLOW_CHARACTERS} characters`,
-      };
-    const code = withInput(file.value, run.input);
+    const file = await readWorkflow(env, run.skill, context, MAX_REASON_CHARACTERS);
+    if (file.kind !== "code") return { kind: "failed", reason: file.reason };
+    const code = withInput(file.code, run.input);
     // Read again at each try: a run that waited its turn may find the workspace paused since its host task checked.
     const paused = await workGate(runtime.hooks);
     if ((await startRun(runtime, run.source, code, run.resume, paused, context)) === "waiting")
