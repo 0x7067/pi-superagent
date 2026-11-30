@@ -358,6 +358,17 @@ describe("the voice note route", () => {
     },
   );
 
+  it("preserves a reserved host request id in a server receipt", () => {
+    const receipt = {
+      type: "command.result",
+      command: "conversation.create",
+      requestId: "trigger:host-delivery",
+      ok: true,
+      conversationId: 3,
+    };
+    expect(parseServerEventEnvelope(JSON.stringify(receipt))).toEqual(receipt);
+  });
+
   it("cancels an upload that crosses the limit across chunks before contacting the session", async () => {
     const { calls, port } = session();
     const chunks = [new Uint8Array(MAX_VOICE_BYTES), new Uint8Array([1])];
