@@ -137,8 +137,8 @@ once (`wrangler r2 bucket create <name>`) and publishes the runtimes with
 `NIMBUS_RUNTIME_CATALOG_SHA256` in `wrangler.sandboxes.jsonc`. Do the same when a Nimbus release ships new runtimes;
 Dependabot proposes each release as a weekly pull request. Another deployment, for another repository, is the same two
 deploys under their own Worker names and `GITHUB_REPO`, the agent's `script_name` naming its own sandbox Worker.
-The sandbox build checks the packaged Python fallback against the reviewed pin in `vite.sandboxes.config.ts` and
-sets that binding in the generated production and verification configurations.
+The sandbox build checks the generated Python fallback catalog digest against the reviewed pin in
+`vite.sandboxes.config.ts` and sets that digest in the generated production and verification configurations.
 
 The sandbox release tag fingerprints the generated Worker files, static assets, effective Wrangler configuration,
 and browser image. A change keeps the same tag when those release artifacts match.
