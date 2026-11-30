@@ -1,3 +1,4 @@
+import { textPrefix } from "../shared/client/display-text.ts";
 // A reply's Markdown as the blocks the chat draws: its paragraphs, code, tables, media and links.
 import { Lexer, type Token, type Tokens, walkTokens } from "marked";
 import { readMarkdown } from "../shared/said.ts";
@@ -223,7 +224,7 @@ export function replyBlocks(
       rich = true;
     } else if (token.type === "code") {
       const code = token as Tokens.Code;
-      add("code", code.text, "", [], code.lang?.trim().split(/\s+/u, 1)[0]?.slice(0, 32) ?? "");
+      add("code", code.text, "", [], textPrefix(code.lang?.trim().split(/\s+/u, 1)[0] ?? "", 32));
       rich = true;
     } else {
       const part =

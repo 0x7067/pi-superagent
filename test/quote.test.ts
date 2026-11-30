@@ -26,6 +26,13 @@ describe("a quoted reply", () => {
     );
   });
 
+  it("keeps a quote author valid when its width limit cuts through an emoji", () => {
+    const author = "a".repeat(39);
+    const line = quotedReplyLine({ author: `${author}🙂name`, text: "Next step." });
+    expect(line.isWellFormed()).toBe(true);
+    expect(line).toBe(`${QUOTE_MARK}${author}: Next step.`);
+  });
+
   it("reads back what it wrote, and only what it wrote", () => {
     const quote = {
       author: "Agent",

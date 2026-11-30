@@ -1,3 +1,4 @@
+import { textPrefix } from "./display-text.ts";
 import type { ToolDisplayStatus } from "./transcript-rows.ts";
 
 export interface CapsuleToolInput {
@@ -8,7 +9,7 @@ export interface CapsuleToolInput {
 
 const firstLine = (text: string, limit = 84): string => {
   const line = (text.split("\n")[0] ?? "").trim();
-  return line.length > limit ? `${line.slice(0, limit - 1).trimEnd()}…` : line;
+  return line.length > limit ? `${textPrefix(line, limit - 1).trimEnd()}…` : line;
 };
 
 /** Extracts the primary target (command, path, query, or first string argument) of a tool call. */

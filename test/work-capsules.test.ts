@@ -8,6 +8,13 @@ import {
 } from "../src/client/work-capsules.ts";
 
 describe("work capsules", () => {
+  it("keeps a shortened tool target valid when its limit cuts through an emoji", () => {
+    const prefix = "x".repeat(82);
+    const target = toolTarget({ path: `${prefix}🙂more` });
+    expect(target.isWellFormed()).toBe(true);
+    expect(target).toBe(`${prefix}…`);
+  });
+
   it("synthesizes human-readable summaries from completed tool groups", () => {
     expect(
       summarizeWorkCapsule([
