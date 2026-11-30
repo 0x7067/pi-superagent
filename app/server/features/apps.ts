@@ -6,6 +6,7 @@
 //                                    A sign-in answers a provider's page and waits until /test/mode {"signIn": "finish"}
 //                                    connects it (as ana@example.com), or {"signIn": "refuse"} drops it. For a
 //                                    personal workspace, the mode also names its id in signInWorkspace.
+import { connectorName, takenConnectorNames } from "../../../src/connector-title.ts";
 import { json, mode, send, workspaceSockets, type Feature } from "../core.ts";
 import { workspaceReplyFor } from "../workspace-replies.ts";
 
@@ -295,7 +296,7 @@ async function appsAnswer(request: Request, path: string, workspace: string): Pr
     const oauth = !command && headers.length === 0;
     apps.installed.push({
       id: `app_${String(++apps.seq).padStart(16, "0")}`,
-      name: name.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+      name: connectorName(name, takenConnectorNames(apps.installed, CATALOG)),
       title: name,
       type: command ? "command" : "remote",
       line: "",
@@ -326,7 +327,7 @@ async function appsAnswer(request: Request, path: string, workspace: string): Pr
       if (form.kind === "secret")
         apps.installed.push({
           id: `app_${String(++apps.seq).padStart(16, "0")}`,
-          name: form.label.toLowerCase().replace(/[^a-z0-9]+/gu, "-"),
+          name: connectorName(form.label, takenConnectorNames(apps.installed, CATALOG)),
           title: form.label,
           type: "api",
           line: form.host,

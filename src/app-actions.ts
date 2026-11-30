@@ -1,7 +1,7 @@
 import { copyDocumentValue } from "./document-draft.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { AppRefusal } from "./app-refusal.ts";
-import { connectorTitle } from "./connector-title.ts";
+import { connectorName, connectorTitle, takenConnectorNames } from "./connector-title.ts";
 import type { McpTool } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { errorMessage, type Harness } from "@earendil-works/pi-durable";
@@ -15,7 +15,6 @@ import {
   readApps,
   serverUrl,
   signInOf,
-  shortName,
   signersOf,
 } from "./apps.ts";
 import { CATALOG, type CatalogEntry, catalogEntry } from "./catalog.ts";
@@ -122,10 +121,6 @@ function refuseSameServer(
       );
   }
 }
-
-/** The names taken by the workspace's apps and the catalog, so a custom connector's tools never share a prefix. */
-const takenNames = (existing: readonly InstalledApp[], catalog: readonly CatalogEntry[]) =>
-  new Set([...existing.map((app) => app.name), ...catalog.map((entry) => entry.id)]);
 
 /** A new account holding a pasted token. */
 async function tokenAccount(
@@ -292,7 +287,7 @@ export async function addConnector(
   const custom: CustomConnector = { type: "api", host, header, prefix };
   const app: InstalledApp = {
     id: recordId("app"),
-    name: shortName(label, takenNames(existing, catalog)),
+    name: connectorName(label, takenConnectorNames(existing, catalog)),
     title: label,
     custom,
     accounts: [account],
@@ -367,7 +362,7 @@ export async function addCustomConnector(
     throw new AppRefusal(
       `This workspace already has ${MAX_MCP_SERVERS} MCP servers; remove one first`,
     );
-  const name = shortName(title, takenNames(existing, catalog));
+  const name = connectorName(title, takenConnectorNames(existing, catalog));
   if (existing.some((app) => app.title.toLowerCase() === title.toLowerCase()))
     throw new AppRefusal(`A connector named ${title} is already added`);
   const id = recordId("app");

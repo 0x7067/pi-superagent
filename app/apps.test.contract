@@ -162,6 +162,27 @@ test "a custom connector is a Remote HTTPS server or a command, and a refusal is
   clock data
   expect text "plugin-installed-status-app_0000000000000002" == "Connected"
 
+test "custom connectors reserve distinct tool prefixes"
+  time-zone "UTC"
+  locale "en-US"
+  at "/repo/apps"
+  size 1280x840
+  reload
+  clock settle
+  clock data
+  tap "custom-toggle"
+  type "custom-name" "Docs Server"
+  type "custom-url" "https://mcp.docs.example/mcp"
+  tap "custom-submit"
+  clock data
+  tap "custom-toggle"
+  type "custom-name" "Docs+Server"
+  type "custom-url" "https://mcp.other.example/mcp"
+  tap "custom-submit"
+  clock data
+  expect state appsInstalled.0.name == "docs-server"
+  expect state appsInstalled.1.name == "docs-server-2"
+
 test "a token app's page saves its token, and Slack's page sets up its events and the bot that answers"
   time-zone "UTC"
   locale "en-US"
