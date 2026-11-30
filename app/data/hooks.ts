@@ -1,6 +1,7 @@
 // A bot's webhook routines, as its details panel lists them.
 import type { Result, Sources } from "../app.contract.d.ts";
-import { authorized, origin, scopeApi, textOf } from "./http.ts";
+import { authorized, origin, scopeApi } from "./http.ts";
+import { textOf } from "../shared/record.ts";
 
 /** The workspace's webhook routines as a bot's details list them (src/trigger-routes.ts): never a key. */
 type HooksView = Result<"readHooks">;

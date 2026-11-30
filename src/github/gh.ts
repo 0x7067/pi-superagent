@@ -1,4 +1,4 @@
-import { objectField } from "../record.ts";
+import { objectField, textOf } from "../record.ts";
 import { errorMessage, type ToolRegistration } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import type { ApiAnswer, GitHubPort } from "./client.ts";
@@ -61,10 +61,8 @@ export const hasEnded = (conclusion: unknown): boolean =>
 /** How a run, a job or a check stands in words, so a queued one never reads as a failure. */
 export const stateWords = (status: unknown, conclusion: unknown): string =>
   hasEnded(conclusion)
-    ? `${text(status)}, ${text(conclusion)}`
-    : `${text(status)}, no conclusion yet (not a failure)`;
-
-const text = (value: unknown): string => (typeof value === "string" ? value : "");
+    ? `${textOf(status)}, ${textOf(conclusion)}`
+    : `${textOf(status)}, no conclusion yet (not a failure)`;
 
 /** A JSON body as data, or `undefined` when the body is not JSON (a log download, an empty 204). */
 function json(body: string): unknown {
@@ -106,7 +104,7 @@ export function logExcerpt(log: string): string {
 
 /** A body as one line of a view, cut when it is long. */
 const oneLine = (body: unknown): string => {
-  const value = text(body).replace(/\s+/gu, " ").trim();
+  const value = textOf(body).replace(/\s+/gu, " ").trim();
   return value.length > MAX_BODY_CHARS ? `${value.slice(0, MAX_BODY_CHARS)}…[cut]` : value;
 };
 
@@ -342,7 +340,7 @@ export function createGhRunner(deps: GhDeps): GhRunner {
   /** GitHub's own message for a status that is not ok, as gh prints it. */
   const failure = (answer: ApiAnswer): GhResult | undefined => {
     if (answer.status >= 200 && answer.status < 300) return undefined;
-    const message = text(objectField(json(answer.body), "message"));
+    const message = textOf(objectField(json(answer.body), "message"));
     const said =
       answer.status === 0
         ? answer.body
@@ -361,7 +359,7 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     list(objectField(data, "workflow_runs"))
       .map((run) => {
         const id = num(objectField(run, "id"));
-        return `- ${text(objectField(run, "name"))} ${stateWords(objectField(run, "status"), objectField(run, "conclusion"))} · id ${id ?? "?"} · ${text(objectField(run, "html_url"))}`;
+        return `- ${textOf(objectField(run, "name"))} ${stateWords(objectField(run, "status"), objectField(run, "conclusion"))} · id ${id ?? "?"} · ${textOf(objectField(run, "html_url"))}`;
       })
       .join("\n");
 
@@ -372,8 +370,8 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     if (failed !== undefined) return failed;
     const { data, stdout } = asJson(found);
     const lines = [
-      `${text(objectField(data, "name"))} ${stateWords(objectField(data, "status"), objectField(data, "conclusion"))} · ${text(objectField(data, "html_url"))}`,
-      `commit ${text(objectField(data, "head_sha"))}, event ${text(objectField(data, "event"))}`,
+      `${textOf(objectField(data, "name"))} ${stateWords(objectField(data, "status"), objectField(data, "conclusion"))} · ${textOf(objectField(data, "html_url"))}`,
+      `commit ${textOf(objectField(data, "head_sha"))}, event ${textOf(objectField(data, "event"))}`,
     ];
     const jobs = await read(`${commit}/actions/runs/${intent.id}/jobs?per_page=100`);
     const jobsFailure = failure(jobs);
@@ -382,16 +380,16 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     if (jobsFailure === undefined) {
       for (const job of list(objectField(json(jobs.body), "jobs"))) {
         const id = num(objectField(job, "id"));
-        const name = text(objectField(job, "name"));
+        const name = textOf(objectField(job, "name"));
         jobLines.push(
           `- ${name}: ${stateWords(objectField(job, "status"), objectField(job, "conclusion"))}`,
         );
         const steps = list(objectField(job, "steps"));
         const bad = steps.find((step) => isFailed(objectField(step, "conclusion")));
         if (bad !== undefined)
-          jobLines.push(`  step ${JSON.stringify(text(objectField(bad, "name")))} failed`);
+          jobLines.push(`  step ${JSON.stringify(textOf(objectField(bad, "name")))} failed`);
         if (failing === undefined && id !== undefined && isFailed(objectField(job, "conclusion")))
-          failing = { id, name, step: text(objectField(bad ?? steps.at(-1), "name")) };
+          failing = { id, name, step: textOf(objectField(bad ?? steps.at(-1), "name")) };
       }
       lines.push(jobLines.length === 0 ? "no job of this run was read" : jobLines.join("\n"));
     } else {
@@ -429,17 +427,17 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     const state =
       objectField(data, "merged") === true
         ? "merged"
-        : text(objectField(data, "state")) === "closed"
+        : textOf(objectField(data, "state")) === "closed"
           ? "closed"
           : objectField(data, "draft") === true
             ? "draft"
             : "open";
     const lines = [
-      `#${intent.number} ${text(objectField(data, "title"))} [${state}] · ${text(objectField(data, "html_url"))}`,
-      `${text(objectField(objectField(data, "base"), "ref"))} ← ${text(objectField(objectField(data, "head"), "ref"))} · +${num(objectField(data, "additions")) ?? 0} -${num(objectField(data, "deletions")) ?? 0} · ${num(objectField(data, "changed_files")) ?? 0} file(s)`,
+      `#${intent.number} ${textOf(objectField(data, "title"))} [${state}] · ${textOf(objectField(data, "html_url"))}`,
+      `${textOf(objectField(objectField(data, "base"), "ref"))} ← ${textOf(objectField(objectField(data, "head"), "ref"))} · +${num(objectField(data, "additions")) ?? 0} -${num(objectField(data, "deletions")) ?? 0} · ${num(objectField(data, "changed_files")) ?? 0} file(s)`,
     ];
     if (oneLine(objectField(data, "body")) !== "") lines.push(oneLine(objectField(data, "body")));
-    const sha = text(objectField(objectField(data, "head"), "sha"));
+    const sha = textOf(objectField(objectField(data, "head"), "sha"));
     if (sha !== "" && state === "open") {
       const checks = await read(`${commit}/commits/${sha}/check-runs?per_page=20`);
       const checksFailure = failure(checks);
@@ -453,7 +451,7 @@ export function createGhRunner(deps: GhDeps): GhRunner {
             : `checks: ${runs
                 .map(
                   (check) =>
-                    `${text(objectField(check, "name"))} ${stateWords(objectField(check, "status"), objectField(check, "conclusion"))}`,
+                    `${textOf(objectField(check, "name"))} ${stateWords(objectField(check, "status"), objectField(check, "conclusion"))}`,
                 )
                 .join("; ")}`,
         );
@@ -469,10 +467,10 @@ export function createGhRunner(deps: GhDeps): GhRunner {
     if (failed !== undefined) return failed;
     const { data } = asJson(found);
     const labels = list(objectField(data, "labels"))
-      .map((label) => text(objectField(label, "name")))
+      .map((label) => textOf(objectField(label, "name")))
       .filter((name) => name !== "");
     const lines = [
-      `#${intent.number} ${text(objectField(data, "title"))} [${text(objectField(data, "state"))}] · ${text(objectField(data, "html_url"))}`,
+      `#${intent.number} ${textOf(objectField(data, "title"))} [${textOf(objectField(data, "state"))}] · ${textOf(objectField(data, "html_url"))}`,
     ];
     if (objectField(data, "pull_request") !== undefined)
       lines.push("this number is a pull request; gh pr view reads it as one");
@@ -527,7 +525,7 @@ export function createGhRunner(deps: GhDeps): GhRunner {
         const failed = failure(found);
         // A commit GitHub does not hold is reported as its own refusal, never as a commit without runs.
         if (failed !== undefined) return { ...failed, command: line };
-        query = `&head_sha=${encodeURIComponent(text(objectField(json(found.body), "sha")))}`;
+        query = `&head_sha=${encodeURIComponent(textOf(objectField(json(found.body), "sha")))}`;
       }
       const answer = await read(`${commit}/actions/runs?per_page=${intent.limit}${query}`);
       const failed = failure(answer);

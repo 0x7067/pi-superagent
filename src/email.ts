@@ -1,3 +1,4 @@
+import { utcDay } from "./utc-day.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import {
@@ -302,7 +303,7 @@ export async function deliverEmail(
     (await harness.snapshot(SandboxAssignment, conversation.id, context))?.shared === true;
   // The day the sender dated it: the same on every redelivery, unlike the day it arrived.
   const dated = email.date === undefined ? Number.NaN : Date.parse(email.date);
-  const day = Number.isNaN(dated) ? "undated" : new Date(dated).toISOString().slice(0, 10);
+  const day = Number.isNaN(dated) ? "undated" : utcDay(dated);
   const directory = `${EMAIL_DIRECTORY}/${day}-${hash.slice(0, 8)}`;
   const attachments = await saveAttachments(computer, email, directory);
   const body =

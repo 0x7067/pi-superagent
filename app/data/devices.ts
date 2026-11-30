@@ -1,6 +1,7 @@
 // Settings → Devices: a new device token, and the person's devices.
 import type { Result, Sources } from "../app.contract.d.ts";
-import { authorized, origin, textOf } from "./http.ts";
+import { authorized, origin } from "./http.ts";
+import { textOf } from "../shared/record.ts";
 
 const createToken = async (): Promise<Result<"createToken">> => {
   const generic = "Could not create a device token.";

@@ -2,7 +2,8 @@
 import { type Child, type ChildEvent, processStatus, spawn } from "@exact/child-process";
 import type { Result, Sources } from "../app.contract.d.ts";
 import { DISK_FULL_PERCENT, diskPercent, diskSizeWords } from "../shared/computer-disk.ts";
-import { authorized, origin, scopeApi, textOf } from "./http.ts";
+import { authorized, origin, scopeApi } from "./http.ts";
+import { textOf } from "../shared/record.ts";
 
 /** The workspace's computer as Settings → Computer shows it (src/computer-route.ts). */
 type MachineView = Result<"readMachine">;

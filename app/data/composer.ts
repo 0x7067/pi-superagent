@@ -14,7 +14,8 @@ import {
   VOICE_REFUSALS,
   voiceType,
 } from "../shared/voice-recording.ts";
-import { authorized, objectOf, origin, scopeApi, textOf } from "./http.ts";
+import { authorized, objectOf, origin, scopeApi } from "./http.ts";
+import { textOf } from "../shared/record.ts";
 import {
   IMAGE_REFUSALS,
   MAX_IMAGES_PER_MESSAGE,

@@ -2,7 +2,8 @@
 import type { Result, Sources } from "../app.contract.d.ts";
 import type { SpendSummary } from "../shared/protocol.ts";
 import type { SettingsSummary } from "../shared/settings.ts";
-import { authorized, listOf, objectOf, origin, recordOf, scopeApi, textOf } from "./http.ts";
+import { authorized, listOf, objectOf, origin, recordOf, scopeApi } from "./http.ts";
+import { textOf } from "../shared/record.ts";
 
 type ConfigView = Result<"readConfig">;
 type WorkspaceReply = Result<"saveConfig">;

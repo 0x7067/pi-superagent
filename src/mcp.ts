@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { objectField } from "./record.ts";
+import { objectField, textOf } from "./record.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import {
@@ -265,33 +265,31 @@ export const cut = (text: string, limit: number): string =>
 const objectSchema = (schema: JsonObject): JsonObject =>
   schema.type === "object" ? schema : { type: "object", properties: {} };
 
-const str = (value: unknown): string => (typeof value === "string" ? value : "");
-
 /** One block of a server's answer as the model reads it: text and images as they are, anything else named. */
 function contentPart(
   block: unknown,
 ): { type: "text"; text: string } | { type: "image"; data: string; mimeType: string } {
   const type = objectField(block, "type");
-  if (type === "text") return { type: "text", text: str(objectField(block, "text")) };
+  if (type === "text") return { type: "text", text: textOf(objectField(block, "text")) };
   if (type === "image")
     return {
       type: "image",
-      data: str(objectField(block, "data")),
-      mimeType: str(objectField(block, "mimeType")) || "image/png",
+      data: textOf(objectField(block, "data")),
+      mimeType: textOf(objectField(block, "mimeType")) || "image/png",
     };
   if (type === "resource_link")
     return {
       type: "text",
-      text: `Resource: ${str(objectField(block, "uri"))} ${str(objectField(block, "name"))}`.trim(),
+      text: `Resource: ${textOf(objectField(block, "uri"))} ${textOf(objectField(block, "name"))}`.trim(),
     };
   if (type === "resource") {
     const resource = objectField(block, "resource");
     const text = objectField(resource, "text");
     return typeof text === "string"
-      ? { type: "text", text: `${str(objectField(resource, "uri"))}\n${text}` }
+      ? { type: "text", text: `${textOf(objectField(resource, "uri"))}\n${text}` }
       : {
           type: "text",
-          text: `[a ${str(objectField(resource, "mimeType")) || "binary"} resource, not shown]`,
+          text: `[a ${textOf(objectField(resource, "mimeType")) || "binary"} resource, not shown]`,
         };
   }
   return {

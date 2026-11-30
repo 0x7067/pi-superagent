@@ -1,7 +1,8 @@
 // Connect apps and the Vault: the workspace's apps, their sign-ins, custom connectors and Secure Forms.
 import type { Result, Sources } from "../app.contract.d.ts";
 import { MAX_CONNECTOR_TITLE_CHARACTERS } from "../shared/connector-title.ts";
-import { authorized, blankless, objectOf, origin, recordsOf, scopeApi, textOf } from "./http.ts";
+import { authorized, blankless, objectOf, origin, recordsOf, scopeApi } from "./http.ts";
+import { textOf } from "../shared/record.ts";
 
 /** The workspace's apps as Connect apps lists them (src/workspace-apps.ts): names and statuses, never a credential. */
 type AppsView = Result<"readApps">;
