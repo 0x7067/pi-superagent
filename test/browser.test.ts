@@ -19,6 +19,7 @@ import type { BrowserPort } from "../src/browser.ts";
 import { browserRoute } from "../src/browser-route.ts";
 import type { BrowserComputer } from "../src/sandbox/browser.ts";
 import { secretBox } from "../src/secrets.ts";
+import type { DemonstrationInput } from "../src/teach.ts";
 import { saveLogin } from "../src/vault.ts";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
@@ -1129,7 +1130,7 @@ describe("teaching a task by demonstration", () => {
     } as unknown as DurableObjectNamespace<BrowserComputer>;
     const handed: number[] = [];
     const teacher = {
-      author: "ada",
+      actor: { author: "ada" },
       session: {
         demonstrated: async (chat: number | undefined) => {
           handed.push(chat ?? 0);
@@ -1179,7 +1180,7 @@ describe("teaching a task by demonstration", () => {
     } as unknown as DurableObjectNamespace<BrowserComputer>;
     const handed: number[] = [];
     const teacher = {
-      author: "ada",
+      actor: { author: "ada" },
       session: {
         demonstrated: async (
           _chat: number | undefined,
@@ -1272,7 +1273,7 @@ describe("teaching a task by demonstration", () => {
     const handed: number[] = [];
     let failing = true;
     const teacher = {
-      author: "ada",
+      actor: { author: "ada" },
       session: {
         demonstrated: async (
           _chat: number | undefined,
@@ -1811,7 +1812,7 @@ describe("each bot's screen on the shared browser", () => {
       getByName: () => core,
     } as unknown as DurableObjectNamespace<BrowserComputer>;
     const teacher = {
-      author: "ada",
+      actor: { author: "ada" },
       session: { demonstrated: async () => ({ ok: false as const, error: "unused" }) },
     };
     const route = (rest: string, init?: RequestInit) =>
@@ -2037,7 +2038,7 @@ describe("teaching a task on a bot's screen", () => {
     } as unknown as DurableObjectNamespace<BrowserComputer>;
     const handed: number[] = [];
     const teacher = {
-      author: "ada",
+      actor: { author: "ada" },
       session: {
         demonstrated: async (chat: number | undefined) => {
           handed.push(chat ?? 0);
@@ -2088,12 +2089,15 @@ describe("teaching a task on a bot's screen", () => {
     const namespace = {
       getByName: () => core,
     } as unknown as DurableObjectNamespace<BrowserComputer>;
-    const handed: number[] = [];
+    const handed: [number, string, string | undefined][] = [];
     const teacher = {
-      author: "ada",
+      actor: { author: "ada", identity: "ada@example.com" },
       session: {
-        demonstrated: async (chat: number | undefined) => {
-          handed.push(chat ?? 0);
+        demonstrated: async (
+          chat: number | undefined,
+          { author, identity }: DemonstrationInput,
+        ) => {
+          handed.push([chat ?? 0, author, identity]);
           return { ok: true as const, conversationId: chat ?? 1, steps: 1 };
         },
       },
@@ -2102,6 +2106,7 @@ describe("teaching a task on a bot's screen", () => {
       browserRoute(
         new Request(`https://bots.example/api/computer/${rest}`, {
           method: "POST",
+          headers: { "x-superagent-identity": "not-ada@example.com" },
           body: JSON.stringify(body),
         }),
         namespace,
@@ -2119,6 +2124,6 @@ describe("teaching a task on a bot's screen", () => {
     // The person brought another bot's screen to the front before stopping.
     await route("show", { chat: 2 });
     expect((await route("record/stop", { description: "Export", chat: 2 })).status).toBe(200);
-    expect(handed).toEqual([4]);
+    expect(handed).toEqual([[4, "ada", "ada@example.com"]]);
   });
 });

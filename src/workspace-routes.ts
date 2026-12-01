@@ -166,7 +166,7 @@ export async function workspaceApi(
   }
   return (
     (await workspaceSessionRoute(
-      withVerifiedIdentity(request, authorization),
+      request,
       env,
       authorization,
       { kind: "personal", id },
