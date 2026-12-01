@@ -1,4 +1,5 @@
 import { templateStore } from "./template-store.ts";
+import { isWebSocketUpgrade } from "./http-request.ts";
 import { jsonResponse as json, noStoreJson } from "./http-response.ts";
 import { authorize, issuePersonToken, withVerifiedIdentity } from "./auth.ts";
 import { isWorkspaceId, REPO_SESSION_ID, repoSessionName } from "./workspaces.ts";
@@ -211,7 +212,7 @@ export default {
       if (request.method !== "GET") {
         return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
       }
-      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      if (!isWebSocketUpgrade(request)) {
         return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
       }
       if (sessionMatch[1] !== REPO_SESSION_ID || env.GITHUB_REPO === "") {

@@ -1,4 +1,5 @@
 import { noStoreJson as reply } from "../http-response.ts";
+import { isWebSocketUpgrade } from "../http-request.ts";
 import type { Authorization } from "../auth.ts";
 import CONNECTOR from "./connector.mjs?raw";
 
@@ -16,7 +17,7 @@ export function laptopRoute(
 ): Promise<Response> | Response {
   if (request.method !== "GET")
     return reply({ error: "Method not allowed" }, 405, { Allow: "GET" });
-  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
+  if (!isWebSocketUpgrade(request))
     return reply({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
   if (!authorization.ok || authorization.via !== "person")
     return reply({ error: "A laptop connects with a device token" }, 403);

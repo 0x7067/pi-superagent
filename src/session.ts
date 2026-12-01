@@ -1,4 +1,5 @@
 import { templateStore } from "./template-store.ts";
+import { isWebSocketUpgrade } from "./http-request.ts";
 import { jsonResponse as json } from "./http-response.ts";
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -736,7 +737,7 @@ export class Session extends DurableObject<SessionEnv> {
     if (request.method !== "GET") {
       return json({ error: "Method not allowed" }, 405, { Allow: "GET" });
     }
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+    if (!isWebSocketUpgrade(request)) {
       return json({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     }
 

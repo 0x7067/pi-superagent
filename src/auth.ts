@@ -1,4 +1,5 @@
 import { personEmail } from "./identity.ts";
+import { isWebSocketUpgrade, requestOrigin } from "./http-request.ts";
 import { decodeBase64Url, encodeBase64Url } from "./base64.ts";
 import { hex, hmacSha256, sameSecret, verifyHmacSha256 } from "./crypto.ts";
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceLabel, olderDevicesOf } from "./devices.ts";
@@ -289,16 +290,6 @@ function accessCookie(header: string | null): string | null {
 }
 
 /**
- * Whether a browser request came from a page of the origin it is addressed to. A browser names the page's origin on
- * every WebSocket handshake and every cross-origin request; only a same-origin read may leave it out.
- */
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("Origin");
-  if (origin === null) return request.headers.get("Upgrade")?.toLowerCase() !== "websocket";
-  return origin === new URL(request.url).origin;
-}
-
-/**
  * Who may call the chat API: a request Cloudflare Access let through, or one carrying the admin token or a device
  * token. With none configured every request is refused, so a deployment that forgot its secrets is closed.
  */
@@ -345,10 +336,13 @@ export async function authorize(
   // is `SameSite=None` unless an admin narrows it, and Access then adds its header to that request as to any other. Such
   // a page cannot read a fetch's answer, but it could hold a WebSocket open, so a sign-in counts only from this origin's
   // own pages, whichever form it arrives in. A bot's page runs in an opaque origin (`Origin: null`) for this reason.
-  const named = request.headers.get("Origin");
-  const foreign = named !== null && named !== new URL(request.url).origin;
-  if (assertion !== null && (header === null ? !sameOrigin(request) : foreign)) {
-    return { ok: false, reason: "cross-origin request" };
+  if (assertion !== null) {
+    const origin = requestOrigin(request);
+    if (
+      origin === "foreign" ||
+      (origin === "absent" && header === null && isWebSocketUpgrade(request))
+    )
+      return { ok: false, reason: "cross-origin request" };
   }
   if (
     assertion !== null &&
