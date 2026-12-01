@@ -1,3 +1,4 @@
+import type { BotPicture } from "../../src/bot-identity.ts";
 import { mode, type FixtureReceipt } from "./core.ts";
 import { manyBots, MANY_SCENARIO } from "./features/many-bots.ts";
 
@@ -8,9 +9,9 @@ type FixtureChat = {
   said?: string;
   archived?: boolean;
   pinnedAt?: number;
-  picture?: string;
+  picture?: BotPicture;
   label?: string;
-  members?: number[];
+  members?: readonly number[];
 };
 
 type FixtureConversations = {

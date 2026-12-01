@@ -1,7 +1,9 @@
 // The initial rows of the many-bot scenario. Each workspace receives its own copies.
+import type { ConversationSummary } from "../../../src/protocol.ts";
+
 export const MANY_SCENARIO = "s-many";
 
-export const manyBots = () => [
+export const manyBots = (): (ConversationSummary & { title: string })[] => [
   { id: 2, title: "Release notes", picture: "📚", said: "Both drafts are ready for 2.4." },
   { id: 3, title: "Triage inbox", picture: "🦉", said: "Sorted 12 new issues by area." },
   { id: 4, title: "Fix login redirect", picture: "🛠️", said: "Tests failed on auth/callback" },
