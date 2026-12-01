@@ -559,6 +559,13 @@ export function sessionSources(origin: string, build: string) {
       runtimes.get(workspace)?.acknowledgements.confirm(command) ?? Promise.resolve(disconnected()),
   };
 
+  const selectAndOpenConversation = (runtime: Runtime, conversationId: number) => {
+    runtime.selectedConversation = conversationId;
+    dispatch(runtime, { type: "select", conversationId });
+    const sent = sendFrame(runtime, openCommand(runtime, conversationId));
+    return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+  };
+
   const sources = {
     ...composerSources({
       session: (scope) => {
@@ -639,10 +646,7 @@ export function sessionSources(origin: string, build: string) {
     openConversation: ([id, conversationId]) => {
       const runtime = runtimes.get(id);
       if (runtime === undefined) return ack(false, "The session is not connected");
-      runtime.selectedConversation = conversationId;
-      dispatch(runtime, { type: "select", conversationId });
-      const sent = sendFrame(runtime, openCommand(runtime, conversationId));
-      return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+      return selectAndOpenConversation(runtime, conversationId);
     },
     openRoutedConversation: ([id, routed]) => {
       const conversationId = conversationFromLink(routed);
@@ -655,10 +659,7 @@ export function sessionSources(origin: string, build: string) {
       ) {
         return ack(false, BAD_LINK);
       }
-      runtime.selectedConversation = conversationId;
-      dispatch(runtime, { type: "select", conversationId });
-      const sent = sendFrame(runtime, openCommand(runtime, conversationId));
-      return ack(sent, sent ? "" : (runtime.state.error ?? ""));
+      return selectAndOpenConversation(runtime, conversationId);
     },
     loadEarlier: ([id, conversationId]) => {
       const runtime = runtimes.get(id);
