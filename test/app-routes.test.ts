@@ -1,6 +1,8 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import worker from "../src/index.ts";
+import { BrowserComputer } from "../src/sandbox/browser.ts";
 import type { DemonstrationInput } from "../src/teach.ts";
 import type { RecordedNote } from "../src/voice.ts";
 import WRANGLER from "../wrangler.jsonc?raw";
@@ -277,6 +279,82 @@ describe("authenticated workspace HTTP paths", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("screen client");
+  });
+
+  it("hands an authenticated screen upgrade through to the browser port", async () => {
+    const privateHeaders = {
+      "x-superagent-identity": "not-the-caller",
+      "x-superagent-draft-principal": "not-the-owner",
+      "x-superagent-device": "not-the-device",
+      "x-superagent-device-issued": "1",
+      Authorization: "Bearer test-admin",
+      Cookie: "CF_Authorization=test-cookie",
+      "Cf-Access-Jwt-Assertion": "test-assertion",
+      Origin: "https://agent.example",
+    };
+    const getTcpPort = (port: number) => {
+      expect(port).toBe(6901);
+      return {
+        fetch: (request: Request) => {
+          expect(request.method).toBe("GET");
+          expect(request.url).toBe("http://localhost:6901/ws?screen=3&quality=high");
+          expect(request.headers.get("Upgrade")).toBe("websocket");
+          expect(Object.keys(privateHeaders).filter((name) => request.headers.has(name))).toEqual(
+            [],
+          );
+          const [client, server] = Object.values(new WebSocketPair());
+          server.accept();
+          server.addEventListener("message", ({ data }) => {
+            server.send(new TextEncoder().encode(`received ${String(data)}`));
+          });
+          return new Response(null, { status: 101, webSocket: client });
+        },
+      };
+    };
+    // Workerd requires real Durable Object state even when only the container is replaced.
+    await runInDurableObject(
+      env.SESSION_INDEX.getByName(crypto.randomUUID()),
+      async (_index, state) => {
+        Object.defineProperty(state, "container", {
+          configurable: true,
+          value: { running: true, setInactivityTimeout: async () => {}, getTcpPort },
+        });
+        try {
+          const browser = new BrowserComputer(state, env);
+          const bindings = {
+            ...env,
+            AUTH: "",
+            ADMIN_TOKEN: "test-admin",
+            GITHUB_REPO: "architecture-test/repo",
+            BROWSER: { getByName: () => browser } as unknown as Env["BROWSER"],
+          };
+          const response = await worker.fetch(
+            new Request("https://agent.example/api/computer/screen/ws?screen=3&quality=high", {
+              headers: { ...privateHeaders, Upgrade: "websocket" },
+            }),
+            bindings,
+          );
+          expect(response.status).toBe(101);
+          const socket = response.webSocket!;
+          socket.binaryType = "arraybuffer";
+          const reply = new Promise<unknown>((resolve) =>
+            socket.addEventListener("message", ({ data }) => resolve(data), { once: true }),
+          );
+          socket.accept();
+          try {
+            socket.send("viewer input");
+            const frame = await reply;
+            expect(frame).toBeInstanceOf(ArrayBuffer);
+            expect(new TextDecoder().decode(frame as ArrayBuffer)).toBe("received viewer input");
+          } finally {
+            socket.close(1000, "test complete");
+          }
+        } finally {
+          Reflect.deleteProperty(state, "container");
+          await state.storage.deleteAlarm();
+        }
+      },
+    );
   });
 
   it("distinguishes a missing workspace from an expired OAuth start in an existing workspace", async () => {
