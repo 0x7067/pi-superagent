@@ -28,7 +28,7 @@ const control: CommandHandler<"schedule.cancel" | "schedule.pause" | "schedule.r
   } else {
     const now = Date.now();
     await host.harness.commit((tx) => resumeInstruction(tx, target, now), BACKGROUND_CONTEXT);
-    await host.arm({ ...host.harness.wake(), active: true });
+    await host.armWorkRecovery();
   }
   answer(host, socket, command);
 };
@@ -45,7 +45,7 @@ export const scheduleCommands: Pick<
     if (outcome === "missing") throw new InvalidClientCommand("This routine is no longer here");
     if (outcome === "already")
       throw new InvalidClientCommand("A test of this routine is already running");
-    await host.arm({ ...host.harness.wake(), active: true });
+    await host.armWorkRecovery();
     answer(host, socket, command);
   },
   "schedule.cancel": control,

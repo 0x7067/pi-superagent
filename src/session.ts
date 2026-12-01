@@ -353,7 +353,7 @@ export class Session extends DurableObject<SessionEnv> {
       },
       deleteTemplate: (code) => templateStore(this.env).delete(code),
       refuseErased: () => this.#refuseErased(),
-      arm: (wake) => this.#alarm.arm(wake),
+      armWorkRecovery: () => this.#alarm.armWorkRecovery(this.#harness.wake()),
       connection: (socket) => connectionState(socket),
       send: (socket, event) => this.#sockets.send(socket, event),
       setTyping: (socket, typing) => this.#sockets.setTyping(socket, typing),
@@ -1076,7 +1076,7 @@ export class Session extends DurableObject<SessionEnv> {
   async slackEvent(request: SlackRequest): Promise<SlackEventOutcome> {
     this.#refuseErased();
     // Armed before admitting work, as for a prompt.
-    await this.#alarm.arm({ ...this.#harness.wake(), active: true });
+    await this.#alarm.armWorkRecovery(this.#harness.wake());
     return receiveSlackEvent(
       this.#harness,
       this.#agent.secrets,
@@ -1318,7 +1318,7 @@ export class Session extends DurableObject<SessionEnv> {
       });
     }
     // Armed before `resume()` can start work, as on open.
-    await this.#alarm.arm({ ...this.#harness.wake(), active: true });
+    await this.#alarm.armWorkRecovery(this.#harness.wake());
     this.#harness.resume();
     // The session's supervisor keeps its own schedule: an alarm carries the sleep it left, and one that is missing —
     // a fault took it, or nothing was armed — starts again here rather than going quiet.

@@ -50,7 +50,7 @@ async function submitPageMessage(
     return;
   }
   // Armed before the work is admitted, as a person's own message is.
-  await host.arm({ ...host.harness.wake(), active: true });
+  await host.armWorkRecovery();
   const submissionId = await admitPageMessage(
     host.harness,
     conversation,
@@ -115,7 +115,7 @@ export const promptCommands: Pick<CommandHandlers, "prompt.submit"> = {
         return;
       }
       await host.listPrompt(conversation.id, command.content);
-      await host.arm({ ...host.harness.wake(), active: true });
+      await host.armWorkRecovery();
       await sayInGroup(
         host.harness,
         group,
@@ -138,7 +138,7 @@ export const promptCommands: Pick<CommandHandlers, "prompt.submit"> = {
     await host.listPrompt(conversation.id, command.content);
     // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is still woken.
     // An early alarm is harmless; a missing one strands the turn.
-    await host.arm({ ...host.harness.wake(), active: true });
+    await host.armWorkRecovery();
     // A new message instead of an answer closes the conversation's open cards, as Grok Bot's do: the run that waits on
     // them goes on, and reads this message next instead of waiting behind a question nobody is answering. A replay of
     // a message the session already took (a reconnect resending it) is no new message: the cards its own run raised
@@ -196,7 +196,7 @@ export async function voiceNote(
   host.refuseErased();
   const conversation = await host.sessionConversation(conversationId as ConversationId);
   if (conversation === undefined) return { ok: false, error: "No such conversation" };
-  await host.arm({ ...host.harness.wake(), active: true });
+  await host.armWorkRecovery();
   const result = await admit(
     {
       harness: host.harness,
@@ -230,7 +230,7 @@ export async function demonstrated(
     (conversationId ?? ROOT_CONVERSATION_ID) as ConversationId,
   );
   if (conversation === undefined) return { ok: false, error: "No such conversation" };
-  await host.arm({ ...host.harness.wake(), active: true });
+  await host.armWorkRecovery();
   const result = await admitDemonstration(
     {
       harness: host.harness,

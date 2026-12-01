@@ -124,7 +124,7 @@ export async function hook(
   const conversationId = triggerConversation(call.triggerId);
   if (conversationId === undefined || host.deleting(conversationId)) return { kind: "unknown" };
   // Armed before admitting work, as for a prompt.
-  await host.arm({ ...host.harness.wake(), active: true });
+  await host.armWorkRecovery();
   // The gate a work turn reads: a ceiling reached, a provider's refusal or a person's mute (which means "act on
   // nothing") refuses the event, and the sender's retry after the pause finds it open.
   return deliverWebhook(host.harness, call, () => host.agent.spend.work(), BACKGROUND_CONTEXT);

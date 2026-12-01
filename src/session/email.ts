@@ -76,7 +76,7 @@ export async function email(
   inbound: InboundEmail,
 ): Promise<{ readonly result: string }> {
   host.refuseErased();
-  await host.arm({ ...host.harness.wake(), active: true });
+  await host.armWorkRecovery();
   const delivery = await deliverEmail(
     host.harness,
     host.sandboxes(computerId(host.objectId)),

@@ -24,6 +24,12 @@ Selected: share the facts, not the authorization policy. `src/http-request.ts` d
 
 Proof: tested the repository-versus-personal browser policy and missing-Origin device revocation against unchanged production code first. Then the same four suites passed against the refactor (69 tests on each side); lint and Worker/client/fixture TypeScript checks passed. Independent review traced each credential and route policy and found no behavior change. The browser test covers Worker admission, not a proxied 101 handshake. No URL, credential rule, response, or constant changed.
 
+### 2. Give work recovery one alarm owner
+
+Selected: add a recovery operation to the existing Cloudflare `SessionAlarm`, rather than keep letting 14 callers synthesize an active Durable wake or wrap the calls that admit work. Feature modules no longer handle `Wake`; Session supplies the current Durable wake and the alarm adapter retains its earliest-deadline and erasure behavior. pi-durable 1.6.0 delegates the alarm to the host and documents that `onWake` comes after the commit. Actual wake notifications, activation order, and the post-commit schedule controls are unchanged. No timers or constants changed.
+
+Proof: 269 local tests passed before and after across the alarm, recovery, eviction, chat, schedule, triggers, voice, browser, email, Slack and approvals suites. Added assertions for a pending recovery heartbeat, earlier durable sleep, and deferring the idle deletion retry. Independent review also exercised workspace erasure and checked all 14 call sites. The real-model/sandbox run was unavailable locally: the expected Docker daemon socket was absent and `/dev/fuse` was not present. No staging or production system was used to substitute for it.
+
 ## Improvement backlog
 
 | Status           | Candidate                                                                                                       | Why / next evidence                                                                                                                                                                                                     |
