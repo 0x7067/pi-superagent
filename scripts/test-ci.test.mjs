@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { basename } from "node:path";
 import { test } from "node:test";
 import { planVitest } from "./test-ci.mjs";
 
@@ -71,3 +72,24 @@ test("uncertain changes, declarations and source deletions select the full Worke
     assert.deepEqual(planVitest(changes), { kind: "full" });
   }
 });
+
+for (const [source, suites] of [
+  ["src/session.ts", ["conversation-lifecycle", "retired-instances", "schedule", "subagents"]],
+  ["src/session-index.ts", ["retired-instances", "templates"]],
+]) {
+  test(`${source} selects the integration suites that call its Durable Object binding`, async () => {
+    const { createVitest } = await import("vitest/node");
+    const vitest = await createVitest({ watch: false, related: [source] });
+    try {
+      const specs = await vitest.getRelevantTestSpecifications();
+      const selected = new Set(specs.map(({ moduleId }) => basename(moduleId, ".test.ts")));
+      assert.deepEqual(
+        suites.filter((suite) => !selected.has(suite)),
+        [],
+      );
+      assert.ok(!selected.has("base64"), "an unrelated unit suite stays out of the selection");
+    } finally {
+      await vitest.close();
+    }
+  });
+}

@@ -3,10 +3,9 @@ import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   // Workerd cannot read Vitest 5's host-filesystem module cache.
-  // The first request of a file loads the whole Worker module graph, which takes several seconds untransformed, and
-  // much longer on a loaded machine. A file that imports `cloudflare:test` loads it with its imports; a file that
-  // reaches the Worker only through `cloudflare:workers` imports `src/index.ts` itself, so the load never runs inside
-  // the first test that calls the Worker, against that test's timeout.
+  // The Worker module graph can take seconds to load. Import `env` from `test/worker-bindings.ts` when a test calls
+  // the real Worker through a binding and does not already import the Worker entry. This makes the dependency visible
+  // to Vitest's related selection and keeps the load out of the first test's timeout.
   test: {
     fsModuleCache: false,
     // Own this repository's suite even when app/.exact/checkout links to another project's tests.
