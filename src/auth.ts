@@ -356,6 +356,16 @@ export async function authorize(
   return { ok: false, reason: "authentication required" };
 }
 
+/** Display attribution and the verified execution identity are separate: a display name never authorizes a tool. */
+export type VerifiedActor = {
+  readonly author: string;
+  readonly identity?: string;
+};
+
+export const verifiedIdentity = (
+  authorization: Extract<Authorization, { ok: true }>,
+): string | undefined => (authorization.via === "token" ? "admin token" : authorization.email);
+
 /** The header that carries the verified identity to the session. */
 export const IDENTITY_HEADER = "x-superagent-identity";
 
@@ -371,16 +381,18 @@ export const DEVICE_HEADER = "x-superagent-device";
  */
 export const DEVICE_ISSUED_HEADER = "x-superagent-device-issued";
 
-/**
- * A copy of the request for the session: client-sent identity headers are discarded. The admin token can act as a
- * service, but only a signed-in person can own a private draft.
- */
-export function withVerifiedIdentity(request: Request, authorization: Authorization): Request {
-  const headers = new Headers(request.headers);
+/** The internal Session socket envelope must not come from a client or reach another service. */
+export function removeSessionIdentityHeaders(headers: Headers): void {
   headers.delete(IDENTITY_HEADER);
   headers.delete(DRAFT_PRINCIPAL_HEADER);
   headers.delete(DEVICE_HEADER);
   headers.delete(DEVICE_ISSUED_HEADER);
+}
+
+/** A socket upgrade for the Session. Only a signed-in person can own a private draft. */
+export function withVerifiedIdentity(request: Request, authorization: Authorization): Request {
+  const headers = new Headers(request.headers);
+  removeSessionIdentityHeaders(headers);
   if (authorization.ok) {
     if (authorization.deviceIssuedAt !== undefined)
       headers.set(DEVICE_ISSUED_HEADER, String(authorization.deviceIssuedAt));
@@ -389,7 +401,7 @@ export function withVerifiedIdentity(request: Request, authorization: Authorizat
         DEVICE_HEADER,
         authorization.device ?? olderDevicesOf(personEmail(authorization.email)),
       );
-    const identity = authorization.via === "token" ? "admin token" : authorization.email;
+    const identity = verifiedIdentity(authorization);
     if (identity !== undefined) headers.set(IDENTITY_HEADER, identity);
     if (
       authorization.email !== undefined &&

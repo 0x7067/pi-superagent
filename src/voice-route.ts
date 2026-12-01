@@ -1,5 +1,5 @@
 import { noStoreJson as reply } from "./http-response.ts";
-import { IDENTITY_HEADER } from "./auth.ts";
+import type { VerifiedActor } from "./auth.ts";
 import { boundedBytes } from "./bounded-body.ts";
 import { normalizeUsername } from "./identity.ts";
 import { parseRequestId } from "./request-ids.ts";
@@ -19,7 +19,7 @@ export type VoiceNoteSession = {
 export async function voiceNoteRoute(
   request: Request,
   session: VoiceNoteSession,
-  fallbackName: string,
+  actor: VerifiedActor,
 ): Promise<Response> {
   if (request.method !== "POST")
     return reply({ ok: false, error: "Method not allowed" }, 405, { Allow: "POST" });
@@ -35,12 +35,11 @@ export async function voiceNoteRoute(
   if (type === undefined) return reply({ ok: false, error: VOICE_REFUSALS.type }, 415);
   const audio = await boundedBytes(request, MAX_VOICE_BYTES);
   if (audio === undefined) return reply({ ok: false, error: VOICE_REFUSALS.size }, 413);
-  const identity = request.headers.get(IDENTITY_HEADER);
-  const author = normalizeUsername(url.searchParams.get("username") ?? "") || fallbackName;
+  const author = normalizeUsername(url.searchParams.get("username") ?? "") || actor.author;
   const result = await session.voiceNote(conversationId, {
+    ...actor,
     requestId: requestId.id,
     author,
-    ...(identity === null || identity === "" ? {} : { identity }),
     audio,
     type,
     durationMs: Number.isFinite(durationMs) ? durationMs : -1,

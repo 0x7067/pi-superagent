@@ -1,5 +1,5 @@
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { IDENTITY_HEADER } from "./auth.ts";
+import { removeSessionIdentityHeaders, type VerifiedActor } from "./auth.ts";
 import { noStoreJson } from "./http-response.ts";
 import { objectField } from "./record.ts";
 import type { BrowserComputer } from "./sandbox/browser.ts";
@@ -15,7 +15,7 @@ export type BrowserTeacher = {
       input: DemonstrationInput,
     ): Promise<DemonstrationResult>;
   };
-  readonly author: string;
+  readonly actor: VerifiedActor;
 };
 
 /** The bot a request names in its body's `chat`, the main one by default. */
@@ -95,10 +95,8 @@ export async function browserRoute(
       return noStoreJson({ ok: false, error: "That recording is no longer there to save" }, 404);
     // To the bot whose screen it was recorded on, whichever screen the page shows now.
     const { bot: recordedFor, ...demonstration } = stopped;
-    const identity = request.headers.get(IDENTITY_HEADER);
     const result = await teacher.session.demonstrated(recordedFor ?? bot, {
-      author: teacher.author,
-      ...(identity === null || identity === "" ? {} : { identity }),
+      ...teacher.actor,
       description,
       demonstration,
     });
@@ -137,7 +135,9 @@ export async function browserRoute(
   if (rest.startsWith("screen/")) {
     const url = new URL(request.url);
     url.pathname = `/${rest.slice("screen/".length)}`;
-    const response = await stub.fetch(new Request(url, request));
+    const forwarded = new Request(url, request);
+    removeSessionIdentityHeaders(forwarded.headers);
+    const response = await stub.fetch(forwarded);
     if (response.webSocket !== null && response.webSocket !== undefined) return response;
     // Only this origin's own page may frame the screen.
     const framed = new Response(response.body, response);

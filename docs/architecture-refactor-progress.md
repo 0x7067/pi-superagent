@@ -46,7 +46,13 @@ Proof: pinned Vitest now selects 20 suites for `src/session.ts` (up from 15) and
 
 Selected: type feature roster rows and the assembled roster with `ConversationSummary` from the existing wire protocol instead of creating a fixture row shape. `sayInRow` no longer casts a snapshot to find a row. Snapshot contributions cannot replace the roster, including a value of explicit `undefined`; the assembled roster is written last into its existing key slot so the other hooks and field order stay unchanged. Full fixture event typing remains out of scope: a trial surfaced 20 unrelated diagnostics, some of which would change fixture behavior.
 
-Proof: fixture TypeScript, lint, the two Said browser cases and the All sheet roster case passed. The actual WebSocket fixture sent byte-identical initial frames for six representative scenarios (including fork and many-bot rosters). A focused Bun probe confirmed hook/key order and rejected two overwrite attempts. Independent review found the overwrite gap in the first version and approved the revised implementation. No production protocol, UI, feature, or constant changed.
+Proof: fixture TypeScript, lint, the two Said browser cases and the All sheet roster case passed. The actual WebSocket fixture sent byte-identical initial frames for six representative scenarios (including fork and many-bot rosters). A focused Bun probe confirmed hook/key order and rejected two overwrite attempts. Independent review found the overwrite gap in the first version and approved the revised implementation. The Before (`8801b42e`) and After (`75dc408c`, isolated implementation tip) All sheet screenshots were byte-identical. No production protocol, UI, feature, or constant changed.
+
+### 6. Carry verified actors as data in workspace HTTP routes
+
+Selected: pass display attribution and execution identity from the authorized workspace dispatcher to the two HTTP routes that need them. Voice username overrides affect display only. The distinct `Guest`, `admin token`, and `the admin token` fallbacks remain, and a signed Access credential without email still has no execution identity. Chat and laptop sockets still synthesize the trusted envelope and recheck device admission. The browser screen proxy discards those Session-only headers rather than forwarding them to the viewer.
+
+Proof: 128 focused tests and three new credential cases passed against unchanged Worker code. After the refactor 303 related tests passed; independent review also ran 233 tests against the combined header and actor changes. Tests cover spoofed attribution, missing email, both workspace types, proxy header stripping, and the socket device recheck. The real browser WebSocket handoff was traced but not exercised. No public route, permission decision, constant, or persistence format changed.
 
 ## Improvement backlog
 

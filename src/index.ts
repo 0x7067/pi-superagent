@@ -73,7 +73,6 @@ export default {
     // The workspaces a person creates, which serve no repository: listed, created and reached under their own path.
     const workspace = workspaceRoute.exec(url.pathname);
     if (workspace !== null) return workspaceApi(request, env, authorization, workspace);
-    const verified = withVerifiedIdentity(request, authorization);
 
     if (url.pathname === "/api/sessions" || url.pathname === "/api/sessions/") {
       if (request.method !== "GET") {
@@ -131,7 +130,7 @@ export default {
       if (authorization.via !== "token" || !request.headers.has("Authorization"))
         return json({ error: "Only the admin token resets the repository workspace" }, 403);
       if (env.GITHUB_REPO === "") return json({ error: "No repository is served" }, 404);
-      const input = (await verified.json().catch(() => null)) as {
+      const input = (await request.json().catch(() => null)) as {
         repository?: unknown;
         requestId?: unknown;
       } | null;
@@ -178,7 +177,7 @@ export default {
         return json({ error: "Only a signed-in person can create a device token" }, 403);
       }
       // An optional `{"label": "Work laptop"}` names the device in the person's list.
-      const input: unknown = await verified.json().catch(() => null);
+      const input: unknown = await request.json().catch(() => null);
       const issued = await issuePersonToken(
         { PERSON_TOKEN_SECRET: env.PERSON_TOKEN_SECRET, SESSION_INDEX: env.SESSION_INDEX },
         authorization.email,
@@ -197,14 +196,16 @@ export default {
       if (env.PERSON_TOKEN_SECRET === undefined || env.PERSON_TOKEN_SECRET === "") {
         return json({ error: "Device tokens are not enabled" }, 404);
       }
-      return devicesApi(verified, env, authorization, devices[1]);
+      return devicesApi(request, env, authorization, devices[1]);
     }
 
     // A person's own machine, connected as a computer of the repository's workspace (ADR 0003).
     if (url.pathname === `/api/sessions/${REPO_SESSION_ID}/laptop`) {
       if (env.GITHUB_REPO === "") return json({ error: "No such session" }, 404);
       return laptopRoute(request, authorization, () =>
-        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(verified),
+        env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(
+          withVerifiedIdentity(request, authorization),
+        ),
       );
     }
     const sessionMatch = sessionSocketRoute.exec(url.pathname);
@@ -219,12 +220,14 @@ export default {
         return json({ error: "No such session" }, 404);
       }
       await sessionIndex(env).touch(REPO_SESSION_ID, Date.now());
-      return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(verified);
+      return env.SESSIONS.getByName(repoSessionName(env.GITHUB_REPO)).fetch(
+        withVerifiedIdentity(request, authorization),
+      );
     }
 
     return (
       (await workspaceSessionRoute(
-        verified,
+        request,
         env,
         authorization,
         { kind: "repository", repository: env.GITHUB_REPO },

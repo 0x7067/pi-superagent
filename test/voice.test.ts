@@ -303,10 +303,10 @@ describe("the voice note route", () => {
     const response = await voiceNoteRoute(
       post(query, new Uint8Array([1, 2, 3]), {
         "Content-Type": "audio/webm;codecs=opus",
-        [IDENTITY_HEADER]: "ana@example.com",
+        [IDENTITY_HEADER]: "not-ana@example.com",
       }),
       port,
-      "Guest",
+      { author: "Guest", identity: "ana@example.com" },
     );
     expect(response.status).toBe(200);
     expect(calls).toEqual([
@@ -334,7 +334,9 @@ describe("the voice note route", () => {
   it("accepts the largest client request id over both HTTP and the socket", async () => {
     const { calls, port } = session();
     const requestId = "x".repeat(256);
-    expect((await voiceNoteRoute(uploadWithId(requestId), port, "Guest")).status).toBe(200);
+    expect((await voiceNoteRoute(uploadWithId(requestId), port, { author: "Guest" })).status).toBe(
+      200,
+    );
     expect(calls.map(({ note }) => note.requestId)).toEqual([requestId]);
     expect(parseClientCommand(commandWithId(requestId))).toMatchObject({ requestId });
   });
@@ -347,7 +349,7 @@ describe("the voice note route", () => {
     "rejects the client request id %s over both HTTP and the socket",
     async (requestId, reason) => {
       const { calls, port } = session();
-      const response = await voiceNoteRoute(uploadWithId(requestId), port, "Guest");
+      const response = await voiceNoteRoute(uploadWithId(requestId), port, { author: "Guest" });
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({
         ok: false,
@@ -385,7 +387,7 @@ describe("the voice note route", () => {
     const response = await voiceNoteRoute(
       post(query, stream, { "Content-Type": "audio/mp4" }),
       port,
-      "Guest",
+      { author: "Guest" },
     );
     expect(response.status).toBe(413);
     expect(cancelled).toBe(true);
@@ -419,7 +421,7 @@ describe("the voice note route", () => {
       [new Request("https://example.com/api/voice-notes", { method: "GET" }), 405],
     ];
     for (const [request, status] of cases) {
-      const response = await voiceNoteRoute(request, port, "Guest");
+      const response = await voiceNoteRoute(request, port, { author: "Guest" });
       expect(response.status).toBe(status);
     }
     expect(calls).toEqual([]);
