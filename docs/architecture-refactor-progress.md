@@ -22,13 +22,13 @@ Baseline checks: the dependency graph tracked 402 files and 2,086 edges, with no
 
 Selected: share the facts, not the authorization policy. `src/http-request.ts` distinguishes missing, same, and foreign Origin (including an opaque `null`) and recognizes WebSocket upgrades. Access admission, device revocation, workspace routes, and the Session/laptop handshakes now use it. Deleting the duplicate checks does not move authentication or authorization across boundaries. Moving every policy into one gate would hide legitimate differences and risk changing which clients get a 401, 403, or 426.
 
-Proof: tested the repository-versus-personal browser policy and missing-Origin device revocation against unchanged production code first. Then the same four suites passed against the refactor (69 tests on each side); lint and Worker/client/fixture TypeScript checks passed. Independent review traced each credential and route policy and found no behavior change. The browser test covers Worker admission, not a proxied 101 handshake. No URL, credential rule, response, or constant changed.
+Proof: tested the repository-versus-personal browser policy and missing-Origin device revocation against unchanged production code first. Then the same four suites passed against the refactor (69 tests on each side); lint and Worker/client/fixture TypeScript checks passed. Independent review traced each credential and route policy and found no behavior change. The later Voxl handoff regression and isolated live check are recorded below. No URL, credential rule, response, or constant changed.
 
 ### 2. Give work recovery one alarm owner
 
 Selected: add a recovery operation to the existing Cloudflare `SessionAlarm`, rather than keep letting 14 callers synthesize an active Durable wake or wrap the calls that admit work. Feature modules no longer handle `Wake`; Session supplies the current Durable wake and the alarm adapter retains its earliest-deadline and erasure behavior. pi-durable 1.6.0 delegates the alarm to the host and documents that `onWake` comes after the commit. Actual wake notifications, activation order, and the post-commit schedule controls are unchanged. No timers or constants changed.
 
-Proof: 269 local tests passed before and after across the alarm, recovery, eviction, chat, schedule, triggers, voice, browser, email, Slack and approvals suites. Added assertions for a pending recovery heartbeat, earlier durable sleep, and deferring the idle deletion retry. Independent review also exercised workspace erasure and checked all 14 call sites. The real-model/sandbox run was unavailable locally: the expected Docker daemon socket was absent and `/dev/fuse` was not present. No staging or production system was used to substitute for it.
+Proof: 269 local tests passed before and after across the alarm, recovery, eviction, chat, schedule, triggers, voice, browser, email, Slack and approvals suites. Added assertions for a pending recovery heartbeat, earlier durable sleep, and deferring the idle deletion retry. Independent review also exercised workspace erasure and checked all 14 call sites. The later isolated real-model and sandbox run is recorded below.
 
 ### 3. Apply the App mount rule to local resources
 
@@ -52,7 +52,7 @@ Proof: fixture TypeScript, lint, the two Said browser cases and the All sheet ro
 
 Selected: pass display attribution and execution identity from the authorized workspace dispatcher to the two HTTP routes that need them. Voice username overrides affect display only. The distinct `Guest`, `admin token`, and `the admin token` fallbacks remain, and a signed Access credential without email still has no execution identity. Chat and laptop sockets still synthesize the trusted envelope and recheck device admission. The browser screen proxy discards those Session-only headers rather than forwarding them to the viewer.
 
-Proof: 128 focused tests and three new credential cases passed against unchanged Worker code. After the refactor 303 related tests passed; independent review also ran 233 tests against the combined header and actor changes. Tests cover spoofed attribution, missing email, both workspace types, proxy header stripping, and the socket device recheck. The real browser WebSocket handoff was traced but not exercised. No public route, permission decision, constant, or persistence format changed.
+Proof: 128 focused tests and three new credential cases passed against unchanged Worker code. After the refactor 303 related tests passed; independent review also ran 233 tests against the combined header and actor changes. Tests cover spoofed attribution, missing email, both workspace types, proxy header stripping, and the socket device recheck. The later Voxl handoff regression and isolated live check are recorded below. No public route, permission decision, constant, or persistence format changed.
 
 ### 7. Give roster-sheet route membership one predicate
 
@@ -66,9 +66,33 @@ Selected: share the state update, dispatch, wire send, and acknowledgement used 
 
 Proof: four focused Chromium cases cover choosing a bot on the same socket, a live Activity link, invalid-link fallback, and a legacy alias. Independent review verified order, errors and separation from initial replay. The Before (`d1d2b161`) and isolated After (`a039a70f`) screenshots use the same viewport, scenario and bot selection and are byte-identical. No route, message, or constant changed.
 
+### 9. Exercise the authenticated screen WebSocket handoff
+
+Selected: keep the real Worker routes, browser gateway, Workerd response and socket pair, and substitute only the
+container-port peer and its binding lookup. The peer replies with a binary message only after the client's text command,
+so admission alone cannot pass. Assert the loopback URL and query, upgrade headers, and stripping of Session identity
+and caller credentials at the browser boundary. No runtime code or constant changed.
+
+Proof: 77 app-routes, browser and device tests passed; an independent reviewer reran the full app-routes file (22 tests).
+The separate local check below reaches the real browser image and verifies the Voxl protocol itself.
+
+## Isolated real-model and browser verification
+
+Ran local Workerd with the companion sandbox Worker, a new personal workspace with no repository, a real model, and
+Docker. The local verification checkout omitted only the remote Workers AI binding and used the configured model provider;
+that local change is not in the branch. No staging or production Worker was deployed or used.
+
+- The main model wrote and read back `ready` on the workspace computer. A fresh background Nimbus subagent ran five
+  Code Mode commands with exit code 0: Node `v22.23.4`, `isomorphic-git` `2.44.0`, Python `42`, a file read-back of `hi`,
+  and a local Git commit. The main agent replied before the child result and woke again to report it.
+- The same local Worker served the real Voxl `v0.4.0` viewer from the repository's browser image. Requests received
+  `401` without auth, `200` with auth, and `403` for a foreign Origin upgrade. A same-Origin authenticated socket returned
+  `101`, delivered the Linux `1280×800` hello, and sent an H.264 Annex B payload after the client requested video. This
+  proves the local Worker, sandbox Durable Object and real container handoff, not the hosted Cloudflare edge or Access.
+
 ## Architecture verification
 
-The post-refactor graph still has no static cycles, including type dependencies. The App reports no cross-file writes. The Worker inventory has the same declared documents, tasks, recognized storage writes, and SQLite tables as the baseline. No config, workflow, data migration, or deployment changed. Tests now record the binding dependencies explicitly; sandbox stand-ins are still not a substitute for real-sandbox verification.
+The post-refactor graph still has no static cycles, including type dependencies. The App reports no cross-file writes. The Worker inventory has the same declared documents, tasks, recognized storage writes, and SQLite tables as the baseline. No config, workflow, data migration, or deployment changed. Tests now record the binding dependencies explicitly. The real-sandbox check below complements the Worker tests rather than replacing the stand-ins.
 
 ## Improvement backlog
 
@@ -76,7 +100,7 @@ The post-refactor graph still has no static cycles, including type dependencies.
 | ---------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Investigate      | Other App interaction facts                                                                                     | Keep navigation mutations separate until their stack-depth and deep-link contracts are understood. The Library action already owns shared copy and reset behavior; the remaining repetition is mainly its view.                                      |
 | Deferred         | Indeterminate sandbox deploy status                                                                             | Fake Wrangler reproduced an unnecessary upload after a transient or malformed status response. Keep the CLI target unchanged until structured missing-state data can be read without diverging from Wrangler’s account, API host, or authentication. |
-| Deferred         | Real sandbox Worker integration                                                                                 | Worker tests exercise stand-ins for the remote bindings, not browser/Nimbus/Code Mode deployment or reverse egress RPC. Use the real-sandbox verification path when Docker is available.                                                             |
+| Verified locally | Real sandbox Worker integration                                                                                 | The real-model Nimbus and Voxl checks above pass. Hosted Cloudflare routing, Access, and deployed reverse egress RPC were not exercised.                                                                                                             |
 | Investigate      | Potential overlap in route response shapes and configuration defaults                                           | Separate persisted defaults from display fallbacks and route-specific validation. No shared implementation is justified without tracing each real caller and compatibility rule.                                                                     |
 | Kept separate    | Direct conversation lookup and snapshot roster admission                                                        | All 24 membership cases agree. In 6 cases the roster must read metadata while direct lookup can short-circuit. Keep the existing shared structural/marker predicates rather than add an async wrapper or change reads.                               |
 | Pending approval | Removing old bookmarks, pre-ID device tokens, historical cleanup or task/document readers                       | They're documented compatibility paths. Do not remove them without usage/retention evidence and an explicit migration decision.                                                                                                                      |
