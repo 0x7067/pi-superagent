@@ -76,6 +76,23 @@ and caller credentials at the browser boundary. No runtime code or constant chan
 Proof: 77 app-routes, browser and device tests passed; an independent reviewer reran the full app-routes file (22 tests).
 The separate local check below reaches the real browser image and verifies the Voxl protocol itself.
 
+### 10. Fail closed when the sandbox release cannot be read
+
+Selected: distinguish confirmed absence from a failed read inside Wrangler 4.159.0, where the resolved account, API
+base, credentials, HTTP status and primary API code are still available. The private status mode reads version tags
+and every container page through the same connection settings. Status and upload use the generated config and Worker
+name; an explicit empty `--env` prevents a second environment suffix from dotenv, and a conflicting Workers Builds
+name override stops the run. Ordinary Wrangler status output and the separate image registry pin workflow are unchanged.
+A direct API client would duplicate Wrangler's account, compliance host and login rules; scraping stderr would lose the
+primary error distinction. Retire the pinned patch when Wrangler exposes a suitable structured interface.
+
+Proof: the old script treated a reset connection, invalid JSON and an empty object as permission to upload. Offline tests
+run the actual pinned CLI against a loopback fixture, with image pin and upload intercepted. All 102 Node script tests
+passed. A known missing Worker or empty list can bootstrap; a matching tag and a container found on the second page
+skip upload. Invalid HTTP status, credentials, JSON, version metadata, pagination, and target overrides stop before
+pinning or upload. Independent review also checked ordinary CLI output and used real Wrangler dry runs without API
+traffic. No live Cloudflare deploy ran.
+
 ## Isolated real-model and browser verification
 
 Ran local Workerd with the companion sandbox Worker, a new personal workspace with no repository, a real model, and
@@ -92,16 +109,15 @@ that local change is not in the branch. No staging or production Worker was depl
 
 ## Architecture verification
 
-The post-refactor graph still has no static cycles, including type dependencies. The App reports no cross-file writes. The Worker inventory has the same declared documents, tasks, recognized storage writes, and SQLite tables as the baseline. No config, workflow, data migration, or deployment changed. Tests now record the binding dependencies explicitly. The real-sandbox check below complements the Worker tests rather than replacing the stand-ins.
+The post-refactor graph still has no static cycles, including type dependencies. The App reports no cross-file writes. The Worker inventory has the same declared documents, tasks, recognized storage writes, and SQLite tables as the baseline. No Worker configuration, workflow, data migration, or deployment changed. The release tool adds a patch to the already-pinned Wrangler dependency. Tests now record the binding dependencies explicitly. The real-sandbox check below complements the Worker tests rather than replacing the stand-ins.
 
 ## Improvement backlog
 
-| Status           | Candidate                                                                                                       | Why / next evidence                                                                                                                                                                                                                                  |
-| ---------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Investigate      | Other App interaction facts                                                                                     | Keep navigation mutations separate until their stack-depth and deep-link contracts are understood. The Library action already owns shared copy and reset behavior; the remaining repetition is mainly its view.                                      |
-| Deferred         | Indeterminate sandbox deploy status                                                                             | Fake Wrangler reproduced an unnecessary upload after a transient or malformed status response. Keep the CLI target unchanged until structured missing-state data can be read without diverging from Wrangler’s account, API host, or authentication. |
-| Verified locally | Real sandbox Worker integration                                                                                 | The real-model Nimbus and Voxl checks above pass. Hosted Cloudflare routing, Access, and deployed reverse egress RPC were not exercised.                                                                                                             |
-| Investigate      | Potential overlap in route response shapes and configuration defaults                                           | Separate persisted defaults from display fallbacks and route-specific validation. No shared implementation is justified without tracing each real caller and compatibility rule.                                                                     |
-| Kept separate    | Direct conversation lookup and snapshot roster admission                                                        | All 24 membership cases agree. In 6 cases the roster must read metadata while direct lookup can short-circuit. Keep the existing shared structural/marker predicates rather than add an async wrapper or change reads.                               |
-| Pending approval | Removing old bookmarks, pre-ID device tokens, historical cleanup or task/document readers                       | They're documented compatibility paths. Do not remove them without usage/retention evidence and an explicit migration decision.                                                                                                                      |
-| Pending approval | Changing Durable Object classes or deployment boundaries, replacing Exact, or changing prompts/product behavior | These are architecture or product decisions, not safe cleanup. No migration or prompt change in this refactor.                                                                                                                                       |
+| Status           | Candidate                                                                                                       | Why / next evidence                                                                                                                                                                                                    |
+| ---------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Investigate      | Other App interaction facts                                                                                     | Keep navigation mutations separate until their stack-depth and deep-link contracts are understood. The Library action already owns shared copy and reset behavior; the remaining repetition is mainly its view.        |
+| Verified locally | Real sandbox Worker integration                                                                                 | The real-model Nimbus and Voxl checks above pass. Hosted Cloudflare routing, Access, and deployed reverse egress RPC were not exercised.                                                                               |
+| Investigate      | Potential overlap in route response shapes and configuration defaults                                           | Separate persisted defaults from display fallbacks and route-specific validation. No shared implementation is justified without tracing each real caller and compatibility rule.                                       |
+| Kept separate    | Direct conversation lookup and snapshot roster admission                                                        | All 24 membership cases agree. In 6 cases the roster must read metadata while direct lookup can short-circuit. Keep the existing shared structural/marker predicates rather than add an async wrapper or change reads. |
+| Pending approval | Removing old bookmarks, pre-ID device tokens, historical cleanup or task/document readers                       | They're documented compatibility paths. Do not remove them without usage/retention evidence and an explicit migration decision.                                                                                        |
+| Pending approval | Changing Durable Object classes or deployment boundaries, replacing Exact, or changing prompts/product behavior | These are architecture or product decisions, not safe cleanup. No migration or prompt change in this refactor.                                                                                                         |
