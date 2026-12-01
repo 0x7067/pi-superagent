@@ -368,6 +368,32 @@ test "a phone that turns wide with the sheet open closes it onto the conversatio
   expect tree has "sidebar-header"
   expect state routed == "3"
 
+test "Activity stays open when a phone turns wide, and Back returns to the same bot"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  tap "chip-3"
+  clock settle
+  clock until state live.active == 3 within 15000
+  tap "all-chip"
+  clock settle
+  expect tree has "all-sheet"
+  tap "nav-activity"
+  clock settle
+  expect tree has "activity-screen"
+  resize 1280x840
+  clock settle
+  expect tree has "activity-screen"
+  back
+  clock settle
+  expect tree missing "activity-screen"
+  expect tree missing "all-sheet"
+  expect tree has "sidebar-header"
+  expect state routed == "3"
+
 test "on the web the sheet's grabber makes it tall and half height again"
   at "/repo"
   size 390x844
