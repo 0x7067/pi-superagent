@@ -110,7 +110,9 @@ the generated Worker modules, source maps, public assets, effective Wrangler con
 tag. The build minifies module output and gives dependency sources stable names in source maps. Vite's build
 manifest stays out of the release digest. With `--pin`, the browser image comes from the committed `browser/`
 tree and the registry. When the live Worker carries that tag and its container application exists, the deploy
-skips the upload.
+skips the upload. If Wrangler cannot read the live deployment or all container pages for the generated target,
+the script stops before pinning or uploading. A confirmed missing Worker or empty deployment list is a first deploy,
+not a status failure.
 
 Every push to `main` deploys through `.github/workflows/deploy.yml` once CI passes, with the repository secret
 `CLOUDFLARE_API_TOKEN`: the sandbox Worker when it changed, then the agent Worker with the web app CI built for that

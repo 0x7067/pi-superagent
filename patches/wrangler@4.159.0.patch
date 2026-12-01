@@ -1,0 +1,153 @@
+diff --git a/wrangler-dist/cli.js b/wrangler-dist/cli.js
+index a5ac1ede..d0dc07cb 100644
+--- a/wrangler-dist/cli.js
++++ b/wrangler-dist/cli.js
+@@ -170764,4 +170764,7 @@ var init_bundle_reporter = __esm({
+ // ../deploy-helpers/src/deploy/helpers/versions-api.ts
++function versionResource(accountId, workerName, versionId) {
++  return `/accounts/${accountId}/workers/scripts/${workerName}/versions/${versionId}`;
++}
+ async function fetchVersion(complianceConfig, accountId, workerName, versionId, versionCache) {
+   const cachedVersion = versionCache?.get(versionId);
+   if (cachedVersion) {
+@@ -170769,7 +170772,7 @@ async function fetchVersion(complianceConfig, accountId, workerName, versionId,
+   }
+   const version7 = await fetchResult(
+     complianceConfig,
+-    `/accounts/${accountId}/workers/scripts/${workerName}/versions/${versionId}`
++    versionResource(accountId, workerName, versionId)
+   );
+   versionCache?.set(version7.id, version7);
+   return version7;
+@@ -170787,10 +170790,13 @@ async function fetchVersions(complianceConfig, accountId, workerName, versionCac
+     )
+   );
+ }
++function deploymentsResource(accountId, workerName) {
++  return `/accounts/${accountId}/workers/scripts/${workerName}/deployments`;
++}
+ async function fetchLatestDeployments(complianceConfig, accountId, workerName) {
+   const { deployments } = await fetchResult(
+     complianceConfig,
+-    `/accounts/${accountId}/workers/scripts/${workerName}/deployments`
++    deploymentsResource(accountId, workerName)
+   );
+   return deployments;
+ }
+@@ -356152,6 +356158,9 @@ var init_status3 = __esm({
+     init_render_labelled_values();
+     init_api4();
+     init_list32();
++    init_internal();
++    init_worker_not_found_error();
++    init_misc_variables();
+     BLANK_INPUT5 = "-";
+     deploymentsStatusCommand = createCommand({
+       metadata: {
+@@ -356169,19 +356178,29 @@ var init_status3 = __esm({
+           describe: "Display output as JSON",
+           type: "boolean",
+           default: false
++        },
++        "pi-sandbox-status": {
++          type: "boolean",
++          hidden: true
+         }
+       },
+       behaviour: {
+         supportTemporary: true,
+-        printBanner: /* @__PURE__ */ __name((args) => !args.json, "printBanner"),
+-        suggestSkillsAfterHandler: /* @__PURE__ */ __name((args) => !args.json, "suggestSkillsAfterHandler")
++        printBanner: /* @__PURE__ */ __name((args) => !args.json && !args.piSandboxStatus, "printBanner"),
++        suggestSkillsAfterHandler: /* @__PURE__ */ __name((args) => !args.json && !args.piSandboxStatus, "suggestSkillsAfterHandler")
+       },
+       handler: /* @__PURE__ */ __name(async function versionsDeploymentsStatusHandler(args, { config: config2 }) {
+         sendMetricsEvent("view latest versioned deployment", {
+           sendMetrics: config2.send_metrics
+         });
+-        const accountId = await requireAuth(config2);
+         const workerName = args.name ?? config2.name;
++        if (args.piSandboxStatus) {
++          const ciOverrideName = getCIOverrideName();
++          if (ciOverrideName !== void 0 && ciOverrideName !== workerName) {
++            throw new UserError("WRANGLER_CI_OVERRIDE_NAME differs from the generated sandbox Worker name.");
++          }
++        }
++        const accountId = await requireAuth(config2);
+         if (workerName === void 0) {
+           throw new UserError(
+             'You need to provide a name for your Worker. Either pass it as a cli arg with `--name <name>` or in your configuration file as `name = "<name>"`',
+@@ -356190,6 +356209,73 @@ var init_status3 = __esm({
+             }
+           );
+         }
++        if (args.piSandboxStatus) {
++          // Use Wrangler's resolved target and credentials, preserving HTTP status and the API envelope.
++          const get = (resource, query) => fetchInternal(
++            config2, resource, { redirect: "error" }, query, AbortSignal.timeout(30_000)
++          );
++          const isOk = (status) => status >= 200 && status < 300;
++          const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
++          const isSuccess = ({ response, status }) => isOk(status) && response?.success === true &&
++            (response.errors === void 0 || (Array.isArray(response.errors) && response.errors.length === 0));
++          const resource = deploymentsResource(accountId, workerName);
++          const deployment = await get(resource);
++          const { response, status, retryAfterMs } = deployment;
++          let traffic = [];
++          if (response?.success === false && Array.isArray(response.errors)) {
++            const primary = response.errors[0];
++            if (!(isOk(status) || status === 400 || status === 404) || typeof primary?.message !== "string" || !isWorkerNotFoundError(primary)) {
++              throwFetchError(resource, response, status, retryAfterMs);
++            }
++          } else {
++            const deployments = response?.result?.deployments;
++            if (!isSuccess(deployment) || !Array.isArray(deployments)) {
++              throw new UserError(`Invalid deployment status from ${resource} (HTTP ${status}).`);
++            }
++            if (deployments.length !== 0) {
++              traffic = deployments.at(0)?.versions;
++              if (!Array.isArray(traffic) || traffic.length === 0 || traffic.some((version) =>
++                typeof version?.version_id !== "string" || version.version_id.trim() === "" ||
++                !Number.isFinite(version.percentage) || version.percentage < 0 || version.percentage > 100
++              )) {
++                throw new UserError(`Invalid deployment versions from ${resource}.`);
++              }
++            }
++          }
++          const versions = await Promise.all(traffic.map(async ({ version_id, percentage }) => {
++            const version = await get(versionResource(accountId, workerName, encodeURIComponent(version_id)));
++            const { id, annotations } = version.response?.result ?? {};
++            const tag = annotations?.["workers/tag"];
++            if (!isSuccess(version) || id !== version_id || (annotations !== void 0 && !isObject(annotations)) ||
++                (tag !== void 0 && typeof tag !== "string")) {
++              throw new UserError(`Invalid Worker version ${version_id} (HTTP ${version.status}).`);
++            }
++            return { percentage, tag: tag ?? "" };
++          }));
++          const applications = [];
++          const seen = new Set();
++          let pageToken;
++          do {
++            const page = await get(
++              `/accounts/${accountId}/containers/dash/applications`,
++              pageToken ? new URLSearchParams({ page_token: pageToken }) : void 0
++            );
++            const { result, result_info } = page.response ?? {};
++            if (!isSuccess(page) || !Array.isArray(result) ||
++                result.some((application) => typeof application?.name !== "string" || application.name === "") ||
++                (result_info != null && !isObject(result_info))) {
++              throw new UserError(`Invalid container listing (HTTP ${page.status}).`);
++            }
++            applications.push(...result.map((application) => application.name));
++            pageToken = result_info?.next_page_token;
++            if (pageToken != null && (typeof pageToken !== "string" || seen.has(pageToken))) {
++              throw new UserError("Invalid container listing page token.");
++            }
++            seen.add(pageToken);
++          } while (pageToken);
++          logRaw(JSON.stringify({ versions, applications }));
++          return;
++        }
+         const latestDeployment = await fetchLatestDeployment2(
+           config2,
+           accountId,
