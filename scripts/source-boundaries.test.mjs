@@ -88,21 +88,26 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
   write("app/data/unmounted-type.ts", 'export type View = import("/src/worker.ts").View;');
   write("app/data/unmounted-js.ts", 'import "../../src/client/view.js";');
   write("app/data/unmounted-mjs.ts", 'void import("../../src/client/portable.mjs");');
+  write("app/data/unmounted-resource.ts", 'import "../../src/client/empty.svg?raw";');
   write("src/client/portable.mts", "export const portable = true;");
+  write("src/client/empty.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>');
   const unmounted = check();
   assert.equal(unmounted.status, 1, unmounted.stderr);
   assert.match(unmounted.stderr, /app\/data\/unmounted\.ts.*Exact source mount/);
   assert.match(unmounted.stderr, /app\/data\/unmounted-type\.ts.*Exact source mount/);
   assert.match(unmounted.stderr, /app\/data\/unmounted-js\.ts.*Exact source mount/);
   assert.match(unmounted.stderr, /app\/data\/unmounted-mjs\.ts.*Exact source mount/);
+  assert.match(unmounted.stderr, /app\/data\/unmounted-resource\.ts.*Exact source mount/);
+  rmSync(resolve(root, "app/data/unmounted-resource.ts"));
   rmSync(resolve(root, "app/data/unmounted-js.ts"));
   rmSync(resolve(root, "app/data/unmounted-mjs.ts"));
   rmSync(resolve(root, "app/data/unmounted.ts"));
   rmSync(resolve(root, "app/data/unmounted-type.ts"));
   write("app/data/mounted-js.ts", 'import "../shared/client/view.js";');
   write("app/data/mounted-mjs.ts", 'void import("../shared/client/portable.mjs");');
-  const mountedJavaScript = check();
-  assert.equal(mountedJavaScript.status, 0, mountedJavaScript.stderr);
+  write("app/data/mounted-resource.ts", 'import "../shared/client/empty.svg?raw";');
+  const mounted = check();
+  assert.equal(mounted.status, 0, mounted.stderr);
 
   // Verify the graph records the inferred TypeScript paths for both JavaScript specifiers.
   const commitFixture = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
@@ -149,6 +154,12 @@ test("lint keeps shared app runtimes separate from the Worker", (t) => {
         to: "src/client/portable.mts",
         kind: "dynamic import",
         resolution: "local",
+      },
+      {
+        from: "app/data/mounted-resource.ts",
+        to: "src/client/empty.svg",
+        kind: "import",
+        resolution: "local resource",
       },
     ],
   );

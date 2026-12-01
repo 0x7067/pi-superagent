@@ -30,6 +30,12 @@ Selected: add a recovery operation to the existing Cloudflare `SessionAlarm`, ra
 
 Proof: 269 local tests passed before and after across the alarm, recovery, eviction, chat, schedule, triggers, voice, browser, email, Slack and approvals suites. Added assertions for a pending recovery heartbeat, earlier durable sleep, and deferring the idle deletion retry. Independent review also exercised workspace erasure and checked all 14 call sites. The real-model/sandbox run was unavailable locally: the expected Docker daemon socket was absent and `/dev/fuse` was not present. No staging or production system was used to substitute for it.
 
+### 3. Apply the App mount rule to local resources
+
+Selected: let source-boundary lint resolve against all tracked and unignored checkout paths, the same candidate ordering the dependency graph uses, then use only modules for reachability and cycles. Previously a raw asset under `src/client/` could use a direct path out of the App because the mount check saw only modules. The runtime boundary, Exact mount mapping, generated input handling and immutable-revision graph stay separate.
+
+Proof: the Node fixture test failed against the old linter on the missing diagnostic for `empty.svg?raw`. It now rejects the unmounted form, admits the mounted form, and confirms the graph records the actual resource. Existing boundary and App selector tests and `pnpm lint` passed. Independently reviewed. No product code or constant changed.
+
 ## Improvement backlog
 
 | Status           | Candidate                                                                                                       | Why / next evidence                                                                                                                                                                                                     |

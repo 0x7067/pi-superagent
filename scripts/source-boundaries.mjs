@@ -38,14 +38,15 @@ const isHostModule = (specifier) =>
   isBuiltin(specifier) ||
   /^(?:node|cloudflare|bun):/u.test(specifier) ||
   /^@earendil-works\/[^/]+(?:\/[^/]+)*\/(?:cloudflare|node)(?:\/|$)/u.test(specifier);
-const files = new Set(
+const paths = new Set(
   execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
     cwd: root,
     encoding: "utf8",
   })
     .split("\0")
-    .filter((file) => isSourceModule(file) && existsSync(join(root, file))),
+    .filter((file) => file !== "" && existsSync(join(root, file))),
 );
+const files = new Set([...paths].filter(isSourceModule));
 
 const edges = [];
 for (const file of files) {
@@ -66,8 +67,9 @@ for (const file of files) {
     : undefined;
   for (const { specifier, kind } of importsOf(file, source, onComputedImport)) {
     const targets = localImportTargets(file, specifier, mounts, kind);
-    const resolved = targets.find((path) => files.has(path));
-    if (resolved !== undefined) edges.push({ from: file, to: resolved, kind, resolution: "local" });
+    const resolved = targets.find((path) => paths.has(path));
+    // Resources need the same path checks as modules but cannot contribute import cycles.
+    if (files.has(resolved)) edges.push({ from: file, to: resolved, kind, resolution: "local" });
     const target = resolved ?? targets[0];
     if (target === "app/session.ts" && file !== "app/app.ts") {
       console.error(
