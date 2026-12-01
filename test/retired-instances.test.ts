@@ -1,6 +1,5 @@
 import { templateStore } from "../src/template-store.ts";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
@@ -16,6 +15,7 @@ import { type BotTemplate, newTemplateCode } from "../src/templates.ts";
 import { workspaceApi, workspaceRoute } from "../src/workspace-routes.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import { uniqueName } from "./names.ts";
+import { env } from "./worker-bindings.ts";
 
 /**
  * Shared instances are retired. What earlier versions stored of each one — its directory row and the repository it

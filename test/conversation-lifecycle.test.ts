@@ -1,5 +1,4 @@
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import {
   createModels,
@@ -16,6 +15,7 @@ import { createChat } from "../src/person-chat.ts";
 import { admitPrompt } from "../src/prompt-identity.ts";
 import { Anchor, SandboxAssignment } from "../src/subagents.ts";
 import { uniqueName } from "./names.ts";
+import { env } from "./worker-bindings.ts";
 
 const model = { provider: "faux", modelId: "faux-1" };
 
