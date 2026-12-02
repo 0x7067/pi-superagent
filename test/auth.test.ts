@@ -495,6 +495,37 @@ describe("a signed-in person's way in", () => {
     expect((await call("/api/workspaces")).status).toBe(401);
   });
 
+  it("keeps the repository and personal computer origin requirements distinct", async () => {
+    const { sign, certs } = await accessIssuer();
+    vi.stubGlobal("fetch", certs);
+    const alice = await member(sign, uniqueName("alice-computer"));
+    const deployed = { ...shared, GITHUB_REPO: "example/production" };
+    const call = (route: string, init?: RequestInit) =>
+      worker.fetch(new Request(origin + route, init), deployed);
+    const created = await call("/api/workspaces", { method: "POST", headers: alice });
+    expect(created.status).toBe(200);
+    const { workspace } = (await created.json()) as { workspace: { id: string } };
+    const personal = `/api/workspaces/${workspace.id}`;
+
+    // Neither scope requires Origin on an ordinary read. A present, opaque Origin isn't the same as leaving it out.
+    for (const scope of ["/api", personal]) {
+      expect((await call(`${scope}/computer/`, { headers: alice })).status).toBe(200);
+      expect(
+        (await call(`${scope}/computer/`, { headers: { ...alice, Origin: "null" } })).status,
+      ).toBe(401);
+      const upgrade = { ...alice, Upgrade: "WebSocket" };
+      expect((await call(`${scope}/computer/`, { headers: upgrade })).status).toBe(403);
+      expect(
+        (await call(`${scope}/computer/`, { headers: { ...upgrade, Origin: origin } })).status,
+      ).toBe(200);
+    }
+
+    // A write without Origin is blocked on the repository's computer; a personal workspace lets it reach the route.
+    const write = { method: "POST", headers: alice };
+    expect((await call("/api/computer/not-an-action", write)).status).toBe(403);
+    expect((await call(`${personal}/computer/not-an-action`, write)).status).toBe(404);
+  });
+
   it("lists the served repository's workspace for every member, beside their own", async () => {
     const { sign, certs } = await accessIssuer();
     vi.stubGlobal("fetch", certs);

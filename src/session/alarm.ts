@@ -33,6 +33,11 @@ export class SessionAlarm {
     });
   }
 
+  /** Give work a recovery heartbeat without waiting for Durable's post-commit onWake. */
+  armWorkRecovery(wake: Wake): Promise<void> {
+    return this.arm({ ...wake, active: true });
+  }
+
   /** Write the earliest of the durable sleep, work heartbeat, and an idle deletion retry. */
   arm(wake: Wake): Promise<void> {
     return this.#enqueue(async () => {

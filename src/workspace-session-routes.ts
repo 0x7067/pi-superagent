@@ -1,6 +1,7 @@
+import { isWebSocketUpgrade, requestOrigin } from "./http-request.ts";
 import type { JsonReply as Reply } from "./http-response.ts";
 
-import type { Authorization } from "./auth.ts";
+import { type Authorization, type VerifiedActor, verifiedIdentity } from "./auth.ts";
 import { browserRoute } from "./browser-route.ts";
 import { computerAction, computerRoute } from "./computer-route.ts";
 import { configRoute } from "./config-route.ts";
@@ -71,15 +72,14 @@ export async function workspaceSessionRoute(
     return reply({ error: "No repository is served" }, 404);
 
   if (route.kind === "machine" || route.kind === "browser") {
-    const upgrade =
-      route.kind === "browser" && request.headers.get("Upgrade")?.toLowerCase() === "websocket";
+    const upgrade = route.kind === "browser" && isWebSocketUpgrade(request);
     // The personal workspace's handler already checks origins on writes. Its browser stream also requires
     // the same origin for WebSocket upgrades. The repository requires an origin on Access-authenticated writes
     // to the computer and on Access-authenticated browser upgrades.
     const requireOrigin = repository
       ? authorization.via === "access" && (method !== "GET" || upgrade)
       : upgrade;
-    if (requireOrigin && request.headers.get("Origin") !== new URL(request.url).origin)
+    if (requireOrigin && requestOrigin(request) !== "same")
       return reply({ error: "Cross-origin request" }, 403);
   }
 
@@ -87,6 +87,12 @@ export async function workspaceSessionRoute(
   const session = env.SESSIONS.getByName(name);
   const username = usernameFromEmail(authorization.email);
   const by = username || "the admin token";
+  // Keep the HTTP whitespace normalization of the old identity header.
+  const identity = verifiedIdentity(authorization)?.replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, "");
+  const actor: VerifiedActor = {
+    author: username || "Guest",
+    ...(identity ? { identity } : {}),
+  };
   switch (route.kind) {
     case "config":
       return configRoute(request, session, by, repository, reply);
@@ -99,7 +105,7 @@ export async function workspaceSessionRoute(
     case "page":
       return grantRedirect(await session.pageGrant(route.id));
     case "voice-notes":
-      return voiceNoteRoute(request, session, username || "Guest");
+      return voiceNoteRoute(request, session, actor);
     case "apps":
       return appsApi(request, session, by, route.path);
     case "browser":
@@ -108,7 +114,7 @@ export async function workspaceSessionRoute(
         env.BROWSER as DurableObjectNamespace<BrowserComputer>,
         env.SESSIONS.idFromName(name).toString(),
         route.path,
-        { session, author: username || "Guest" },
+        { session, actor },
       );
   }
 }

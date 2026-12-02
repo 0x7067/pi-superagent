@@ -2,7 +2,7 @@
 // keeps the object's life — its open, alarms, sockets, views and erasure — and hands each feature module under
 // src/session/ this one narrow host, so a feature's commands and methods live in the feature's own file rather than in
 // the class.
-import type { Conversation, ConversationId, Harness, Wake } from "@earendil-works/pi-durable";
+import type { Conversation, ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { Agent } from "../chat.ts";
 import type { ComputerControls } from "../computer.ts";
 import type { LaptopHub } from "../laptop/hub.ts";
@@ -60,8 +60,8 @@ export interface SessionHost {
   deleteTemplate(code: string): Promise<void>;
   /** Throws once the workspace was deleted: every entry point refuses. */
   refuseErased(): void;
-  /** Arms the object's one alarm for a wake. */
-  arm(wake: Wake): Promise<void>;
+  /** Gives work a recovery alarm even if the Harness has not yet reported it as active. */
+  armWorkRecovery(): Promise<void>;
   connection(socket: WebSocket): SessionConnectionState | null;
   send(socket: WebSocket, event: ServerEvent): void;
   /** Marks whether the socket's person is typing in the conversation it watches, and tells the others. */

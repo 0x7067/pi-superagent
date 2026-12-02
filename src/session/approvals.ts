@@ -16,7 +16,7 @@ export const approvalCommands: Pick<CommandHandlers, "approval.decide" | "approv
       throw new Error("Sign in as a person to answer an approval");
     const by = connection.username || connection.identity;
     // Arm before the signal: the parked call can run as soon as it is stored.
-    await host.arm({ ...host.harness.wake(), active: true });
+    await host.armWorkRecovery();
     const result = await host.harness.commit(
       (tx) =>
         decideApproval(tx, {

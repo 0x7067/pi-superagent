@@ -9,7 +9,6 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import type { CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import {
@@ -33,6 +32,7 @@ import { drain } from "./drain.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
 import type { SandboxExecResult } from "../src/sandbox/port.ts";
 import { uniqueName } from "./names.ts";
+import { env } from "./worker-bindings.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };

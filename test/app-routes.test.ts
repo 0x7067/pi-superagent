@@ -1,7 +1,12 @@
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import worker from "../src/index.ts";
+import { BrowserComputer } from "../src/sandbox/browser.ts";
+import type { DemonstrationInput } from "../src/teach.ts";
+import type { RecordedNote } from "../src/voice.ts";
 import WRANGLER from "../wrangler.jsonc?raw";
+import { accessIssuer } from "./access.ts";
 
 /**
  * The web app's router matches a path only as written, and none of its routes ends in "/" (Exact's route table): a
@@ -139,6 +144,217 @@ describe("authenticated workspace HTTP paths", () => {
     expect(await (await call("/api/triggers//", undefined, "")).json()).toEqual({
       error: "Not found",
     });
+  });
+
+  it.each([
+    { credential: "admin", identity: "admin token", author: "Guest", by: "the admin token" },
+    { credential: "Access", identity: "Ada@example.com", author: "Ada", by: "Ada" },
+    { credential: "Access service", identity: undefined, author: "Guest", by: "the admin token" },
+  ])(
+    "attributes workspace HTTP actions to the $credential credential",
+    async ({ credential, identity, author, by }) => {
+      const origin = "https://agent.example";
+      const headers = new Headers({ Origin: origin, "x-superagent-identity": "not-the-caller" });
+      const audit: string[] = [];
+      const notes: RecordedNote[] = [];
+      const demonstrations: DemonstrationInput[] = [];
+      const bindings = {
+        ...env,
+        AUTH: "",
+        ADMIN_TOKEN: "test-admin",
+        ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
+        ACCESS_AUD: "test-audience",
+        GITHUB_REPO: "architecture-test/repo",
+        SESSIONS: {
+          idFromName: (name: string) => env.SESSIONS.idFromName(name),
+          getByName: () => ({
+            voiceNote: async (_id: number, note: RecordedNote) => {
+              notes.push(note);
+              return { ok: true, submissionId: 1 };
+            },
+            demonstrated: async (id: number, input: DemonstrationInput) => {
+              demonstrations.push(input);
+              return { ok: true, conversationId: id, steps: 0 };
+            },
+            clearConfigOverride: async (by: string) => {
+              audit.push(by);
+              return { ok: true };
+            },
+          }),
+        } as unknown as Env["SESSIONS"],
+        BROWSER: {
+          getByName: () => ({
+            stopRecording: async () => ({ startedAt: 1, endedAt: 2, steps: [], frames: [] }),
+            forgetRecording: async () => {},
+          }),
+        } as unknown as Env["BROWSER"],
+      };
+      if (credential === "admin") {
+        headers.set("Authorization", "Bearer test-admin");
+      } else {
+        const now = 1_800_000_000;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+        vi.setSystemTime(now * 1000);
+        const { sign, certs } = await accessIssuer(bindings.ACCESS_TEAM_DOMAIN);
+        vi.stubGlobal("fetch", certs);
+        headers.set(
+          "Cf-Access-Jwt-Assertion",
+          await sign({
+            iss: `https://${bindings.ACCESS_TEAM_DOMAIN}`,
+            aud: [bindings.ACCESS_AUD],
+            exp: now + 60,
+            ...(identity === undefined ? {} : { email: ` ${identity} ` }),
+          }),
+        );
+      }
+      const request = (path: string, method: string, body?: BodyInit, type?: string) => {
+        const sent = new Headers(headers);
+        if (type !== undefined) sent.set("Content-Type", type);
+        return worker.fetch(
+          new Request(`${origin}${path}`, { method, body, headers: sent }),
+          bindings,
+        );
+      };
+      const created = await request("/api/workspaces", "POST");
+      expect(created.status).toBe(200);
+      const { workspace } = await created.json<{ workspace: { id: string } }>();
+      for (const scope of ["/api", `/api/workspaces/${workspace.id}`]) {
+        const display = scope === "/api" ? "&username=Voice+name" : "";
+        const voice = await request(
+          `${scope}/voice-notes?conversationId=1&requestId=note&durationMs=2000${display}`,
+          "POST",
+          new Uint8Array([1]),
+          "audio/webm",
+        );
+        expect(voice.status).toBe(200);
+        const browser = await request(`${scope}/computer/record/stop`, "POST", "{}");
+        expect(browser.status).toBe(200);
+        expect((await request(`${scope}/config`, "DELETE")).status).toBe(200);
+      }
+      expect(notes.map((note) => [note.author, note.identity])).toEqual([
+        ["Voice name", identity],
+        [author, identity],
+      ]);
+      expect(demonstrations.map((demo) => [demo.author, demo.identity])).toEqual([
+        [author, identity],
+        [author, identity],
+      ]);
+      expect(audit).toEqual([by, by]);
+    },
+  );
+
+  it("proxies the browser screen without the Session socket envelope", async () => {
+    const envelope = {
+      "x-superagent-identity": "not-the-caller",
+      "x-superagent-draft-principal": "not-the-owner",
+      "x-superagent-device": "not-the-device",
+      "x-superagent-device-issued": "1",
+    };
+    const bindings = {
+      ...env,
+      AUTH: "",
+      ADMIN_TOKEN: "test-admin",
+      GITHUB_REPO: "architecture-test/repo",
+      BROWSER: {
+        getByName: () => ({
+          fetch: async (request: Request) => {
+            expect(request.method).toBe("GET");
+            expect(new URL(request.url).pathname + new URL(request.url).search).toBe(
+              "/client.js?screen=3",
+            );
+            expect(Object.keys(envelope).filter((name) => request.headers.has(name))).toEqual([]);
+            return new Response("screen client");
+          },
+        }),
+      } as unknown as Env["BROWSER"],
+    };
+    const response = await worker.fetch(
+      new Request("https://agent.example/api/computer/screen/client.js?screen=3", {
+        headers: { ...envelope, Authorization: "Bearer test-admin" },
+      }),
+      bindings,
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("screen client");
+  });
+
+  it("hands an authenticated screen upgrade through to the browser port", async () => {
+    const privateHeaders = {
+      "x-superagent-identity": "not-the-caller",
+      "x-superagent-draft-principal": "not-the-owner",
+      "x-superagent-device": "not-the-device",
+      "x-superagent-device-issued": "1",
+      Authorization: "Bearer test-admin",
+      Cookie: "CF_Authorization=test-cookie",
+      "Cf-Access-Jwt-Assertion": "test-assertion",
+      Origin: "https://agent.example",
+    };
+    const getTcpPort = (port: number) => {
+      expect(port).toBe(6901);
+      return {
+        fetch: (request: Request) => {
+          expect(request.method).toBe("GET");
+          expect(request.url).toBe("http://localhost:6901/ws?screen=3&quality=high");
+          expect(request.headers.get("Upgrade")).toBe("websocket");
+          expect(Object.keys(privateHeaders).filter((name) => request.headers.has(name))).toEqual(
+            [],
+          );
+          const [client, server] = Object.values(new WebSocketPair());
+          server.accept();
+          server.addEventListener("message", ({ data }) => {
+            server.send(new TextEncoder().encode(`received ${String(data)}`));
+          });
+          return new Response(null, { status: 101, webSocket: client });
+        },
+      };
+    };
+    // Workerd requires real Durable Object state even when only the container is replaced.
+    await runInDurableObject(
+      env.SESSION_INDEX.getByName(crypto.randomUUID()),
+      async (_index, state) => {
+        Object.defineProperty(state, "container", {
+          configurable: true,
+          value: { running: true, setInactivityTimeout: async () => {}, getTcpPort },
+        });
+        try {
+          const browser = new BrowserComputer(state, env);
+          const bindings = {
+            ...env,
+            AUTH: "",
+            ADMIN_TOKEN: "test-admin",
+            GITHUB_REPO: "architecture-test/repo",
+            BROWSER: { getByName: () => browser } as unknown as Env["BROWSER"],
+          };
+          const response = await worker.fetch(
+            new Request("https://agent.example/api/computer/screen/ws?screen=3&quality=high", {
+              headers: { ...privateHeaders, Upgrade: "websocket" },
+            }),
+            bindings,
+          );
+          expect(response.status).toBe(101);
+          const socket = response.webSocket!;
+          socket.binaryType = "arraybuffer";
+          const reply = new Promise<unknown>((resolve) =>
+            socket.addEventListener("message", ({ data }) => resolve(data), { once: true }),
+          );
+          socket.accept();
+          try {
+            socket.send("viewer input");
+            const frame = await reply;
+            expect(frame).toBeInstanceOf(ArrayBuffer);
+            expect(new TextDecoder().decode(frame as ArrayBuffer)).toBe("received viewer input");
+          } finally {
+            socket.close(1000, "test complete");
+          }
+        } finally {
+          Reflect.deleteProperty(state, "container");
+          await state.storage.deleteAlarm();
+        }
+      },
+    );
   });
 
   it("distinguishes a missing workspace from an expired OAuth start in an existing workspace", async () => {

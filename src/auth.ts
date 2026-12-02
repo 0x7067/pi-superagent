@@ -1,4 +1,5 @@
 import { personEmail } from "./identity.ts";
+import { isWebSocketUpgrade, requestOrigin } from "./http-request.ts";
 import { decodeBase64Url, encodeBase64Url } from "./base64.ts";
 import { hex, hmacSha256, sameSecret, verifyHmacSha256 } from "./crypto.ts";
 import { DEVICE_SIGNED_OUT, deviceDirectory, deviceLabel, olderDevicesOf } from "./devices.ts";
@@ -289,16 +290,6 @@ function accessCookie(header: string | null): string | null {
 }
 
 /**
- * Whether a browser request came from a page of the origin it is addressed to. A browser names the page's origin on
- * every WebSocket handshake and every cross-origin request; only a same-origin read may leave it out.
- */
-function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get("Origin");
-  if (origin === null) return request.headers.get("Upgrade")?.toLowerCase() !== "websocket";
-  return origin === new URL(request.url).origin;
-}
-
-/**
  * Who may call the chat API: a request Cloudflare Access let through, or one carrying the admin token or a device
  * token. With none configured every request is refused, so a deployment that forgot its secrets is closed.
  */
@@ -345,10 +336,13 @@ export async function authorize(
   // is `SameSite=None` unless an admin narrows it, and Access then adds its header to that request as to any other. Such
   // a page cannot read a fetch's answer, but it could hold a WebSocket open, so a sign-in counts only from this origin's
   // own pages, whichever form it arrives in. A bot's page runs in an opaque origin (`Origin: null`) for this reason.
-  const named = request.headers.get("Origin");
-  const foreign = named !== null && named !== new URL(request.url).origin;
-  if (assertion !== null && (header === null ? !sameOrigin(request) : foreign)) {
-    return { ok: false, reason: "cross-origin request" };
+  if (assertion !== null) {
+    const origin = requestOrigin(request);
+    if (
+      origin === "foreign" ||
+      (origin === "absent" && header === null && isWebSocketUpgrade(request))
+    )
+      return { ok: false, reason: "cross-origin request" };
   }
   if (
     assertion !== null &&
@@ -361,6 +355,16 @@ export async function authorize(
   }
   return { ok: false, reason: "authentication required" };
 }
+
+/** Display attribution and the verified execution identity are separate: a display name never authorizes a tool. */
+export type VerifiedActor = {
+  readonly author: string;
+  readonly identity?: string;
+};
+
+export const verifiedIdentity = (
+  authorization: Extract<Authorization, { ok: true }>,
+): string | undefined => (authorization.via === "token" ? "admin token" : authorization.email);
 
 /** The header that carries the verified identity to the session. */
 export const IDENTITY_HEADER = "x-superagent-identity";
@@ -377,16 +381,18 @@ export const DEVICE_HEADER = "x-superagent-device";
  */
 export const DEVICE_ISSUED_HEADER = "x-superagent-device-issued";
 
-/**
- * A copy of the request for the session: client-sent identity headers are discarded. The admin token can act as a
- * service, but only a signed-in person can own a private draft.
- */
-export function withVerifiedIdentity(request: Request, authorization: Authorization): Request {
-  const headers = new Headers(request.headers);
+/** The internal Session socket envelope must not come from a client or reach another service. */
+export function removeSessionIdentityHeaders(headers: Headers): void {
   headers.delete(IDENTITY_HEADER);
   headers.delete(DRAFT_PRINCIPAL_HEADER);
   headers.delete(DEVICE_HEADER);
   headers.delete(DEVICE_ISSUED_HEADER);
+}
+
+/** A socket upgrade for the Session. Only a signed-in person can own a private draft. */
+export function withVerifiedIdentity(request: Request, authorization: Authorization): Request {
+  const headers = new Headers(request.headers);
+  removeSessionIdentityHeaders(headers);
   if (authorization.ok) {
     if (authorization.deviceIssuedAt !== undefined)
       headers.set(DEVICE_ISSUED_HEADER, String(authorization.deviceIssuedAt));
@@ -395,7 +401,7 @@ export function withVerifiedIdentity(request: Request, authorization: Authorizat
         DEVICE_HEADER,
         authorization.device ?? olderDevicesOf(personEmail(authorization.email)),
       );
-    const identity = authorization.via === "token" ? "admin token" : authorization.email;
+    const identity = verifiedIdentity(authorization);
     if (identity !== undefined) headers.set(IDENTITY_HEADER, identity);
     if (
       authorization.email !== undefined &&

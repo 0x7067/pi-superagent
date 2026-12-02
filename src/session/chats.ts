@@ -171,7 +171,7 @@ export const chatCommands: Pick<
     // A message of any of the session's conversations forks into a conversation of its own.
     const conversation = await host.requireConversation(command.conversationId as ConversationId);
     const connection = host.connection(socket);
-    await host.arm({ ...host.harness.wake(), active: true });
+    await host.armWorkRecovery();
     const forked = await forkFromApp(
       host.harness,
       {
@@ -184,7 +184,7 @@ export const chatCommands: Pick<
       },
       BACKGROUND_CONTEXT,
     );
-    await host.arm({ ...host.harness.wake(), active: true });
+    await host.armWorkRecovery();
     // Other open devices can enter the named branch before its first model response.
     await host.broadcastSessionSnapshot();
     host.send(socket, {

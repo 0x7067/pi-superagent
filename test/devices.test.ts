@@ -285,8 +285,12 @@ describe("a person's devices", () => {
     expect((await revoke(bob, hers.id)).status).toBe(404);
     expect((await revoke(bearer(his.token), hers.id)).status).toBe(404);
     expect(await signsIn(hers.token)).toBe(true);
-    // Another site's page cannot revoke with the person's sign-in.
+    // Another site's page cannot revoke with the person's sign-in, and an Access write must name this origin.
     expect((await revoke({ ...alice, Origin: "https://evil.example" }, hers.id)).status).toBe(401);
+    const withoutOrigin = new Headers(alice);
+    withoutOrigin.delete("Origin");
+    expect((await revoke(Object.fromEntries(withoutOrigin), hers.id)).status).toBe(403);
+    expect(await signsIn(hers.token)).toBe(true);
 
     const admin = bearer("admin");
     expect((await call("/api/devices", { headers: admin })).status).toBe(400);

@@ -35,52 +35,26 @@ const { configPath, config } = build;
 const { name } = config;
 const tag = await sandboxReleaseTag(build, pin);
 
-/** The versions the Worker serves; none before its first deploy, when wrangler finds no such Worker. */
-const liveVersions = () => {
+// The build has already selected the environment. An explicit empty --env also blocks a Wrangler dotenv override.
+const target = ["-c", configPath, "--env=", "--name", name];
+function liveSandbox() {
   try {
-    return JSON.parse(run(WRANGLER, ["deployments", "status", "--json", "--name", name])).versions;
-  } catch {
-    return [];
+    // The pinned Wrangler patch reports absence separately from failure, and reads the container pages in the
+    // same authenticated target as the deployment.
+    const result = JSON.parse(
+      run(WRANGLER, ["deployments", "status", "--pi-sandbox-status", ...target]),
+    );
+    if (!Array.isArray(result?.versions) || !Array.isArray(result.applications)) {
+      throw new Error("Invalid sandbox status");
+    }
+    return result;
+  } catch (cause) {
+    throw new Error(`Could not read the live state of ${name}; refusing to deploy`, { cause });
   }
-};
-const live = liveVersions();
-const tags = (live ?? []).map(({ version_id, percentage }) => ({
-  percentage,
-  tag:
-    JSON.parse(run(WRANGLER, ["versions", "view", version_id, "--name", name, "--json"]))
-      .annotations?.["workers/tag"] ?? "",
-}));
-// A container application exists only once its class does: the deploy that took a class over from the agent could
-// not create it, and a later run that finds it missing deploys again.
-// Wrangler's JSON listing drops the continuation token. Follow the API pages directly instead.
-const credentials = JSON.parse(run(WRANGLER, ["auth", "token", "--json"]));
-const headers =
-  credentials.type === "api_key"
-    ? { "X-Auth-Key": credentials.key, "X-Auth-Email": credentials.email }
-    : { Authorization: `Bearer ${credentials.token}` };
-const account =
-  process.env.CLOUDFLARE_ACCOUNT_ID ??
-  config.account_id ??
-  (() => {
-    const accounts = JSON.parse(run(WRANGLER, ["whoami", "--json"])).accounts;
-    if (accounts.length !== 1) throw new Error("Set CLOUDFLARE_ACCOUNT_ID to select the account");
-    return accounts[0].id;
-  })();
-const listed = new Set();
-let pageToken;
-do {
-  const url = new URL(
-    `https://api.cloudflare.com/client/v4/accounts/${account}/containers/dash/applications`,
-  );
-  if (pageToken) url.searchParams.set("page_token", pageToken);
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
-  if (!response.ok) throw new Error(`Container listing failed: HTTP ${response.status}`);
-  const page = await response.json();
-  if (page.success === false || !Array.isArray(page.result))
-    throw new Error("Invalid container listing");
-  for (const application of page.result) listed.add(application.name);
-  pageToken = page.result_info?.next_page_token;
-} while (pageToken);
+}
+const { versions: tags, applications } = liveSandbox();
+// A container application exists only once its class does. The later run retries a missing one after transfer.
+const listed = new Set(applications);
 const missing = (config.containers ?? [])
   .map((container) => container.name)
   .filter((application) => !listed.has(application));
@@ -98,7 +72,7 @@ let deployTag = tag;
 const deployOnce = () => {
   const result = spawnSync(
     WRANGLER,
-    ["deploy", "-c", configPath, "--tag", deployTag, "--message", `sandboxes ${deployTag}`],
+    ["deploy", ...target, "--tag", deployTag, "--message", `sandboxes ${deployTag}`],
     { encoding: "utf8", env: resolvedEnv, stdio: ["ignore", "pipe", "pipe"] },
   );
   process.stdout.write(result.stdout);

@@ -815,7 +815,8 @@ shape BotProfileOptions
 
 // A scope is "" for the repository's workspace (under `/repo`) and `ws:<uuid>` for a workspace a person created.
 fn routeView(name: string): string = name.startsWith("repo") ? name.slice(4).toLowerCase() : (name.startsWith("workspace") ? name.slice(9).toLowerCase() : name)
+fn isRosterSheetView(view: string): bool = view == "all" or view == "settings" or view == "bots"
 // Whether the sheet of every bot, or the settings or the A-Z list inside it, is on a stack.
-fn sheeted(r: Router): bool = stack(r).filter(e => routeView(e.name) == "all" or routeView(e.name) == "settings" or routeView(e.name) == "bots").length > 0
+fn sheeted(r: Router): bool = stack(r).filter(e => isRosterSheetView(routeView(e.name))).length > 0
 fn scopePath(scope: string, route: string): string = scope == "" ? `/repo${route == "/" ? "" : route}` : `/ws/${scope.slice(3)}${route == "/" ? "" : route}`
 fn appStatusWord(status: string): string = status == "connected" ? "Connected" : (status == "needs-auth" ? "Needs auth" : (status == "disconnected" ? "Disconnected" : "Added"))

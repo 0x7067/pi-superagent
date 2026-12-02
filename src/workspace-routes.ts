@@ -1,4 +1,5 @@
 import { noStoreJson as reply } from "./http-response.ts";
+import { isWebSocketUpgrade, requestOrigin } from "./http-request.ts";
 import { type Authorization, withVerifiedIdentity } from "./auth.ts";
 import { usernameFromEmail } from "./identity.ts";
 import { workspaceDirectory } from "./session-index.ts";
@@ -47,8 +48,7 @@ export async function workspaceApi(
 ): Promise<Response> {
   const url = new URL(request.url);
   // A browser's request from another page is refused; a native client sends no Origin.
-  const origin = request.headers.get("Origin");
-  if (request.method !== "GET" && origin !== null && origin !== url.origin)
+  if (request.method !== "GET" && requestOrigin(request) === "foreign")
     return reply({ error: "Cross-origin request" }, 403);
   const owner = workspaceOwner(authorization);
   const directory = workspaceDirectory(env);
@@ -160,13 +160,13 @@ export async function workspaceApi(
       session().fetch(withVerifiedIdentity(request, authorization)),
     );
   if (operation === `sessions/${REPO_SESSION_ID}` && request.method === "GET") {
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket")
+    if (!isWebSocketUpgrade(request))
       return reply({ error: "WebSocket upgrade required" }, 426, { Upgrade: "websocket" });
     return session().fetch(withVerifiedIdentity(request, authorization));
   }
   return (
     (await workspaceSessionRoute(
-      withVerifiedIdentity(request, authorization),
+      request,
       env,
       authorization,
       { kind: "personal", id },

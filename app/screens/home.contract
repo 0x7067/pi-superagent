@@ -1,5 +1,5 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Bot, BotProfileOptions, Found, Hit, Live, Row, Time, Work, Workspace, elapsedShort, fadein, markAt, markOf, needSince, routeView, scopePath, spaceLabel, turn, whenShort, Sched, routineWhen from "./shapes.contract"
+use Bot, BotProfileOptions, Found, Hit, Live, Row, Time, Work, Workspace, elapsedShort, fadein, isRosterSheetView, markAt, markOf, needSince, routeView, scopePath, spaceLabel, turn, whenShort, Sched, routineWhen from "./shapes.contract"
 
 shape WorkingBot
   bot: Bot
@@ -58,7 +58,7 @@ members App
   // A window that turns wide shows every bot in its sidebar: the sheet that held them closes, with the settings or the A
   // to Z list in it, onto the conversation under it. A sheet of its own over them (Activity) stays, and they close
   // when it does.
-  derive phoneSheetTop = routeView(top(nav).name) == "all" or routeView(top(nav).name) == "settings" or routeView(top(nav).name) == "bots"
+  derive phoneSheetTop = isRosterSheetView(routeView(top(nav).name))
   task widening when wide and sheetOpen and phoneSheetTop key=`widening-${top(nav).id}`
     after(1, leaveSheet)
   action leaveSheet

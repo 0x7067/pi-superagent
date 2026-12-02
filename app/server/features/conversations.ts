@@ -2,6 +2,7 @@
 // search across them.
 //   GET /test/opened/<conversationId>                 200 only when the last conversation.open names it.
 import { defaultBotPicture } from "../../../src/bot-identity.ts";
+import type { ConversationSummary } from "../../../src/protocol.ts";
 import { conversationState } from "../conversation-state.ts";
 import { json, send, workspaceSockets, type Feature, type Socket } from "../core.ts";
 import { append, assistant, range, stamp, user } from "../entries.ts";
@@ -10,21 +11,8 @@ import { view } from "./transcripts.ts";
 
 let lastOpened: number | undefined;
 
-const owned = (ids: number[]): { id: number; owner?: { conversationId: number } }[] =>
+const owned = (ids: number[]): ConversationSummary[] =>
   ids.map((each) => (each === 1 ? { id: 1 } : { id: each, owner: { conversationId: 1 } }));
-
-/**
- * The session's conversations as the Worker lists them: the main one, the bots a person made (`botsOf`), and the
- * others each owned by a task of it. A session with the activity graph lists the conversations its tasks work in (5
- * to 9), as the Worker does.
- */
-type ConversationRow = {
-  id: number;
-  owner?: { conversationId: number };
-  forkParent?: number;
-  title?: string;
-  picture?: string;
-};
 
 /** The bots a scenario keeps besides Main, by conversation: chats a person made, each with the name it carries. */
 const botsOf = (id: string): Readonly<Record<number, string>> =>
@@ -40,7 +28,8 @@ const botsOf = (id: string): Readonly<Record<number, string>> =>
             ? { 2: "Deploy" }
             : {};
 
-const conversationsOf = (socket: Socket): ConversationRow[] => {
+/** The conversations the scenario lists: Main, bots of the person's own, and task-owned conversations. */
+const conversationsOf = (socket: Socket): ConversationSummary[] => {
   const { id, workspace } = socket.data;
   const { forks } = conversationState(workspace, id);
   // A busy session's six pieces of work: four bots' conversations, a subagent's, and the one a second subagent takes
@@ -61,11 +50,11 @@ const conversationsOf = (socket: Socket): ConversationRow[] => {
   // A conversation a fork made is listed with the name its first request gave it, as the Worker lists one.
   return [
     ...(id === "s-fork-tree"
-      ? [
+      ? ([
           { id: 41, title: "Editorial desk", picture: "📚" },
           { id: 42, title: "Short edition", owner: { conversationId: 1 }, forkParent: 41 },
           { id: 43, title: "Weekend edition", owner: { conversationId: 1 }, forkParent: 42 },
-        ]
+        ] satisfies ConversationSummary[])
       : []),
     ...owned(id === MANY_SCENARIO ? [1, 31] : ids).map((row) =>
       bots[row.id] === undefined

@@ -1,11 +1,8 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels, fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai";
 import { Harness, MemoryStorage, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { createAgent } from "../src/chat.ts";
-// The Worker behind `env.SESSION_INDEX` loads with this file's imports, not inside the first test that calls it.
-import "../src/index.ts";
 import {
   createSessionTitleExtension,
   SESSION_TITLE_INSTRUCTION,
@@ -15,6 +12,7 @@ import {
 } from "../src/session-title.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
+import { env } from "./worker-bindings.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" };

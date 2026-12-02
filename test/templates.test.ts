@@ -17,7 +17,6 @@ import {
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { uniqueName } from "./names.ts";
 import { createAgent } from "../src/chat.ts";
@@ -41,6 +40,7 @@ import {
   type TemplateStore,
 } from "../src/templates.ts";
 import { MemorySandboxes } from "./memory-sandbox.ts";
+import { env } from "./worker-bindings.ts";
 
 const context = BACKGROUND_CONTEXT;
 const model = { provider: "faux", modelId: "faux-1" } as const;

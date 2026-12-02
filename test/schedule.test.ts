@@ -8,7 +8,6 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
 import {
   createRegistry,
   defineExtension,
@@ -34,6 +33,7 @@ import { createAgent } from "../src/chat.ts";
 import { MUTE_CHECK_MS } from "../src/model-spend.ts";
 import { drain } from "./drain.ts";
 import { uniqueName } from "./names.ts";
+import { env } from "./worker-bindings.ts";
 import {
   cancelInstruction,
   DeliverScheduledInstruction,

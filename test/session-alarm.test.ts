@@ -61,6 +61,12 @@ describe("the workspace alarm", () => {
     await alarm.arm({ active: true, at: 170_000 });
     expect(at).toBe(160_000);
     pendingDeletion = true;
+    // Pending work needs a heartbeat even if Durable still reports idle. Keep an earlier sleep,
+    // and do not arm the deletion retry until work has actually gone idle again.
+    await alarm.armWorkRecovery({ active: false, at: 102_000 });
+    expect(at).toBe(102_000);
+    await alarm.armWorkRecovery({ active: false });
+    expect(at).toBe(160_000);
     await alarm.arm({ active: false, at: 102_000 });
     expect(at).toBe(101_000);
     pendingDeletion = false;

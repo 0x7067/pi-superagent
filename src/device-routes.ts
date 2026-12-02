@@ -1,4 +1,5 @@
 import { noStoreJson as reply } from "./http-response.ts";
+import { requestOrigin } from "./http-request.ts";
 import { personEmail } from "./identity.ts";
 import { type Authorization, personKeyId } from "./auth.ts";
 import { deviceDirectory, OLDER_DEVICES, olderDevicesOf, type DeviceListing } from "./devices.ts";
@@ -53,7 +54,7 @@ export async function devicesApi(
   if (
     authorization.via === "access" &&
     request.method !== "GET" &&
-    request.headers.get("Origin") !== url.origin
+    requestOrigin(request) !== "same"
   )
     return reply({ error: "Cross-origin request" }, 403);
 

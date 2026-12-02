@@ -4,6 +4,7 @@
 import {
   parseServerEventEnvelope,
   type CommandResult,
+  type ConversationSummary,
   type ResultCommand,
 } from "../../src/protocol.ts";
 import { isRecord } from "../../src/record.ts";
@@ -114,9 +115,11 @@ export type Feature = {
   readonly select?: (scenario: string) => void;
   readonly workspaceDeleted?: (workspace: string) => void;
   /** The rows it adds to the session's conversations, in the order the features are listed. */
-  readonly rows?: (socket: Socket) => unknown[];
-  /** What it adds to the session's snapshot. */
-  readonly snapshot?: (socket: Socket) => object;
+  readonly rows?: (socket: Socket) => readonly ConversationSummary[];
+  /** Other fields it adds to the session's snapshot. Conversation rows belong in `rows`. */
+  readonly snapshot?: (
+    socket: Socket,
+  ) => Record<string, unknown> & { readonly conversations?: never };
   /** A socket opens: before the snapshot is sent, and after the snapshot and the main conversation's view. */
   readonly connecting?: (socket: Socket) => void;
   readonly connected?: (socket: Socket) => void;
@@ -126,14 +129,19 @@ export type Feature = {
 export const features: Feature[] = [];
 
 /** The session's snapshot as the socket's scenario holds it, put together from every feature's part. */
-export const sessionOf = (socket: Socket): unknown =>
-  Object.assign(
-    {
-      ...(mode.resetId === "" ? {} : { resetId: mode.resetId }),
-      conversations: features.flatMap((feature) => feature.rows?.(socket) ?? []),
-    },
-    ...features.map((feature) => feature.snapshot?.(socket) ?? {}),
-  );
+export const sessionOf = (
+  socket: Socket,
+): { readonly conversations: readonly ConversationSummary[] } => {
+  const session = {
+    ...(mode.resetId === "" ? {} : { resetId: mode.resetId }),
+    conversations: features.flatMap((feature) => feature.rows?.(socket) ?? []),
+  };
+  const { conversations } = session;
+  Object.assign(session, ...features.map((feature) => feature.snapshot?.(socket) ?? {}), {
+    conversations,
+  });
+  return session;
+};
 
 /** The other connections the fixture's workspace can send changes to, including the sender. */
 export function* workspaceSockets(workspace: string, scenario?: string) {
@@ -151,7 +159,7 @@ export function sendWorkspaceSnapshot(socket: Socket): void {
 /** A bot said something: send its row with the line to the workspace's connections. */
 export const sayInRow = (socket: Socket, conversationId: number, said: string): void => {
   for (const each of workspaceSockets(socket.data.workspace, socket.data.id)) {
-    const { conversations } = sessionOf(each) as { conversations: { id: number }[] };
+    const { conversations } = sessionOf(each);
     const row = conversations.find(({ id }) => id === conversationId);
     if (row !== undefined)
       send(each, { type: "conversation.created", conversation: { ...row, said } });
