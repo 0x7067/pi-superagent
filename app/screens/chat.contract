@@ -761,7 +761,7 @@ component ChatScreen
                       // so here in crimson and keeps the model's own words one tap inside, while the product's voice
                       // stays neutral.
                       if m.turnEnd and not m.turnRunning and (m.turnFailed or m.turnStopped or m.turnLabel != "" or m.turnWorkShown)
-                        column gap=3 testId=`turn-${m.id}`
+                        column gap=3 align-self=(m.mine ? "flex-end" : "flex-start") testId=`turn-${m.id}`
                           if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
                             row gap=12 align-items="center" flex-wrap="wrap" padding="2px 0 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
                               if m.turnFailureRaw != ""
