@@ -12,6 +12,7 @@ const payloadTypes = [
   "approval.rules",
   "conversation.create",
   "fork.submit",
+  "conversation.stop",
 ] as const satisfies readonly ResultCommand["type"][];
 const receiptTypes = new Set<ResultCommand["type"]>([...confirmedTypes, ...payloadTypes]);
 

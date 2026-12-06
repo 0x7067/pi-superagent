@@ -148,7 +148,7 @@ const failureHeadline = (message: string): string => {
 const messagesOf = (
   active: ConversationSnapshot | undefined,
   who: string,
-  failure: { readonly taskId: number; readonly kind: string; readonly message: string } | undefined,
+  failure: ConversationSnapshot["failure"],
 ): {
   messages: Result<"follow">["entries"];
   gapEnd: number;
@@ -318,6 +318,7 @@ const messagesOf = (
       turnDrawn.add(turnId);
     const turn = row.turn;
     const turnFailure = turn !== undefined && turn.number === failingTurn ? failure : undefined;
+    const turnStopped = turnFailure?.stopped === true;
     const toolsRunning = tools.some(({ status }) => status === "running" || status === "waiting");
     const toolsFailed = tools.some(({ status }) => status === "failed");
     const prevAt = before;
@@ -381,11 +382,15 @@ const messagesOf = (
       turnLabel: "",
       turnFolds: false,
       turnWorkShown: turnDrawn.has(turnId),
-      turnFailed: (turn?.failed ?? false) || turnFailure !== undefined,
-      turnFailure: turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
-      turnRetry: turnFailure === undefined ? "" : (turnAsked.get(turnId) ?? ""),
+      turnFailed: !turnStopped && ((turn?.failed ?? false) || turnFailure !== undefined),
+      turnStopped,
+      turnFailure:
+        turnStopped || turnFailure === undefined ? "" : failureHeadline(turnFailure.message),
+      turnRetry: turnStopped || turnFailure === undefined ? "" : (turnAsked.get(turnId) ?? ""),
       turnFailureRaw:
-        turnFailure === undefined ? "" : `${turnFailure.kind} failed: ${turnFailure.message}`,
+        turnStopped || turnFailure === undefined
+          ? ""
+          : `${turnFailure.kind} failed: ${turnFailure.message}`,
       at: row.at,
       prevAt,
       url,
@@ -504,11 +509,12 @@ export const transcriptView = (
     compacting: compactionLabel(active?.compactions ?? []),
     // A failure that stopped a turn is told by that turn's footer; the banner is left for one with no turn to own
     // it, so the same failure is never said twice.
-    failure: newestIsFailure
-      ? ""
-      : active?.failure !== undefined && !messages.some((m) => m.turnFailure !== "")
-        ? `${active.failure.kind} failed: ${active.failure.message}`
-        : "",
+    failure:
+      newestIsFailure || active?.failure?.stopped === true
+        ? ""
+        : active?.failure !== undefined && !messages.some((m) => m.turnFailure !== "")
+          ? `${active.failure.kind} failed: ${active.failure.message}`
+          : "",
     typing: typingLabel(active?.typing ?? []),
   };
 };

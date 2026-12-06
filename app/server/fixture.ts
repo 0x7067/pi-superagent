@@ -49,6 +49,7 @@
 //     server/features/conversations.ts  the rows, conversation.open and .entries, session.search, GET /test/opened
 //     server/features/chats.ts          a person's chats and groups: conversation.create and .manage
 //     server/features/messages.ts       prompt.submit, GET /test/prompt and /test/prompt-images
+//     server/features/stop.ts           conversation.stop
 //     server/features/fork.ts           fork.submit, GET /test/forked
 //     server/features/drafts.ts         draft.save and .clear, /test/draft
 //     server/features/activity.ts       live tasks and routines: schedule.*, POST /test/activity and /test/scheduled
@@ -97,6 +98,7 @@ import { pages } from "./features/library.ts";
 import { many } from "./features/many.ts";
 import { machineFeature, setMachineRunning } from "./features/machine.ts";
 import { messages } from "./features/messages.ts";
+import { stop } from "./features/stop.ts";
 import { transcripts, view } from "./features/transcripts.ts";
 import { triggers } from "./features/triggers.ts";
 import { voice } from "./features/voice.ts";
@@ -112,6 +114,7 @@ features.push(
   chats,
   transcripts,
   messages,
+  stop,
   fork,
   draftsFeature,
   activity,

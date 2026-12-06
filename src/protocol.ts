@@ -572,6 +572,15 @@ export type ClientCommand =
       readonly limit: number;
     }
   | {
+      /**
+       * Stop the open chat's running turn, and the subagents that chat started. The person's messages still waiting
+       * come back unsent. Routines, schedules and triggers are left alone.
+       */
+      readonly type: "conversation.stop";
+      readonly requestId: string;
+      readonly conversationId: number;
+    }
+  | {
       readonly type: "prompt.submit";
       readonly requestId: string;
       readonly conversationId: number;
@@ -1415,6 +1424,12 @@ export function parseClientCommand(message: string): ClientCommand {
         return { type: value.type, requestId, conversationId, action: { kind: "delete" } };
       throw new InvalidClientCommand("action.kind is not a change to a chat");
     }
+    case "conversation.stop":
+      return {
+        type: value.type,
+        requestId,
+        conversationId: requireId(value.conversationId, "conversationId"),
+      };
     case "prompt.submit": {
       const images = parsePromptImages(value.images);
       if (typeof value.content !== "string") {
@@ -1669,6 +1684,16 @@ const isSearchMatches = (value: unknown): value is readonly SearchMatch[] =>
       typeof match.at === "number",
   );
 
+const isReturnedMessage = (
+  value: unknown,
+): value is { text: string; images: { type: string; data: string }[] } =>
+  isRecord(value) &&
+  typeof value.text === "string" &&
+  Array.isArray(value.images) &&
+  value.images.every(
+    (image) => isRecord(image) && typeof image.type === "string" && typeof image.data === "string",
+  );
+
 /** Each receipt gets a success payload reader or a plain acknowledgement. */
 const resultReaders = {
   "conversation.open": null,
@@ -1689,6 +1714,11 @@ const resultReaders = {
       command: "conversation.entries",
       page: value.page as unknown as EntriesPage,
     };
+  },
+  "conversation.stop": (receipt, value) => {
+    if (!Array.isArray(value.returned) || !value.returned.every(isReturnedMessage))
+      throw new Error("Stopped messages are invalid");
+    return { ...receipt, command: "conversation.stop", returned: value.returned };
   },
   "prompt.submit": null,
   "fork.submit": null,

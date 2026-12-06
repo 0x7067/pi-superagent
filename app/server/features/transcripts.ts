@@ -1,4 +1,5 @@
 import { EMPTY_ANSWER_NUDGE } from "../../../src/protocol.ts";
+import { isRecord } from "../../../src/record.ts";
 // What each scenario's conversations hold: the view a socket is sent on connect or when a conversation is opened.
 // Scenarios with tools: s-tools holds a request with a finished result, a failed one with diagnostics, a call with no result and
 // no run to answer it, and a result without its request; s-toolrun has a run in flight, with a call running, one done and
@@ -936,6 +937,16 @@ export const view = (socket: Socket, conversationId: number): unknown => {
       thinkingLevel: "high",
     };
   }
+  // Stop ended this turn: the work stays, the run is an abort rather than a failure, and the waiting
+  // messages have gone back to the composer.
+  if (stoppedTurns.has(stoppedTurnKey(socket, conversationId))) {
+    const inbox = docs["pi.inbox"];
+    docs["pi.live"] = { runFailure: { taskId: 5, reason: "aborted" } };
+    if (isRecord(inbox) && Array.isArray(inbox.items))
+      docs["pi.inbox"] = {
+        items: inbox.items.filter((item) => isRecord(item) && item.mode === "write"),
+      };
+  }
   socket.data.entries.set(conversationId, entries.length);
   return {
     conversation: { id: conversationId },
@@ -945,7 +956,24 @@ export const view = (socket: Socket, conversationId: number): unknown => {
   };
 };
 
+const stoppedTurns = new Set<string>();
+
+const stoppedTurnKey = (socket: Socket, conversationId: number): string =>
+  `${socket.data.workspace}\0${socket.data.id}\0${conversationId}`;
+
+/** The next view of this chat shows the turn as stopped. A scenario change clears it. */
+export function markTurnStopped(socket: Socket, conversationId: number): void {
+  stoppedTurns.add(stoppedTurnKey(socket, conversationId));
+}
+
+export function clearStoppedTurns(): void {
+  stoppedTurns.clear();
+}
+
 export const transcripts: Feature = {
+  select() {
+    clearStoppedTurns();
+  },
   open: [
     (request, { url }) => {
       if (url.pathname === "/test/finish" && request.method === "POST") {

@@ -206,6 +206,8 @@ shape Message
   turnFolds: bool
   turnWorkShown: bool
   turnFailed: bool
+  // The person stopped the turn: grey Stopped, never a red Failed, and no Try again.
+  turnStopped: bool
   turnFailure: string
   // What the person asked to open a turn that failed, which Try again sends again; empty when it cannot be.
   turnRetry: string

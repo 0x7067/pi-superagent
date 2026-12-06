@@ -472,6 +472,7 @@ component App
     sheetWork
     shotError
     shots
+    showStop
     showDetailsTab
     shownToken
     sidebarHidden
@@ -498,6 +499,8 @@ component App
     statusStripOn
     stillSeen
     stillSrc
+    stop
+    stopping
     stopTeach
     stuckWork
     submitCustom

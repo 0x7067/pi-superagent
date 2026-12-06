@@ -573,6 +573,11 @@ export function sessionSources(origin: string, build: string) {
         return (
           runtime && {
             submit: (message) => submitMessage(runtime, message),
+            stop: (conversationId) =>
+              runtime.acknowledgements.request({
+                type: "conversation.stop",
+                conversationId,
+              }),
             isSubmitting: () => runtime.outbox.has("prompt.submit"),
             reportError: (message) => dispatch(runtime, { type: "error", message }),
           }

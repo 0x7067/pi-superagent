@@ -760,8 +760,8 @@ component ChatScreen
                       // opens it ("Ran 2 commands · 7 min ›"). A turn that did no work ends in nothing. A failure says
                       // so here in crimson and keeps the model's own words one tap inside, while the product's voice
                       // stays neutral.
-                      if m.turnEnd and not m.turnRunning and (m.turnFailed or m.turnLabel != "" or m.turnWorkShown)
-                        column gap=3 testId=`turn-${m.id}`
+                      if m.turnEnd and not m.turnRunning and (m.turnFailed or m.turnStopped or m.turnLabel != "" or m.turnWorkShown)
+                        column gap=3 align-self=(m.mine ? "flex-end" : "flex-start") testId=`turn-${m.id}`
                           if foldsOpen.includes(`|t${m.turnId}|`) and (m.turnCost != "" or m.turnFailureRaw != "")
                             row gap=12 align-items="center" flex-wrap="wrap" padding="2px 0 0" animation="fadein 175ms ease both" testId=`turn-detail-${m.id}`
                               if m.turnFailureRaw != ""
@@ -771,8 +771,10 @@ component ChatScreen
                               if m.turnTokens != ""
                                 text m.turnTokens font-size=12 color="text.tertiary" font-variant-numeric="tabular-nums" testId=`turn-tokens-${m.id}`
                           row gap=10 align-items="center" flex-wrap="wrap" margin-top=-6 testId=`turn-footer-${m.id}`
+                            if m.turnStopped
+                              text "Stopped" font-size=12 font-weight=600 color="text.tertiary" testId=`turn-stopped-${m.id}`
                             // The one red word in the thread; why it failed stays in the product's quiet voice beside it.
-                            if m.turnFailed
+                            else if m.turnFailed
                               row gap=6 align-items="center" font-size=12 testId=`turn-failure-${m.id}`
                                 text "Failed" font-weight=600 color="signal.fail"
                                 if m.turnFailure != ""
@@ -791,10 +793,10 @@ component ChatScreen
                                 :hover
                                   background-color="surface.hover"
                                   color="text.primary"
-                                if not m.turnFailed
+                                if not m.turnFailed and not m.turnStopped
                                   TurnCaption(id=m.id, label=(m.turnWorkShown or foldsOpen.includes(`|t${m.turnId}|`) ? "" : m.turnLabel), duration=m.turnDuration)
                                 Icon(kind=(foldsOpen.includes(`|t${m.turnId}|`) ? "chevron-down" : "chevron-right"), size=12)
-                            else if not m.turnFailed
+                            else if not m.turnFailed and not m.turnStopped
                               row font-size=12 color="text.tertiary"
                                 TurnCaption(id=m.id, label=(m.turnWorkShown ? "" : m.turnLabel), duration=m.turnDuration)
 
