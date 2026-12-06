@@ -31,6 +31,14 @@ shape VoiceProblem
   conversation: number
   text: string
 
+shape StoppedTurn
+  ok: bool
+  error: string
+  text: string
+  quoteAuthor: string
+  quoteText: string
+  shots: Shot[]
+
 // Lengths keep field boundaries distinct when the person types signs used by the key itself.
 fn draftKeyFor(scope: string, chat: number, message: string, author: string, quote: string, shots: Shot[]): string = [scope, `${chat}`, message, author, quote].concat(shots.map(s => s.path)).map(part => `${part.length}:${part}`).join("")
 
@@ -77,7 +85,9 @@ members App
   state forkGeneration = 0
   state submittedForkGeneration = 0
   mutation submitted as shape Ack then afterSubmit
+  mutation stoppedTurn as shape StoppedTurn then afterStop
   derive submittedPending = pending(submitted)
+  derive stopping = pending(stoppedTurn)
   mutation clearedDraft as shape Ack
   mutation forgottenShots as shape Ack
   mutation batchPrepared as shape BatchPrepared then afterBatchPrepared
@@ -134,6 +144,8 @@ members App
   derive checkingDraftImages = match draftImageRead { case some(r) => r.scope == composerScope and r.chat == composerChat, case none => false }
   derive composerHere = composerScope == openId and composerChat == live.active
   derive sendable = canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset and (message.trim() != "" or shots.length > 0) and not pending(submitted) and not checkingDraftImages and not (attachmentPending and preparingHere)
+  derive canStop = canSend and composerHere and live.responding and message.trim() == "" and shots.length == 0 and quoteAuthor == "" and not recordingVoice and not voiceSavedPending and not stopping
+  derive showStop = canStop or (stopping and composerHere and message.trim() == "" and shots.length == 0 and quoteAuthor == "")
   derive draftContent = message.trim() != "" or quoteText != "" or shots.length > 0
   // A draft reaches the session a moment after the typing stops, so a sentence costs one write. A composer that empties
   // clears it in the same breath, which is why a sent message leaves no draft behind.
@@ -265,6 +277,17 @@ members App
       sendingChat = composerChat
       haptic("impact-light")
       send submitted = submitPrompt(openId, live.active, message.trim(), shots, quoteAuthor, quoteText)
+  action stop
+    if canStop
+      haptic("impact-light")
+      send stoppedTurn = stopTurn(openId, live.active)
+  action afterStop
+    let restore = match stoppedTurn { case some(r) => r.ok and composerHere and message.trim() == "" and shots.length == 0 and quoteAuthor == "", case none => false }
+    if restore
+      message = match stoppedTurn { case some(r) => r.text, case none => "" }
+      quoteAuthor = match stoppedTurn { case some(r) => r.quoteAuthor, case none => "" }
+      quoteText = match stoppedTurn { case some(r) => r.quoteText, case none => "" }
+      shots = match stoppedTurn { case some(r) => r.shots, case none => [] }
   // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
   // the Worker transcribes it and the transcript arrives as the person's message.
   action recordVoice
@@ -547,6 +570,9 @@ component Composer
     picked: action
     post: action
     quoteAuthor: string
+    showStop: bool
+    stop: action
+    stopping: bool
     quoteText: string
     recordVoice: action
     recordingVoice: bool
@@ -636,6 +662,10 @@ component Composer
                 background-color="surface.hover"
                 color="text.primary"
               Icon(kind="mic", size=17)
-            button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
-              Icon(kind="up", size=17)
+            if showStop
+              button press=stop disabled=stopping appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color="fill.ink" color="ink.on-fill" transition="background-color 140ms ease, color 140ms ease" aria-label="Stop" testId="stop"
+                Icon(kind="stop", size=12)
+            else
+              button press=post disabled=(not sendable) appearance="none" retainFocus=true flex-shrink=0 width=(phone ? 44 : 38) height=(phone ? 44 : 38) border-radius="radius.pill" display="flex" align-items="center" justify-content="center" background-color=(sendable ? "fill.accent" : "surface.chip") color=(sendable ? "ink.on-accent" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Send" testId="send"
+                Icon(kind="up", size=17)
     input type="file" accept="image/*" id="attach" testId="attach-input" display="none" change=picked cancel=attachCancelled aria-label="Attach an image"

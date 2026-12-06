@@ -1,0 +1,42 @@
+// covers: composer chat transcript
+// Approved stop spec: Stop only while the turn runs and the field is empty; a press sends conversation.stop; the turn reads Stopped; typing restores Send.
+
+test "Stop shows only while the turn runs and the field is empty, and a press ends the turn as Stopped"
+  at "/repo/chat/1"
+  request POST "/test/mode" {"scenario": "s-alpha"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  expect tree has "send"
+  expect tree missing "stop"
+  request POST "/test/mode" {"scenario": "s-queue"}
+  reload
+  clock settle
+  clock until state live.status == "live" within 15000
+  clock until state live.responding == true within 15000
+  expect tree has "stop"
+  expect tree missing "send"
+  type "composer" "wait"
+  expect tree missing "stop"
+  expect tree has "send"
+  type "composer" ""
+  expect tree has "stop"
+  expect tree missing "send"
+  tap "message-2" contextmenu
+  tap "quote-reply-2"
+  expect tree missing "stop"
+  expect tree has "send"
+  tap "quote-dismiss"
+  expect tree has "stop"
+  resize 390x844
+  expect tree has "stop"
+  resize 1280x800
+  tap "stop"
+  clock until state live.responding == false within 15000
+  expect text "turn-stopped-2" == "Stopped"
+  expect tree missing "turn-failure-2"
+  expect tree missing "turn-retry-2"
+  request GET "/test/received/conversation.stop/1"
+  expect text "composer" == "And tell me when #38 is ready.\n\nThanks\n\nFaster"
+  expect tree has "send"
+  expect tree missing "stop"

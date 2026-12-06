@@ -136,6 +136,7 @@ import { finishErasure, readErasure, recordErasure } from "./session/erasure.ts"
 import { claimEmailAddress, email as receiveEmail, emailSender } from "./session/email.ts";
 import { libraryCommands, librarySummaries, pageFile, pageGrant } from "./session/library.ts";
 import { demonstrated, promptCommands, voiceNote } from "./session/prompt.ts";
+import { stopCommands } from "./session/stop.ts";
 import { scheduleCommands } from "./session/schedule.ts";
 import {
   clearConfigOverride,
@@ -442,6 +443,7 @@ export class Session extends DurableObject<SessionEnv> {
     ...draftCommands,
     ...approvalCommands,
     ...promptCommands,
+    ...stopCommands,
   };
 
   async #initialize(): Promise<void> {

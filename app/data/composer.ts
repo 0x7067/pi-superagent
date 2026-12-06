@@ -1,10 +1,12 @@
-import { encodeBase64 } from "../shared/base64.ts";
-import type { Result, Sources } from "../app.contract.d.ts";
+import { decodeBase64, encodeBase64 } from "../shared/base64.ts";
+import type { Result, Sources, Storage } from "../app.contract.d.ts";
 import {
   disconnected,
   type Acknowledgement,
   type SendCommand,
+  type SocketReceipt,
 } from "../shared/client/command-acknowledgements.ts";
+import { restoredDraft } from "../shared/client/stopped-draft.ts";
 import type { RetriableCommand } from "../shared/client/command-outbox.ts";
 import { quotedReply } from "../shared/client/quote.ts";
 import { MAX_PROMPT_CHARACTERS, type ClientCommand } from "../shared/protocol.ts";
@@ -29,8 +31,46 @@ type ComposerSession = {
   readonly submit: (
     message: Omit<RetriableCommand, "type" | "requestId">,
   ) => Promise<Acknowledgement>;
+  readonly stop: (conversationId: number) => Promise<SocketReceipt<"conversation.stop">>;
   readonly isSubmitting: () => boolean;
   readonly reportError: (message: string) => void;
+};
+
+const UPLOADS = "app:/data/uploads";
+
+const extensionOf = (type: string): string => {
+  if (type === "image/png") return ".png";
+  if (type === "image/gif") return ".gif";
+  if (type === "image/webp") return ".webp";
+  return ".jpg";
+};
+
+/** Pictures from waiting messages, written where a draft's images live, so Stop can put them back on the composer. */
+type RestoredShot = { path: string; type: string; name: string; bytes: number };
+
+const restoredShots = async (
+  storage: Storage,
+  images: readonly { readonly type: string; readonly data: string }[],
+): Promise<RestoredShot[]> => {
+  const shots: RestoredShot[] = [];
+  if (images.length === 0) return shots;
+  await storage.fs.mkdir(UPLOADS).catch(() => undefined);
+  for (const [index, image] of images.entries()) {
+    try {
+      const bytes = decodeBase64(image.data);
+      const path = `${UPLOADS}/${crypto.randomUUID()}${extensionOf(image.type)}`;
+      await storage.fs.writeFile(path, bytes);
+      shots.push({
+        path,
+        type: image.type,
+        name: `image-${index + 1}${extensionOf(image.type)}`,
+        bytes: bytes.length,
+      });
+    } catch {
+      // A picture that cannot be stored is left out; the words still come back.
+    }
+  }
+  return shots;
 };
 
 export const composerLimits = {
@@ -42,7 +82,10 @@ export const composerSources = (commands: {
   session: (scope: string) => ComposerSession | undefined;
   send: (scope: string, command: SendCommand) => Acknowledgement;
   presence: (scope: string, command: Extract<ClientCommand, { type: "presence.typing" }>) => void;
-}): Pick<Sources, "submitPrompt" | "sendVoiceNote" | "saveDraft" | "clearDraft" | "setTyping"> => ({
+}): Pick<
+  Sources,
+  "submitPrompt" | "stopTurn" | "sendVoiceNote" | "saveDraft" | "clearDraft" | "setTyping"
+> => ({
   submitPrompt: async (
     [id, conversationId, content, shots, quoteAuthor, quoteText],
     _store,
@@ -135,6 +178,33 @@ export const composerSources = (commands: {
     } catch {
       return { ok: false, error: "The voice note was not sent: the connection failed." };
     }
+  },
+  stopTurn: async ([id, conversationId], _store, storage) => {
+    const empty = {
+      ok: false,
+      error: "",
+      text: "",
+      quoteAuthor: "",
+      quoteText: "",
+      shots: [],
+    };
+    const session = commands.session(id);
+    if (session === undefined) return { ...empty, error: disconnected().error };
+    const receipt = await session.stop(conversationId);
+    if (!receipt.ok) {
+      const error = receipt.error.message;
+      session.reportError(error);
+      return { ...empty, error };
+    }
+    const draft = restoredDraft(receipt.returned);
+    return {
+      ok: true,
+      error: "",
+      text: draft.text,
+      quoteAuthor: draft.quoteAuthor,
+      quoteText: draft.quoteText,
+      shots: await restoredShots(storage, draft.images),
+    };
   },
   /**
    * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says

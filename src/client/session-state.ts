@@ -154,6 +154,8 @@ export interface ConversationSnapshot {
     readonly taskId: number;
     readonly kind: string;
     readonly message: string;
+    /** The person stopped the turn. It is not a failure and offers no retry. */
+    readonly stopped?: true;
   };
 }
 
@@ -484,6 +486,8 @@ function conversationFailure(
       taskId: run.taskId,
       kind: "Run",
       message: run.detail === undefined ? reason : `${reason}: ${run.detail}`,
+      // A turn the person stopped is not a failure: the transcript says Stopped, and Needs you stays clear.
+      ...(run.reason === "aborted" ? { stopped: true as const } : {}),
     };
   }
   const compaction = live.compactionFailure;
