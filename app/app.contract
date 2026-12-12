@@ -7,7 +7,7 @@ use ConfigScreen, WorkspaceDeleteDialog from "./screens/config.contract"
 use DetailsDialogs from "./screens/details.contract"
 use DeviceConfirmDialog, DeviceScreen from "./screens/device.contract"
 use BotDialogs, ChatErrorDialog from "./screens/dialogs.contract"
-use HomeScreen, BotsScreen from "./screens/home.contract"
+use HomeScreen, BotsScreen, WorkspaceScreen, WorkspaceNav from "./screens/home.contract"
 use LibraryScreen from "./screens/library.contract"
 use MachineConfirmDialog, MachineScreen from "./screens/machine.contract"
 use Gate from "./screens/parts.contract"
@@ -34,6 +34,7 @@ routes nav
       repoVault "/repo/vault"
       repoRules "/repo/rules"
       repoMachine "/repo/machine"
+      repoSpaces "/repo/workspaces"
       repoAll "/repo/all"
       repoSettings "/repo/settings"
       repoBots "/repo/bots"
@@ -48,6 +49,7 @@ routes nav
       workspaceVault "/ws/:workspace/vault"
       workspaceRules "/ws/:workspace/rules"
       workspaceMachine "/ws/:workspace/machine"
+      workspaceSpaces "/ws/:workspace/workspaces"
       workspaceAll "/ws/:workspace/all"
       workspaceSettings "/ws/:workspace/settings"
       workspaceBots "/ws/:workspace/bots"
@@ -273,8 +275,6 @@ component App
     formSecond
     formThird
     foundPending
-    grabMoved
-    grabReleased
     groupCandidates
     groupListRoom
     groupSizeAllowed
@@ -341,6 +341,9 @@ component App
     onWeb
     openActivity
     openAll
+    showSpaces
+    chooseSpace
+    switchTab
     openApps
     openBots
     openChip
@@ -416,7 +419,6 @@ component App
     repoName
     repoShort
     retryNow
-    retrySpaces
     revealed
     revealMessage
     routineAimed
@@ -469,8 +471,6 @@ component App
     shareBot
     sheetOpen
     sheetScheduled
-    sheetTall
-    shortView
     sheetWork
     shotError
     shots
@@ -538,7 +538,6 @@ component App
     toggleLaptop
     toggleRuleMore
     toggleRuns
-    toggleSheetTall
     toggleSidebar
     toggleTool
     toggleTurn
@@ -574,7 +573,6 @@ component App
   state waited = 0
   state started = false
   state linked = ""
-  state landed = false
   // A workspace was open since the app loaded: `/` lists the person's workspaces from then on.
   state entered = false
   // The workspace a person had open last, which `/` opens again.
@@ -648,8 +646,6 @@ component App
   derive mac = not onWeb and viewport.pointer == "fine"
   derive wide = viewport.width >= 900 or mac
   derive phone = viewport.width < 600 and not mac
-  // A window too short for half a sheet to hold anything usable below its header: a phone on its side.
-  derive shortView = viewport.height < 500 and not wide
   derive repoShort = match repoName.split("/").at(-1) { case some(n) => n, case none => repoName }
   // The software keyboard's height on a native host, which draws the keys over the page and reports them there. The
   // browser shrinks the page itself (`resizes-content`) and reports none, so the app clears only what it is told:
@@ -666,9 +662,8 @@ component App
   derive activeGroup = match activeRows.at(0) { case some(r) => r.group, case none => false }
   task opening mount
     after(1, start)
-  // A window with chips has no list of its own: back at the workspace's address, or under a sheet with no conversation
-  // beneath, it opens the conversation again, as it does at launch.
-  task landing when started and not atEntry and (not landed or chipsOn) and routed == "" and not blocked and not askName and not pending(list) and list.state == "ok" and (scopeId == "" or live.status == "live") key=`landing-${top(nav).id}`
+  // A workspace opens on Bots. A split view also fills the detail pane, and directory links request a specific landing.
+  task landing when started and not atEntry and routed == "" and routeView(top(nav).name) == "home" and (wide or searchParam(top(nav), "open") == "primary") and not blocked and not askName and not pending(list) and list.state == "ok" and (scopeId == "" or live.status == "live") key=`landing-${top(nav).id}`
     after(1, landOnMain)
   // `/` opens the person's own bots once per load: the workspace they had open last, else their newest, else a new one
   // with its first bot. Back at `/` afterwards, it lists their workspaces.
@@ -737,21 +732,9 @@ component App
     entered = false
     nav = open(nav, "/")
   action landOnMain
-    landed = true
-    // A phone opens into the bot the person last had open in this workspace, else Main.
-    let to = lastBot != 0 and (not live.loaded or allRows.filter(r => r.id == lastBot).length > 0) ? lastBot : live.primaryBot
-    let view = routeView(top(nav).name)
-    if routed == "" and view == "home"
+    let to = searchParam(top(nav), "open") != "primary" and lastBot != 0 and (not live.loaded or allRows.filter(r => r.id == lastBot).length > 0) ? lastBot : live.primaryBot
+    if routed == "" and routeView(top(nav).name) == "home"
       nav = go(nav, scopePath(scopeId, `/chat/${to}`))
-    // Loaded with the sheet of every bot open, or the settings or the A to Z list in it, the conversation is under the
-    // sheet as it is when the sheet opens, and closing the sheet lands there.
-    else if routed == "" and sheeted(nav) and (not wide or view == "all")
-      let all = match stackEntries.filter(e => routeView(e.name) == "all").at(0) { case some(e) => e.url, case none => scopePath(scopeId, "/all") }
-      let b1 = back(nav)
-      let b2 = sheeted(b1) ? back(b1) : b1
-      let b3 = sheeted(b2) ? back(b2) : b2
-      let under = push(go(b3, scopePath(scopeId, `/chat/${to}`)), all)
-      nav = view == "all" ? under : push(under, top(nav).url)
   action back
     nav = back(nav)
   action openWorkspaceSheet(destination: string)
@@ -840,8 +823,7 @@ component App
   action follow(url: string)
     resetTranscriptNavigation()
     let inModal = routeView(top(nav).name) == "activity" or routeView(top(nav).name) == "library" or routeView(top(nav).name) == "device" or routeView(top(nav).name) == "profile" or routeView(top(nav).name) == "config" or routeView(top(nav).name) == "apps" or routeView(top(nav).name) == "connector" or routeView(top(nav).name) == "vault" or routeView(top(nav).name) == "rules" or routeView(top(nav).name) == "machine"
-    // The sheet of every bot, and the settings and the A-Z list inside it, give way to the conversation they open: each
-    // is popped, the sheet's own stack holding no home for `go` to pop to.
+    // Remove roster and settings pages before opening a conversation so Back always reaches Bots.
     let inSheet = sheeted(nav)
     let b1 = inSheet ? back(nav) : nav
     let b2 = sheeted(b1) ? back(b1) : b1
@@ -854,6 +836,8 @@ component App
     let landing = top(go(base, url))
     let into = landing.params.workspace != "" ? `ws:${landing.params.workspace}` : (landing.name.startsWith("repo") ? "" : "entry")
     let here = atEntry ? "entry" : scopeId
+    if into != here
+      clearSearch()
     nav = into != here ? open(nav, url) : (onDetail and url.startsWith(scopePath(scopeId, "/chat/")) ? replace(base, url) : go(base, url))
   action openRouted
     if canSend and routed != "" and routed != `${live.active}`
@@ -908,7 +892,7 @@ component App
   action afterWorkspaceOpen
     match workspaceOpened
       case some(r)
-        let target = path("workspaceChat", r.id, `${r.conversationId}`)
+        let target = wide or top(nav).name == "device" ? path("workspaceChat", r.id, `${r.conversationId}`) : path("workspaceHome", r.id)
         if top(nav).name == "device"
           nav = push(open(nav, target), "/device")
         else
@@ -998,7 +982,7 @@ component App
             button press=openWorkspace(w.id) disabled=pending(workspaceOpened) appearance="none" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId=`workspace-${w.id}`
               text spaceLabel(w) line-clamp=1
           if spaceRepo != ""
-            link href="/repo/chat/1" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId="workspace-repo-entry"
+            link href="/repo" min-height=44 display="flex" align-items="center" padding="0 14px" border-radius="radius.card" background-color="surface.well" color="text.primary" testId="workspace-repo-entry"
               text spaceRepo line-clamp=1
           button press=newWorkspace disabled=pending(workspaceMade) appearance="none" min-height=44 padding="0 20px" border-radius="radius.pill" background-color="fill.accent" color="ink.on-accent" font-weight=600 testId="new-workspace"
             text "New workspace"
@@ -1017,44 +1001,44 @@ component App
         for e in stackEntries key=e.id
           if e.name == "repoHome" or e.name == "workspaceHome"
             column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
-              // Beneath the sheet of every bot a phone's home draws nothing, so each row is drawn once.
+              // A legacy /all page owns the same rows as home. Render them only once.
               if wide or not sheetOpen
-                HomeScreen(sheet=false)
+                HomeScreen()
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
             column navigationKey=`${e.id}` navigationScroll="transcript" position="absolute" inset=0 display="flex" flex-direction="column" box-sizing="border-box" padding-right=panelRoom background-color="surface.page" drop=composerDrop dragenter=composerDragEnter dragleave=composerDragLeave testId="conversation-pane"
               ChatScreen()
 
-          // Every bot of the workspace, in the sheet All opens on a phone: half height first, the whole height when the
-          // running line opens it at Working, on the web when its grabber makes it tall, or on a window too short for
-          // half of it to hold the header, the search, the places a person goes and a row of bots (a phone on its side).
+          // Older /all links and the running line open the same full-page roster.
           if routeView(e.name) == "all"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent=(onWeb and (sheetTall or shortView) ? "large" : "medium large") navigationInitialDetent=((searchParam(e, "at") != "" and not onWeb) or shortView ? "large" : "medium") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="all-sheet"
-              HomeScreen(sheet=true)
+            column navigationKey=`${e.id}` navigationBar="none" navigationScroll="home-scroll" position="absolute" inset=0 background-color="surface.page" testId="all-screen"
+              HomeScreen()
 
-          // The settings and every bot from A to Z: a sheet of their own at full height over the sheet of every bot on a
-          // phone, the detail column on a wide window, where they are the sidebar's destinations: no bar, so no Back.
-          if routeView(e.name) == "settings" and wide
+          if routeView(e.name) == "spaces"
+            column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0 background-color="surface.page" testId="workspaces-screen"
+              WorkspaceScreen()
+
+          if routeView(e.name) == "settings"
             column navigationKey=`${e.id}` navigationBar="none" navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
               SettingsScreen()
-          else if routeView(e.name) == "settings"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
-              SettingsScreen()
 
-          if routeView(e.name) == "bots" and wide
+
+          if routeView(e.name) == "bots"
             column navigationKey=`${e.id}` navigationBar="none" navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
               BotsScreen()
-          else if routeView(e.name) == "bots"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
-              BotsScreen()
+
 
           if routeView(e.name) == "activity"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-screen"
+            column navigationKey=`${e.id}` navigationPresentation=(wide ? "modal" : "push") navigationDetent="large" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-screen"
               ActivityScreen()
+              if not wide
+                WorkspaceNav(current="activity")
 
           if routeView(e.name) == "library"
-            column navigationKey=`${e.id}` navigationPresentation="modal" navigationDetent="large" navigationScroll="library-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="library-screen"
+            column navigationKey=`${e.id}` navigationPresentation=(wide ? "modal" : "push") navigationDetent="large" navigationScroll="library-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="library-screen"
               LibraryScreen()
+              if not wide
+                WorkspaceNav(current="library")
 
           // The person's devices: every app or script signed in with a device token, each revoked on its own, and a
           // one-time token to connect another.

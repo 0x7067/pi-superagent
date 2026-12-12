@@ -16,7 +16,6 @@ test "a phone's chat row asks for its four actions in the platform's own menu, a
   expect tree missing "row-swipe-1"
   expect tree missing "row-swipe-2"
   expect tree missing "row-swipe-3"
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -63,7 +62,6 @@ test "a chat is renamed where its row is, and the person's name wins over the ag
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -161,7 +159,6 @@ test "hiding a chat takes its row out of the sections into All bots, and it stil
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -243,7 +240,6 @@ test "pinning sorts a chat above the rest, in the order pinned, and unpinning pu
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -315,7 +311,6 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -385,7 +380,6 @@ test "a chat a fork still reads offers Hide and a link to the fork in place of D
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle
@@ -434,7 +428,6 @@ test "New bot asks a name in the platform's own prompt, the bot wears a picture 
   // Main, the primary bot, leads the list in its own picture.
   expect text "row-title-1" == "Main"
   expect state live.rows.0.picture == "🤖"
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle

@@ -38,35 +38,34 @@ everything else stays quiet and legible without competing for attention.
   carries none of them, because it belongs to the session, and a fork's own conversation belongs to the task that
   runs it.
 - An unknown `/chat/<id>` opens the main chat.
-- **Conversation first**: A phone opens into a conversation, not a list: Main's, or the bot last open. Above it a row
-  of chips stands where a bar would: Main first, then the bots that matter now (three on a 390-point phone, one more
-  for each 52 points wider), then `Menu`. The open bot is a dark pill with its mark and name (156 points at most), which
+- **Mobile navigation** opens existing workspaces on Bots. Activity and Library replace each other in the same
+  stack position. Screen opens the live browser in its own tab when available. A new workspace opens Main for
+  onboarding. A conversation link opens that bot directly, and `‹ Bots` returns to the roster.
+- **Conversations** fill the phone. Beside the back button are chips for Main and the bots that matter now
+  (three on a 390-point phone, one more for each 52 points wider). The open bot is a dark pill with its mark and name (156 points at most), which
   opens its details; another is its mark in a circle with the one state it is in: a green dot waiting, a red dot
-  failed, a grey dot a new result, a ring running. `Menu` carries `+N` for the bots that wait, failed or have a new
+  failed, a grey dot a new result, a ring running. `‹ Bots` carries `+N` for the bots that wait, failed or have a new
   result without a chip of their own. While work runs elsewhere, one line under the chips names it (`Rate limit and 2
-  more working ›`) and opens `Menu` at `Working`. Swiping the conversation sideways pages to the next chip's bot.
+  more working ›`) and opens `Bots` at `Working`. Swiping the conversation sideways pages to the next chip's bot.
 - **Chip rules**: The chips are ranked in tiers: waiting (the oldest wait first), failed (newest first), a new result
   (newest first), running (the longest first), pinned (in the order pinned), then the bots opened most recently. An
   idle bot gets no chip of its own. The open bot always has one, in the last place when it ranks below the rest, and
   its pill carries no state mark. The chips re-rank when a state changes, never while a finger pages between them. A
   new result is a bot whose last line came after the person last opened it, kept on the device.
-- **Menu**: `Menu` opens a sheet at half height that pulls up to full. Its header holds the workspace's name (which opens
-  the switcher: the repository's workspace marked `Team`, the person's other workspaces with how much waits in each,
-  `New workspace`, and `Disconnect device` when signed in with a stored device token), the ✎, which opens the one
+- **Bots** has the workspace name in its header. On phones it opens a Workspaces page with Team and Personal
+  groups, waiting counts, a check on the current workspace and a separate New workspace action. Disconnect
+  device appears for a stored token. The plus button opens the one
   picker that starts a chat with a bot, creates a bot or a group chat, or imports a bot, and the gear. Beneath it, `Search bots and messages`, then the
   sections, each bot in the first that holds it and each section shown only while it holds one: `Needs you` (waiting,
   then failed), `Working` (with a subagent folded under the bot that started it), `Scheduled` (with its next run),
-  `Pinned` and `Recent` (new results first, then the bots opened lately). Below the list, held in view however long
-  it grows, the places a person goes: `All bots · N`, which pushes every bot A to Z, the hidden ones included, and
-  shows only once there is a second bot; `Activity` (with how many are scheduled); `Library`; and `Screen` (the
-  workspace's live browser, in a tab of its own). A phone's sheet puts them in one row of icons over names, without the counts. A wide window and macOS put these links above the bot list in a `300pt` sidebar beside the open
+  `Pinned` and `Recent` (new results first, then the bots opened lately). The All bots link above the sections appears
+  when there is a second bot. A wide window and macOS put the destinations above the bot list in a `300pt` sidebar beside the open
   conversation, with no chips; on wide web windows a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds it away for
   focus mode and persists across launches.
 - **All bots** keeps the list alphabetical and filters names as the person types. A fork name also finds its parent,
   with the forks beneath it. This filter stays local to the list and leaves workspace search alone. A check marks
   the open conversation. Hidden bots remain available, and an empty search offers to show all bots again.
-- **Settings**: The phone gear or the Settings row at the bottom of the sidebar opens a grouped list of 44-point rows of what the workspace is set up with (on a phone, a sheet
-  at full height). On a wide window the settings and `All bots` are the sidebar's own destinations: the selected row
+- **Settings**: The phone gear or the Settings row at the bottom of the sidebar opens a grouped list of 44-point rows of what the workspace is set up with (a full page on phones). On a wide window the settings and `All bots` are the sidebar's own destinations: the selected row
   stays highlighted while its page fills the detail column. Switching between them replaces the page, so
   `Chat` returns to the conversation in one step. Each row has what it holds at its trailing edge:
   `Computer` (`Computer settings`; `Devices` with their count), `Access` (`Connect apps` with the connected app, `Vault`, `Approval rules` with their count), then

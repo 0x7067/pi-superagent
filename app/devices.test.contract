@@ -12,7 +12,6 @@ test "Devices lists each device and its use, and Connect another device mints a 
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -64,7 +63,6 @@ test "revoking a device asks first, then signs out that device alone, and the ol
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -116,8 +114,6 @@ test "revoking the device the app signed in with forgets its token and asks for 
   clock until state live.status == "live" within 15000
   // The phone opens into Main a tick after it signs in.
   clock settle
-  tap "all-chip"
-  clock settle
   tap "settings-button"
   clock settle
   tap "settings-devices"
@@ -144,7 +140,6 @@ test "the Devices sheet says why it could not read the devices or mint a token"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -202,7 +197,6 @@ test "a token reply after reopening Devices stays out of the new sheet"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle

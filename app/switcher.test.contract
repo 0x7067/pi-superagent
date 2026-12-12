@@ -3,7 +3,7 @@
 // the chip rules, then All); All opens the sheet of every bot in its sections; the gear opens the settings, which reach
 // everything the old workspace menu held. s-many holds thirty bots in every state a chip or a row can show.
 test "a phone opens into Main under its chips: the waiting oldest first, then a failure, and All counts the rest"
-  at "/repo"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -36,12 +36,12 @@ test "a phone opens into Main under its chips: the waiting oldest first, then a 
   expect text "running-line-text" == "Rate limit and 2 more working"
   tap "running-line"
   clock settle
-  expect tree has "all-sheet"
+  expect tree has "all-screen"
   expect tree has "section-working"
   expect tree has "working-sub-31"
 
 test "a wider phone shows more chips, and All hides its count when nothing is left"
-  at "/repo"
+  at "/repo/chat/1"
   size 560x900
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -67,7 +67,7 @@ test "a wider phone shows more chips, and All hides its count when nothing is le
   expect text "all-count" == "+2"
 
 test "a bot opened from All takes the last chip, its result is no longer new, and the chips re-rank when it closes"
-  at "/repo"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -89,7 +89,7 @@ test "a bot opened from All takes the last chip, its result is no longer new, an
   clock settle
   clock until state live.active == 11 within 15000
   clock settle
-  expect tree missing "all-sheet"
+  expect tree missing "all-screen"
   // Its long name takes a ranked chip's room: one ranked chip, then the opened bot's.
   expect state chipIds.length == 2
   expect state chipIds.1 == 11
@@ -105,7 +105,7 @@ test "a bot opened from All takes the last chip, its result is no longer new, an
   expect text "all-count" == "+3"
 
 test "swiping the conversation pages to the next chip's bot"
-  at "/repo"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -138,7 +138,7 @@ test "swiping the conversation pages to the next chip's bot"
   expect layout "chip-2" width >= 140
 
 test "a long press on a chip pins its bot, and a row's swipe and menu unpin it"
-  at "/repo"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -193,7 +193,7 @@ test "a long press on a chip pins its bot, and a row's swipe and menu unpin it"
   expect tree missing "conversation-23"
 
 test "leaving a bot other than Main opens the bot chosen, by chip, All row, All bots row, search and swipe"
-  at "/repo"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -271,85 +271,52 @@ test "leaving a bot other than Main opens the bot chosen, by chip, All row, All 
   request GET "/test/opened/3"
   expect state routed == "3"
 
-test "a phone opens again into the bot it had open last"
+test "Back from a bot returns to the workspace list and reload stays there"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
   clock settle
-  clock until state live.status == "live" within 15000
-  clock +1000
-  clock settle
   clock until state live.loaded == true within 15000
-  tap "chip-3"
+  expect state routed == ""
+  tap "conversation-3"
   clock settle
   clock until state live.active == 3 within 15000
-  clock settle
-  clock +1000
-  clock settle
-  expect state live.active == 3
-  request GET "/test/opened/3"
-  // Back at the workspace's own address, which has no list on a phone: the bot opened last opens again, not Main, and
-  // stays open across a reload.
   tap "root" history -1
   clock settle
-  clock until state routed == "3" within 5000
-  expect tree has "chip-bar"
+  expect state routed == ""
+  expect tree has "nav-bots"
   reload
   clock settle
-  clock until state live.status == "live" within 15000
-  clock settle
-  clock until state live.active == 3 within 15000
-  clock settle
-  clock +1000
-  clock settle
-  expect state live.active == 3
-  request GET "/test/opened/3"
-  expect state lastBot == 3
+  clock until state live.loaded == true within 15000
+  expect state routed == ""
+  expect tree has "conversation-3"
 
-test "a phone loaded at the sheet of every bot, or the settings in it, has the conversation under it"
+
+test "a legacy roster link and a reloaded settings page both reach Bots"
   at "/repo/all"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
   clock settle
-  clock until state live.status == "live" within 15000
-  clock settle
-  clock until state routed == "1" within 15000
-  clock settle
-  expect tree has "all-sheet"
-  back
-  clock settle
-  expect tree missing "all-sheet"
-  expect state routed == "1"
-  expect tree has "chip-bar"
-  tap "all-chip"
-  clock settle
+  clock until state live.loaded == true within 15000
+  expect tree has "nav-bots"
   tap "settings-button"
   clock settle
-  expect tree has "settings-screen"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  clock settle
-  clock until state routed == "1" within 15000
-  clock settle
-  expect tree has "settings-screen"
-  // The bar is one line over the list: ‹ Bots at its leading edge, the title beside it.
-  expect text "settings-back" == "Bots"
   expect text "settings-title" == "Settings"
   expect layout "settings-title" height <= 30
   tap "settings-back"
   clock settle
   expect tree missing "settings-screen"
-  expect tree has "all-sheet"
-  back
-  clock settle
-  expect tree missing "all-sheet"
-  expect state routed == "1"
+  expect tree has "nav-bots"
+  expect state routed == ""
+
 
 test "a phone that turns wide with the sheet open closes it onto the conversation, beside the sidebar"
-  at "/repo"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -361,15 +328,15 @@ test "a phone that turns wide with the sheet open closes it onto the conversatio
   clock until state live.active == 3 within 15000
   tap "all-chip"
   clock settle
-  expect tree has "all-sheet"
+  expect tree has "nav-bots"
   resize 1280x840
   clock settle
-  expect tree missing "all-sheet"
+  expect tree missing "all-screen"
   expect tree has "sidebar-header"
   expect state routed == "3"
 
 test "Activity stays open when a phone turns wide, and Back returns to the same bot"
-  at "/repo"
+  at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
@@ -380,7 +347,7 @@ test "Activity stays open when a phone turns wide, and Back returns to the same 
   clock until state live.active == 3 within 15000
   tap "all-chip"
   clock settle
-  expect tree has "all-sheet"
+  expect tree has "nav-bots"
   tap "nav-activity"
   clock settle
   expect tree has "activity-screen"
@@ -390,27 +357,38 @@ test "Activity stays open when a phone turns wide, and Back returns to the same 
   back
   clock settle
   expect tree missing "activity-screen"
-  expect tree missing "all-sheet"
+  expect tree missing "all-screen"
   expect tree has "sidebar-header"
   expect state routed == "3"
 
-test "on the web the sheet's grabber makes it tall and half height again"
+test "workspace tabs replace one another and Bots returns to the full list"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
   reload
   clock settle
-  clock until state live.status == "live" within 15000
+  clock until state live.loaded == true within 15000
+  expect layout "sidebar-pane" height >= 760
+  expect tree has "conversation-1"
+  tap "nav-activity"
   clock settle
-  tap "all-chip"
+  expect tree has "activity-screen"
+  tap "nav-library"
   clock settle
-  expect layout "all-sheet" height <= 520
-  tap "sheet-grabber"
+  expect tree has "library-screen"
+  expect tree missing "activity-screen"
+  tap "nav-bots"
   clock settle
-  expect layout "all-sheet" height >= 760
-  tap "sheet-grabber"
+  expect tree missing "library-screen"
+  expect tree has "conversation-1"
+  tap "header-title"
   clock settle
-  expect layout "all-sheet" height <= 520
+  expect tree has "current-repo"
+  tap "workspace-repo"
+  clock settle
+  expect tree missing "workspaces-screen"
+  expect tree has "nav-bots"
+
 
 test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned and Recent, and All bots lists every one"
   at "/repo"
@@ -431,9 +409,7 @@ test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned an
   request POST "/test/said" {"id": 13, "said": "All 10 checks done"}
   clock +1000
   clock settle
-  tap "all-chip"
-  clock settle
-  expect tree has "all-sheet"
+  expect tree has "nav-bots"
   expect text "repo-name" == "web"
   expect text "section-needs-heading" == "Needs you"
   expect text "section-needs-count" == "4"
@@ -472,7 +448,7 @@ test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned an
   tap "az-20"
   clock settle
   clock until state live.active == 20 within 15000
-  expect tree missing "all-sheet"
+  expect tree missing "all-screen"
   expect tree missing "bots-screen"
 
 test "search filters the sheet to the bots that match"
@@ -482,7 +458,6 @@ test "search filters the sheet to the bots that match"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   type "search-input" "digest"
   clock settle
@@ -539,21 +514,13 @@ test "on a phone on its side All opens at full height, so the places a person go
   clock settle
   clock until state live.status == "live" within 15000
   clock settle
-  tap "all-chip"
-  clock settle
-  expect layout "all-sheet" height >= 340
+  expect layout "sidebar-pane" height >= 340
   expect tree has "destinations"
-  // No half height to offer: the grabber closes the sheet.
-  tap "sheet-grabber"
-  clock settle
-  expect tree missing "all-sheet"
-  tap "all-chip"
-  clock settle
   tap "row-title-4"
   clock settle
   expect state live.active == 4
 
-test "turning a phone with All open at half height takes it to full height"
+test "Bots stays full height when turning a phone"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
@@ -561,12 +528,10 @@ test "turning a phone with All open at half height takes it to full height"
   clock settle
   clock until state live.status == "live" within 15000
   clock settle
-  tap "all-chip"
-  clock settle
-  expect layout "all-sheet" height <= 520
+  expect layout "sidebar-pane" height >= 760
   resize 844x390
   clock settle
-  expect layout "all-sheet" height >= 340
+  expect layout "sidebar-pane" height >= 340
   tap "row-title-4"
   clock settle
   expect state live.active == 4
@@ -590,7 +555,6 @@ test "the settings reach everything the workspace is set up with, and nothing a 
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   // On a phone the destinations are in the sheet too, each a finger's target.
   expect layout "nav-library" height >= 44
@@ -741,7 +705,6 @@ test "a phone can recover from an empty bot filter and open a hidden bot"
   reload
   clock settle
   clock until state live.loaded == true within 15000
-  tap "all-chip"
   clock settle
   tap "all-bots"
   clock settle

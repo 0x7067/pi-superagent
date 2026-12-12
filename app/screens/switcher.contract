@@ -29,7 +29,7 @@ members App
   // from lists keeps its failure to All bots.
   derive failIds = stuckWork.map(w => ownerOf(w)).concat(allRows.filter(r => r.failed and not r.archived).map(r => r.id))
   derive runIds = workingWork.map(w => ownerOf(w))
-  derive bots = allRows.map((r, i) => botOf(r, i, openId, live.active, marks, heard, since, needIds, failIds, runIds, openNeeds, sheetWork, sheetScheduled))
+  derive bots = allRows.map((r, i) => botOf(r, i, openId, routed == "" ? 0 : live.active, marks, heard, since, needIds, failIds, runIds, openNeeds, sheetWork, sheetScheduled))
   derive mainId = live.primaryBot != 0 ? live.primaryBot : 1
   // Chips on a window too narrow for the sidebar: three after Main on a 390-point phone, one more for each 52 points,
   // fewer when the open bot's pill needs the room for its whole name (up to 156 points, about 9 a letter): the ranked
@@ -64,11 +64,11 @@ members App
     after(1, baseline)
   task hearing when live.loaded key=`hear-${openId}-${sigKey}`
     after(1, hear)
-  task marking when live.loaded and activeIn key=`mark-${openId}-${live.active}-${activeSig}`
+  task marking when live.loaded and routed == `${live.active}` and activeIn key=`mark-${openId}-${live.active}-${activeSig}`
     after(1, markOpened)
   task noting when live.activityLoaded key=`since-${failIds.join(",")}-${runIds.join(",")}`
     after(1, noteSince)
-  task paging when chipsOn and activeIn and not swiping key=`page-${openId}-${live.active}-${pageIds.join(",")}-${viewport.width}`
+  task paging when chipsOn and routed != "" and activeIn and not swiping key=`page-${openId}-${live.active}-${pageIds.join(",")}-${viewport.width}`
     after(1, alignPage)
   action baseline
     let all = marks.map(m => m.startsWith(`${openId}|`) ? upgradeMark(m, openId, allRows) : m).concat(bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").map(b => `${openId}|${b.r.id}|0|${phraseSig(b.r)}`))
@@ -119,7 +119,7 @@ members App
       setChatPin(chipAimed, pinned)
 
 // The row of chips that stands where a phone's bar was: the open bot a dark pill with its name, the others its mark in
-// a circle with its state, then All with how many more need a look. Under it, one line while work runs elsewhere.
+// a circle with its state, with a leading Bots button counting the rest. Under it, one line while work runs elsewhere.
 component ChipBar
   inject
     aimChip: action
@@ -141,6 +141,11 @@ component ChipBar
   view
     column flex-shrink=0 gap=2 padding="5px 0 4px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" background-color="surface.page" testId="chip-bar"
       row align-items="center" gap=8 padding="0 12px" min-height=44
+        button press=openAll("") appearance="none" position="relative" display="flex" align-items="center" justify-content="center" gap=3 flex-shrink=0 height=44 min-width=44 width=64 padding=0 border-radius="radius.card" background-color="transparent" font-size=15 font-weight=600 color="signal.wait" aria-label=(moreCount > 0 ? `Bots, ${moreCount} more bots need a look` : "Bots") testId="all-chip"
+          Icon(kind="chevron-left", size=14)
+          text "Bots"
+          if moreCount > 0
+            text `+${moreCount}` position="absolute" top=-5 right=-6 min-width=18 height=18 box-sizing="border-box" padding="0 5px" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color=moreTone color="surface.page" font-size=10 font-weight=700 line-height="14px" text-align="center" font-variant-numeric="tabular-nums" testId="all-count"
         row align-items="center" gap=8 flex=1 min-width=0 overflow="hidden" role="tablist" aria-label="Bots"
           for b in pageBots key=b.r.id
             if b.r.manageable
@@ -150,10 +155,6 @@ component ChipBar
               Chip(b=b, open=(b.r.id == live.active), shown=panelShown, choose=openChip(b.r.id), details=toggleDetails)
         if lost
           LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
-        button press=openAll("") appearance="none" position="relative" flex-shrink=0 height=44 min-width=44 width=64 padding=0 border-radius="radius.card" background-color="surface.selected" font-size=15 font-weight=600 color="signal.wait" aria-label=(moreCount > 0 ? `Menu, ${moreCount} more bots need a look` : "Menu") testId="all-chip"
-          text "Menu"
-          if moreCount > 0
-            text `+${moreCount}` position="absolute" top=-5 right=-6 min-width=18 height=18 box-sizing="border-box" padding="0 5px" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color=moreTone color="surface.page" font-size=10 font-weight=700 line-height="14px" text-align="center" font-variant-numeric="tabular-nums" testId="all-count"
       if runLine != ""
         button press=openAll("working") appearance="none" align-self="center" display="flex" align-items="center" gap=6 min-height=44 margin="-2px 0 -4px" padding="0 10px" border-radius="radius.pill" font-size=13 color="text.secondary" animation="fadein 175ms ease both" testId="running-line"
           row width=10 height=10 flex-shrink=0 border-radius="radius.pill" border-width=1.5 border-style="solid" border-color="line.strong" border-top-color="text.secondary" animation="turn 900ms linear infinite" aria-hidden=true
