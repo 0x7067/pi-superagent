@@ -23,6 +23,7 @@ import {
   Harness,
   type HarnessOptions,
   type InboxState,
+  LiveDoc,
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
@@ -56,6 +57,8 @@ import { BotMemory, SharedMemory } from "../src/memory.ts";
 import { defaultBotPicture } from "../src/bot-identity.ts";
 import { PERSON_INPUT_KIND } from "../src/protocol.ts";
 import { PromptIdentitiesDoc } from "../src/prompt-identity.ts";
+import { admitHumanInput } from "../src/human-input.ts";
+import { stopChatTurn } from "../src/session/stop.ts";
 import { parkedApprovals } from "../src/approvals.ts";
 import { forkFromApp, ForkTitles } from "../src/fork.ts";
 import { enqueueConversationDeletion } from "../src/session/conversation-deletions.ts";
@@ -758,6 +761,89 @@ describe("chat application", () => {
     expect(await command("schedule.resume", staleOccurrence)).toEqual([plants]);
     expect(await command("schedule.cancel", staleOccurrence)).toEqual([]);
     socket.close(1000, "test complete");
+  });
+
+  it("offers a withdrawn message only to its author after eviction and retires it with the saved draft", async () => {
+    const sessionId = uniqueName("stopped-return");
+    const models = createModels();
+    const faux = fauxProvider();
+    const entered = Promise.withResolvers<void>();
+    faux.setResponses([
+      async (_context, options) => {
+        entered.resolve();
+        await new Promise<void>((resolve) => {
+          if (options?.signal?.aborted) resolve();
+          else options?.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return fauxAssistantMessage([fauxText("stopped")], {
+          stopReason: "aborted",
+          errorMessage: "Stopped",
+        });
+      },
+    ]);
+    models.setProvider(faux.provider);
+    const recovered = await seedSession(
+      sessionId,
+      createChatHarnessOptions({ models }),
+      async (harness) => {
+        const root = await openRoot(harness, { model: { provider: "faux", modelId: "faux-1" } });
+        await root.submit({ type: "input", content: "Start" }, BACKGROUND_CONTEXT);
+        await entered.promise;
+        const queued = await admitHumanInput(
+          harness,
+          root,
+          { requestId: "client:1", content: "[Shared]\nLater" },
+          "alice",
+          BACKGROUND_CONTEXT,
+          "Shared",
+          "alice",
+        );
+        const live = await harness.snapshot(LiveDoc, root.id, BACKGROUND_CONTEXT);
+        await stopChatTurn(harness, root.id, live!.run!.taskId);
+        return queued.id;
+      },
+    );
+    const stub = env.SESSIONS.getByName(sessionName(sessionId));
+    const connect = async (person: string) => {
+      const response = await stub.fetch(
+        sessionSocketUrl(sessionId, "Shared", uniqueName("client")) + "&recoverDrafts=1",
+        {
+          headers: { Upgrade: "websocket", "x-superagent-draft-principal": person },
+        },
+      );
+      const socket = response.webSocket!;
+      const messages = jsonMessages(socket);
+      socket.accept();
+      const snapshot = await messages.nextMatching<{
+        type: string;
+        session: { draft?: { text: string } };
+      }>((m) => m.type === "session.snapshot");
+      const next = () =>
+        messages.nextMatching<{ type: string; message?: { id: number; text: string } }>(
+          (m) => m.type === "conversation.unsent",
+        );
+      return { socket, draft: snapshot.session.draft, next, item: (await next()).message };
+    };
+    const bob = await connect("bob");
+    bob.socket.close(1000);
+    expect(bob.item).toBeUndefined();
+    const alice = await connect("alice");
+    expect(alice.item).toEqual({ id: recovered, text: "Later", images: [] });
+    alice.socket.send(
+      JSON.stringify({
+        type: "draft.save",
+        requestId: "recover",
+        recovered,
+        draft: { conversationId: 1, text: "Later", quoteAuthor: "", quoteText: "", images: [] },
+      }),
+    );
+    expect((await alice.next()).message).toBeUndefined();
+    alice.socket.close(1000);
+    await evictDurableObject(stub);
+    const again = await connect("alice");
+    again.socket.close(1000);
+    expect(again.item).toBeUndefined();
+    expect(again.draft?.text).toBe("Later");
   });
 
   it("keeps drafts scoped to verified people even when their display names are identical", async () => {
