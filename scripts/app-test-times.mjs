@@ -72,9 +72,8 @@ function caseTimer() {
 }
 
 function ciTimings(path) {
-  const timeCase = caseTimer();
   const measured = new Map();
-  let section;
+  const sections = new Map();
   let complete = 0;
   for (const row of readFileSync(path, "utf8").split(/\r?\n/u)) {
     // GitHub CLI prefixes the raw timestamped line with the job and the step.
@@ -82,15 +81,18 @@ function ciTimings(path) {
       row.replace(/^\uFEFF/u, ""),
     );
     if (!match) continue;
-    const [, stamp, line] = match;
+    const [, stamp, message] = match;
+    const [, worker = "", line] = /^(?:\[worker (\d+)\] )?(.*)$/u.exec(message);
     const now = Date.parse(stamp);
     if (!Number.isFinite(now)) continue;
     // A focused job runs several contracts. A child can fail before opening a timed section.
     if (line.startsWith("##[error]"))
       throw new Error(`CI job reported an error in ${path}: ${line}`);
+    let section = sections.get(worker);
     if (line.startsWith("web: app served")) {
       if (section !== undefined) throw new Error(`Unfinished browser run in ${path}`);
-      section = { passed: 0, skipped: 0 };
+      section = { passed: 0, skipped: 0, timeCase: caseTimer() };
+      sections.set(worker, section);
     }
     if (section === undefined) continue;
     const summary = /^(\d+) passed, (\d+) failed(?:, (\d+) skipped)?$/u.exec(line);
@@ -102,11 +104,11 @@ function ciTimings(path) {
         section.skipped !== Number(skipped)
       )
         throw new Error(`Failed or incomplete browser run in ${path}`);
-      section = undefined;
+      sections.delete(worker);
       complete += 1;
       continue;
     }
-    const result = timeCase(line, now);
+    const result = section.timeCase(line, now);
     if (result === undefined) continue;
     const { name, outcome, milliseconds } = result;
     if (milliseconds === undefined || measured.has(name))
@@ -114,7 +116,7 @@ function ciTimings(path) {
     section[outcome === "ok" ? "passed" : "skipped"] += 1;
     measured.set(name, milliseconds);
   }
-  if (complete === 0 || section !== undefined || measured.size === 0)
+  if (complete === 0 || sections.size > 0 || measured.size === 0)
     throw new Error(`No complete browser timings in ${path}`);
   return measured;
 }

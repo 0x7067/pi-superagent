@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { appTests } from "./app-tests.mjs";
 
-const maxShards = 4;
+const maxShards = 6;
 export function plan(app, cases) {
   if (app === "false") return [];
   const files = app === "true" ? [] : app.split(" ");

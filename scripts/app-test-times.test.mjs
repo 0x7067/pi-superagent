@@ -109,3 +109,19 @@ test("a job failure after a browser child exits before readiness leaves the weig
   assert.equal(run.status, 1);
   assert.equal(await scratch.read(), before);
 });
+
+test("interleaved browser workers keep their own clocks and totals", async (t) => {
+  const scratch = await checkout(t);
+  const log = job([
+    [1, "[worker 1] web: app served"],
+    [2, "[worker 7] web: app served"],
+    [4, '[worker 1] test "web case": ok'],
+    [5, "[worker 1] 1 passed, 0 failed"],
+    [6, '[worker 7] test "second web case": ok'],
+    [7, "[worker 7] 1 passed, 0 failed"],
+  ]);
+  const run = await scratch.importLogs(log);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(await scratch.read()), { "web case": 3000, "second web case": 4000 });
+  assert.equal((await scratch.importLogs(log.slice(0, log.lastIndexOf("\n")))).status, 1);
+});

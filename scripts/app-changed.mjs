@@ -27,6 +27,7 @@ const ALWAYS = [
   /^app\//,
   /^scripts\/exact-[a-z]+\.mjs$/,
   /^scripts\/app-(?:changed|shot)\.mjs$/,
+  /^scripts\/browser-pair\.sh$/,
   /^scripts\/browser-ci\.mjs$/,
   /^scripts\/source-imports\.mjs$/,
   /^sandbox\/EXACT_(?:LEGACY_)?COMMIT$/,
