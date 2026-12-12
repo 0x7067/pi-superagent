@@ -3,8 +3,6 @@
 
 test "the open conversation shows its heading, and its ⓘ opens the chat's details, which name no model"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.loaded == true within 15000
   expect text "conversation-heading" == "Main"
@@ -17,8 +15,6 @@ test "the open conversation shows its heading, and its ⓘ opens the chat's deta
 
 test "Enter on desktop sends the message, Shift+Enter adds a newline, and Cmd+Enter also sends"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   type "composer" "Line one"

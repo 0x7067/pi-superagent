@@ -2,8 +2,6 @@
 test "the app opens on the repository: its name alone, its main chat, and zero Needs you space when clear"
   at "/repo"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "repo-name" == "web"
@@ -21,8 +19,6 @@ test "the app opens on the repository: its name alone, its main chat, and zero N
 
 test "a session shows its editorial transcript from a snapshot and streamed event, with 1-click Copy on agent replies"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   expect tree has "bubble-2"
@@ -264,8 +260,6 @@ test "partial, quiet, relay and failed turns keep reachable work without inventi
 
 test "a submitted prompt is sent, shown in the viewer's speaker card, and clears the pill composer"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   expect disabled "send"
@@ -306,8 +300,6 @@ test "a quoted reply carries the marked, shortened quote to the agent and shows 
 
 test "what a person was writing comes back after a reload: words, quote and place, from the session"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   // A pause writes the draft, and the session keeps it under the person's name.
@@ -351,8 +343,6 @@ test "the session's own draft arrives without a file it no longer holds"
 
 test "a sent message leaves no draft behind, and a reload brings back an empty composer"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   type "composer" "Send me, not save me"
@@ -426,8 +416,6 @@ test "an image attached to a quoted reply is sent with the quote"
 
 test "an image picked in the composer is previewed, sent, drawn uncropped, and opens in the glass lightbox on tap"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect disabled "send"
@@ -453,8 +441,6 @@ test "an image picked in the composer is previewed, sent, drawn uncropped, and o
 
 test "a picture of a type the agent cannot read is shrunk to JPEG before preview"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "attach"
@@ -465,8 +451,6 @@ test "a picture of a type the agent cannot read is shrunk to JPEG before preview
 
 test "an image cut short is refused in the composer, in plain words"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "attach"
@@ -478,8 +462,6 @@ test "an image cut short is refused in the composer, in plain words"
 
 test "an image attached in the composer can be removed before sending"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "attach"
@@ -507,8 +489,6 @@ test "a message carrying an image and a queued message carrying an image both re
 
 test "a command the server refuses shows its error and preserves the draft"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   type "composer" "fail"
@@ -520,8 +500,6 @@ test "a command the server refuses shows its error and preserves the draft"
 test "offline disables sending, shows Retry after grace delay, and reconnecting restores sending"
   at "/repo/chat/1"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect tree missing "connection-row-chat"
@@ -544,8 +522,6 @@ test "offline disables sending, shows Retry after grace delay, and reconnecting 
 test "a server that stays down backs off exponentially up to 10s, and resets after staying up 5s"
   at "/repo/chat/1"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect state live.retryMs == 1000
@@ -582,17 +558,17 @@ test "a server that stays down backs off exponentially up to 10s, and resets aft
 test "a send the session never answers gives the composer back instead of staying read-only"
   at "/repo/chat/1"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   // The socket stays open and drops every command, as a half-open connection does: nothing closes, nothing answers.
   request POST "/test/mode" {"deaf": true}
   type "composer" "Are you there?"
+  expect enabled "send"
   tap "send"
-  clock until state sendable == false within 15000
+  clock until state submittedPending == true within 15000
   expect disabled "send"
   expect text "composer" == "Are you there?"
+  request GET "/test/received/prompt.submit/0"
   // Ten seconds without the answer is a dead socket, not a busy one: the app says so at once and reconnects.
   clock +10000
   clock +1
@@ -613,8 +589,6 @@ test "a send the session never answers gives the composer back instead of stayin
 test "a socket that stays open and goes quiet while idle shows the offline row and recovers"
   at "/repo/chat/1"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   // Nothing is in flight: the app's own probe asks for one read every 10 s, and two go unanswered.
@@ -634,15 +608,14 @@ test "a socket that stays open and goes quiet while idle shows the offline row a
 
 test "an unacknowledged prompt is replayed once after reconnecting"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   request POST "/test/mode" {"deaf": true}
   type "composer" "Please review the change"
+  expect enabled "send"
   tap "send"
   // The fixture drops this command. Wait for the pending UI without waiting for the missing acknowledgement.
-  clock until state sendable == false within 15000
+  clock until state submittedPending == true within 15000
   expect disabled "send"
   request POST "/test/mode" {"offline": true}
   clock until state live.status == "offline" within 15000
@@ -728,8 +701,6 @@ test "a history reply from the old socket cannot consume the new socket's page"
 test "the Display name sheet in the workspace menu renames the viewer"
   at "/repo"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect state who == "kim"
@@ -750,8 +721,6 @@ test "the Display name sheet in the workspace menu renames the viewer"
 test "the display name editor keeps all forty code points of a name containing emoji"
   at "/repo"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "all-chip"
@@ -768,8 +737,6 @@ test "the display name editor keeps all forty code points of a name containing e
 
 test "another person typing shows above the composer input"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect tree missing "typing"
@@ -1376,17 +1343,30 @@ test "a config override says so in the status strip with who and when, and the c
 test "a connection that never opens says so after two attempts, offers a retry, and clears once it opens"
   at "/repo"
   size 1440x900
+  // Do not wait for the handshake we deliberately hold. Start the app and wait for its first attempt.
+  before data
   request POST "/test/mode" {"socket": "stall"}
   reload
+  clock +1
+  clock until state trying == true within 15000
   clock +3000
+  expect state stallCount == 0
   expect tree missing "connection-row"
-  clock +20000
+  clock +1000
+  clock until state stallCount == 1 within 15000
+  expect state failingToOpen == false
+  // The first retry takes two 1s ticks. Its own handshake expires after another 4s.
+  clock +2000
+  clock until state trying == true within 15000
+  clock +4000
+  clock until state stallCount == 2 within 15000
   expect text "connection" == "Can't connect. Trying again…"
   request POST "/test/mode" {"socket": "ok"}
   tap "connection-retry"
-  clock +10000
-  clock settle
+  // A manual retry must connect without advancing to the next automatic retry.
   clock until state live.status == "live" within 20000
+  clock +1
+  expect state stallCount == 0
   expect tree missing "connection-row"
 
 test "the config sheet shows the week's model spend against the workspace's pool: used, left and when it resets"
@@ -1446,8 +1426,6 @@ test "a workspace with no weekly pool says so in the config sheet, and a person 
   locale "en-US"
   at "/repo/chat/1"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "settings-button"
@@ -1481,8 +1459,6 @@ test "a settings sheet lists the settings and refuses a document it cannot parse
   locale "en-US"
   at "/repo"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "settings-button"

@@ -6,8 +6,6 @@ prefer permission.microphone granted
 
 test "a voice note is recorded, sent as audio, and arrives as the person's words marked with its length"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect tree missing "voice-recording"
@@ -45,8 +43,6 @@ test "a voice note the workspace cannot transcribe is refused in the Worker's wo
 
 test "a discarded voice note is never sent"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "voice-record"
@@ -62,8 +58,6 @@ test "a discarded voice note is never sent"
 test "a microphone the person refused is named, and the composer stays"
   prefer permission.microphone denied
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "voice-record"

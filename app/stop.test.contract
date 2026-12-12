@@ -3,8 +3,6 @@
 
 test "Stop shows only while the turn runs and the field is empty, and a press ends the turn as Stopped"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect tree has "send"

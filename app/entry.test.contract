@@ -166,8 +166,6 @@ test "a reload of Connect another device before any workspace opens it again ove
 test "the repository's workspace lives under /repo, and an old link to one of its chats opens there"
   at "/chat/1"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect state atEntry == false
@@ -178,8 +176,6 @@ test "the repository's workspace lives under /repo, and an old link to one of it
 
 test "a repository reset discards the old conversation and a prompt the app had not sent yet"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   request POST "/test/mode" {"deaf": true}
@@ -236,8 +232,6 @@ test "first run can create a focused bot and give it an editable job without set
 test "a refused bot creation explains the failure and leaves the original chat open"
   at "/repo/chat/1"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "new-bot"

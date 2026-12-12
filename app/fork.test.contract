@@ -43,8 +43,6 @@ test "a message is forked from here into a conversation of its own, keeping the 
 
 test "the main chat forks a message into a conversation of its own"
   at "/repo/chat/1"
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "message-3" contextmenu

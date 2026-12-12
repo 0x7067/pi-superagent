@@ -175,8 +175,6 @@ test "an extension's card fits a short screen with its code scrolling and Load i
 test "the approval rules sheet adds an Ask first rule at once, and confirms an Allow rule, a removal and Auto Review off"
   at "/repo"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "settings-button"
@@ -345,8 +343,6 @@ test "the rules panel keeps the prior workspace out while the new rules are load
 test "reloading the Approval Rules sheet reads the workspace's saved rules"
   at "/repo"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   tap "settings-button"
