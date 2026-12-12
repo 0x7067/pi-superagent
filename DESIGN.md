@@ -60,7 +60,9 @@ webhook addresses and keys.
   `text.tertiary`. A row is the bot's mark with its state dot, the name, a time at the trailing edge, and one line
   beneath that claims what it is doing or waits on, in `signal.fail` when it failed; a waiting row's time is when the
   wait or failure began, a scheduled one's when it runs next, or Overdue. A healthy, idle bot shows only its mark,
-  name and last line. `All bots · N` ends the list as a row that opens the A to Z list.
+  name and last line. New results and waiting rows use a heavier name. The selected row uses `surface.selected`.
+  `All bots` opens the A to Z list with a name filter above the scrolling rows. The current bot has a check,
+  and each manageable row has a separate 44-point actions button at the trailing edge.
 - Settings and the A to Z list open at full height over the sheet, a `‹ Bots` back control at the leading edge and the
   title centred.
 - Settings is a grouped list: 44-point rows on `surface.card` cards with `radius.card`, a group's label above in
