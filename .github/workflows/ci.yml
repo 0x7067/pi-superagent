@@ -28,6 +28,10 @@ jobs:
     runs-on: denguinho-ci
     outputs:
       app: ${{ steps.diff.outputs.app }}
+      shards: ${{ steps.diff.outputs.shards }}
+      count: ${{ steps.diff.outputs.count }}
+      label: ${{ steps.diff.outputs.label }}
+      files: ${{ steps.diff.outputs.files }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -35,13 +39,15 @@ jobs:
       - run: pnpm install --frozen-lockfile --prefer-offline
       - id: diff
         env:
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           FOCUS: ${{ github.event_name == 'pull_request' && '--focus' || '' }}
         run: |
-          if ! app=$(node scripts/app-changed.mjs "$BASE" $FOCUS); then
+          if ! app=$(node scripts/app-changed.mjs "$BASE" "$FOCUS"); then
             echo "App inputs could not be determined, running the app checks"
             app=true
           fi
           echo "app=$app" >> "$GITHUB_OUTPUT"
+          node scripts/browser-ci.mjs "$app"
 
   check:
     runs-on: denguinho-ci
@@ -64,39 +70,27 @@ jobs:
       - if: github.event_name != 'pull_request'
         run: pnpm test
 
-  # The web app's tests take about eight minutes in one run, so three jobs split them by their recorded times
-  # (scripts/app-tests.mjs). They run when the app may have changed, unless a pull request's change is focused.
+  # Split only the selected cases. The full job names record the exact tree tested for main.
   app-test:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
-    name: app-test (${{ matrix.shard }}/3)
+    if: needs.changes.outputs.count != '0'
+    name: app-test (${{ matrix.shard }}/${{ needs.changes.outputs.count }}) ${{ needs.changes.outputs.label }}
     runs-on: denguinho-ci
     timeout-minutes: 30
     env:
       EXACT_CACHE: /home/runner/ci/.exact
+      TESTS: ${{ needs.changes.outputs.files }}
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     steps:
       - uses: actions/checkout@v5
       - run: pnpm install --frozen-lockfile --prefer-offline
-      - run: pnpm app:test --shard ${{ matrix.shard }}/3
-
-  # A pull request that changes only features' own files runs their tests and the smoke set in one job.
-  app-test-focused:
-    needs: changes
-    if: needs.changes.outputs.app != 'true' && needs.changes.outputs.app != 'false'
-    name: app-test (focused)
-    runs-on: denguinho-ci
-    timeout-minutes: 30
-    env:
-      EXACT_CACHE: /home/runner/ci/.exact
-      TESTS: ${{ needs.changes.outputs.app }}
-    steps:
-      - uses: actions/checkout@v5
-      - run: pnpm install --frozen-lockfile --prefer-offline
-      - run: pnpm app:test $TESTS
+      - shell: bash
+        run: |
+          read -ra files <<< "$TESTS"
+          pnpm app:test --shard ${{ matrix.shard }}/${{ needs.changes.outputs.count }} "${files[@]}"
 
   # Builds the web app when it may have changed, and on every push to main, where the deploy workflow ships this
   # build. Built for production's address (package.json's deploy script names it).

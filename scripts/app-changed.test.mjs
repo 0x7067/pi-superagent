@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 
-test("the app selector follows mounted sources and shards expensive selections", (t) => {
+test("the app selector follows mounted sources and keeps expensive selections focused", (t) => {
   const root = mkdtempSync(resolve(tmpdir(), "app-changed-test-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const git = (...args) =>
@@ -201,5 +201,8 @@ test("the app selector follows mounted sources and shards expensive selections",
 
   write("app/linked.test.contract", '// covers: other\ntest "slow case" {}\n// changed\n');
   commit();
-  assert.equal(selected(), "true");
+  assert.equal(
+    selected(),
+    "app/entry.test.contract app/linked.test.contract app/reload.test.contract",
+  );
 });

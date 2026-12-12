@@ -73,13 +73,19 @@ if (shardAt !== -1) {
   const [index, count] = match ? [Number(match[1]), Number(match[2])] : [0, 0];
   if (name !== "test" || index < 1 || index > count)
     fail(`--shard takes <i>/<n> with 1 <= i <= n, for test only (got "${spec}")`);
-  const tests = appTests();
+  rest.splice(shardAt, 2);
+  const all = appTests();
+  const files = new Set(rest.map((arg) => arg.replace(/^app\//, "")));
+  for (const file of files) {
+    if (!all.some((test) => test.file === file)) fail("Unknown or empty test file: " + file);
+  }
+  const tests = files.size ? all.filter((test) => files.has(test.file)) : all;
   const mine = shardTests(tests, index, count);
-  selectedTests = { label: `shard-${index}-of-${count}`, tests: mine, at: shardAt };
+  selectedTests = { label: `shard-${index}-of-${count}`, tests: mine, at: 0 };
   console.error(
     `exact-build: shard ${index}/${count} runs ${mine.length} of ${tests.length} tests`,
   );
-  rest.splice(shardAt, 2);
+  rest.splice(0);
 }
 
 // CI's focused run and local file runs name App contracts directly. Check those before starting Exact.
