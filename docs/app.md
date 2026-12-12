@@ -23,7 +23,7 @@ everything else stays quiet and legible without competing for attention.
 - A person manages each chat they started from its row: swiping the row reveals `Pin` (or `Unpin`) and `More`, and
   a long press (a right click on the web) or `More` opens the platform's own menu with `Rename`, `Picture`, `Share as
   template`, `Pin` or `Unpin`, `Hide from lists` or `Show in lists` (Grok Bot's words for archiving), and `Delete`.
-  Nothing of them shows until the row is asked, and none of them opens a screen. A long press on a chip pins or
+  In `All bots`, a separate actions button opens the same menu without opening the chat. A long press on a chip pins or
   unpins its bot too. `Rename` is the platform's own alert with a field in it: the person's name wins over the
   agent's, and clearing it leaves the chat unnamed, so the agent names it again from the person's next message. `Pin`
   keeps a bot in `Pinned` and ranks it among the chips, in the order pinned; unpinning lets it go back to wherever its
@@ -62,6 +62,9 @@ everything else stays quiet and legible without competing for attention.
   workspace's live browser, in a tab of its own). A phone's sheet puts them in one row of icons over names, without the counts. A wide window and macOS put these links above the bot list in a `300pt` sidebar beside the open
   conversation, with no chips; on wide web windows a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds it away for
   focus mode and persists across launches.
+- **All bots** keeps the list alphabetical and filters names as the person types. A fork name also finds its parent,
+  with the forks beneath it. This filter stays local to the list and leaves workspace search alone. A check marks
+  the open conversation. Hidden bots remain available, and an empty search offers to show all bots again.
 - **Settings**: The phone gear or the Settings row at the bottom of the sidebar opens a grouped list of 44-point rows of what the workspace is set up with (on a phone, a sheet
   at full height). On a wide window the settings and `All bots` are the sidebar's own destinations: the selected row
   stays highlighted while its page fills the detail column. Switching between them replaces the page, so

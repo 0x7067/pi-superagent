@@ -713,3 +713,48 @@ test "a wide settings link returns to chat and clearing a search restores naviga
   expect tree missing "search-results"
   expect tree has "nav-activity"
   expect tree has "all-bots"
+
+test "All bots filters names without changing workspace search and exposes actions only for managed bots"
+  at "/repo"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  tap "all-bots"
+  clock settle
+  expect tree has "az-current-1"
+  expect tree missing "az-actions-1"
+  type "bot-filter" "  BUG bash "
+  expect tree has "az-23"
+  expect tree missing "az-1"
+  expect state searchDraft == ""
+  tap "az-actions-23"
+  clock settle
+  expect tree has "az-chat-rename-23"
+  expect state live.active == 1
+
+test "a phone can recover from an empty bot filter and open a hidden bot"
+  at "/repo"
+  size 390x844
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  tap "all-chip"
+  clock settle
+  tap "all-bots"
+  clock settle
+  type "bot-filter" "nobody-here"
+  expect tree has "bots-empty"
+  tap "bots-reset"
+  expect tree has "az-1"
+  expect layout "az-actions-23" width >= 44
+  expect layout "az-actions-23" height >= 44
+  type "bot-filter" "scraper"
+  expect text "az-claim-30" == "Hidden"
+  tap "bot-filter-clear"
+  expect tree has "az-1"
+  tap "az-30"
+  clock settle
+  clock until state live.active == 30 within 15000

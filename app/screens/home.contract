@@ -319,6 +319,8 @@ component HomeScreen
             for k in range(4) key=`row-sk-${k}`
               Skeleton(big=big)
         if filtering
+          if live.loaded and matchBots.length == 0
+            text "No matching bots" role="status" padding=(big ? "4px 16px" : "4px 8px") font-size=14 color="text.secondary" testId="no-bot-matches"
           if matchBots.length > 0
             Section(title="Bots", count=matchBots.length, key="matches", big=big)
               for b, i in matchBots key=b.r.id
@@ -414,14 +416,46 @@ component NavRow
 component BotsScreen
   inject
     azBots: Bot[]
-    phone: bool
     wide: bool
+    live: Live
+  state query = ""
+  derive term = query.trim().toLowerCase()
+  derive results = term == "" ? azBots : azBots.filter(b => b.r.title.toLowerCase().includes(term) or b.r.branches.filter(f => f.title.toLowerCase().includes(term)).length > 0)
+  action filterNames(value: string)
+    query = value
+  action resetNames
+    query = ""
+    focus("bot-filter")
   view
     BackBar(title="All bots", ident="bots")
-    scroll id="bots-scroll" flex=1 min-height=0 padding="4px 0 28px" background-color="surface.page"
-      column max-width=(wide ? 640 : "100%") width="100%" margin="0 auto"
-        for b, i in azBots key=b.r.id
-          BotRow(b=b, tag="az", claim=(b.r.archived ? "Hidden" : b.r.phrase), tone="", stamp="", first=(i == 0), big=true)
+    column max-width=640 width="100%" margin="0 auto" box-sizing="border-box" padding="12px 16px 8px"
+      row position="relative" align-items="center" background-color="surface.well" border-radius="radius.card"
+        row position="absolute" left=12 pointer-events="none" color="text.tertiary"
+          Icon(kind="search", size=16)
+        input id="bot-filter" type="search" appearance="none" value=query input=filterNames placeholder="Filter by name" aria-label="Filter bots by name" width="100%" box-sizing="border-box" min-height=(wide ? 40 : 44) padding="0 44px 0 36px" font-size=(wide ? 15 : 16) background-color="transparent" border-radius="radius.card" border-width=2 border-style="solid" border-color="transparent" color="text.primary" outline="none" testId="bot-filter"
+          ::placeholder
+            color="text.tertiary"
+          :focus-visible
+            border-color="focus.ring"
+        if query != ""
+          button press=resetNames appearance="none" position="absolute" right=0 width=44 height=(wide ? 40 : 44) display="flex" align-items="center" justify-content="center" padding=0 color="text.secondary" aria-label="Clear name filter" testId="bot-filter-clear"
+            Icon(kind="x", size=14)
+    scroll id="bots-scroll" flex=1 min-height=0 padding="0 0 28px" background-color="surface.page"
+      column max-width=640 width="100%" margin="0 auto"
+        if not live.loaded and azBots.length == 0
+          for k in range(4) key=k
+            Skeleton(big=true)
+        else if results.length == 0
+          column align-items="center" gap=8 padding="32px 16px"
+            text "No matching bots" role="status" font-weight=600 color="text.primary" testId="bots-empty"
+            if query != ""
+              button press=resetNames appearance="none" min-height=44 padding="0 16px" border-radius="radius.control" color="signal.wait" font-weight=600 testId="bots-reset"
+                text "Show all bots"
+        else
+          column role="list" aria-label="Bots by name"
+            for b, i in results key=b.r.id
+              column role="listitem"
+                BotRow(b=b, tag="az", claim=(b.r.archived ? "Hidden" : b.claim), tone=(b.r.archived ? "" : b.tone), stamp="", first=(i == 0), big=true)
 
 // A section of the list: its title and count, and its rows.
 component Section
@@ -432,8 +466,8 @@ component Section
     big: bool
   slot
   view
-    column id=`section-${key}` gap=0 testId=`section-${key}`
-      row gap=6 align-items="baseline" padding=(big ? "6px 16px 4px" : "4px 8px 2px")
+    column id=`section-${key}` role="group" aria-label=title gap=0 testId=`section-${key}`
+      row gap=6 align-items="baseline" padding=(big ? "8px 16px 4px" : "4px 8px 4px")
         text title font-size=(big ? 17 : 13) font-weight=600 color=(key == "needs" ? "signal.wait" : "text.secondary") letter-spacing=(big ? "-0.01em" : "0") role="heading" aria-level=2 testId=`section-${key}-heading`
         if count > 0
           text `${count}` padding="1px 6px" border-radius="radius.pill" background-color=(key == "needs" ? "signal.wait-soft" : "surface.chip") font-size=(big ? 14 : 12) font-weight=600 color=(key == "needs" ? "signal.wait" : "text.secondary") font-variant-numeric="tabular-nums" testId=`section-${key}-count`
@@ -441,7 +475,7 @@ component Section
 
 // A bot's row: its mark (with a dot for a call waiting, a failure or a new result), its name and the one line that
 // says where it stands, and a time at its edge. A bot of the person's own swipes to Pin and More, and a long press
-// opens the same menu; nothing of either shows at rest.
+// opens the same menu. All bots also exposes it alongside the link for keyboard and pointer users.
 component BotRow
   props
     b: Bot
@@ -467,12 +501,20 @@ component BotRow
     shareBot: action
     wide: bool
   derive menu = tag == "row" ? `chat-menu-${b.r.id}` : `az-menu-${b.r.id}`
+  derive current = b.r.id == live.active and (tag == "az" or not wide or paneDest == "")
   derive items = tag == "row" ? "chat" : "az-chat"
   view
     if b.r.manageable
       scroll swipeContent="row" swipeTrailing="pin more" display="flex" overflow-x="scroll" overflow-y="hidden" scrollbar-width="none" scroll-snap-type="x mandatory" testId=`${tag}-swipe-${b.r.id}`
-        row id="row" width="100%" flex-shrink=0 scroll-snap-align="start" box-sizing="border-box" contextPopover=menu
-          BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and paneDest == "" and b.r.id == live.active), scope=scopeId)
+        row id="row" position="relative" width="100%" flex-shrink=0 scroll-snap-align="start" box-sizing="border-box" contextPopover=menu
+          BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=current, scope=scopeId)
+          if tag == "az"
+            button popovertarget=menu appearance="none" position="absolute" right=6 top="50%" margin-top=-22 display="flex" align-items="center" justify-content="center" width=44 height=44 padding=0 border-radius="radius.control" color="text.secondary" aria-label=`Actions for ${b.r.title}` testId=`az-actions-${b.r.id}`
+              :hover
+                background-color="surface.hover"
+              :focus-visible
+                box-shadow="shadow.ring"
+              Icon(kind="ellipsis", size=18)
         button id="pin" press=setChatPin(b.r.id, not b.r.pinned) appearance="none" display="flex" flex-direction="column" align-items="center" justify-content="center" gap=3 width=76 flex-shrink=0 scroll-snap-align="start" padding=0 background-color="text.secondary" color="surface.page" font-size=12 font-weight=500 aria-label=(b.r.pinned ? "Unpin" : "Pin") testId=`${tag}-pin-${b.r.id}`
           Icon(kind="pin", size=16)
           text (b.r.pinned ? "Unpin" : "Pin")
@@ -517,7 +559,7 @@ component BotRow
           button press=askChatDelete(b.r.id, b.r.title) destructive=true popovertarget=menu popovertargetaction="hide" min-height=(big ? 44 : 28) testId=`${items}-delete-${b.r.id}`
             text "Delete"
     else
-      BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and paneDest == "" and b.r.id == live.active), scope=scopeId)
+      BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=current, scope=scopeId)
     if b.r.branches.length > 0 and (tag == "az" or not filtering)
       column role="group" aria-label=`Forks of ${b.r.title}` testId=`${tag}-branches-${b.r.id}`
         for f in b.r.branches key=f.id
@@ -540,27 +582,32 @@ component BotLine
     selected: bool
     scope: string
   view
-    link href=scopePath(scope, `/chat/${b.r.id}`) aria-current=selected title=b.r.phrase box-sizing="border-box" display="flex" align-items="center" gap=(big ? 12 : 10) width="100%" min-height=(big ? (claim == "" ? 48 : 60) : (claim == "" ? 44 : 56)) padding=(big ? "0 0 0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") background-color=(selected ? "surface.selected" : (big ? "surface.page" : "surface.sidebar")) color="text.primary" transition="background-color 140ms ease" testId=(tag == "row" ? `conversation-${b.r.id}` : `az-${b.r.id}`)
+    link href=scopePath(scope, `/chat/${b.r.id}`) aria-current=selected title=(claim == "" ? b.r.title : `${b.r.title} — ${claim}`) box-sizing="border-box" border-width=1 border-style="solid" border-color="transparent" display="flex" align-items="center" gap=(big ? 12 : 10) width="100%" min-height=(big ? (claim == "" ? 48 : 60) : (claim == "" ? 44 : 56)) padding=(big ? "0 0 0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") background-color=(selected ? "surface.selected" : (big ? "surface.page" : "surface.sidebar")) color="text.primary" transition="background-color 140ms ease" testId=(tag == "row" ? `conversation-${b.r.id}` : `az-${b.r.id}`)
       :hover
         background-color="surface.hover"
+      :focus-visible
+        border-color="focus.ring"
       row position="relative" flex-shrink=0
         BotMark(picture=b.r.picture, size=32, ident=(tag == "row" ? `row-picture-${b.r.id}` : `az-picture-${b.r.id}`))
         if b.state == "waiting" or b.state == "failed" or b.state == "new"
           row position="absolute" top=-2 right=-2 width=(big ? 10 : 8) height=(big ? 10 : 8) box-sizing="border-box" border-radius="radius.pill" border-width=2 border-style="solid" border-color=(big ? "surface.page" : "surface.sidebar") background-color=(b.state == "waiting" ? "signal.wait" : (b.state == "failed" ? "signal.fail" : "text.tertiary")) aria-hidden=true testId=`${tag}-${b.state}-${b.r.id}`
       // A phone's rows part with a hairline that starts at the name, as a list's do.
-      column flex=1 min-width=0 align-self="stretch" justify-content="center" gap=1 padding=(big ? "8px 16px 8px 0" : "3px 0") border-top-width=(big and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
+      column flex=1 min-width=0 align-self="stretch" justify-content="center" gap=3 padding=(tag == "az" and b.r.manageable ? "8px 52px 8px 0" : (big ? "8px 16px 8px 0" : "4px 0")) border-top-width=(big and not first ? 1 : 0) border-top-style="solid" border-top-color="line.hair"
         row gap=6 align-items="baseline" min-width=0
-          text b.r.title font-size=(big ? 17 : 14) font-weight=(big ? 500 : (selected ? 600 : 500)) letter-spacing="-0.01em" line-clamp=1 min-width=0 testId=(tag == "row" ? `row-title-${b.r.id}` : `az-title-${b.r.id}`)
+          text b.r.title font-size=(big ? 17 : 14) font-weight=(selected or b.state == "new" or b.state == "waiting" ? 600 : 500) letter-spacing="-0.01em" line-clamp=1 min-width=0 testId=(tag == "row" ? `row-title-${b.r.id}` : `az-title-${b.r.id}`)
           if b.r.label != "" and tag == "row"
             text b.r.label font-size=(big ? 14 : 11) line-clamp=1 max-width="40%" flex-shrink=1 color="text.tertiary" testId=`row-label-${b.r.id}`
           row flex=1
+          if selected and big
+            row flex-shrink=0 color="signal.wait" aria-label="Current conversation" testId=`${tag}-current-${b.r.id}`
+              Icon(kind="check", size=15)
           if stamp != ""
             text stamp flex-shrink=0 font-size=(big ? 15 : 11) color=(selected ? "text.secondary" : "text.tertiary") font-variant-numeric="tabular-nums" testId=`${tag}-time-${b.r.id}`
         if claim != ""
           row gap=5 align-items="center" min-width=0
             if tone == "run"
               RunRing(big=big)
-            text claim font-size=(big ? 15 : 12) line-height=(big ? "20px" : "16px") color=(tone == "fail" ? "signal.fail" : "text.secondary") line-clamp=1 min-width=0 testId=`${tag}-claim-${b.r.id}`
+            text claim font-size=(big ? 15 : 13) line-height=(big ? "20px" : "18px") color=(tone == "fail" ? "signal.fail" : "text.secondary") line-clamp=1 min-width=0 testId=`${tag}-claim-${b.r.id}`
 
 // The quiet grey ring of work under way, not the platform's tinted spinner: green is kept for where a person acts.
 component RunRing
@@ -584,6 +631,6 @@ component Skeleton
   props
     big: bool
   view
-    row gap=10 align-items="center" min-height=(big ? 56 : 32) padding=(big ? "0 16px" : "0 8px") aria-hidden=true
-      row width=(big ? 32 : 22) height=(big ? 32 : 22) flex-shrink=0 border-radius="radius.row" background-color="surface.chip"
+    row gap=(big ? 12 : 10) align-items="center" min-height=(big ? 60 : 56) padding=(big ? "0 16px" : "0 8px") aria-hidden=true
+      row width=32 height=32 flex-shrink=0 border-radius="radius.row" background-color="surface.chip"
       row height=11 width="55%" border-radius="radius.pill" background-color="surface.chip"
