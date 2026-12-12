@@ -394,7 +394,7 @@ and App test selection use Vite’s extension order for local runtime file and d
 `pnpm architecture:graph [commit]` to inspect the tracked source edges and dependency cycles for a revision.
 Changes to shared files under `src/` still select Worker tests even if the pull request also changes the App. Main
 always runs the full suite.
-The web app's tests run only when `scripts/app-changed.mjs` finds an app input changed, split over up to five jobs (`pnpm app:test --shard <i>/<n> [files...]`) that
+The web app's tests run only when `scripts/app-changed.mjs` finds an app input changed, split over up to four jobs (`pnpm app:test --shard <i>/<n> [files...]`) that
 balance the recorded case times in `app/test-times.json`. The longest tests go first, each to the emptiest shard.
 A new test counts as the average until `node scripts/app-test-times.mjs --missing` records its time. The recorder
 subtracts the build and runner startup paid once per shard. The same recorder can import raw browser job logs and logs saved with
@@ -406,9 +406,9 @@ files (`app/screens/<name>.contract`, `app/data/<name>.ts`, `app/server/features
 instead the tests of those features and the smoke set (`entry` and `reload`): a feature's tests are
 `app/<name>.test.contract` and each test file whose first line `// covers: …` names it. An existing shared source can also use the focused
 run if each App and fixture import path crosses a tested feature file. A source that reaches an entry directly, a
-shared source deletion, or a feature with no declared tests keeps the full run. CI adds a shard per 15 selected cases up to the pool limit of five, keeping the same selection.
+shared source deletion, or a feature with no declared tests keeps the full run. CI adds a shard per 15 selected cases up to the server’s four concurrent slots, keeping the same selection.
 
 Main requires full browser coverage when app inputs change. On the first push run of a two-parent merge,
-`scripts/browser-ci.mjs` checks GitHub for a successful same-repository PR run on the second parent. All five
+`scripts/browser-ci.mjs` checks GitHub for a successful same-repository PR run on the second parent. All four
 full jobs must have passed for the exact merged Git tree. A different tree, focused run, API failure or manual
 rerun runs the suite again. Main always builds its own production artifact with the release commit ID.

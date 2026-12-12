@@ -16,12 +16,12 @@ test("large focused selections split without adding unrelated cases or dropping 
   assert.deepEqual(new Set(actual), new Set(selected));
   assert.deepEqual(plan("false", cases), []);
   assert.deepEqual(plan("app/entry.test.contract", cases), [1]);
-  assert.deepEqual(plan("true", cases), [1, 2, 3, 4, 5]);
+  assert.deepEqual(plan("true", cases), [1, 2, 3, 4]);
 });
 
 test("only a complete green full run for this tree counts", () => {
-  const jobs = [1, 2, 3, 4, 5].map((i) => ({
-    name: `app-test (${i}/5) full abc`,
+  const jobs = [1, 2, 3, 4].map((i) => ({
+    name: `app-test (${i}/4) full abc`,
     conclusion: "success",
   }));
   assert.ok(covered(jobs, "abc"));

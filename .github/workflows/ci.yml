@@ -35,7 +35,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
       - run: pnpm install --frozen-lockfile --prefer-offline
       - id: diff
         env:
@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          fetch-depth: 2
       - run: pnpm install --frozen-lockfile --prefer-offline
       - if: github.event_name == 'pull_request'
         run: node scripts/test-ci.mjs "$BASE"
