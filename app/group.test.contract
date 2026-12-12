@@ -99,6 +99,11 @@ test "each answer in a group wears the name and picture of the bot that gave it"
   clock settle
   clock until state live.status == "live" within 15000
   clock settle
+  type "composer" "Keep these words"
+  tap "attach"
+  expect tree has "attach-error"
+  expect state message == "Keep these words"
+  type "composer" ""
   expect text "speaker-name-3" == "Researcher"
   expect tree has "speaker-picture-3"
   expect state live.entries.1.speakerPicture == "🔭"

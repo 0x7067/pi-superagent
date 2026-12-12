@@ -22,7 +22,7 @@ import {
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   answersBackgroundTurn,
   ApprovalRules,
@@ -39,6 +39,8 @@ import {
 } from "../src/approvals.ts";
 import { admitPageMessage, type LibraryItem } from "../src/pages.ts";
 import { approvalDecided } from "../src/approval-protocol.ts";
+import { admitHumanInput, flushDismissals } from "../src/human-input.ts";
+import { demonstrated } from "../src/session/prompt.ts";
 import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createAgent } from "../src/chat.ts";
@@ -288,6 +290,90 @@ async function decisions(harness: Harness, root: Conversation) {
 const comment: Call = { name: "bash", args: { command: COMMENT } };
 
 describe("approvals", () => {
+  it("replays an interrupted dismissal after reopening without dismissing the next card", async () => {
+    const storage = crashable(new MemoryStorage(), []).storage;
+    const first = await open(storage, { at: NOW }, comment, []);
+    let original: TaskId;
+    try {
+      await ask(first.harness, first.root, "start", "first");
+      original = (await parkedIn(first.harness, first.root))[0]!.taskId;
+      vi.spyOn(first.harness, "signal").mockRejectedValueOnce(new Error("cut before signal"));
+      await expect(
+        admitHumanInput(
+          first.harness,
+          first.root,
+          { content: "[Alice]\nnext", requestId: "second" },
+          PERSON,
+          context,
+          "Alice",
+          PERSON,
+        ),
+      ).rejects.toThrow("cut before signal");
+    } finally {
+      await first.harness.close(context);
+    }
+    const { harness, root } = await open(storage, { at: NOW }, comment, []);
+    try {
+      expect((await parkedIn(harness, root))[0]!.taskId).toBe(original);
+      await flushDismissals(harness, context);
+      const next = await parkedIn(harness, root);
+      expect(next[0]!.taskId).not.toBe(original);
+      await flushDismissals(harness, context);
+      expect(await parkedIn(harness, root)).toEqual(next);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
+  it("a demonstration replay preserves its decision and a fresh human input closes only the previous decision", async () => {
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), { at: NOW }, comment, ran);
+    try {
+      const demo = () =>
+        demonstrated(
+          {
+            harness,
+            refuseErased() {},
+            sessionConversation: async () => root,
+            armWorkRecovery: async () => {},
+            sandboxes: new MemorySandboxes().provider,
+            objectId: "test",
+            listPrompt: async () => {},
+          },
+          root.id,
+          {
+            author: "Alice",
+            identity: PERSON,
+            description: "test",
+            demonstration: { startedAt: NOW, endedAt: NOW + 1000, steps: [], frames: [] },
+          },
+        );
+      expect((await demo()).ok).toBe(true);
+      const first = await parkedIn(harness, root);
+      expect(await demo()).toMatchObject({ ok: true });
+      const cards = () => harness.commit((tx) => parkedApprovals(tx, root.id), context);
+      expect(await cards()).toEqual(first);
+      const send = () =>
+        admitHumanInput(
+          harness,
+          root,
+          { content: "[Alice]\nnew request", requestId: "new" },
+          PERSON,
+          context,
+          "Alice",
+          PERSON,
+        );
+      await send();
+      const next = await parkedIn(harness, root);
+      expect(next[0]!.taskId).not.toBe(first[0]!.taskId);
+      await send();
+      expect(await cards()).toEqual(next);
+      expect(ran).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("parks a person's outward call with no deadline, and Allow once runs it exactly once", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];

@@ -377,7 +377,7 @@ test "deleting a chat asks first, names what goes, and takes the row away for go
   clock settle
   expect tree missing "row-swipe-41"
 
-test "a chat a fork still reads cannot be removed, and the platform's own alert says why"
+test "a chat a fork still reads offers Hide and a link to the fork in place of Delete"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
@@ -407,23 +407,21 @@ test "a chat a fork still reads cannot be removed, and the platform's own alert 
   clock settle
   tap "all-chip"
   clock settle
+  tap "conversation-40"
+  clock settle
+  clock until state live.active == 40 within 15000
+  tap "all-chip"
+  clock settle
   tap "conversation-40" contextmenu
   clock settle
-  tap "chat-delete-40"
-  clock settle
-  tap "chat-delete-confirm"
-  clock data
-  clock settle
-  clock until state chatError == "A conversation forked from this chat (chat 901) keeps reading its history, so this chat cannot be removed." within 15000
-  clock settle
-  // The platform's own alert that only tells.
-  expect text "chat-error-message" == "A conversation forked from this chat (chat 901) keeps reading its history, so this chat cannot be removed."
-  tap "chat-error-close"
-  clock settle
-  expect state chatError == ""
-  // The chat is still there, still the person's own.
+  expect tree missing "chat-delete-40"
+  expect tree has "chat-archive-40"
+  expect tree has "fork-dependency-40"
   expect text "row-title-40" == "Tidy the deploy"
-  expect tree has "row-swipe-40"
+  tap "fork-dependency-40"
+  clock settle
+  clock until state live.active == 901 within 15000
+  expect state chatError == ""
 
 test "New bot asks a name in the platform's own prompt, the bot wears a picture of its own, and its menu changes it"
   at "/repo"

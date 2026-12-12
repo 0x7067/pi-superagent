@@ -37,8 +37,10 @@ thread, as Grok Bot's Team Bots do ([Grok Bot: Add it to Slack](https://docs.x.a
 - **Out.** When a run in a thread answers, the host posts the answer into the Slack thread as the reply to the person
   who asked: `chat.postMessage` with `thread_ts`, in `markdown_text` (cut at 12,000 characters), with the connector's
   token (an `afterRun` hook of the thread's conversation). When Slack rate-limits the post (`429`), it
-  sleeps for the `Retry-After` Slack sends (up to a minute); when Slack fails (`5xx`) or cannot be reached, it sleeps
-  five seconds; then it tries again, four times in all.
+  sleeps for the `Retry-After` Slack sends (up to a minute) and tries up to four times in all.
+  A lost acknowledgement, malformed success or server error leaves delivery unconfirmed. The task records each
+  reply’s outcome, continues through the other replies and reports any failure in Main. Check the thread before
+  sending again. A durable attempt marker prevents a restart from repeating an uncertain post.
 - **What a thread can reach.** Whoever can mention the Slack app writes to the thread, and nothing proves to the
   workspace who they are, so a Slack thread reaches nothing of the workspace's own: it answers from what the model
   knows, its bot's shareable rules and public web pages (`fetch_url`), and has no computer, browser, files, logins,

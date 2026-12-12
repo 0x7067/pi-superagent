@@ -136,6 +136,8 @@ import { finishErasure, readErasure, recordErasure } from "./session/erasure.ts"
 import { claimEmailAddress, email as receiveEmail, emailSender } from "./session/email.ts";
 import { libraryCommands, librarySummaries, pageFile, pageGrant } from "./session/library.ts";
 import { demonstrated, promptCommands, voiceNote } from "./session/prompt.ts";
+import { flushDismissals } from "./human-input.ts";
+import { nextReturn } from "./returned.ts";
 import { stopCommands } from "./session/stop.ts";
 import { scheduleCommands } from "./session/schedule.ts";
 import {
@@ -294,6 +296,17 @@ export class Session extends DurableObject<SessionEnv> {
 
   readonly #sockets = new SessionSockets({
     getWebSockets: () => this.ctx.getWebSockets(),
+    unsent: async (socket, id) => {
+      const connection = connectionState(socket);
+      if (!connection?.recoverDrafts) return;
+      const person = connection.draftPrincipal;
+      if (person)
+        this.#sockets.send(socket, {
+          type: "conversation.unsent",
+          conversationId: id,
+          message: await nextReturn(this.#harness, id, person),
+        });
+    },
     isLaptop: (socket) => this.#laptops.owns(socket),
     findConversation: (id) => this.#sessionConversation(id),
     requireConversation: (id) => this.#requireConversation(id),
@@ -358,6 +371,7 @@ export class Session extends DurableObject<SessionEnv> {
       connection: (socket) => connectionState(socket),
       send: (socket, event) => this.#sockets.send(socket, event),
       setTyping: (socket, typing) => this.#sockets.setTyping(socket, typing),
+      refreshReturns: (id) => this.#sockets.refreshReturns(id),
       broadcastSessionSnapshot: () => this.#broadcastSessionSnapshot(),
       machineLine: (text) => this.#machineLine(text),
       sessionConversation: (id) => this.#sessionConversation(id),
@@ -722,6 +736,7 @@ export class Session extends DurableObject<SessionEnv> {
       // Armed before `resume()` runs anything, as for any call that can start work.
       await this.#alarm.arm(harness.wake());
       // Continue work a lost instance left, and make due sleeps runnable.
+      await flushDismissals(harness, BACKGROUND_CONTEXT);
       harness.resume();
       // The session's next look is armed: one durable task, which an earlier instance's sleep carries or which starts
       // now and looks on its own schedule.
@@ -789,6 +804,7 @@ export class Session extends DurableObject<SessionEnv> {
     const draftPrincipal = request.headers.get(DRAFT_PRINCIPAL_HEADER);
     setConnectionState(server, {
       username: usernameForConnection(connectionId, request),
+      ...(query.get("recoverDrafts") === "1" ? { recoverDrafts: true } : {}),
       ...(identity === null || identity === "" ? {} : { identity }),
       ...(draftPrincipal === null || draftPrincipal === "" ? {} : { draftPrincipal }),
     });

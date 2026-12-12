@@ -42,21 +42,26 @@ export function entrySaid(entry: {
 export async function lastSaidBack(
   next: () => Promise<Parameters<typeof entrySaid>[0] | undefined>,
 ): Promise<string> {
-  let reply: string | undefined;
-  let words: string | undefined;
+  return (await lastResult(next))?.line ?? "";
+}
+export async function lastResult(
+  next: () => Promise<(Parameters<typeof entrySaid>[0] & { id?: number }) | undefined>,
+): Promise<{ line: string; id?: number } | undefined> {
+  let reply: { line: string; id?: number } | undefined;
+  let words: typeof reply;
   for (let entry = await next(); entry !== undefined; entry = await next()) {
     const line = entrySaid(entry);
     if (line !== undefined) {
-      if (botPost(entry) !== undefined) reply ??= line;
-      else words ??= line;
+      if (botPost(entry) !== undefined) reply ??= { line, id: entry.id };
+      else words ??= { line, id: entry.id };
     }
     const opens = turnOpener(entry);
     if (opens === "group") {
       reply = undefined;
       words = undefined;
-    } else if (opens === "chat" && (reply ?? words) !== undefined) return reply ?? words ?? "";
+    } else if (opens === "chat" && (reply ?? words) !== undefined) return reply ?? words;
   }
-  return reply ?? words ?? "";
+  return reply ?? words;
 }
 
 /** Markdown as one line of plain text, cut at `SAID_CHARACTERS` with an ellipsis. */

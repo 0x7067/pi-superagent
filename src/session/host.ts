@@ -22,6 +22,7 @@ export type SessionConnectionState = {
   /** Who the Worker verified for this connection; absent when it verified nobody. */
   readonly identity?: string;
   readonly draftPrincipal?: string;
+  readonly recoverDrafts?: true;
   /** The conversation the socket watches, and whether its person is typing there. */
   readonly watching?: { readonly conversationId: number; readonly typing: boolean };
 };
@@ -66,6 +67,7 @@ export interface SessionHost {
   send(socket: WebSocket, event: ServerEvent): void;
   /** Marks whether the socket's person is typing in the conversation it watches, and tells the others. */
   setTyping(socket: WebSocket, typing: boolean): void;
+  refreshReturns(id: ConversationId): Promise<void>;
   broadcastSessionSnapshot(): Promise<void>;
   /** One quiet line in the session's main conversation, with no request in it. */
   machineLine(text: string): Promise<void>;

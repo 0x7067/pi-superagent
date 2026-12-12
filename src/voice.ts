@@ -11,7 +11,7 @@ import {
 } from "./voice-recording.ts";
 import { PERSON_INPUT_KIND } from "./protocol.ts";
 import type { SandboxPort } from "./sandbox/port.ts";
-import { admitPrompt } from "./prompt-identity.ts";
+import { admitHumanInput } from "./human-input.ts";
 import { reportError } from "./worker-log.ts";
 import { sha256Hex } from "./crypto.ts";
 import { KeyedSerialQueue } from "./serial.ts";
@@ -136,7 +136,7 @@ async function admitVoiceNote(
     deps.computer === undefined
       ? "nowhere: this workspace has no computer"
       : (await deps.computer.write(`${deps.computer.root}/${path}`, note.audio), path);
-  const submissionId = await admitPrompt(
+  const { id: submissionId, fresh } = await admitHumanInput(
     harness,
     conversation,
     {
@@ -149,6 +149,10 @@ async function admitVoiceNote(
     },
     note.identity,
     context,
+    note.author,
+    note.identity && note.identity !== "admin token"
+      ? encodeURIComponent(note.identity)
+      : undefined,
   );
-  return { ok: true, submissionId, text };
+  return { ok: true, submissionId, ...(fresh ? { text } : {}) };
 }

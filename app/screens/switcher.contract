@@ -1,5 +1,5 @@
 use BotGlyph, Icon, LostPill from "./parts.contract"
-use Bot, Live, Row, Time, botName, botOf, markId, markOf, ownerConv, ownerOf, phraseSig, heardNext, sinceNext, fadein, turn, whenShort from "./shapes.contract"
+use Bot, Live, Row, Time, botName, botOf, markId, markOf, upgradeMark, legacyRead, ownerConv, ownerOf, phraseSig, heardNext, sinceNext, fadein, turn, whenShort from "./shapes.contract"
 
 // The switcher (conversation first): on a phone the open conversation fills the screen under a row of chips, Main
 // then the bots that matter now, ranked by the chip rules; All opens the sheet of every bot. The ranking is the app's
@@ -23,12 +23,13 @@ members App
   state pageWidth = 0
   state chipAimed = 0
   derive allRows = live.rows.concat(live.forks).concat(live.archivedRows)
-  derive needIds = live.needs.filter(n => not answeredHere.includes(n.key)).map(n => ownerConv(n.conversationId, sheetWork))
+  derive openNeeds = live.needs.filter(n => not answeredHere.includes(n.key))
+  derive needIds = openNeeds.map(n => ownerConv(n.conversationId, sheetWork))
   // A bot is failed while work of its own is stuck or its newest run failed (the row says so); a bot the person hid
   // from lists keeps its failure to All bots.
   derive failIds = stuckWork.map(w => ownerOf(w)).concat(allRows.filter(r => r.failed and not r.archived).map(r => r.id))
   derive runIds = workingWork.map(w => ownerOf(w))
-  derive bots = allRows.map((r, i) => botOf(r, i, openId, live.active, marks, heard, since, needIds, failIds, runIds, live.needs, sheetWork, sheetScheduled))
+  derive bots = allRows.map((r, i) => botOf(r, i, openId, live.active, marks, heard, since, needIds, failIds, runIds, openNeeds, sheetWork, sheetScheduled))
   derive mainId = live.primaryBot != 0 ? live.primaryBot : 1
   // Chips on a window too narrow for the sidebar: three after Main on a 390-point phone, one more for each 52 points,
   // fewer when the open bot's pill needs the room for its whole name (up to 156 points, about 9 a letter): the ranked
@@ -40,7 +41,7 @@ members App
   derive ranked = sortBy(bots.filter(b => b.tier > 0 and b.r.id != mainId), b => b.rank)
   derive topChips = ranked.slice(0, slots).map(b => b.r.id)
   derive activeIn = live.active != 0 and allRows.filter(r => r.id == live.active).length > 0
-  derive activeSig = match allRows.filter(r => r.id == live.active).at(0) { case some(r) => phraseSig(r.phrase), case none => "" }
+  derive activeSig = match allRows.filter(r => r.id == live.active).at(0) { case some(r) => phraseSig(r), case none => "" }
   // The open bot always has a chip: outside the top ones, it takes the last slot.
   derive freshChips = (not activeIn or live.active == mainId or topChips.includes(live.active)) ? topChips : topChips.slice(0, slots - 1).concat([live.active])
   derive chipIds = swiping ? heldChips : freshChips
@@ -54,8 +55,8 @@ members App
   derive runOthers = sortBy(workingWork.filter(w => ownerOf(w) != live.active), w => (ownerOf(w) == mainId ? 1 : 0))
   derive runLead = match runOthers.at(0) { case some(w) => (botName(ownerOf(w), allRows) != "" ? botName(ownerOf(w), allRows) : w.title), case none => "" }
   derive runLine = runLead == "" ? "" : (workingWork.length > 1 ? `${runLead} and ${workingWork.length - 1} more working` : `${runLead} working`)
-  derive sigKey = allRows.map(r => `${r.id}:${phraseSig(r.phrase)}`).join(",")
-  derive unmarked = bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").length
+  derive sigKey = allRows.map(r => `${r.id}:${phraseSig(r)}`).join(",")
+  derive unmarked = bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "" or legacyRead(b.r, markOf(marks, `${openId}|${b.r.id}|`))).length
   derive chipAimedPinned = allRows.filter(r => r.id == chipAimed and r.pinned).length > 0
   derive chipAimedName = botName(chipAimed, allRows)
   derive lastBot = match lastBots.filter(m => m.startsWith(`${openId}|`)).at(0) { case some(m) => markId(m), case none => 0 }
@@ -70,11 +71,11 @@ members App
   task paging when chipsOn and activeIn and not swiping key=`page-${openId}-${live.active}-${pageIds.join(",")}-${viewport.width}`
     after(1, alignPage)
   action baseline
-    let all = marks.concat(bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").map(b => `${openId}|${b.r.id}|0|${phraseSig(b.r.phrase)}`))
+    let all = marks.map(m => m.startsWith(`${openId}|`) ? upgradeMark(m, openId, allRows) : m).concat(bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").map(b => `${openId}|${b.r.id}|0|${phraseSig(b.r)}`))
     marks = all.slice(max(0, all.length - 150))
   action hear
     let now = time.epochAtZero + performanceNow()
-    heard = allRows.map(r => heardNext(heard, `${openId}|${r.id}|`, phraseSig(r.phrase), now))
+    heard = allRows.map(r => heardNext(heard, `${openId}|${r.id}|`, phraseSig(r), now))
   action markOpened
     let now = time.epochAtZero + performanceNow()
     let key = `${openId}|${live.active}|`

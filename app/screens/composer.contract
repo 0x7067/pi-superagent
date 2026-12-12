@@ -32,6 +32,9 @@ shape VoiceProblem
   text: string
 
 shape StoppedTurn
+  scope: string
+  conversationId: number
+  submission: number
   ok: bool
   error: string
   text: string
@@ -85,7 +88,8 @@ members App
   state forkGeneration = 0
   state submittedForkGeneration = 0
   mutation submitted as shape Ack then afterSubmit
-  mutation stoppedTurn as shape StoppedTurn then afterStop
+  mutation stoppedTurn as shape Ack
+  mutation unsent as shape StoppedTurn then afterStop
   derive submittedPending = pending(submitted)
   derive stopping = pending(stoppedTurn)
   mutation clearedDraft as shape Ack
@@ -226,7 +230,9 @@ members App
       prepareAttachments(e.files, "")
   action prepareAttachments(paths: string[], name: string)
     if canSend and composerHere and live.workspaceResetSeq <= handledWorkspaceReset
-      if attachmentPending
+      if activeGroup
+        shotError = "Group chats take text only. Send the picture to a bot in its own chat."
+      else if attachmentPending
         shotError = "An attachment is still being prepared. Try again when it finishes."
       else
         attachmentPreparation = some(AttachmentPreparation(scope=composerScope, chat=composerChat))
@@ -280,14 +286,27 @@ members App
   action stop
     if canStop
       haptic("impact-light")
-      send stoppedTurn = stopTurn(openId, live.active)
+      send stoppedTurn = stopTurn(openId, live.active, live.generationId)
+  derive canRestore = composerHere and live.loaded and live.status == "live" and live.unsentId > 0 and message == "" and shots.length == 0 and quoteAuthor == "" and not attachmentPending and not pending(restoredShots) and not pending(submitted) and (live.draftSeq <= restoredDraftSeq or (live.draftConversation != 0 and live.draftConversation != live.active))
+  task restoringUnsent when canRestore key=`${openId}|${live.active}|${live.unsentId}`
+    after(1, readUnsent)
+  action readUnsent
+    if canRestore
+      send unsent = restoreUnsent(openId, live.active, live.unsentId)
   action afterStop
-    let restore = match stoppedTurn { case some(r) => r.ok and composerHere and message.trim() == "" and shots.length == 0 and quoteAuthor == "", case none => false }
-    if restore
-      message = match stoppedTurn { case some(r) => r.text, case none => "" }
-      quoteAuthor = match stoppedTurn { case some(r) => r.quoteAuthor, case none => "" }
-      quoteText = match stoppedTurn { case some(r) => r.quoteText, case none => "" }
-      shots = match stoppedTurn { case some(r) => r.shots, case none => [] }
+    match unsent
+      case some(r)
+        if canRestore and r.scope == openId and r.conversationId == live.active and r.submission == live.unsentId
+          if r.ok
+            message = r.text
+            quoteAuthor = r.quoteAuthor
+            quoteText = r.quoteText
+            shots = r.shots
+            send savedDraft = saveDraft(openId, live.active, r.text, r.quoteAuthor, r.quoteText, r.shots, draftKeyFor(openId, live.active, r.text, r.quoteAuthor, r.quoteText, r.shots), r.submission)
+          else
+            shotError = r.error
+      case none
+        shotError = "Could not restore the unsent message."
   // A voice note: the microphone opens, the recorder writes the take to a file of its own, and Send uploads it, where
   // the Worker transcribes it and the transcript arrives as the person's message.
   action recordVoice
@@ -424,7 +443,7 @@ members App
         parkedDrafts = otherDrafts
       if composerChat != 0 and draftKey != savedDraftKey and not pending(submitted)
         if draftContent
-          send parkedDraft = saveDraft(composerScope, composerChat, message, quoteAuthor, quoteText, shots, draftKey)
+          send parkedDraft = saveDraft(composerScope, composerChat, message, quoteAuthor, quoteText, shots, draftKey, 0)
         else
           send clearedDraft = clearDraft(composerScope, composerChat)
       if composerScope != destinationScope
@@ -460,7 +479,7 @@ members App
     if message.trim() == "" and quoteText == "" and shots.length == 0
       send droppedDraft = clearDraft(openId, live.active)
     else
-      send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots, draftKey)
+      send savedDraft = saveDraft(openId, live.active, message, quoteAuthor, quoteText, shots, draftKey, 0)
   action afterSavedDraft
     markDraftSaved(savedDraft)
   action afterParkedDraft
@@ -511,7 +530,9 @@ members App
       case none
         draftImageRead = none
   action attachImage
-    if canSend and composerHere and not attachmentPending
+    if activeGroup
+      shotError = "Group chats take text only. Send the picture to a bot in its own chat."
+    else if canSend and composerHere and not attachmentPending
       pickerOwner = attachmentOwner
       showPicker("attach")
   action picked(files: Picked[])
@@ -611,6 +632,8 @@ component Composer
     if not forking
       // The composer is lifted off the page as the approval card is: no rule, a soft shadow.
       column pointer-events="auto" border-radius="radius.float" backgroundMaterial=(onWeb ? "none" : "glass") background-color=(onWeb ? (dragging ? "surface.highlight" : "surface.card") : "transparent") box-shadow=(onWeb ? (composing ? "shadow.focus" : "shadow.lift") : "none") transition="background-color 140ms ease, box-shadow 140ms ease" padding=(phone ? "3px 4px 3px 4px" : "5px 6px 5px 6px") gap=6 testId="composer-bar"
+        if live.unsentId > 0 and (message != "" or shots.length > 0 or quoteAuthor != "")
+          text "An unsent message is waiting for the composer to clear." font-size=12 color="text.secondary" padding="2px 8px 0" testId="unsent-waiting"
         // The quote this reply answers, inside the composer, above the person's draft.
         if quoteAuthor != ""
           row gap=8 align-items="flex-start" padding="4px 6px 0" testId="quote-draft"

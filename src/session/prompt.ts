@@ -2,11 +2,11 @@
 // each admitted to the bot's conversation as theirs (src/prompt-identity.ts, src/pages.ts, src/voice.ts, src/teach.ts).
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
-import { dismissApprovals } from "../approvals.ts";
+
 import { computerId } from "../workspaces.ts";
 import { readGroup, sayInGroup } from "../group.ts";
 import { admitPageMessage, embeddedPage, Library } from "../pages.ts";
-import { admitPrompt } from "../prompt-identity.ts";
+import { admitHumanInput } from "../human-input.ts";
 import { promptContent } from "../protocol.ts";
 import { SandboxAssignment } from "../subagents.ts";
 import { admitDemonstration, type DemonstrationInput, type DemonstrationResult } from "../teach.ts";
@@ -135,27 +135,8 @@ export const promptCommands: Pick<CommandHandlers, "prompt.submit"> = {
       });
       return;
     }
-    await host.listPrompt(conversation.id, command.content);
-    // Arm before admitting work: `onWake` runs after the commit, so an instance that dies in between is still woken.
-    // An early alarm is harmless; a missing one strands the turn.
     await host.armWorkRecovery();
-    // A new message instead of an answer closes the conversation's open cards, as Grok Bot's do: the run that waits on
-    // them goes on, and reads this message next instead of waiting behind a question nobody is answering. A replay of
-    // a message the session already took (a reconnect resending it) is no new message: the cards its own run raised
-    // stay open.
-    const replayed = await host.harness.commit(
-      async (tx) =>
-        (await tx.submissionByRequest(conversation.id, command.requestId)) !== undefined,
-      BACKGROUND_CONTEXT,
-    );
-    if (!replayed)
-      await dismissApprovals(
-        host.harness,
-        conversation.id,
-        connection?.username ?? "Guest",
-        BACKGROUND_CONTEXT,
-      );
-    const submissionId = await admitPrompt(
+    const { id: submissionId, fresh } = await admitHumanInput(
       host.harness,
       conversation,
       {
@@ -167,7 +148,10 @@ export const promptCommands: Pick<CommandHandlers, "prompt.submit"> = {
       },
       connection?.identity,
       BACKGROUND_CONTEXT,
+      connection?.username ?? "Guest",
+      connection?.draftPrincipal,
     );
+    if (fresh) await host.listPrompt(conversation.id, command.content);
     host.send(socket, {
       type: "command.result",
       command: command.type,
@@ -211,7 +195,6 @@ export async function voiceNote(
   // it, and it closes the conversation's open approval cards as a typed message does.
   if (result.ok && result.text !== undefined) {
     await host.listPrompt(conversation.id, result.text);
-    await dismissApprovals(host.harness, conversation.id, note.author, BACKGROUND_CONTEXT);
   }
   return result;
 }
@@ -221,7 +204,16 @@ export async function voiceNote(
  * conversation, the main one when they name none, with its files on the workspace's computer.
  */
 export async function demonstrated(
-  host: SessionHost,
+  host: Pick<
+    SessionHost,
+    | "harness"
+    | "refuseErased"
+    | "sessionConversation"
+    | "armWorkRecovery"
+    | "sandboxes"
+    | "objectId"
+    | "listPrompt"
+  >,
   conversationId: number | undefined,
   input: DemonstrationInput,
 ): Promise<DemonstrationResult> {
@@ -244,7 +236,6 @@ export async function demonstrated(
     // A new demonstration (a replay brings no text): a chat it starts is named after the person's message, as a typed
     // first message names it.
     if (result.text !== undefined) await host.listPrompt(conversation.id, result.text);
-    await dismissApprovals(host.harness, conversation.id, input.author, BACKGROUND_CONTEXT);
   }
   return result;
 }

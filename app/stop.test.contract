@@ -37,6 +37,14 @@ test "Stop shows only while the turn runs and the field is empty, and a press en
   expect tree missing "turn-failure-2"
   expect tree missing "turn-retry-2"
   request GET "/test/received/conversation.stop/1"
-  expect text "composer" == "And tell me when #38 is ready.\n\nThanks\n\nFaster"
+  clock until state message == "And tell me when #38 is ready.\n\nThanks" within 15000
+  expect text "composer" == "And tell me when #38 is ready.\n\nThanks"
   expect tree has "send"
   expect tree missing "stop"
+  clock until state live.unsentId == 8 within 15000
+  expect tree has "unsent-waiting"
+  type "composer" ""
+  clock settle
+  clock until state message == "Faster" within 15000
+  clock until state live.unsentId == 0 within 15000
+  expect tree missing "unsent-waiting"

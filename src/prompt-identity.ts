@@ -64,10 +64,13 @@ export async function admitPrompt(
   },
   identity: string | undefined,
   context: Context,
+  admission?: { keep: boolean; prepare: (tx: Tx) => Promise<(id: SubmissionId) => Promise<void>> },
 ): Promise<SubmissionId> {
   harness.resume();
   return harness.commit(async (tx) => {
-    const fresh = (await tx.submissionByRequest(conversation.id, prompt.requestId)) === undefined;
+    const known = await tx.submissionByRequest(conversation.id, prompt.requestId);
+    if (known) return known.id;
+    const finish = await admission?.prepare(tx);
     const id = await conversation.submit(tx, {
       type: "input",
       content: prompt.content,
@@ -75,8 +78,10 @@ export async function admitPrompt(
       ...(prompt.entry === undefined ? {} : { entry: prompt.entry }),
       // Queue behind a running turn instead of rejecting; the inbox places it after the current answer.
       whenBusy: "followUp",
+      onAbort: admission?.keep === false ? "withdraw" : "keep",
     });
-    if (fresh && identity !== undefined) {
+    await finish?.(id);
+    if (identity !== undefined) {
       await recordPromptIdentity(tx, conversation.id, prompt.requestId, identity);
     }
     return id;

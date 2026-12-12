@@ -1,7 +1,7 @@
 import { encodeBase64 } from "./base64.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { Conversation, Harness } from "@earendil-works/pi-durable";
-import { admitPrompt } from "./prompt-identity.ts";
+import { admitHumanInput } from "./human-input.ts";
 import { MAX_DEMONSTRATION_DESCRIPTION } from "./teaching-policy.ts";
 import {
   MAX_IMAGE_BYTES,
@@ -209,7 +209,7 @@ export async function admitDemonstration(
   }));
   const text = demonstrationText(input.author, description, demonstration, kept, images.length);
   const said = `Demonstrated a task (${steps} steps): ${description.trim() || "no description"}`;
-  await admitPrompt(
+  const { fresh } = await admitHumanInput(
     harness,
     conversation,
     {
@@ -227,6 +227,8 @@ export async function admitDemonstration(
     },
     input.identity,
     context,
+    input.author,
+    undefined,
   );
-  return { ok: true, conversationId: conversation.id, steps, text: said };
+  return { ok: true, conversationId: conversation.id, steps, ...(fresh ? { text: said } : {}) };
 }

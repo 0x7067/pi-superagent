@@ -31,6 +31,7 @@ const parseConnectionState = (value: unknown): SessionConnectionState | null => 
   if (state.draftPrincipal !== undefined && typeof state.draftPrincipal !== "string") return null;
   const base = {
     username: state.username,
+    ...(state.recoverDrafts === true ? { recoverDrafts: true as const } : {}),
     ...(state.identity === undefined ? {} : { identity: state.identity }),
     ...(state.draftPrincipal === undefined ? {} : { draftPrincipal: state.draftPrincipal }),
   };
@@ -82,6 +83,7 @@ type SocketHost = {
   readonly findConversation: (id: ConversationId) => Promise<Conversation | undefined>;
   readonly requireConversation: (id: ConversationId) => Promise<Conversation>;
   readonly dispatch: (socket: WebSocket, command: ClientCommand) => Promise<void>;
+  readonly unsent?: (socket: WebSocket, id: ConversationId) => Promise<void>;
   readonly onIdle: () => Promise<void>;
 };
 
@@ -210,6 +212,13 @@ export class SessionSockets {
       if (this.#views.get(socket) === view) this.#views.delete(socket);
     });
     this.#broadcastTyping(conversationId);
+    await this.#options.unsent?.(socket, conversationId);
+  }
+
+  async refreshReturns(id: ConversationId) {
+    for (const socket of this.#connections())
+      if (connectionState(socket)?.watching?.conversationId === id)
+        await this.#options.unsent?.(socket, id);
   }
 
   async #stopView(socket: WebSocket): Promise<void> {

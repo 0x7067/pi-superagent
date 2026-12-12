@@ -9,7 +9,7 @@ import {
 import { restoredDraft } from "../shared/client/stopped-draft.ts";
 import type { RetriableCommand } from "../shared/client/command-outbox.ts";
 import { quotedReply } from "../shared/client/quote.ts";
-import { MAX_PROMPT_CHARACTERS, type ClientCommand } from "../shared/protocol.ts";
+import { MAX_PROMPT_CHARACTERS, type ClientCommand, type ServerEvent } from "../shared/protocol.ts";
 import {
   MAX_VOICE_BYTES,
   MAX_VOICE_SECONDS,
@@ -31,7 +31,11 @@ type ComposerSession = {
   readonly submit: (
     message: Omit<RetriableCommand, "type" | "requestId">,
   ) => Promise<Acknowledgement>;
-  readonly stop: (conversationId: number) => Promise<SocketReceipt<"conversation.stop">>;
+  readonly unsent?: Extract<ServerEvent, { type: "conversation.unsent" }>;
+  readonly stop: (
+    conversationId: number,
+    taskId: number,
+  ) => Promise<SocketReceipt<"conversation.stop">>;
   readonly isSubmitting: () => boolean;
   readonly reportError: (message: string) => void;
 };
@@ -67,7 +71,7 @@ const restoredShots = async (
         bytes: bytes.length,
       });
     } catch {
-      // A picture that cannot be stored is left out; the words still come back.
+      // The caller checks the count before acknowledging a recovered message.
     }
   }
   return shots;
@@ -84,7 +88,13 @@ export const composerSources = (commands: {
   presence: (scope: string, command: Extract<ClientCommand, { type: "presence.typing" }>) => void;
 }): Pick<
   Sources,
-  "submitPrompt" | "stopTurn" | "sendVoiceNote" | "saveDraft" | "clearDraft" | "setTyping"
+  | "submitPrompt"
+  | "stopTurn"
+  | "restoreUnsent"
+  | "sendVoiceNote"
+  | "saveDraft"
+  | "clearDraft"
+  | "setTyping"
 > => ({
   submitPrompt: async (
     [id, conversationId, content, shots, quoteAuthor, quoteText],
@@ -179,8 +189,19 @@ export const composerSources = (commands: {
       return { ok: false, error: "The voice note was not sent: the connection failed." };
     }
   },
-  stopTurn: async ([id, conversationId], _store, storage) => {
+  stopTurn: async ([id, conversationId, taskId]) => {
+    const session = commands.session(id);
+    if (!session) return disconnected();
+    const result = await session.stop(conversationId, taskId);
+    if (!result.ok) session.reportError(result.error.message);
+    return { ok: result.ok, error: result.ok ? "" : result.error.message };
+  },
+  restoreUnsent: async ([scope, conversationId, submission], _store, storage) => {
+    const item = commands.session(scope)?.unsent;
     const empty = {
+      scope,
+      conversationId,
+      submission,
       ok: false,
       error: "",
       text: "",
@@ -188,31 +209,31 @@ export const composerSources = (commands: {
       quoteText: "",
       shots: [],
     };
-    const session = commands.session(id);
-    if (session === undefined) return { ...empty, error: disconnected().error };
-    const receipt = await session.stop(conversationId);
-    if (!receipt.ok) {
-      const error = receipt.error.message;
-      session.reportError(error);
-      return { ...empty, error };
-    }
-    const draft = restoredDraft(receipt.returned);
+    if (item?.conversationId !== conversationId || item.message?.id !== submission) return empty;
+    const draft = restoredDraft([item.message]);
+    const shots = await restoredShots(storage, draft.images);
+    if (shots.length !== draft.images.length)
+      return {
+        ...empty,
+        error: "Could not restore the attachment. Reopen this chat to try again.",
+      };
     return {
+      ...empty,
       ok: true,
-      error: "",
       text: draft.text,
       quoteAuthor: draft.quoteAuthor,
       quoteText: draft.quoteText,
-      shots: await restoredShots(storage, draft.images),
+      shots,
     };
   },
   /**
    * What the person is writing, kept on the session so a reload, another device or tomorrow finds it. The answer says
    * only that the frame left: the draft itself comes back in that person's own snapshot.
    */
-  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots, key]) => ({
+  saveDraft: ([id, conversationId, text, quoteAuthor, quoteText, shots, key, recovered]) => ({
     ok: commands.send(id, {
       type: "draft.save",
+      ...(recovered ? { recovered } : {}),
       draft: {
         text,
         quoteAuthor,

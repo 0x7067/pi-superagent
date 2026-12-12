@@ -412,6 +412,8 @@ export function sessionSources(origin: string, build: string) {
       retryMs: retryDelay(runtime.failures),
       error: state.error ?? "",
       active: activeId,
+      generationId: active?.generationId ?? 0,
+      unsentId: state.unsent?.conversationId === activeId ? (state.unsent.message?.id ?? 0) : 0,
       primaryBot: state.primaryBot,
       loaded: active !== undefined,
       ...transcriptView(active, runtime.username),
@@ -488,7 +490,7 @@ export function sessionSources(origin: string, build: string) {
     if (followedRuntime !== current) followedRuntime?.acknowledgements.drop();
     followedRuntime = current;
     current.username = username;
-    const query = new URLSearchParams({ username });
+    const query = new URLSearchParams({ username, recoverDrafts: "1" });
     if (token !== "") query.set("token", token);
     const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
     if (from !== undefined) query.set("fromEntryId", String(from));
@@ -506,6 +508,8 @@ export function sessionSources(origin: string, build: string) {
           current.probes.clear();
           flushReports(current);
           current.conversationOpened = false;
+          const { unsent: _unsent, ...fresh } = current.state;
+          current.state = fresh;
           dispatch(current, { type: "clear-error" });
           return snapshotOf(current);
         }
@@ -573,9 +577,11 @@ export function sessionSources(origin: string, build: string) {
         return (
           runtime && {
             submit: (message) => submitMessage(runtime, message),
-            stop: (conversationId) =>
+            unsent: runtime.state.unsent,
+            stop: (conversationId, taskId) =>
               runtime.acknowledgements.request({
                 type: "conversation.stop",
+                taskId,
                 conversationId,
               }),
             isSubmitting: () => runtime.outbox.has("prompt.submit"),

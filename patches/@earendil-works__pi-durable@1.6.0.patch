@@ -1,3 +1,55 @@
+diff --git a/dist/harness/harness.js b/dist/harness/harness.js
+index e51d731d2a64d725a1e33b575f2c5658ff8b250b..e458e03ba7c8ae6ae3835c766ba1bd9d70fde2d8 100644
+--- a/dist/harness/harness.js
++++ b/dist/harness/harness.js
+@@ -72,7 +72,7 @@ class ConversationImpl {
+     }
+     async abort(context, options) {
+         this.#host.tasks.resume();
+-        return this.#host.tasks.abortConversation(this.id, options?.background === true, context);
++        return this.#host.tasks.abortConversation(this.id, options?.background === true, context, options?.beforeAbort);
+     }
+     async waitForIdle(context) {
+         this.#host.tasks.resume();
+@@ -407,7 +407,7 @@ function boundConversation(id, binding, submissions, tasks) {
+         submit,
+         abort: async (context, options) => {
+             binding.check();
+-            return tasks.abortConversation(id, options?.background === true, bind(context));
++            return tasks.abortConversation(id, options?.background === true, bind(context), options?.beforeAbort);
+         },
+         waitForIdle: bound((callContext) => tasks.waitForIdle(id, callContext)),
+     };
+diff --git a/dist/harness/scheduler.d.ts b/dist/harness/scheduler.d.ts
+index 5881fa888ef51eec3c39e20bf75dbf30bafda05c..3ecc66f091d06d407ee28240d29ea6bd6baa0057 100644
+--- a/dist/harness/scheduler.d.ts
++++ b/dist/harness/scheduler.d.ts
+@@ -156,7 +156,7 @@ export declare class TaskScheduler {
+      * ordinary traversal from the conversation reaches; resolves once the scope is idle. With `background`, traversal
+      * crosses background boundaries, and the wait also covers every task it reached.
+      */
+-    abortConversation(conversationId: ConversationId, background: boolean, context: Context): Promise<void>;
++    abortConversation(conversationId: ConversationId, background: boolean, context: Context, beforeAbort?: import("./types.ts").ConversationAbortOptions["beforeAbort"]): Promise<void>;
+     /**
+      * The ownership memberships a commit's task and conversation changes write (group commit §4.2), at its admission on
+      * the line: for each task created or made terminal, every node from its parent up to and including the nearest live
+diff --git a/dist/harness/scheduler.js b/dist/harness/scheduler.js
+index 1a6472ef7931838d30c9e418540bc225dfea315a..43f4a0ca38fdf84e18f5736b084f3ceca77df93d 100644
+--- a/dist/harness/scheduler.js
++++ b/dist/harness/scheduler.js
+@@ -469,10 +469,11 @@ export class TaskScheduler {
+      * ordinary traversal from the conversation reaches; resolves once the scope is idle. With `background`, traversal
+      * crosses background boundaries, and the wait also covers every task it reached.
+      */
+-    async abortConversation(conversationId, background, context) {
++    async abortConversation(conversationId, background, context, beforeAbort) {
+         const reached = await this.#session.commitWith(async (tx) => {
+             await this.#published();
+             const queued = await this.#loadScopes(true);
++            await beforeAbort?.(tx);
+             const scope = { conversation: conversationId };
+             const reached = [];
+             const walk = this.#walkDown(conversationNode(conversationId), { crossBackground: background });
 diff --git a/dist/harness/transcript.d.ts b/dist/harness/transcript.d.ts
 index d10161a26bed6ecb263f8887e44e4ac6fca811bb..8e7761cd5af6bebe17811bb211553ff5d177f849 100644
 --- a/dist/harness/transcript.d.ts
@@ -288,6 +340,19 @@ index cd14816d10b350d4f621bbfeb930466a1dd891b1..847dda76ee176dc53c9f354117d9e0fd
  }
 -//# sourceMappingURL=transcript.js.map
 \ No newline at end of file
+diff --git a/dist/harness/types.d.ts b/dist/harness/types.d.ts
+index 7ba2571ffb2594913c2dea1cc809f70da912b947..71c1cb3751c60b22b4948eb66a09740abdd33dc0 100644
+--- a/dist/harness/types.d.ts
++++ b/dist/harness/types.d.ts
+@@ -108,6 +108,8 @@ export type AnyTask = {
+ };
+ /** Options of `Conversation.abort()`. */
+ export type ConversationAbortOptions = {
++    /** Runs in the abort commit before any task marks or queue withdrawals. Throw to reject a stale abort. */
++    readonly beforeAbort?: (tx: Tx) => Promise<void>;
+     /**
+      * Cross background boundaries: mark every live task reached ignoring the background flag when the abort is admitted,
+      * withdraw the queued inputs of every conversation reached, and wait until those tasks are terminal and the
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 index 01315042a755c9225fd17cf5d31442e51c8afe81..4484f17d7ace807621cce137e5a953eb8dc87fa9 100644
 --- a/dist/index.d.ts

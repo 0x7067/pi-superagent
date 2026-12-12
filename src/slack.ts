@@ -5,7 +5,6 @@ import type { Signer } from "./apps.ts";
 import type { Context } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
-  errorMessage,
   type ConversationId,
   defineDoc,
   defineDocFamily,
@@ -28,7 +27,7 @@ import { HOST_REQUEST_PREFIX } from "./request-ids.ts";
 import type { SecretBox } from "./secrets.ts";
 import { Anchor, BACKGROUND, textOf } from "./subagents.ts";
 import type { EventGate } from "./triggers.ts";
-import { reportError } from "./worker-log.ts";
+import { PERSON_INPUT_KIND } from "./protocol.ts";
 
 /**
  * Slack: a person mentions a bot in a channel or a thread, or sends it a direct message, and the bot answers in the
@@ -540,8 +539,13 @@ export async function postSlackReply(
   thread: Required<Pick<SlackThreadValue, "channel" | "threadTs">>,
   answer: string,
 ): Promise<
-  | { readonly ok: true }
-  | { readonly ok: false; readonly error: string; readonly retryAfterMs?: number }
+  | { readonly ok: true; readonly ts?: string }
+  | {
+      readonly ok: false;
+      readonly uncertain?: true;
+      readonly error: string;
+      readonly retryAfterMs?: number;
+    }
 > {
   const signer = signerFor(signers, new URL(CHAT_POST_MESSAGE));
   if (signer === undefined)
@@ -571,18 +575,15 @@ export async function postSlackReply(
     }),
   );
   const body: unknown = await response.json().catch(() => undefined);
-  if (response.ok && objectField(body, "ok") === true) return { ok: true };
-  // Slack's rate limit (429, with Retry-After in seconds) and its own failures (5xx) pass: the post is tried again.
+  if (response.ok && objectField(body, "ok") === true)
+    return { ok: true, ts: stringField(body, "ts") };
+  // Only a rate limit is an explicit temporary refusal. A broken acknowledgement can follow acceptance.
+  if (response.status >= 500 || (response.ok && objectField(body, "ok") !== false))
+    return { ok: false, uncertain: true, error: "Slack delivery unconfirmed" };
   const retryAfter = response.headers.get("Retry-After") ?? "";
   const delay = /^\d+(?:\.\d+)?$/u.test(retryAfter) ? Number(retryAfter) * 1_000 : NaN;
   const retryAfterMs =
-    response.status === 429
-      ? Number.isFinite(delay)
-        ? Math.max(1_000, delay)
-        : 1_000
-      : response.status >= 500
-        ? 5_000
-        : undefined;
+    response.status === 429 ? (Number.isFinite(delay) ? Math.max(1_000, delay) : 1_000) : undefined;
   return {
     ok: false,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
@@ -620,17 +621,14 @@ export const SLACK_GUIDE = (thread: SlackThreadValue): string =>
 export function createSlackExtension(config: SlackRepliesConfig) {
   const PostSlackReply = defineTask<
     { readonly answer: number; readonly first?: number },
-    { phase: "post"; attempt?: number; sent?: number },
+    { phase: "post"; attempt?: number; sent?: number; failures?: string[] },
     null
   >({
     name: "app.slack-reply",
     version: 1,
     initial: () => ({ phase: "post" }),
     phases: {
-      // Each reply is its own post, in the order the bot sent them, so each keeps a post's whole length. `sent` counts
-      // those posted: a post, then its count, so a crash between the two posts that one again rather than never, and a
-      // retry resumes at the post that failed. Slack's rate limit or its own failure puts the post to sleep for as long
-      // as Slack asks, a few times, rather than dropping it.
+      // Each post owns a durable attempt. Losing its acknowledgement must never resend that attempt.
       post: async (task, runtime, context) => {
         const attempt = task.state.checkpoint.attempt ?? 1;
         const sent = task.state.checkpoint.sent ?? 0;
@@ -657,16 +655,22 @@ export function createSlackExtension(config: SlackRepliesConfig) {
           answer !== undefined
         ) {
           const signers = await readSigners(runtime, context);
-          const posted = await postSlackReply(
-            config,
-            signers,
-            { channel: thread.channel, threadTs: thread.threadTs },
-            answer,
-          ).catch((error: unknown) => ({
-            ok: false as const,
-            error: errorMessage(error),
-            retryAfterMs: 5_000,
-          }));
+          const key = `post:${sent}:${attempt}`;
+          const nonce = crypto.randomUUID();
+          const winner = await runtime.memo(key, nonce, context);
+          const posted: Awaited<ReturnType<typeof postSlackReply>> =
+            winner !== nonce
+              ? { ok: false, uncertain: true, error: "Slack delivery unconfirmed" }
+              : await postSlackReply(
+                  config,
+                  signers,
+                  { channel: thread.channel, threadTs: thread.threadTs },
+                  answer,
+                ).catch(() => ({
+                  ok: false as const,
+                  uncertain: true as const,
+                  error: "Slack delivery unconfirmed",
+                }));
           if (
             !posted.ok &&
             posted.retryAfterMs !== undefined &&
@@ -674,23 +678,49 @@ export function createSlackExtension(config: SlackRepliesConfig) {
           ) {
             await runtime.sleepUntil(
               runtime.now() + Math.min(posted.retryAfterMs, MAX_SLACK_RETRY_WAIT_MS),
-              { phase: "post", attempt: attempt + 1, sent },
+              { ...task.state.checkpoint, attempt: attempt + 1 },
               context,
             );
             return;
           }
-          // A post Slack refused, or one that ran out of tries, is logged and the next reply still goes.
-          if (!posted.ok)
-            reportError("Posting a Slack reply failed", posted.error, {
-              conversationId: runtime.conversationId,
+          const failures = [...(task.state.checkpoint.failures ?? [])];
+          const problem = posted.ok
+            ? undefined
+            : `Slack reply ${sent + 1} of ${answers.length} ${posted.uncertain ? "unconfirmed" : "refused"}`;
+          if (problem) failures.push(problem);
+          await runtime.commit(async (tx) => {
+            await tx.appendEntry(runtime.conversationId, {
+              kind: "app.slack-delivery",
+              data: {
+                answer: task.input.answer,
+                index: sent,
+                channel: thread.channel!,
+                thread: thread.threadTs!,
+                ...(posted.ok
+                  ? { status: "confirmed", ts: posted.ts ?? "" }
+                  : { status: posted.uncertain ? "uncertain" : "refused", error: posted.error }),
+              },
             });
-          if (sent + 1 < answers.length) {
-            await runtime.commit(
-              () => ({ status: "running", checkpoint: { phase: "post", sent: sent + 1 } }),
-              context,
-            );
-            return;
-          }
+            if (problem)
+              await tx.appendEntry(ROOT_CONVERSATION_ID, {
+                kind: PERSON_INPUT_KIND,
+                data: {
+                  author: "",
+                  text: `${problem} in ${thread.channel} (thread ${thread.threadTs}). Check the thread before sending again.`,
+                  images: [],
+                  at: runtime.now(),
+                },
+              });
+            if (sent + 1 < answers.length)
+              return { status: "running", checkpoint: { phase: "post", sent: sent + 1, failures } };
+            return failures.length
+              ? {
+                  status: "terminal",
+                  outcome: { status: "failed", error: { message: failures.join(", ") } },
+                }
+              : done;
+          }, context);
+          return;
         }
         await runtime.commit(() => done, context);
       },

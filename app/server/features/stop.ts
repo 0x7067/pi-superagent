@@ -34,7 +34,7 @@ const returnedFrom = (docs: Record<string, unknown>) => {
   if (!isRecord(inbox) || !Array.isArray(inbox.items)) return [];
   return inbox.items.flatMap((item) => {
     if (!isRecord(item) || item.mode === "write") return [];
-    return [{ text: textOf(item.content), images: imagesOf(item.content) }];
+    return [{ id: item.id, text: textOf(item.content), images: imagesOf(item.content) }];
   });
 };
 
@@ -42,6 +42,14 @@ const stoppedView = (socket: Socket, conversationId: number) => {
   markTurnStopped(socket, conversationId);
   return view(socket, conversationId);
 };
+
+const queues = new WeakMap<Socket, ReturnType<typeof returnedFrom>>();
+
+export function showReturn(socket: Socket, conversationId: number, recovered?: number) {
+  const queue = queues.get(socket);
+  if (recovered && queue?.[0]?.id === recovered) queue.shift();
+  send(socket, { type: "conversation.unsent", conversationId, message: queue?.[0] });
+}
 
 export const stop: Feature = {
   select() {
@@ -53,7 +61,9 @@ export const stop: Feature = {
         docs: Record<string, unknown>;
       };
       const returned = returnedFrom(current.docs);
-      send(socket, { ...result, ok: true, returned });
+      send(socket, { ...result, ok: true, returned: [] });
+      queues.set(socket, returned);
+      showReturn(socket, command.conversationId);
       send(socket, {
         type: "conversation.view",
         conversationId: command.conversationId,

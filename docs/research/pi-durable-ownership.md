@@ -25,3 +25,11 @@ Upgraded on 2026-11-20 from 1.5.2 ([`b4afddd`](https://github.com/earendil-works
 - `test/eviction.test.ts`, `test/recovery.test.ts`, `test/subagents.test.ts`, and `test/schedule.test.ts` protect settlement on resume and exactly one delivery. Cover a queued submission and a stored submission with no notification. Verify that new waits release the invocation and wake without an alarm. `test/conversation-lifecycle.test.ts` and `test/chat.test.ts` exercise retained forks, exact and cascade deletion, reopen, idempotence and unrelated history.
 - Run the nested tool, continuation and replay tests (`test/subagents.test.ts`, `test/sandbox-env.test.ts`, `test/sandbox-runs.test.ts`); fake sandboxes do not establish the process lifecycle in a real Nimbus or Linux sandbox. Verify the real integration separately if it changes.
 - `pnpm install --frozen-lockfile` must apply the patch; then build the actual web, macOS and iOS hosts and drive the fixture in each. An import probe, Chromium viewport simulation, and iOS Simulator do not prove physical-device transport. Record those stages separately. The patched dependency is real, but the PR is not ready without the head's checks and reviews.
+
+## Conditional conversation abort
+
+The pinned patch adds an optional `ConversationAbortOptions.beforeAbort(tx)` callback in the scheduler's abort
+commit, before task marks and inbox withdrawal. A throw rejects the entire operation. The host checks the observed
+generation and records unsent messages there. A separate snapshot and abort can stop a later turn. The proposed
+upstream change is this transaction hook on both conversation handles. Retire the hunk when the stale-turn and shared
+queue cases in `test/stop.test.ts` pass against an upstream release.

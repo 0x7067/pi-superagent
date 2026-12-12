@@ -1,6 +1,6 @@
 # ADR 0002: Connectors as Grok Bot has them
 
-Status: proposed on 2026-11-21, for the owner to accept. Nothing here is built yet.
+Status: proposed on 2026-11-21, for the owner to accept. The catalog and account operations are now implemented in [workspace-apps.ts](../../src/workspace-apps.ts). See [Integrations](../integrations.md) for shipped behavior.
 
 ## Context
 

@@ -141,6 +141,7 @@ export interface ConversationSnapshot {
   /** Ranges between loaded entries that are still missing, as after a reconnect. */
   readonly gaps: readonly TranscriptGap[];
   readonly partial?: AssistantMessage;
+  readonly generationId?: number;
   readonly live: LiveConversation | null;
   readonly tools: readonly ToolProgress[];
   readonly compactions: readonly LiveCompaction[];
@@ -176,6 +177,7 @@ export interface SessionState {
    * What this person was writing when they left, as the session keeps it: their own draft, restored into the composer
    * wherever they open the app. Absent while they have written nothing, or after they sent it.
    */
+  readonly unsent?: Extract<ServerEvent, { type: "conversation.unsent" }>;
   readonly draft?: Draft;
   /** The workspace's settings a person set; absent while there are none. */
   readonly config?: SettingsSummary;
@@ -201,8 +203,10 @@ export const initialSessionState: SessionState = {
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
-    case "select":
-      return { ...state, activeConversationId: action.conversationId, error: undefined };
+    case "select": {
+      const { unsent: _unsent, ...rest } = state;
+      return { ...rest, activeConversationId: action.conversationId, error: undefined };
+    }
     case "error":
       return { ...state, error: action.message };
     case "clear-error":
@@ -258,6 +262,8 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
     }
     case "session.library":
       return { ...state, library: event.library };
+    case "conversation.unsent":
+      return { ...state, unsent: event };
     case "session.forms":
       return { ...state, forms: event.forms };
     case "conversation.created": {
@@ -268,7 +274,7 @@ function reduceServerEvent(state: SessionState, event: ServerEvent): SessionStat
         {
           ...event.conversation,
           ...(event.conversation.said === undefined && was?.said !== undefined
-            ? { said: was.said }
+            ? { said: was.said, saidId: was.saidId }
             : {}),
           ...(event.conversation.failed === undefined && was?.failed !== undefined
             ? { failed: was.failed }
@@ -349,6 +355,7 @@ export function conversationSnapshot(
     entries: chatEntries(view.items).map(transcriptEntry),
     earlier: view.items[0]?.kind === "earlier",
     gaps: view.items.filter((item): item is TranscriptGap => item.kind === "gap"),
+    generationId: live.run?.taskId,
     live: liveConversation(
       live.run !== undefined,
       partial,

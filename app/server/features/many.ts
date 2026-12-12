@@ -1,7 +1,7 @@
 // Many bots: s-many holds a workspace of thirty bots, Main among them, in every state a bot's row and chip can show, as
 // the conversation-first switcher ranks them. Its bots use the fixture's chat commands:
 //   1  Main               running ("Thinking"), with a subagent (31, "search the docs") running for it
-//   2  Release notes      waiting on a draft, "Post in #releases" (task 21, the oldest wait)
+//   2  Release notes      waiting on a draft, "Post in #releases" (task 25, the oldest wait despite the higher task id)
 //   3  Triage inbox       waiting on a question, "Close 4 stale issues?" (task 23)
 //   4  Fix login redirect stuck (its turn was started by a newer version); said "Tests failed on auth/callback"
 //   5  Flaky checkout test stuck (its kind of task is gone); said "Timed out after 20 min"
@@ -73,13 +73,13 @@ export const manyActivity = (decided: ReadonlySet<number>): unknown => ({
         blocked: "missing_task",
         state: { status: "pending", phase: "turn" },
       }),
-      ...(decided.has(21)
+      ...(decided.has(25)
         ? []
         : [
             task(20, "pi.generation", 2, {
-              state: { status: "waiting", phase: "tools", on: [21], policy: "allSettled" },
+              state: { status: "waiting", phase: "tools", on: [25], policy: "allSettled" },
             }),
-            task(21, "pi.tool", 2, {
+            task(25, "pi.tool", 2, {
               owner: 20,
               state: GATE,
               approval: {
