@@ -308,12 +308,15 @@ test "the rules panel keeps the prior workspace out while the new rules are load
   back
   back
   tap "header-title"
+  // The previous socket can still read live while the new workspace list is in flight.
   tap "menu-workspace-ws-other"
   clock until state scopeId == "ws:ws-other" within 15000
+  clock data
   clock until state live.status == "live" within 15000
   request POST "/test/workspace-reply/hold/ws-other/approval-rules/GET"
   tap "settings-button"
-  clock settle
+  // Start the settings read without waiting for the reply we intentionally hold.
+  clock +1
   request POST "/test/workspace-reply/wait/ws-other/approval-rules/GET"
   tap "settings-rules"
   expect tree has "rules-screen"
@@ -331,6 +334,7 @@ test "the rules panel keeps the prior workspace out while the new rules are load
   tap "header-title"
   tap "menu-workspace-ws-rules"
   clock until state scopeId == "ws:ws-rules" within 15000
+  clock data
   clock until state live.status == "live" within 15000
   tap "settings-button"
   clock settle
