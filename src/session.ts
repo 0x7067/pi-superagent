@@ -297,7 +297,9 @@ export class Session extends DurableObject<SessionEnv> {
   readonly #sockets = new SessionSockets({
     getWebSockets: () => this.ctx.getWebSockets(),
     unsent: async (socket, id) => {
-      const person = connectionState(socket)?.draftPrincipal;
+      const connection = connectionState(socket);
+      if (!connection?.recoverDrafts) return;
+      const person = connection.draftPrincipal;
       if (person)
         this.#sockets.send(socket, {
           type: "conversation.unsent",
@@ -802,6 +804,7 @@ export class Session extends DurableObject<SessionEnv> {
     const draftPrincipal = request.headers.get(DRAFT_PRINCIPAL_HEADER);
     setConnectionState(server, {
       username: usernameForConnection(connectionId, request),
+      ...(query.get("recoverDrafts") === "1" ? { recoverDrafts: true } : {}),
       ...(identity === null || identity === "" ? {} : { identity }),
       ...(draftPrincipal === null || draftPrincipal === "" ? {} : { draftPrincipal }),
     });

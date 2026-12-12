@@ -3291,7 +3291,9 @@ describe("chat application", () => {
         session: { conversations: Array<{ id: number }> };
       }>(({ type }) => type === "session.snapshot");
       // Main is the one row left, with the last thing it said.
-      expect(snapshot.session.conversations).toEqual([{ id: 1, said: "Main answer" }]);
+      expect(snapshot.session.conversations).toEqual([
+        { id: 1, said: "Main answer", saidId: expect.any(Number) },
+      ]);
       socket.close(1000, "test complete");
     });
 

@@ -1,5 +1,5 @@
 use BotGlyph, Icon, LostPill from "./parts.contract"
-use Bot, Live, Row, Time, botName, botOf, markId, markOf, ownerConv, ownerOf, phraseSig, heardNext, sinceNext, fadein, turn, whenShort from "./shapes.contract"
+use Bot, Live, Row, Time, botName, botOf, markId, markOf, upgradeMark, legacyRead, ownerConv, ownerOf, phraseSig, heardNext, sinceNext, fadein, turn, whenShort from "./shapes.contract"
 
 // The switcher (conversation first): on a phone the open conversation fills the screen under a row of chips, Main
 // then the bots that matter now, ranked by the chip rules; All opens the sheet of every bot. The ranking is the app's
@@ -56,7 +56,7 @@ members App
   derive runLead = match runOthers.at(0) { case some(w) => (botName(ownerOf(w), allRows) != "" ? botName(ownerOf(w), allRows) : w.title), case none => "" }
   derive runLine = runLead == "" ? "" : (workingWork.length > 1 ? `${runLead} and ${workingWork.length - 1} more working` : `${runLead} working`)
   derive sigKey = allRows.map(r => `${r.id}:${phraseSig(r)}`).join(",")
-  derive unmarked = bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").length
+  derive unmarked = bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "" or legacyRead(b.r, markOf(marks, `${openId}|${b.r.id}|`))).length
   derive chipAimedPinned = allRows.filter(r => r.id == chipAimed and r.pinned).length > 0
   derive chipAimedName = botName(chipAimed, allRows)
   derive lastBot = match lastBots.filter(m => m.startsWith(`${openId}|`)).at(0) { case some(m) => markId(m), case none => 0 }
@@ -71,7 +71,7 @@ members App
   task paging when chipsOn and activeIn and not swiping key=`page-${openId}-${live.active}-${pageIds.join(",")}-${viewport.width}`
     after(1, alignPage)
   action baseline
-    let all = marks.concat(bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").map(b => `${openId}|${b.r.id}|0|${phraseSig(b.r)}`))
+    let all = marks.map(m => m.startsWith(`${openId}|`) ? upgradeMark(m, openId, allRows) : m).concat(bots.filter(b => markOf(marks, `${openId}|${b.r.id}|`) == "").map(b => `${openId}|${b.r.id}|0|${phraseSig(b.r)}`))
     marks = all.slice(max(0, all.length - 150))
   action hear
     let now = time.epochAtZero + performanceNow()

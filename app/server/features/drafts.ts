@@ -1,3 +1,4 @@
+import { showReturn } from "./stop.ts";
 import { EMPTY_DRAFT, planDraftWrite, type Draft } from "../../../src/draft.ts";
 import { json, send, type Feature, type Socket } from "../core.ts";
 
@@ -66,8 +67,7 @@ export const draftsFeature: Feature = {
   commands: {
     "draft.save"(socket, command, result) {
       saveDraft(socket, command.draft);
-      if (command.recovered)
-        send(socket, { type: "conversation.unsent", conversationId: command.draft.conversationId });
+      if (command.recovered) showReturn(socket, command.draft.conversationId, command.recovered);
       send(socket, { ...result, ok: true });
     },
     "draft.clear"(socket, command, result) {

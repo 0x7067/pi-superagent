@@ -204,7 +204,16 @@ export async function voiceNote(
  * conversation, the main one when they name none, with its files on the workspace's computer.
  */
 export async function demonstrated(
-  host: SessionHost,
+  host: Pick<
+    SessionHost,
+    | "harness"
+    | "refuseErased"
+    | "sessionConversation"
+    | "armWorkRecovery"
+    | "sandboxes"
+    | "objectId"
+    | "listPrompt"
+  >,
   conversationId: number | undefined,
   input: DemonstrationInput,
 ): Promise<DemonstrationResult> {

@@ -490,7 +490,7 @@ export function sessionSources(origin: string, build: string) {
     if (followedRuntime !== current) followedRuntime?.acknowledgements.drop();
     followedRuntime = current;
     current.username = username;
-    const query = new URLSearchParams({ username });
+    const query = new URLSearchParams({ username, recoverDrafts: "1" });
     if (token !== "") query.set("token", token);
     const from = current.windows.get(ROOT_CONVERSATION_ID)?.resume?.from;
     if (from !== undefined) query.set("fromEntryId", String(from));
@@ -508,6 +508,8 @@ export function sessionSources(origin: string, build: string) {
           current.probes.clear();
           flushReports(current);
           current.conversationOpened = false;
+          const { unsent: _unsent, ...fresh } = current.state;
+          current.state = fresh;
           dispatch(current, { type: "clear-error" });
           return snapshotOf(current);
         }

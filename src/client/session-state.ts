@@ -203,8 +203,10 @@ export const initialSessionState: SessionState = {
 
 export function sessionReducer(state: SessionState, action: SessionAction): SessionState {
   switch (action.type) {
-    case "select":
-      return { ...state, activeConversationId: action.conversationId, error: undefined };
+    case "select": {
+      const { unsent: _unsent, ...rest } = state;
+      return { ...rest, activeConversationId: action.conversationId, error: undefined };
+    }
     case "error":
       return { ...state, error: action.message };
     case "clear-error":

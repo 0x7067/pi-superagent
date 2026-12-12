@@ -578,7 +578,7 @@ export type ClientCommand =
        * come back unsent. Routines, schedules and triggers are left alone.
        */
       readonly type: "conversation.stop";
-      readonly taskId: number;
+      readonly taskId?: number;
       readonly requestId: string;
       readonly conversationId: number;
     }
@@ -1436,7 +1436,7 @@ export function parseClientCommand(message: string): ClientCommand {
     }
     case "conversation.stop":
       return {
-        taskId: requireId(value.taskId, "taskId"),
+        ...(value.taskId === undefined ? {} : { taskId: requireId(value.taskId, "taskId") }),
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),

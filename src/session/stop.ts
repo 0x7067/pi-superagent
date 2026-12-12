@@ -45,6 +45,10 @@ export const stopCommands: Pick<CommandHandlers, "conversation.stop"> = {
       );
       return;
     }
+    if (command.taskId === undefined) {
+      refuse(host, socket, command, "reload", "Reload the app before stopping this turn.");
+      return;
+    }
     await stopChatTurn(host.harness, conversation.id, command.taskId);
     await host.refreshReturns(conversation.id);
     host.send(socket, {

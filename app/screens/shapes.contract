@@ -745,7 +745,10 @@ fn markAt(m: string): number = match m.split("|").at(2) { case some(t) => (match
 fn markId(m: string): number = match m.split("|").at(1) { case some(t) => (match parseNumber(t) { case some(n) => n, case none => 0 }), case none => 0 }
 fn markSig(m: string): string = m.split("|").slice(3).join("|")
 // What a bot last said, as a mark compares it: a new line is a new result.
-fn phraseSig(r: Row): string = r.saidId > 0 ? `entry:${r.saidId}` : r.phrase
+fn phraseSig(r: Row): string = r.saidId > 0 ? `entry:${r.saidId}` : `text:${r.phrase}`
+// Preserve matching marks once on upgrade, then compare entry IDs even for identical words.
+fn legacyRead(r: Row, m: string): bool = markSig(m) == `${r.phrase.length}:${r.phrase.slice(0, 20)}`
+fn upgradeMark(m: string, scope: string, rows: Row[]): string = match rows.filter(r => r.id == markId(m) and legacyRead(r, m)).at(0) { case some(r) => `${scope}|${r.id}|${markAt(m)}|${phraseSig(r)}`, case none => m }
 // A waiting call as its bot's row claims it: a draft by what it would post, a question or a call by its sentence.
 fn needClaim(needs: Need[], work: Work[], id: number): string = match needs.filter(n => ownerConv(n.conversationId, work) == id).at(0) { case some(n) => (n.draft ? `Draft · ${n.sentence}` : (n.sub == "Question" ? `Asks: ${n.sentence}` : n.sentence)), case none => "Waiting on you" }
 // The bot a unit of work is for: a subagent's is the bot that started it. A call a subagent waits on is its bot's too.
@@ -756,7 +759,7 @@ fn ownerConv(id: number, work: Work[]): number = match work.filter(w => w.id == 
 fn heardNext(heard: string[], key: string, sig: string, now: number): string = markOf(heard, key) == "" ? `${key}0|${sig}` : (markSig(markOf(heard, key)) == sig ? markOf(heard, key) : `${key}${now}|${sig}`)
 fn sinceNext(since: string[], key: string, now: number): string = markOf(since, key) == "" ? `${key}${now}|` : markOf(since, key)
 fn workDoing(work: Work[], id: number, section: string): string = match work.filter(w => (w.id == id or w.parent == id) and w.section == section).at(0) { case some(w) => w.doing, case none => "" }
-fn botState(r: Row, scope: string, active: number, marks: string[], waits: number[], fails: number[], runs: number[]): string = waits.includes(r.id) ? "waiting" : (fails.includes(r.id) ? "failed" : ((r.id != active and markOf(marks, `${scope}|${r.id}|`) != "" and markSig(markOf(marks, `${scope}|${r.id}|`)) != phraseSig(r)) ? "new" : (runs.includes(r.id) ? "running" : "")))
+fn botState(r: Row, scope: string, active: number, marks: string[], waits: number[], fails: number[], runs: number[]): string = waits.includes(r.id) ? "waiting" : (fails.includes(r.id) ? "failed" : ((r.id != active and markOf(marks, `${scope}|${r.id}|`) != "" and markSig(markOf(marks, `${scope}|${r.id}|`)) != phraseSig(r) and not legacyRead(r, markOf(marks, `${scope}|${r.id}|`))) ? "new" : (runs.includes(r.id) ? "running" : "")))
 fn botTier(state: string, r: Row, opened: number): number = state == "waiting" ? 1 : (state == "failed" ? 2 : (state == "new" ? 3 : (state == "running" ? 4 : ((r.pinned and not r.archived) ? 5 : ((opened > 0 and not r.archived) ? 6 : 0)))))
 // Leave room between tiers for their time and position keys. Inside a tier: oldest wait, newest failure, newest
 // result, longest run, pin order, then latest opened.

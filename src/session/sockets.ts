@@ -31,6 +31,7 @@ const parseConnectionState = (value: unknown): SessionConnectionState | null => 
   if (state.draftPrincipal !== undefined && typeof state.draftPrincipal !== "string") return null;
   const base = {
     username: state.username,
+    ...(state.recoverDrafts === true ? { recoverDrafts: true as const } : {}),
     ...(state.identity === undefined ? {} : { identity: state.identity }),
     ...(state.draftPrincipal === undefined ? {} : { draftPrincipal: state.draftPrincipal }),
   };

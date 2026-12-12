@@ -71,7 +71,7 @@ const restoredShots = async (
         bytes: bytes.length,
       });
     } catch {
-      // A picture that cannot be stored is left out; the words still come back.
+      // The caller checks the count before acknowledging a recovered message.
     }
   }
   return shots;

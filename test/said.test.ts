@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { BOT_POST_KIND, PERSON_INPUT_KIND } from "../src/protocol.ts";
-import { entrySaid, lastSaidBack, plainText, SAID_CHARACTERS, saidLine } from "../src/said.ts";
+import {
+  entrySaid,
+  lastResult,
+  lastSaidBack,
+  plainText,
+  SAID_CHARACTERS,
+  saidLine,
+} from "../src/said.ts";
 
 // A chat's row shows "one line of the last message" (Grok Bot's roster, docs/research/grok-bot-reference.md): the
 // bot's own words, as a person reads them, never the Markdown that draws them.
@@ -74,6 +81,11 @@ describe("the last thing a bot said, as its row reads it", () => {
     ],
   ])("reads %j as %j", (markdown, plain) => {
     expect(plainText(markdown)).toBe(plain);
+  });
+
+  it("identifies the newest result when a bot repeats its answer", async () => {
+    const entries = [answer(8, "Done"), answer(4, "Done")];
+    expect(await lastResult(async () => entries.shift())).toEqual({ line: "Done", id: 8 });
   });
 
   it("is one line, cut with an ellipsis where a row could never show more", () => {
