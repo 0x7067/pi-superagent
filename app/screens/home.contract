@@ -1,5 +1,5 @@
 use BackBar, BotGlyph, BotMark, Icon, SidebarToggle, Stamp from "./parts.contract"
-use Bot, BotProfileOptions, Found, Hit, Live, Row, Time, Work, Workspace, elapsedShort, fadein, isRosterSheetView, markAt, markOf, needSince, routeView, scopePath, spaceLabel, turn, whenShort, Sched, routineWhen from "./shapes.contract"
+use Bot, BotProfileOptions, Found, Hit, Live, Row, Time, Work, Workspace, elapsedShort, fadein, isRosterSheetView, markAt, markOf, routeView, scopePath, spaceLabel, turn, whenShort, Sched, routineWhen from "./shapes.contract"
 
 shape WorkingBot
   bot: Bot
@@ -68,10 +68,11 @@ members App
   // (waiting on the person, then failed), Working (with its subagents folded under it), Scheduled (soonest first),
   // Pinned (pin order), Recent (new results first, then latest opened).
   derive roster = bots.filter(b => b.r.treeRoot == 0)
-  derive waitingBranches = bots.filter(b => b.r.treeRoot != 0 and (b.tier == 1 or b.tier == 2))
-  derive waitingRoots = waitingBranches.map(b => b.r.treeRoot)
-  derive needBots = sortBy(roster.filter(b => b.tier == 1 or b.tier == 2 or waitingRoots.includes(b.r.id)), b => b.rank)
-  derive needSet = needBots.map(b => b.r.id)
+  // Each tree contributes its most urgent actual conversation, so the row opens what it names.
+  derive urgent = sortBy(bots.filter(b => b.tier == 1 or b.tier == 2), b => b.rank)
+  derive urgentTrees = urgent.map(b => b.r.treeRoot == 0 ? b.r.id : b.r.treeRoot)
+  derive needBots = urgent.filter((b, i) => urgentTrees.indexOf(b.r.treeRoot == 0 ? b.r.id : b.r.treeRoot) == i)
+  derive needSet = urgentTrees
   derive workBots = sortBy(roster.filter(b => runIds.includes(b.r.id) and not needSet.includes(b.r.id)), b => markAt(markOf(since, `r|${b.r.id}|`)))
   derive hasWorkingBots = ownsActivity and workBots.length > 0
   resource workingSidebar = groupWorkingSidebar(scopeId, workBots, workingWork) when hasWorkingBots as shape WorkingSidebar else empty()
@@ -313,7 +314,7 @@ component HomeScreen
           if needBots.length > 0
             Section(title="Needs you", count=needBots.length, key="needs", big=big)
               for b, i in needBots key=b.r.id
-                BotRow(b=b, tag="row", claim=(b.tier <= 2 ? b.claim : "A fork needs you"), tone=b.tone, stamp=whenShort(b.state == "waiting" ? needSince(live.needs, sheetWork, b.r.id) : markAt(markOf(since, `f|${b.r.id}|`)), nowMs, time.utcOffset), first=(i == 0), big=big)
+                BotRow(b=b, tag="row", claim=b.claim, tone=b.tone, stamp=whenShort(b.state == "waiting" ? b.at : markAt(markOf(since, `f|${b.r.id}|`)), nowMs, time.utcOffset), first=(i == 0), big=big)
           if showWorkingSidebar
             Section(title="Working", count=workingSidebar.count, key="working", big=big)
               for group, i in workingSidebar.rows key=group.bot.r.id
@@ -523,8 +524,12 @@ component BotRow
           button press=setChatArchive(b.r.id, true) popovertarget=menu popovertargetaction="hide" min-height=(big ? 44 : 28) testId=`${items}-archive-${b.r.id}`
             text "Hide from lists"
         hr
-        button press=askChatDelete(b.r.id, b.r.title) destructive=true popovertarget=menu popovertargetaction="hide" min-height=(big ? 44 : 28) testId=`${items}-delete-${b.r.id}`
-          text "Delete"
+        for f in b.r.branches.slice(0, 1) key=f.id
+          link href=scopePath(scopeId, `/chat/${f.id}`) testId=`fork-dependency-${b.r.id}`
+            text `History used by ${f.title}`
+        if b.r.branches.length == 0
+          button press=askChatDelete(b.r.id, b.r.title) destructive=true popovertarget=menu popovertargetaction="hide" min-height=(big ? 44 : 28) testId=`${items}-delete-${b.r.id}`
+            text "Delete"
     else
       BotLine(b=b, tag=tag, claim=claim, tone=tone, stamp=stamp, first=first, big=big, selected=(wide and paneDest == "" and b.r.id == live.active), scope=scopeId)
     if b.r.branches.length > 0 and (tag == "az" or not filtering)

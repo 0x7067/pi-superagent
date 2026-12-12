@@ -199,7 +199,13 @@ export async function sayOnce(
     (await harness.commit(async (tx): Promise<SubmissionId | undefined> => {
       if ((await tx.submissionByRequest(conversation.id, requestId)) !== undefined)
         return undefined;
-      return conversation.submit(tx, { type: "input", content, whenBusy: "followUp", requestId });
+      return conversation.submit(tx, {
+        type: "input",
+        content,
+        whenBusy: "followUp",
+        onAbort: "keep",
+        requestId,
+      });
     }, context)) !== undefined
   );
 }

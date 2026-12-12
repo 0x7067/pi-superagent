@@ -350,6 +350,7 @@ shape Row
   kind: string
   title: string
   phrase: string
+  saidId: number
   // Its bot's newest run failed and no later run has started: it waits under Needs you with a red dot.
   failed: bool
   searchText: string
@@ -679,6 +680,8 @@ shape Live
   gapEnd: number
   queued: Queued[]
   responding: bool
+  generationId: number
+  unsentId: number
   runningTurn: number
   runningVerb: string
   liveText: string
@@ -742,9 +745,9 @@ fn markAt(m: string): number = match m.split("|").at(2) { case some(t) => (match
 fn markId(m: string): number = match m.split("|").at(1) { case some(t) => (match parseNumber(t) { case some(n) => n, case none => 0 }), case none => 0 }
 fn markSig(m: string): string = m.split("|").slice(3).join("|")
 // What a bot last said, as a mark compares it: a new line is a new result.
-fn phraseSig(p: string): string = `${p.length}:${p.slice(0, 20)}`
+fn phraseSig(r: Row): string = r.saidId > 0 ? `entry:${r.saidId}` : r.phrase
 // A waiting call as its bot's row claims it: a draft by what it would post, a question or a call by its sentence.
-fn needClaim(needs: Need[], id: number): string = match needs.filter(n => n.conversationId == id).at(0) { case some(n) => (n.draft ? `Draft · ${n.sentence}` : (n.sub == "Question" ? `Asks: ${n.sentence}` : n.sentence)), case none => "Waiting on you" }
+fn needClaim(needs: Need[], work: Work[], id: number): string = match needs.filter(n => ownerConv(n.conversationId, work) == id).at(0) { case some(n) => (n.draft ? `Draft · ${n.sentence}` : (n.sub == "Question" ? `Asks: ${n.sentence}` : n.sentence)), case none => "Waiting on you" }
 // The bot a unit of work is for: a subagent's is the bot that started it. A call a subagent waits on is its bot's too.
 fn ownerOf(w: Work): number = w.parent != 0 ? w.parent : w.id
 fn ownerConv(id: number, work: Work[]): number = match work.filter(w => w.id == id and w.parent != 0).at(0) { case some(w) => w.parent, case none => id }
@@ -753,18 +756,18 @@ fn ownerConv(id: number, work: Work[]): number = match work.filter(w => w.id == 
 fn heardNext(heard: string[], key: string, sig: string, now: number): string = markOf(heard, key) == "" ? `${key}0|${sig}` : (markSig(markOf(heard, key)) == sig ? markOf(heard, key) : `${key}${now}|${sig}`)
 fn sinceNext(since: string[], key: string, now: number): string = markOf(since, key) == "" ? `${key}${now}|` : markOf(since, key)
 fn workDoing(work: Work[], id: number, section: string): string = match work.filter(w => (w.id == id or w.parent == id) and w.section == section).at(0) { case some(w) => w.doing, case none => "" }
-fn botState(r: Row, scope: string, active: number, marks: string[], waits: number[], fails: number[], runs: number[]): string = waits.includes(r.id) ? "waiting" : (fails.includes(r.id) ? "failed" : ((r.id != active and markOf(marks, `${scope}|${r.id}|`) != "" and markSig(markOf(marks, `${scope}|${r.id}|`)) != phraseSig(r.phrase)) ? "new" : (runs.includes(r.id) ? "running" : "")))
+fn botState(r: Row, scope: string, active: number, marks: string[], waits: number[], fails: number[], runs: number[]): string = waits.includes(r.id) ? "waiting" : (fails.includes(r.id) ? "failed" : ((r.id != active and markOf(marks, `${scope}|${r.id}|`) != "" and markSig(markOf(marks, `${scope}|${r.id}|`)) != phraseSig(r)) ? "new" : (runs.includes(r.id) ? "running" : "")))
 fn botTier(state: string, r: Row, opened: number): number = state == "waiting" ? 1 : (state == "failed" ? 2 : (state == "new" ? 3 : (state == "running" ? 4 : ((r.pinned and not r.archived) ? 5 : ((opened > 0 and not r.archived) ? 6 : 0)))))
 // Leave room between tiers for their time and position keys. Inside a tier: oldest wait, newest failure, newest
 // result, longest run, pin order, then latest opened.
 fn botRank(tier: number, r: Row, i: number, waits: number[], since: string[], heardAt: number, opened: number): number = tier * 100000000000000 + (tier == 1 ? waits.indexOf(r.id) : (tier == 2 ? 0 - markAt(markOf(since, `f|${r.id}|`)) : (tier == 3 ? 0 - heardAt : (tier == 4 ? markAt(markOf(since, `r|${r.id}|`)) : (tier == 5 ? i : 0 - opened)))))
 // What a row claims: the waiting call; for a failure the bot's own last line, else why its run stopped; for a run what
 // it is doing; else its last line.
-fn botClaim(state: string, r: Row, needs: Need[], work: Work[]): string = state == "waiting" ? needClaim(needs, r.id) : (state == "failed" ? (r.failed ? "The last run failed" : (r.phrase != "" ? r.phrase : workDoing(work, r.id, "stuck"))) : ((state == "running" and workDoing(work, r.id, "working") != "") ? workDoing(work, r.id, "working") : r.phrase))
-fn botWith(r: Row, i: number, state: string, opened: number, heardAt: number, waits: number[], since: string[], needs: Need[], work: Work[], sched: Sched[]): Bot = Bot(r=r, state=state, tier=botTier(state, r, opened), rank=botRank(botTier(state, r, opened), r, i, waits, since, heardAt, opened), claim=botClaim(state, r, needs, work), tone=(state == "failed" ? "fail" : (state == "running" ? "run" : "")), at=heardAt, next=nextRun(r.id, work, sched), opened=opened)
+fn botClaim(state: string, r: Row, needs: Need[], work: Work[]): string = state == "waiting" ? needClaim(needs, work, r.id) : (state == "failed" ? (r.failed ? "The last run failed" : (r.phrase != "" ? r.phrase : workDoing(work, r.id, "stuck"))) : ((state == "running" and workDoing(work, r.id, "working") != "") ? workDoing(work, r.id, "working") : r.phrase))
+fn botWith(r: Row, i: number, state: string, opened: number, heardAt: number, waits: number[], since: string[], needs: Need[], work: Work[], sched: Sched[]): Bot = Bot(r=r, state=state, tier=botTier(state, r, opened), rank=botRank(botTier(state, r, opened), r, i, waits, since, heardAt, opened), claim=botClaim(state, r, needs, work), tone=(state == "failed" ? "fail" : (state == "running" ? "run" : "")), at=(state == "waiting" ? needSince(needs, work, r.id) : heardAt), next=nextRun(r.id, work, sched), opened=opened)
 fn botOf(r: Row, i: number, scope: string, active: number, marks: string[], heard: string[], since: string[], waits: number[], fails: number[], runs: number[], needs: Need[], work: Work[], sched: Sched[]): Bot = botWith(r, i, botState(r, scope, active, marks, waits, fails, runs), markAt(markOf(marks, `${scope}|${r.id}|`)), markAt(markOf(heard, `${scope}|${r.id}|`)), waits, since, needs, work, sched)
 // When a bot began to wait on the person: the earliest of its open calls' and forms' times (0 when none says).
-fn needSince(needs: Need[], work: Work[], id: number): number = match sortBy(needs.filter(n => n.at > 0 and ownerConv(n.conversationId, work) == id), n => n.at).at(0) { case some(n) => n.at, case none => 0 }
+fn needSince(needs: Need[], work: Work[], id: number): number = match needs.filter(n => ownerConv(n.conversationId, work) == id).at(0) { case some(n) => n.at, case none => 0 }
 // A time at a row's edge: within a day its time, within a week its weekday (and time, ahead), else its date.
 fn whenShort(at: number, now: number, offset: number): string = at == 0 ? "" : ((at - now < 86400000 and now - at < 86400000) ? formatTime(at, offset, "short") : ((at - now < 518400000 and now - at < 518400000) ? (at > now ? `${weekdayShort(at, offset)} ${formatTime(at, offset, "short")}` : weekdayShort(at, offset)) : formatDate(at, offset, "month-day")))
 // A routine's time as a row shows it: its days and time for one on chosen days (`9:00` every day, `Weekdays 8:00`,

@@ -8,6 +8,8 @@ import { quotedReply } from "../src/client/quote.ts";
 import { promptContent } from "../src/protocol.ts";
 import { rowFailed } from "../src/row-failure.ts";
 import { DeliverScheduledInstruction } from "../src/schedule.ts";
+import { admitHumanInput } from "../src/human-input.ts";
+import { nextReturn, acknowledgeReturn } from "../src/returned.ts";
 import { stopChatTurn } from "../src/session/stop.ts";
 import { Subagents } from "../src/subagents.ts";
 import { PNG_IMAGE } from "./images.ts";
@@ -91,15 +93,18 @@ describe("Stop a working bot from its chat", () => {
       await child.submit({ type: "input", content: "Check the deploy" }, context);
       await entered.promise;
       const images = [{ type: "image/png" as const, data: PNG_IMAGE }];
-      await root.submit(
-        {
-          type: "input",
-          content: promptContent("[kim]\nPlease look", images),
-          whenBusy: "followUp",
-          requestId: "person-1",
-        },
-        context,
-      );
+      const submit = (person: string, text: string) =>
+        admitHumanInput(
+          harness,
+          root,
+          { requestId: person, content: promptContent("[kim]\n" + text, images) },
+          person,
+          context,
+          "kim",
+          person,
+        );
+      const kim = await submit("kim", "Please look");
+      await submit("lee", "My message");
       await root.submit(
         {
           type: "input",
@@ -119,9 +124,20 @@ describe("Stop a working bot from its chat", () => {
         context,
       );
 
-      const returned = await stopChatTurn(harness, root.id);
-
-      expect(returned).toEqual([{ text: "Please look", images }]);
+      const taskId = (await harness.snapshot(LiveDoc, root.id, context))!.run!.taskId;
+      await expect(stopChatTurn(harness, root.id, taskId + 1)).rejects.toThrow("already ended");
+      expect(await nextReturn(harness, root.id, "kim")).toBeUndefined();
+      await stopChatTurn(harness, root.id, taskId);
+      expect(await nextReturn(harness, root.id, "kim")).toEqual({
+        id: kim.id,
+        text: "Please look",
+        images,
+      });
+      await expect(stopChatTurn(harness, root.id, taskId)).rejects.toThrow("already ended");
+      expect((await nextReturn(harness, root.id, "kim"))?.text).toBe("Please look");
+      await harness.commit((tx) => acknowledgeReturn(tx, root.id, "kim", kim.id), context);
+      expect(await nextReturn(harness, root.id, "kim")).toBeUndefined();
+      expect((await nextReturn(harness, root.id, "lee"))?.text).toBe("My message");
       const live = await harness.snapshot(LiveDoc, root.id, context);
       expect(live?.runFailure?.reason).toBe("aborted");
       expect(rowFailed(live)).toBe(false);

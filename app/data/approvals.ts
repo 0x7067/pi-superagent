@@ -158,7 +158,10 @@ export const approvalView = (
 ): Pick<Result<"follow">, "needs" | "decisions" | "forms"> => {
   const parked = parkedApprovals(activity).sort((a, b) => a.id - b.id);
   return {
-    needs: needsOf(parked, forms),
+    needs: needsOf(parked, forms).sort(
+      (a, b) =>
+        (a.at || Infinity) - (b.at || Infinity) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
+    ),
     decisions: decisionsOf(activeId, parked),
     forms: forms.map((form) => ({
       id: form.id,

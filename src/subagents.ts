@@ -325,7 +325,10 @@ export async function wake(
   context: CallContext,
 ): Promise<void> {
   const main = await api.conversation(to, context);
-  await main?.submit({ type: "input", content: report, whenBusy: "followUp", requestId }, context);
+  await main?.submit(
+    { type: "input", content: report, whenBusy: "followUp", onAbort: "keep", requestId },
+    context,
+  );
 }
 
 /** The end of a conversation's transcript: what the assistant said and which tools it called, oldest first. */

@@ -85,6 +85,7 @@ export const conversationRows = (
       branches: [],
       title: MAIN_BOT_NAME,
       phrase,
+      saidId: main.saidId ?? 0,
       failed: main.failed === true,
       searchText: `${MAIN_BOT_NAME} main chat bot ${phrase}`.toLowerCase(),
       manageable: false,
@@ -119,6 +120,7 @@ export const conversationRows = (
       branches: [],
       title,
       phrase,
+      saidId: chat.saidId ?? 0,
       failed: chat.failed === true,
       searchText: `${title} ${chat.label ?? ""} ${phrase} chat bot`.toLowerCase(),
       // The four things a person may do to a chat of their own reach this row and no other: the main chat and a fork
@@ -145,6 +147,7 @@ export const conversationRows = (
       branches: [],
       title,
       phrase,
+      saidId: conversation.saidId ?? 0,
       failed: conversation.failed === true,
       searchText: `${title} ${phrase}`.toLowerCase(),
       manageable: false,

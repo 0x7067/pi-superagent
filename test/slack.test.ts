@@ -116,7 +116,7 @@ const textOf = (message: Message): string =>
  * A workspace with the Slack app set up: its signing secret sealed, its bot token connected, a chat named Research, and
  * a model that answers each message by quoting its last line, or reacts in Slack through `http_request` when asked to.
  */
-async function openWorkspace() {
+async function openWorkspace(loseReceipt = false) {
   /** Every request the model was given, prompt and messages, in order. */
   const prompts: string[] = [];
   /** What Slack answers each post with, in turn; `{ok: true}` once these run out. */
@@ -183,6 +183,7 @@ async function openWorkspace() {
         authorization: request.headers.get("authorization"),
         body: (await request.json()) as Record<string, unknown>,
       });
+      if (loseReceipt) throw new Error("Lost acknowledgement");
       return slackAnswers.shift() ?? Response.json({ ok: true, ts: "1800000001.000100" });
     },
   });
@@ -656,6 +657,24 @@ describe("a bot in Slack", () => {
     await world.harness.close(context);
   });
 
+  it("keeps uncertain Slack acceptance visible without resending", async () => {
+    const world = await openWorkspace(true);
+    try {
+      await world.receive(await signed(mention("EvLost", "1800000250.000650", "busy channel")));
+      const task = await replyTask(world.harness);
+      await drain(world.harness);
+      world.advance(60000);
+      await drain(world.harness);
+      expect(world.posted).toHaveLength(1);
+      expect((await world.harness.getTask(task, context))?.state).toMatchObject({
+        status: "terminal",
+        outcome: { status: "failed", error: { message: expect.stringContaining("unconfirmed") } },
+      });
+    } finally {
+      await world.harness.close(context);
+    }
+  });
+
   it("still posts the next reply when Slack refuses one", async () => {
     const world = await openWorkspace();
     world.slackAnswers.push(Response.json({ ok: false, error: "msg_too_long" }));
@@ -663,7 +682,7 @@ describe("a bot in Slack", () => {
       await world.receive(await signed(mention("Ev57", "1800000270.000670", "two reports please")));
       const reply = await replyTask(world.harness);
       const settled = await world.harness.waitForTask(reply, context);
-      expect(settled.state.outcome.status).toBe("completed");
+      expect(settled.state.outcome.status).toBe("failed");
       expect(world.posted.map(({ body }) => body.markdown_text)).toEqual([
         `First. ${"a".repeat(7_000)}`,
         `Second. ${"b".repeat(7_000)}`,

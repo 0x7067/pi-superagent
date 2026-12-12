@@ -371,6 +371,7 @@ export const DeliverScheduledInstruction = defineTask<
               content: formatScheduledInstruction(task.input) + workflowNote(task.input, ran),
               requestId: task.input.id,
               whenBusy: "followUp",
+              onAbort: "keep",
             },
             task.state.checkpoint,
             context,

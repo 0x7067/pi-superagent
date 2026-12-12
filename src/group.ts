@@ -120,6 +120,7 @@ async function relay(
         // own chat shows neither it nor the turn it starts (src/client/session-state.ts).
         entry: { kind: GROUP_RELAY_KIND, data: { group: group.id, hop, from, text } },
         whenBusy: "followUp",
+        onAbort: "keep",
         requestId: relayId(hop, group.id, entry, member),
       },
       context,

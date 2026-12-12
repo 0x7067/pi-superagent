@@ -53,7 +53,13 @@ export const stop: Feature = {
         docs: Record<string, unknown>;
       };
       const returned = returnedFrom(current.docs);
-      send(socket, { ...result, ok: true, returned });
+      send(socket, { ...result, ok: true, returned: [] });
+      if (returned[0])
+        send(socket, {
+          type: "conversation.unsent",
+          conversationId: command.conversationId,
+          message: { id: 1, ...returned[0] },
+        });
       send(socket, {
         type: "conversation.view",
         conversationId: command.conversationId,

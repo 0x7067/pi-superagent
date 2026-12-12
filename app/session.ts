@@ -412,6 +412,8 @@ export function sessionSources(origin: string, build: string) {
       retryMs: retryDelay(runtime.failures),
       error: state.error ?? "",
       active: activeId,
+      generationId: active?.generationId ?? 0,
+      unsentId: state.unsent?.conversationId === activeId ? (state.unsent.message?.id ?? 0) : 0,
       primaryBot: state.primaryBot,
       loaded: active !== undefined,
       ...transcriptView(active, runtime.username),
@@ -573,9 +575,11 @@ export function sessionSources(origin: string, build: string) {
         return (
           runtime && {
             submit: (message) => submitMessage(runtime, message),
-            stop: (conversationId) =>
+            unsent: runtime.state.unsent,
+            stop: (conversationId, taskId) =>
               runtime.acknowledgements.request({
                 type: "conversation.stop",
+                taskId,
                 conversationId,
               }),
             isSubmitting: () => runtime.outbox.has("prompt.submit"),

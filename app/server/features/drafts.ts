@@ -66,6 +66,8 @@ export const draftsFeature: Feature = {
   commands: {
     "draft.save"(socket, command, result) {
       saveDraft(socket, command.draft);
+      if (command.recovered)
+        send(socket, { type: "conversation.unsent", conversationId: command.draft.conversationId });
       send(socket, { ...result, ok: true });
     },
     "draft.clear"(socket, command, result) {

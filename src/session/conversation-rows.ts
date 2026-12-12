@@ -21,7 +21,7 @@ import {
 } from "../person-chat.ts";
 import type { ConversationSummary } from "../protocol.ts";
 import { chatFailed, FailedRows } from "../row-failure.ts";
-import { entrySaid, lastSaidBack } from "../said.ts";
+import { entrySaid, lastResult } from "../said.ts";
 import { CONVERSATION_PAGE_SIZE, type SessionHost } from "./host.ts";
 
 // A bot's latest words are seldom more than one turn of work behind its last entry.
@@ -46,7 +46,7 @@ function summary({
   readonly record: ConversationRecord;
   readonly chat?: PersonChatValue;
   readonly forkTitle?: string;
-  readonly said?: string;
+  readonly said?: { line: string; id?: number };
   readonly failed?: boolean;
 }): ConversationSummary {
   const { id, parent, owner } = record;
@@ -64,7 +64,7 @@ function summary({
     ...(chat?.label === undefined ? {} : { label: chat.label }),
     ...(chat?.archived === true ? { archived: true as const } : {}),
     ...(chat?.pinnedAt === undefined ? {} : { pinnedAt: chat.pinnedAt }),
-    ...(said === undefined || said === "" ? {} : { said }),
+    ...(said === undefined ? {} : { said: said.line, saidId: said.id }),
     ...(failed === undefined ? {} : { failed }),
   };
 }
@@ -109,7 +109,7 @@ export class ConversationRows {
       const forkTitle = forkTitles[String(record.id)];
       // Task-owned conversations still carry the links Activity needs. Only visible rows get a line and failed state.
       const shown = hasRow(record.id, chat, forkTitle);
-      const said = shown ? await this.#lastSaid(record.id) : "";
+      const said = shown ? await this.#lastSaid(record.id) : undefined;
       const failed =
         shown &&
         (await this.#chatFailed(await harness.snapshot(LiveDoc, record.id, BACKGROUND_CONTEXT)));
@@ -165,7 +165,7 @@ export class ConversationRows {
     if (!hasRow(id, chat, forkTitle)) return;
     const said = await this.#lastSaid(id);
     // An explicit false clears a previously failed row. An absent status leaves the client’s status alone.
-    if (said === "" && failed === undefined) return;
+    if (said === undefined && failed === undefined) return;
     publish(summary({ record, chat, forkTitle, said, failed }));
   }
 
@@ -175,12 +175,12 @@ export class ConversationRows {
     );
   }
 
-  #lastSaid(conversationId: ConversationId): Promise<string> {
+  #lastSaid(conversationId: ConversationId) {
     return this.#options.host.harness.commit(async (tx) => {
       let page: Page<EntryRecord, Cursor> | undefined;
       let index = 0;
       let read = 0;
-      return lastSaidBack(async () => {
+      return lastResult(async () => {
         if (page === undefined || index === page.items.length) {
           if (read >= SAID_SCAN_LIMIT || (page !== undefined && page.next === undefined))
             return undefined;

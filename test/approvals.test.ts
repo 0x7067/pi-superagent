@@ -39,6 +39,8 @@ import {
 } from "../src/approvals.ts";
 import { admitPageMessage, type LibraryItem } from "../src/pages.ts";
 import { approvalDecided } from "../src/approval-protocol.ts";
+import { admitHumanInput } from "../src/human-input.ts";
+import { admitDemonstration } from "../src/teach.ts";
 import { admitPrompt, personOfTurn } from "../src/prompt-identity.ts";
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare";
 import { createAgent } from "../src/chat.ts";
@@ -288,6 +290,47 @@ async function decisions(harness: Harness, root: Conversation) {
 const comment: Call = { name: "bash", args: { command: COMMENT } };
 
 describe("approvals", () => {
+  it("a demonstration replay preserves its decision and a fresh human input closes only the previous decision", async () => {
+    const ran: Ran = [];
+    const { harness, root } = await open(new MemoryStorage(), { at: NOW }, comment, ran);
+    try {
+      const demo = () =>
+        admitDemonstration(
+          { harness, conversation: root, computer: undefined },
+          {
+            author: "Alice",
+            identity: PERSON,
+            description: "test",
+            demonstration: { startedAt: NOW, endedAt: NOW + 1000, steps: [], frames: [] },
+          },
+          context,
+        );
+      await demo();
+      const first = await parkedIn(harness, root);
+      await demo();
+      const cards = () => harness.commit((tx) => parkedApprovals(tx, root.id), context);
+      expect(await cards()).toEqual(first);
+      const send = () =>
+        admitHumanInput(
+          harness,
+          root,
+          { content: "[Alice]\nnew request", requestId: "new" },
+          PERSON,
+          context,
+          "Alice",
+          PERSON,
+        );
+      await send();
+      const next = await parkedIn(harness, root);
+      expect(next[0]!.taskId).not.toBe(first[0]!.taskId);
+      await send();
+      expect(await cards()).toEqual(next);
+      expect(ran).toEqual([]);
+    } finally {
+      await harness.close(context);
+    }
+  });
+
   it("parks a person's outward call with no deadline, and Allow once runs it exactly once", async () => {
     const clock: Clock = { at: NOW };
     const ran: Ran = [];

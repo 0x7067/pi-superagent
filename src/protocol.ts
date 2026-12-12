@@ -366,6 +366,7 @@ export interface ConversationSummary {
    * name. Absent while it has said nothing, and on a conversation no row shows.
    */
   readonly said?: string;
+  readonly saidId?: number;
   /**
    * Whether the bot's newest run failed and no later run has started (src/row-failure.ts): its row waits under Needs
    * you. The list sends it only when true; a row change sends it only when it turns, and a client keeps the last one it
@@ -577,6 +578,7 @@ export type ClientCommand =
        * come back unsent. Routines, schedules and triggers are left alone.
        */
       readonly type: "conversation.stop";
+      readonly taskId: number;
       readonly requestId: string;
       readonly conversationId: number;
     }
@@ -651,6 +653,7 @@ export type ClientCommand =
        * the client; the empty draft is a save like any other, and `draft.clear` is the one that removes it.
        */
       readonly type: "draft.save";
+      readonly recovered?: number;
       readonly requestId: string;
       readonly draft: Draft;
     }
@@ -759,10 +762,16 @@ export type ServerEvent =
       readonly library: readonly LibraryItemSummary[];
     }
   | {
-      /** The Secure Forms waiting for a person, after one was asked for, answered or withdrawn. */
-      readonly type: "session.forms";
-      readonly forms: readonly SecureFormSummary[];
+      /** The first withdrawn message for this person and chat, until a draft save acknowledges it. */
+      readonly type: "conversation.unsent";
+      readonly conversationId: number;
+      readonly message?: {
+        readonly id: number;
+        readonly text: string;
+        readonly images: readonly ImagePart[];
+      };
     }
+  | { readonly type: "session.forms"; readonly forms: readonly SecureFormSummary[] }
   | {
       readonly type: "conversation.created";
       readonly conversation: ConversationSummary;
@@ -1123,6 +1132,7 @@ const parseConversationSummary = (value: unknown): ConversationSummary => {
   if (value.said !== undefined) {
     if (typeof value.said !== "string") throw new Error("Conversation said is invalid");
     if (value.said !== "") summary.said = value.said;
+    if (value.saidId !== undefined) summary.saidId = requireId(value.saidId, "saidId");
   }
   if (value.failed !== undefined) {
     if (typeof value.failed !== "boolean") throw new Error("Conversation failed is invalid");
@@ -1426,6 +1436,7 @@ export function parseClientCommand(message: string): ClientCommand {
     }
     case "conversation.stop":
       return {
+        taskId: requireId(value.taskId, "taskId"),
         type: value.type,
         requestId,
         conversationId: requireId(value.conversationId, "conversationId"),
@@ -1564,7 +1575,14 @@ export function parseClientCommand(message: string): ClientCommand {
       return { type: value.type, requestId, itemId: value.itemId };
     }
     case "draft.save":
-      return { type: value.type, requestId, draft: requireDraft(value.draft) };
+      return {
+        type: value.type,
+        requestId,
+        ...(value.recovered === undefined
+          ? {}
+          : { recovered: requireId(value.recovered, "recovered") }),
+        draft: requireDraft(value.draft),
+      };
     case "draft.clear":
       return {
         type: value.type,
@@ -1829,6 +1847,17 @@ export function parseServerEventEnvelope(message: string): ServerEvent {
       return { type: value.type, spend: parseSpend(value.spend) };
     case "session.library":
       return { type: value.type, library: parseLibrary(value.library) };
+    case "conversation.unsent": {
+      const conversationId = requireId(value.conversationId, "conversationId");
+      if (value.message === undefined) return { type: value.type, conversationId };
+      const submission = isRecord(value.message) ? value.message.id : undefined;
+      if (!isReturnedMessage(value.message)) throw new Error("Invalid unsent message");
+      return {
+        type: value.type,
+        conversationId,
+        message: { ...value.message, id: requireId(submission, "id") },
+      };
+    }
     case "session.forms":
       return { type: value.type, forms: parseForms(value.forms) };
     case "conversation.created":
