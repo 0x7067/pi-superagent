@@ -36,7 +36,7 @@ members App
   // chips yield before the name is cut.
   derive chipsOn = not wide
   derive pillWidth = min(156, 50 + 9 * botName(live.active, allRows).length)
-  derive chipRoom = floor((viewport.width - 24 - 51 - pillWidth - 8 - (live.active == mainId ? 0 : 52)) / 52)
+  derive chipRoom = floor((viewport.width - 24 - 64 - pillWidth - 8 - (live.active == mainId ? 0 : 52)) / 52)
   derive slots = min(3 + max(0, floor((viewport.width - 390) / 52)), max(1, live.active == mainId ? chipRoom : chipRoom + 1))
   derive ranked = sortBy(bots.filter(b => b.tier > 0 and b.r.id != mainId), b => b.rank)
   derive topChips = ranked.slice(0, slots).map(b => b.r.id)
@@ -139,7 +139,7 @@ component ChipBar
     runLine: string
     toggleDetails: action
   view
-    column flex-shrink=0 gap=2 padding="6px 0 4px" background-color="surface.page" testId="chip-bar"
+    column flex-shrink=0 gap=2 padding="5px 0 4px" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" background-color="surface.page" testId="chip-bar"
       row align-items="center" gap=8 padding="0 12px" min-height=44
         row align-items="center" gap=8 flex=1 min-width=0 overflow="hidden" role="tablist" aria-label="Bots"
           for b in pageBots key=b.r.id
@@ -150,8 +150,8 @@ component ChipBar
               Chip(b=b, open=(b.r.id == live.active), shown=panelShown, choose=openChip(b.r.id), details=toggleDetails)
         if lost
           LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
-        button press=openAll("") appearance="none" position="relative" flex-shrink=0 height=44 min-width=44 padding="0 14px" border-radius="radius.pill" background-color="surface.chip" font-size=15 font-weight=500 color="text.primary" aria-label=(moreCount > 0 ? `All bots, ${moreCount} more need a look` : "All bots") testId="all-chip"
-          text "All"
+        button press=openAll("") appearance="none" position="relative" flex-shrink=0 height=44 min-width=44 width=64 padding=0 border-radius="radius.card" background-color="surface.selected" font-size=15 font-weight=600 color="signal.wait" aria-label=(moreCount > 0 ? `Menu, ${moreCount} more bots need a look` : "Menu") testId="all-chip"
+          text "Menu"
           if moreCount > 0
             text `+${moreCount}` position="absolute" top=-5 right=-6 min-width=18 height=18 box-sizing="border-box" padding="0 5px" border-radius="radius.pill" border-width=2 border-style="solid" border-color="surface.page" background-color=moreTone color="surface.page" font-size=10 font-weight=700 line-height="14px" text-align="center" font-variant-numeric="tabular-nums" testId="all-count"
       if runLine != ""

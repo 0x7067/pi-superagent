@@ -110,6 +110,8 @@ component App
     availableDecisions
     azBots
     back
+    leaveSheet
+    clearSearch
     blurMessage
     botHooks
     botLibrary

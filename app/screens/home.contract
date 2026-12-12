@@ -105,7 +105,7 @@ members App
     openWorkspaceSheet("/machine")
   // The settings list, from the gear: a sheet of its own at full height on a phone, the detail column on a wide window.
   // On a wide window the settings and every bot from A to Z are the sidebar's own destinations: one takes the other's
-  // place rather than stacking on it, so the sidebar's highlight says where the person is and no Back is needed.
+  // place rather than stacking on it, so one step returns to the chat.
   derive paneDest = wide and (routeView(top(nav).name) == "settings" or routeView(top(nav).name) == "bots") ? routeView(top(nav).name) : ""
   action openSettings
     if not wide
@@ -140,6 +140,7 @@ component HomeScreen
   inject
     azBots: Bot[]
     allRows: Row[]
+    clearSearch: action
     connectionLabel: string
     disconnectDevice: action
     editSearch: action
@@ -202,7 +203,7 @@ component HomeScreen
     workspaceOpenedPending: bool
   derive big = sheet or phone
   view
-    // The workspace's name opens the switcher; a new bot and the settings at the trailing edge, quiet.
+    // The workspace's name opens the switcher; compose stays beside it, with a gear on the phone.
     header position="relative" display="flex" align-items="center" gap=2 padding=(big ? "14px 10px 4px 16px" : "12px 8px 6px 12px") border-bottom-width=0 background-color=(sheet ? "surface.page" : "surface.sidebar") testId="sidebar-header"
       if sheet and onWeb
         button press=toggleSheetTall pan=grabMoved panrelease=grabReleased appearance="none" position="absolute" top=0 left="50%" margin-left=-44 width=88 height=20 padding=0 display="flex" align-items="flex-start" justify-content="center" touch-action="none" aria-label=(shortView ? "Close" : sheetTall ? "Half height" : "Full height") aria-expanded=sheetTall testId="sheet-grabber"
@@ -210,22 +211,22 @@ component HomeScreen
       if wideWeb and not sheet
         SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
       row flex=1 min-width=0
-        button press=retrySpaces popovertarget="workspace-menu" appearance="none" display="flex" align-items="center" gap=4 max-width="100%" min-height=(big ? 44 : 34) padding=(big ? "0 6px 0 0" : "0 6px") border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`Workspace: ${big ? repoShort : repoName}` testId="header-title"
+        button press=retrySpaces popovertarget="workspace-menu" appearance="none" display="flex" align-items="center" gap=4 max-width=(big ? "100%" : "min(100%, 200px)") min-height=(big ? 44 : 34) padding=(big ? "0 6px 0 0" : "0 6px") border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`Workspace: ${big ? repoShort : repoName}` testId="header-title"
           :hover
             background-color="surface.hover"
           text (big ? repoShort : repoName) font-size=(big ? 24 : 16) font-weight=(big ? 700 : 600) letter-spacing=(big ? "-0.02em" : "-0.01em") line-clamp=1 min-width=0 role="heading" aria-level=1 testId="repo-name"
           row flex-shrink=0 color="text.tertiary" padding-top=(big ? 3 : 1)
             Icon(kind="chevron-down", size=(big ? 13 : 11))
-      button press=newBot(false) disabled=(live.status != "live" or madePending) appearance="none" width=(big ? 44 : 30) height=(big ? 44 : 30) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color=(live.status != "live" ? "text.tertiary" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label="New bot" testId="new-bot"
+      button press=newBot(false) disabled=(live.status != "live" or madePending) appearance="none" width=(big ? 44 : 32) height=(big ? 44 : 32) padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" background-color=(live.status != "live" or madePending ? "surface.chip" : "fill.accent") color=(live.status != "live" or madePending ? "text.tertiary" : "ink.on-accent") transition="background-color 140ms ease, color 140ms ease" aria-label="New bot" testId="new-bot"
         :hover
-          background-color="surface.hover"
-          color="text.primary"
+          background-color="fill.accent-hover"
         Icon(kind="compose", size=(big ? 20 : 16))
-      button press=openSettings appearance="none" aria-current=(paneDest == "settings" ? "page" : "false") background-color=(paneDest == "settings" ? "surface.selected" : "transparent") width=(big ? 44 : 30) height=(big ? 44 : 30) padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Settings" testId="settings-button"
-        :hover
-          background-color="surface.hover"
-          color="text.primary"
-        Icon(kind="gear", size=(big ? 20 : 16))
+      if big
+        button press=openSettings appearance="none" aria-current=(paneDest == "settings" ? "page" : "false") background-color=(paneDest == "settings" ? "surface.selected" : "transparent") width=44 height=44 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Settings" testId="settings-button"
+          :hover
+            background-color="surface.hover"
+            color="text.primary"
+          Icon(kind="gear", size=20)
     // Every workspace of the person's, the repository's first and marked as the team's, the open one checked, and a new
     // one: where a person switches.
     column id="workspace-menu" popover="auto" role="menu" aria-label="Workspaces"
@@ -253,24 +254,40 @@ component HomeScreen
         hr
         button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-disconnect"
           text "Disconnect device"
-    // Search is a filled field with no frame of its own: bots by name and line, and messages across the workspace.
+    // Search stays above the roster. Clearing it restores the sections in place.
     row padding=(big ? "4px 16px 10px" : "2px 12px 12px") background-color=(sheet ? "surface.page" : "surface.sidebar")
-      row position="relative" width="100%" align-items="center" border-radius=(big ? "radius.card" : "radius.control") background-color="surface.chip"
+      row position="relative" width="100%" align-items="center" border-radius=(big ? "radius.card" : "radius.control") background-color="surface.card" box-shadow="shadow.low"
         row position="absolute" left=(big ? 10 : 9) pointer-events="none" color="text.tertiary" align-items="center" justify-content="center" aria-hidden=true
           Icon(kind="search", size=(big ? 16 : 13))
-        input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search bots and messages" aria-label="Search bots and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(big ? 44 : 34) padding=(big ? "0 12px 0 34px" : (wide and searchDraft == "" ? "0 40px 0 29px" : "0 10px 0 29px")) border-radius=(big ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="transparent" background-color="transparent" color="text.primary" font-size=(big ? 17 : 13) outline="none" testId="search-input"
+        input type="search" appearance="none" id="search-input" value=searchDraft input=editSearch submit=runSearch placeholder="Search bots and messages" aria-label="Search bots and messages" enterkeyhint="search" box-sizing="border-box" width="100%" min-height=(big ? 44 : 34) padding=(big ? "0 44px 0 34px" : "0 36px 0 29px") border-radius=(big ? "radius.card" : "radius.control") border-width=2 border-style="solid" border-color="line.hair" background-color="transparent" color="text.primary" font-size=(big ? 17 : 14) outline="none" testId="search-input"
           ::placeholder
             color="text.tertiary"
           :focus-visible
             border-color="focus.ring"
         if wide and onWeb and not sheet and searchDraft == ""
           text "⌘K" position="absolute" right=10 pointer-events="none" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
+        if searchDraft != ""
+          button press=clearSearch appearance="none" position="absolute" right=0 width=(big ? 44 : 34) height=(big ? 44 : 34) display="flex" align-items="center" justify-content="center" padding=0 color="text.secondary" aria-label="Clear search" testId="clear-search"
+            Icon(kind="x", size=14)
     if lost and not sheet and (not wide or not sidebarHidden)
       LostBanner(label=connectionLabel, retry=retryNow, ident="")
     // The list keeps the scrollbar's room whether or not it scrolls, so a section that makes it taller never costs
     // width and reflows the rows sideways; hosts with overlay scrollbars (macOS, iOS) draw none and lose no space.
     scroll id="home-scroll" overflow-y="scroll" flex=1 min-height=0 padding=(big ? "0 0 28px" : "0 8px 16px") background-color=(sheet ? "surface.page" : "surface.sidebar")
-      column gap=(big ? 18 : 14)
+      if not big and searchTerm.length < 2
+        column role="navigation" aria-label="Workspace" gap=2 padding="0 0 10px" margin-bottom=12 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="destinations"
+          if azBots.length > 1
+            NavRow(icon="chat", label="All bots", detail=`${azBots.length}`, press=openBots, selected=(paneDest == "bots"), ident="all-bots")
+          NavRow(icon="clock", label="Activity", detail=(sheetScheduled.length > 0 ? `${sheetScheduled.length} scheduled` : ""), press=openActivity, selected=false, ident="nav-activity")
+          NavRow(icon="book", label="Library", detail="", press=openLibrary, selected=false, ident="nav-library")
+          if live.computerUrl != ""
+            link href=live.computerUrl target="_blank" display="flex" align-items="center" gap=10 min-height=32 padding="0 10px" border-radius="radius.row" color="text.secondary" testId="nav-screen"
+              :hover
+                background-color="surface.hover"
+              Icon(kind="monitor", size=16)
+              text "Screen" flex=1 font-size=14 font-weight=500
+              Icon(kind="external", size=12)
+      column gap=(big ? 18 : 16)
         if searchTerm.length >= 2
           column gap=4 padding=(big ? "0 16px" : "0 4px") testId="search-results"
             row align-items="center" justify-content="space-between" padding="0 0 4px"
@@ -338,34 +355,18 @@ component HomeScreen
             Section(title="Recent", count=0, key="recent", big=big)
               for b, i in recentBots key=b.r.id
                 BotRow(b=b, tag="row", claim=(b.state == "new" ? b.r.phrase : ""), tone="", stamp=whenShort(max(b.at, b.opened), nowMs, time.utcOffset), first=(i == 0), big=big)
-    // The places a person goes, held in view below the list however long it grows, and below what waits for them:
-    // not settings, so not behind the gear. A phone's sheet puts them in one row, so the list keeps its room.
-    if searchTerm.length < 2
-      column flex-shrink=0 padding="6px 8px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color=(sheet ? "surface.page" : "surface.sidebar") testId="destinations"
-        if big
-          row gap=4
-            if azBots.length > 1
-              NavTile(icon="chat", label="All bots", press=openBots, href="", ident="all-bots")
-            NavTile(icon="clock", label="Activity", press=openActivity, href="", ident="nav-activity")
-            NavTile(icon="book", label="Library", press=openLibrary, href="", ident="nav-library")
-            if live.computerUrl != ""
-              NavTile(icon="monitor", label="Screen", press=openLibrary, href=live.computerUrl, ident="nav-screen")
-        else
-          // With one bot the list already shows it: All bots would only name it twice.
+    if big and searchTerm.length < 2
+      column flex-shrink=0 padding="6px 8px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="surface.page" testId="destinations"
+        row gap=4
           if azBots.length > 1
-            button press=openBots appearance="none" aria-current=(paneDest == "bots" ? "page" : "false") background-color=(paneDest == "bots" ? "surface.selected" : "transparent") box-sizing="border-box" display="flex" align-items="center" gap=6 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId="all-bots"
-              :hover
-                background-color="surface.hover"
-              text "All bots" font-size=(big ? 17 : 13) font-weight=600
-              text `${azBots.length}` font-size=(big ? 15 : 12) color="text.tertiary" font-variant-numeric="tabular-nums" testId="all-bots-count"
-              row flex=1
-              row color="text.tertiary"
-                Icon(kind="chevron-right", size=(big ? 13 : 11))
-          NavRow(icon="clock", label="Activity", detail=(sheetScheduled.length > 0 ? `${sheetScheduled.length} scheduled` : ""), press=openActivity, href="", big=big, ident="nav-activity")
-          NavRow(icon="book", label="Library", detail="", press=openLibrary, href="", big=big, ident="nav-library")
-          // The workspace's computer: its live browser screen, where a person watches the bots or takes over.
+            NavTile(icon="chat", label="All bots", press=openBots, href="", ident="all-bots")
+          NavTile(icon="clock", label="Activity", press=openActivity, href="", ident="nav-activity")
+          NavTile(icon="book", label="Library", press=openLibrary, href="", ident="nav-library")
           if live.computerUrl != ""
-            NavRow(icon="monitor", label="Screen", detail="", press=openLibrary, href=live.computerUrl, big=big, ident="nav-screen")
+            NavTile(icon="monitor", label="Screen", press=openLibrary, href=live.computerUrl, ident="nav-screen")
+    if not big
+      column flex-shrink=0 padding="8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="surface.sidebar"
+        NavRow(icon="gear", label="Settings", detail="", press=openSettings, selected=(paneDest == "settings"), ident="settings-button")
 
 // A destination on a phone's sheet: its icon over its name, an equal share of the row each.
 component NavTile
@@ -391,38 +392,23 @@ component NavTile
           Icon(kind=icon, size=19)
         text label font-size=12 line-clamp=1
 
-// A destination at the foot of the list: its icon, its name, a quiet count, and a chevron, or an arrow for a page that
-// opens outside the app.
+// A workspace destination in the desktop sidebar.
 component NavRow
   props
     icon: string
     label: string
     detail: string
     press: action
-    href: string
-    big: bool
+    selected: bool
     ident: string
   view
-    if href != ""
-      link href=href target="_blank" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId=ident
-        :hover
-          background-color="surface.hover"
-        row width=(big ? 22 : 16) flex-shrink=0 justify-content="center" color="text.secondary"
-          Icon(kind=icon, size=(big ? 17 : 13))
-        text label flex=1 font-size=(big ? 17 : 13)
-        row color="text.tertiary"
-          Icon(kind="external", size=(big ? 12 : 10))
-    else
-      button press=press appearance="none" box-sizing="border-box" display="flex" align-items="center" gap=10 width="100%" min-height=(big ? 48 : 32) padding=(big ? "0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") color="text.primary" transition="background-color 140ms ease" testId=ident
-        :hover
-          background-color="surface.hover"
-        row width=(big ? 22 : 16) flex-shrink=0 justify-content="center" color="text.secondary"
-          Icon(kind=icon, size=(big ? 17 : 13))
-        text label flex=1 text-align="left" font-size=(big ? 17 : 13)
-        if detail != ""
-          text detail font-size=(big ? 15 : 12) color="text.tertiary" font-variant-numeric="tabular-nums" testId=`${ident}-detail`
-        row color="text.tertiary"
-          Icon(kind="chevron-right", size=(big ? 13 : 11))
+    button press=press appearance="none" aria-current=(selected ? "page" : "false") display="flex" align-items="center" gap=10 min-height=32 padding="0 10px" border-radius="radius.row" background-color=(selected ? "surface.selected" : "transparent") color=(selected ? "signal.wait" : "text.secondary") transition="background-color 140ms ease" testId=ident
+      :hover
+        background-color="surface.hover"
+      Icon(kind=icon, size=16)
+      text label flex=1 text-align="left" font-size=14 font-weight=(selected ? 600 : 500)
+      if detail != ""
+        text detail font-size=12 color="text.secondary" font-variant-numeric="tabular-nums" testId=`${ident}-detail`
 
 // Every bot from A to Z, hidden ones too, each with its swipe and its menu: what the sections leave out is here.
 component BotsScreen
@@ -448,9 +434,9 @@ component Section
   view
     column id=`section-${key}` gap=0 testId=`section-${key}`
       row gap=6 align-items="baseline" padding=(big ? "6px 16px 4px" : "4px 8px 2px")
-        text title font-size=(big ? 17 : 12) font-weight=600 color="text.primary" letter-spacing=(big ? "-0.01em" : "0") role="heading" aria-level=2 testId=`section-${key}-heading`
+        text title font-size=(big ? 17 : 13) font-weight=600 color=(key == "needs" ? "signal.wait" : "text.secondary") letter-spacing=(big ? "-0.01em" : "0") role="heading" aria-level=2 testId=`section-${key}-heading`
         if count > 0
-          text `${count}` font-size=(big ? 15 : 11) color="text.tertiary" font-variant-numeric="tabular-nums" testId=`section-${key}-count`
+          text `${count}` padding="1px 6px" border-radius="radius.pill" background-color=(key == "needs" ? "signal.wait-soft" : "surface.chip") font-size=(big ? 14 : 12) font-weight=600 color=(key == "needs" ? "signal.wait" : "text.secondary") font-variant-numeric="tabular-nums" testId=`section-${key}-count`
       children
 
 // A bot's row: its mark (with a dot for a call waiting, a failure or a new result), its name and the one line that
@@ -554,11 +540,11 @@ component BotLine
     selected: bool
     scope: string
   view
-    link href=scopePath(scope, `/chat/${b.r.id}`) aria-current=selected title=b.r.phrase box-sizing="border-box" display="flex" align-items="center" gap=(big ? 12 : 10) width="100%" min-height=(big ? (claim == "" ? 48 : 60) : (claim == "" ? 38 : 48)) padding=(big ? "0 0 0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") background-color=(selected ? "surface.selected" : (big ? "surface.page" : "surface.sidebar")) color="text.primary" transition="background-color 140ms ease" testId=(tag == "row" ? `conversation-${b.r.id}` : `az-${b.r.id}`)
+    link href=scopePath(scope, `/chat/${b.r.id}`) aria-current=selected title=b.r.phrase box-sizing="border-box" display="flex" align-items="center" gap=(big ? 12 : 10) width="100%" min-height=(big ? (claim == "" ? 48 : 60) : (claim == "" ? 44 : 56)) padding=(big ? "0 0 0 16px" : "0 8px") border-radius=(big ? "0" : "radius.row") background-color=(selected ? "surface.selected" : (big ? "surface.page" : "surface.sidebar")) color="text.primary" transition="background-color 140ms ease" testId=(tag == "row" ? `conversation-${b.r.id}` : `az-${b.r.id}`)
       :hover
         background-color="surface.hover"
       row position="relative" flex-shrink=0
-        BotMark(picture=b.r.picture, size=(big ? 32 : 28), ident=(tag == "row" ? `row-picture-${b.r.id}` : `az-picture-${b.r.id}`))
+        BotMark(picture=b.r.picture, size=32, ident=(tag == "row" ? `row-picture-${b.r.id}` : `az-picture-${b.r.id}`))
         if b.state == "waiting" or b.state == "failed" or b.state == "new"
           row position="absolute" top=-2 right=-2 width=(big ? 10 : 8) height=(big ? 10 : 8) box-sizing="border-box" border-radius="radius.pill" border-width=2 border-style="solid" border-color=(big ? "surface.page" : "surface.sidebar") background-color=(b.state == "waiting" ? "signal.wait" : (b.state == "failed" ? "signal.fail" : "text.tertiary")) aria-hidden=true testId=`${tag}-${b.state}-${b.r.id}`
       // A phone's rows part with a hairline that starts at the name, as a list's do.

@@ -1560,7 +1560,7 @@ test "a 20-character repository name ellipsizes in the header and leaves New bot
   expect layout "settings-button" height == 44
   expect tree has "search-input"
   // The narrowest wide window with the whole owner/name in the view: the name's box is the width the row leaves it,
-  // so the ellipsis falls inside that box and the actions keep their own 30-point boxes on the same row.
+  // so the ellipsis falls inside that box and the compose action stays beside it and Settings spans the footer.
   back
   clock settle
   resize 900x840
@@ -1568,10 +1568,10 @@ test "a 20-character repository name ellipsizes in the header and leaves New bot
   expect text "repo-name" == "0x7067/pi-superagent"
   expect layout "sidebar-header" height <= 60
   expect layout "header-title" width <= 200
-  expect layout "new-bot" width == 30
-  expect layout "new-bot" height == 30
-  expect layout "settings-button" width == 30
-  expect layout "settings-button" height == 30
+  expect layout "new-bot" width == 32
+  expect layout "new-bot" height == 32
+  expect layout "settings-button" width >= 260
+  expect layout "settings-button" height >= 32
   expect tree has "search-input"
   expect tree has "search-shortcut"
   expect tree has "sidebar-toggle-chats"
@@ -1587,7 +1587,7 @@ test "a 20-character repository name ellipsizes in the header and leaves New bot
   expect text "repo-name" == "0x7067/pi-superagent"
   expect layout "sidebar-header" height <= 60
   expect layout "header-title" width <= 200
-  expect layout "settings-button" width == 30
+  expect layout "settings-button" width >= 260
 
 test "tapping New chat on a phone makes a conversation of its own and opens it with a composer"
   at "/repo"

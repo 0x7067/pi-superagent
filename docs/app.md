@@ -40,17 +40,17 @@ everything else stays quiet and legible without competing for attention.
 - An unknown `/chat/<id>` opens the main chat.
 - **Conversation first**: A phone opens into a conversation, not a list: Main's, or the bot last open. Above it a row
   of chips stands where a bar would: Main first, then the bots that matter now (three on a 390-point phone, one more
-  for each 52 points wider), then `All`. The open bot is a dark pill with its mark and name (156 points at most), which
+  for each 52 points wider), then `Menu`. The open bot is a dark pill with its mark and name (156 points at most), which
   opens its details; another is its mark in a circle with the one state it is in: a green dot waiting, a red dot
-  failed, a grey dot a new result, a ring running. `All` carries `+N` for the bots that wait, failed or have a new
+  failed, a grey dot a new result, a ring running. `Menu` carries `+N` for the bots that wait, failed or have a new
   result without a chip of their own. While work runs elsewhere, one line under the chips names it (`Rate limit and 2
-  more working ›`) and opens `All` at `Working`. Swiping the conversation sideways pages to the next chip's bot.
+  more working ›`) and opens `Menu` at `Working`. Swiping the conversation sideways pages to the next chip's bot.
 - **Chip rules**: The chips are ranked in tiers: waiting (the oldest wait first), failed (newest first), a new result
   (newest first), running (the longest first), pinned (in the order pinned), then the bots opened most recently. An
   idle bot gets no chip of its own. The open bot always has one, in the last place when it ranks below the rest, and
   its pill carries no state mark. The chips re-rank when a state changes, never while a finger pages between them. A
   new result is a bot whose last line came after the person last opened it, kept on the device.
-- **All**: `All` opens a sheet at half height that pulls up to full. Its header holds the workspace's name (which opens
+- **Menu**: `Menu` opens a sheet at half height that pulls up to full. Its header holds the workspace's name (which opens
   the switcher: the repository's workspace marked `Team`, the person's other workspaces with how much waits in each,
   `New workspace`, and `Disconnect device` when signed in with a stored device token), the ✎, which opens the one
   picker that starts a chat with a bot, creates a bot or a group chat, or imports a bot, and the gear. Beneath it, `Search bots and messages`, then the
@@ -59,13 +59,13 @@ everything else stays quiet and legible without competing for attention.
   `Pinned` and `Recent` (new results first, then the bots opened lately). Below the list, held in view however long
   it grows, the places a person goes: `All bots · N`, which pushes every bot A to Z, the hidden ones included, and
   shows only once there is a second bot; `Activity` (with how many are scheduled); `Library`; and `Screen` (the
-  workspace's live browser, in a tab of its own). A phone's sheet puts them in one row of icons over names, without the counts. A wide window and macOS keep the same content as a `300pt` sidebar beside the open
+  workspace's live browser, in a tab of its own). A phone's sheet puts them in one row of icons over names, without the counts. A wide window and macOS put these links above the bot list in a `300pt` sidebar beside the open
   conversation, with no chips; on wide web windows a leading sidebar toggle (and `Cmd+\` / `Ctrl+\`) folds it away for
   focus mode and persists across launches.
-- **Settings**: The gear opens a grouped list of 44-point rows of what the workspace is set up with (on a phone, a sheet
-  at full height). On a wide window the settings and `All bots` are the sidebar's own destinations: the gear or the row
-  is highlighted while its page fills the detail column, the page has no Back, and opening one takes the other's
-  place rather than stacking on it. Each row has what it holds at its trailing edge:
+- **Settings**: The phone gear or the Settings row at the bottom of the sidebar opens a grouped list of 44-point rows of what the workspace is set up with (on a phone, a sheet
+  at full height). On a wide window the settings and `All bots` are the sidebar's own destinations: the selected row
+  stays highlighted while its page fills the detail column. Switching between them replaces the page, so
+  `Chat` returns to the conversation in one step. Each row has what it holds at its trailing edge:
   `Computer` (`Computer settings`; `Devices` with their count), `Access` (`Connect apps` with the connected app, `Vault`, `Approval rules` with their count), then
   `Workspace settings` and `Display name`. `Approval rules` holds Auto Review on or off, and its Ask first and Allow
   automatically rules, where a change that lets more run without asking is confirmed first; a new rule asks for when
@@ -74,7 +74,7 @@ everything else stays quiet and legible without competing for attention.
   each rewriting its line of the settings text, which stays editable below them. `Devices` lists every
   device signed in with a device token, each with `Revoke` after the platform's own confirmation, and `Connect another
   device`, which mints a one-time token with a 1-tap Copy button. `Replace primary bot` is in Main's details.
-- **Unified Search**: A search field sits under the header of `All` and of the sidebar (`Cmd+K` / `Ctrl+K` focuses it
+- **Unified Search**: A search field sits under the header of `Menu` and of the sidebar (`Cmd+K` / `Ctrl+K` focuses it
   from anywhere, with a quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters the bots by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
   search runs across the main conversation and the person's own chats. Message matches render inline in
@@ -83,7 +83,7 @@ everything else stays quiet and legible without competing for attention.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill
   (`Reconnecting…` with `Retry`) appears in the chip row on a phone and the conversation header on a wide window after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
-- **Needs you and the deck**: What waits for the person leads `All` and the sidebar under `Needs you` and a count, and
+- **Needs you and the deck**: What waits for the person leads `Menu` and the sidebar under `Needs you` and a count, and
   takes no space when nothing waits: a bot per row, its mark with a green dot and what it waits on (`Draft · Post in
   #releases`, `Asks: Close 4 stale issues?`), or a red dot and what went wrong. The row opens the conversation, where
   the calls it waits on stand as a deck above the composer: `● N waiting`, a page dot per call, the call's title, its
@@ -111,7 +111,7 @@ everything else stays quiet and legible without competing for attention.
 
 ## Conversation Header and Editorial Thread
 
-- **Sticky glass header**: Holds the bot's picture and name and an `ⓘ`; either opens the chat's details panel. The header
+- **Conversation header**: Holds the bot's picture and name and a `Details` button; either opens the chat's details panel. The header
   and the panel name no model, thinking level, tokens or cost: the person directs bots, not models, and the week's
   spend belongs to the workspace's settings.
 - **Details panel** (Grok Bot's conversation details): closed by default, so a healthy chat gives it no room. On a
