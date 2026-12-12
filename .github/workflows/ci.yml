@@ -87,10 +87,17 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: pnpm install --frozen-lockfile --prefer-offline
-      - shell: bash
+      - if: env.TESTS != ''
+        shell: bash
         run: |
           read -ra files <<< "$TESTS"
           pnpm app:test --shard ${{ matrix.shard }}/${{ needs.changes.outputs.count }} "${files[@]}"
+
+      # Each four-core runner can drive two isolated Exact suites. Keep both logs live.
+      - if: env.TESTS == ''
+        shell: bash
+        run: |
+          bash scripts/browser-pair.sh ${{ matrix.shard }} ${{ needs.changes.outputs.count }}
 
   # Builds the web app when it may have changed, and on every push to main, where the deploy workflow ships this
   # build. Built for production's address (package.json's deploy script names it).
