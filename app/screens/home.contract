@@ -25,46 +25,38 @@ members App
   derive searched = match currentSearch { case some(r) => r.term, case none => "" }
   derive searchError = match currentSearch { case some(r) => r.error, case none => "" }
   derive searchMore = match currentSearch { case some(r) => r.truncated, case none => false }
-  // The sheet of every bot is open on a phone: the home beneath it draws nothing, so each row is drawn once.
   derive sheetOpen = stackEntries.filter(e => routeView(e.name) == "all").length > 0
-  // The web draws a phone's sheet at one height with no grabber of its own: the sheet's grabber, tapped or dragged up,
-  // makes it tall, and tapped or dragged down makes it half height again, or closes it from there.
-  state sheetTall = false
-  state grabDy = 0
-  // A window too short for half a sheet holds All at full height: the grabber closes it rather than offer a height.
-  // The sheet of every bot, at a section when the running line opened it.
   action openAll(at: string)
     haptic("selection")
-    sheetTall = at != ""
-    openWorkspaceSheet("/all" + (at == "" ? "" : `?at=${at}`))
-  action toggleSheetTall
-    if shortView
+    clearSearch()
+    if at == ""
       back()
     else
-      sheetTall = not sheetTall
-  action grabMoved(dx: number, dy: number)
-    grabDy = grabDy + dy
-  action grabReleased(vx: number, vy: number)
-    let dy = grabDy
-    grabDy = 0
-    if dy > 24 and shortView
+      openWorkspaceSheet(`/all?at=${at}`)
+  action showSpaces
+    retrySpaces()
+    if not wide
+      openWorkspaceSheet("/workspaces")
+  action chooseSpace(id: string)
+    if scopeId == `ws:${id}`
       back()
-    else if dy < -24
-      sheetTall = true
-    else if dy > 24 and sheetTall
-      sheetTall = false
-    else if dy > 24
-      back()
-  // A window that turns wide shows every bot in its sidebar: the sheet that held them closes, with the settings or the A
-  // to Z list in it, onto the conversation under it. A sheet of its own over them (Activity) stays, and they close
-  // when it does.
-  derive phoneSheetTop = isRosterSheetView(routeView(top(nav).name))
-  task widening when wide and sheetOpen and phoneSheetTop key=`widening-${top(nav).id}`
+    else
+      openWorkspace(id)
+  action switchTab(tab: string)
+    let view = routeView(top(nav).name)
+    if tab != view and not (view == "all" and tab == "home")
+      if tab == "home"
+        back()
+      else if view == "activity" or view == "library"
+        replaceWorkspacePage(`/${tab}`)
+      else
+        openWorkspaceSheet(`/${tab}`)
+  task widening when wide and sheetOpen and isRosterSheetView(routeView(top(nav).name)) key=`widening-${top(nav).id}`
     after(1, leaveSheet)
   action leaveSheet
     closeRosterSheets(lastBot != 0 ? lastBot : live.primaryBot)
   derive nowMs = time.epochAtZero + clock
-  // The sections of the sheet (and of a wide window's sidebar), each bot once, in the first that holds it: Needs you
+  // The sections of Bots (and of a wide window's sidebar), each bot once, in the first that holds it: Needs you
   // (waiting on the person, then failed), Working (with its subagents folded under it), Scheduled (soonest first),
   // Pinned (pin order), Recent (new results first, then latest opened).
   derive roster = bots.filter(b => b.r.treeRoot == 0)
@@ -85,14 +77,14 @@ members App
   derive pinBots = roster.filter(b => b.r.pinned and not b.r.archived and not schedSet.includes(b.r.id))
   derive pinSet = schedSet.concat(pinBots.map(b => b.r.id))
   derive recentBots = sortBy(roster.filter(b => (b.state == "new" or b.opened > 0 or b.r.branches.length > 0) and not b.r.archived and not pinSet.includes(b.r.id)), b => (b.state == "new" ? 0 : 100000000000000) - max(b.at, b.opened)).slice(0, 8)
-  // A wide window has no chips: Main keeps the sidebar's first row while no section lists it.
+  // Keep the primary bot reachable even when no section lists it.
   derive mainBots = roster.filter(b => b.r.id == mainId and not pinSet.includes(b.r.id) and recentBots.filter(r => r.r.id == mainId).length == 0)
   derive matchBots = bots.filter(b => b.r.searchText.includes(searchLower))
   derive azBots = sortBy(roster, b => b.r.title.toLowerCase())
   // Live full-session message search 250 ms after typing 2+ characters.
   task searching when canSend and searchTerm.length >= 2 key=searchKey
     after(250, runSearch)
-  // The running line opens the sheet at Working: the section scrolls to its top.
+  // The running line opens Bots at Working: the section scrolls to its top.
   task jumpingSection when routeView(top(nav).name) == "all" and searchParam(top(nav), "at") != "" key=`at-${top(nav).id}`
     after(60, jumpSection)
   action jumpSection
@@ -103,17 +95,13 @@ members App
     openWorkspaceSheet("/library")
   action openMachine
     openWorkspaceSheet("/machine")
-  // The settings list, from the gear: a sheet of its own at full height on a phone, the detail column on a wide window.
+  // The gear opens a full page on a phone, the detail column on a wide window.
   // On a wide window the settings and every bot from A to Z are the sidebar's own destinations: one takes the other's
   // place rather than stacking on it, so one step returns to the chat.
   derive paneDest = wide and (routeView(top(nav).name) == "settings" or routeView(top(nav).name) == "bots") ? routeView(top(nav).name) : ""
   action openSettings
-    if not wide
-      sheetTall = true
     openDest("/settings")
   action openBots
-    if not wide
-      sheetTall = true
     openDest("/bots")
   action openDest(route: string)
     if paneDest != ""
@@ -132,11 +120,8 @@ members App
       searchSent = searchKey
       send found = searchSession(openId, searchTerm)
 
-// Every bot of the workspace: the sheet All opens on a phone, and the sidebar of a wide window. Its header holds the
-// workspace (a tap switches it), a new bot and the settings; then search; then the sections, each bot once.
+// Workspace home on a phone and the persistent sidebar on a wide screen.
 component HomeScreen
-  props
-    sheet: bool
   inject
     azBots: Bot[]
     allRows: Row[]
@@ -150,8 +135,6 @@ component HomeScreen
     hits: Hit[]
     live: Live
     lost: bool
-    grabMoved: action
-    grabReleased: action
     madePending: bool
     mainBots: Bot[]
     matchBots: Bot[]
@@ -173,7 +156,6 @@ component HomeScreen
     repoName: string
     repoShort: string
     retryNow: action
-    retrySpaces: action
     runSearch: action
     schedBots: Bot[]
     scopeId: string
@@ -190,9 +172,6 @@ component HomeScreen
     spaceRows: Workspace[]
     time: Time
     today: string
-    sheetTall: bool
-    shortView: bool
-    toggleSheetTall: action
     toggleSidebar: action
     token: string
     wide: bool
@@ -201,17 +180,15 @@ component HomeScreen
     showWorkingSidebar: bool
     workspaceMadePending: bool
     workspaceOpenedPending: bool
-  derive big = sheet or phone
+    showSpaces: action
+  derive big = not wide
   view
     // The workspace's name opens the switcher; compose stays beside it, with a gear on the phone.
-    header position="relative" display="flex" align-items="center" gap=2 padding=(big ? "14px 10px 4px 16px" : "12px 8px 6px 12px") border-bottom-width=0 background-color=(sheet ? "surface.page" : "surface.sidebar") testId="sidebar-header"
-      if sheet and onWeb
-        button press=toggleSheetTall pan=grabMoved panrelease=grabReleased appearance="none" position="absolute" top=0 left="50%" margin-left=-44 width=88 height=20 padding=0 display="flex" align-items="flex-start" justify-content="center" touch-action="none" aria-label=(shortView ? "Close" : sheetTall ? "Half height" : "Full height") aria-expanded=sheetTall testId="sheet-grabber"
-          row width=36 height=5 margin-top=6 border-radius="radius.pill" background-color="line.strong" aria-hidden=true
-      if wideWeb and not sheet
+    header position="relative" display="flex" align-items="center" gap=2 padding=(big ? "14px 10px 4px 16px" : "12px 8px 6px 12px") border-bottom-width=0 background-color=(big ? "surface.page" : "surface.sidebar") testId="sidebar-header"
+      if wideWeb
         SidebarToggle(folded=folded, press=toggleSidebar, ident="chats")
       row flex=1 min-width=0
-        button press=retrySpaces popovertarget="workspace-menu" appearance="none" display="flex" align-items="center" gap=4 max-width=(big ? "100%" : "min(100%, 200px)") min-height=(big ? 44 : 34) padding=(big ? "0 6px 0 0" : "0 6px") border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`Workspace: ${big ? repoShort : repoName}` testId="header-title"
+        button press=showSpaces popovertarget=(big ? "" : "workspace-menu") appearance="none" display="flex" align-items="center" gap=4 max-width=(big ? "100%" : "min(100%, 200px)") min-height=(big ? 44 : 34) padding=(big ? "0 6px 0 0" : "0 6px") border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`Workspace: ${big ? repoShort : repoName}` testId="header-title"
           :hover
             background-color="surface.hover"
           text (big ? repoShort : repoName) font-size=(big ? 24 : 16) font-weight=(big ? 700 : 600) letter-spacing=(big ? "-0.02em" : "-0.01em") line-clamp=1 min-width=0 role="heading" aria-level=1 testId="repo-name"
@@ -220,42 +197,41 @@ component HomeScreen
       button press=newBot(false) disabled=(live.status != "live" or madePending) appearance="none" width=(big ? 44 : 32) height=(big ? 44 : 32) padding=0 border-radius="radius.card" display="flex" align-items="center" justify-content="center" background-color=(live.status != "live" or madePending ? "surface.chip" : "fill.accent") color=(live.status != "live" or madePending ? "text.tertiary" : "ink.on-accent") transition="background-color 140ms ease, color 140ms ease" aria-label="New bot" testId="new-bot"
         :hover
           background-color="fill.accent-hover"
-        Icon(kind="compose", size=(big ? 20 : 16))
+        Icon(kind=(big ? "plus" : "compose"), size=(big ? 20 : 16))
       if big
         button press=openSettings appearance="none" aria-current=(paneDest == "settings" ? "page" : "false") background-color=(paneDest == "settings" ? "surface.selected" : "transparent") width=44 height=44 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" color="text.secondary" transition="background-color 140ms ease, color 140ms ease" aria-label="Settings" testId="settings-button"
           :hover
             background-color="surface.hover"
             color="text.primary"
           Icon(kind="gear", size=20)
-    // Every workspace of the person's, the repository's first and marked as the team's, the open one checked, and a new
-    // one: where a person switches.
-    column id="workspace-menu" popover="auto" role="menu" aria-label="Workspaces"
-      if spaceRepo != "" and scopeId != ""
-        link href="/repo/chat/1" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="workspace-repo"
-          :hover
-            background-color="surface.hover"
-          text spaceRepo
-          text "Team" margin-left="auto" padding-left=12 font-size=13 color="text.tertiary" testId="workspace-repo-kind"
-      else if spaceRepo != ""
-        button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true display="flex" align-items="center" min-height=(phone ? 44 : 30) testId="workspace-repo"
-          text spaceRepo
-          text "Team" margin-left="auto" padding-left=12 font-size=13 color="text.tertiary" testId="workspace-repo-kind"
-      for w in spaceRows key=w.id
-        if scopeId != `ws:${w.id}`
-          button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceOpenedPending testId=`menu-workspace-${w.id}`
-            text spaceLabel(w)
-        else
-          button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true min-height=(phone ? 44 : 30) testId=`menu-workspace-${w.id}`
-            text spaceLabel(w)
-      hr
-      button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceMadePending testId="menu-new-workspace"
-        text "New workspace"
-      if token != ""
+    if not big
+      column id="workspace-menu" popover="auto" role="menu" aria-label="Workspaces"
+        if spaceRepo != "" and scopeId != ""
+          link href="/repo/chat/1" box-sizing="border-box" display="flex" align-items="center" min-height=(phone ? 44 : 30) padding="0.25em 0.625em" border-radius=8 color="text.primary" testId="workspace-repo"
+            :hover
+              background-color="surface.hover"
+            text spaceRepo
+            text "Team" margin-left="auto" padding-left=12 font-size=13 color="text.tertiary" testId="workspace-repo-kind"
+        else if spaceRepo != ""
+          button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true display="flex" align-items="center" min-height=(phone ? 44 : 30) testId="workspace-repo"
+            text spaceRepo
+            text "Team" margin-left="auto" padding-left=12 font-size=13 color="text.tertiary" testId="workspace-repo-kind"
+        for w in spaceRows key=w.id
+          if scopeId != `ws:${w.id}`
+            button press=openWorkspace(w.id) popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceOpenedPending testId=`menu-workspace-${w.id}`
+              text spaceLabel(w)
+          else
+            button popovertarget="workspace-menu" popovertargetaction="hide" aria-checked=true min-height=(phone ? 44 : 30) testId=`menu-workspace-${w.id}`
+              text spaceLabel(w)
         hr
-        button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-disconnect"
-          text "Disconnect device"
+        button press=newWorkspace popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) disabled=workspaceMadePending testId="menu-new-workspace"
+          text "New workspace"
+        if token != ""
+          hr
+          button press=disconnectDevice destructive=true popovertarget="workspace-menu" popovertargetaction="hide" min-height=(phone ? 44 : 30) testId="menu-disconnect"
+            text "Disconnect device"
     // Search stays above the roster. Clearing it restores the sections in place.
-    row padding=(big ? "4px 16px 10px" : "2px 12px 12px") background-color=(sheet ? "surface.page" : "surface.sidebar")
+    row padding=(big ? "4px 16px 10px" : "2px 12px 12px") background-color=(big ? "surface.page" : "surface.sidebar")
       row position="relative" width="100%" align-items="center" border-radius=(big ? "radius.card" : "radius.control") background-color="surface.card" box-shadow="shadow.low"
         row position="absolute" left=(big ? 10 : 9) pointer-events="none" color="text.tertiary" align-items="center" justify-content="center" aria-hidden=true
           Icon(kind="search", size=(big ? 16 : 13))
@@ -264,16 +240,16 @@ component HomeScreen
             color="text.tertiary"
           :focus-visible
             border-color="focus.ring"
-        if wide and onWeb and not sheet and searchDraft == ""
+        if wide and onWeb and searchDraft == ""
           text "⌘K" position="absolute" right=10 pointer-events="none" font-size=11 font-weight=500 color="text.tertiary" aria-hidden=true testId="search-shortcut"
         if searchDraft != ""
           button press=clearSearch appearance="none" position="absolute" right=0 width=(big ? 44 : 34) height=(big ? 44 : 34) display="flex" align-items="center" justify-content="center" padding=0 color="text.secondary" aria-label="Clear search" testId="clear-search"
             Icon(kind="x", size=14)
-    if lost and not sheet and (not wide or not sidebarHidden)
+    if lost and (not wide or not sidebarHidden)
       LostBanner(label=connectionLabel, retry=retryNow, ident="")
     // The list keeps the scrollbar's room whether or not it scrolls, so a section that makes it taller never costs
     // width and reflows the rows sideways; hosts with overlay scrollbars (macOS, iOS) draw none and lose no space.
-    scroll id="home-scroll" overflow-y="scroll" flex=1 min-height=0 padding=(big ? "0 0 28px" : "0 8px 16px") background-color=(sheet ? "surface.page" : "surface.sidebar")
+    scroll id="home-scroll" overflow-y="scroll" flex=1 min-height=0 padding=(big ? "0 0 28px" : "0 8px 16px") background-color=(big ? "surface.page" : "surface.sidebar")
       if not big and searchTerm.length < 2
         column role="navigation" aria-label="Workspace" gap=2 padding="0 0 10px" margin-bottom=12 border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair" testId="destinations"
           if azBots.length > 1
@@ -287,6 +263,12 @@ component HomeScreen
               Icon(kind="monitor", size=16)
               text "Screen" flex=1 font-size=14 font-weight=500
               Icon(kind="external", size=12)
+      if big and not filtering and azBots.length > 1
+        row align-items="center" padding="0 16px"
+          text "Bots" flex=1 font-size=20 font-weight=600
+          button press=openBots appearance="none" display="flex" align-items="center" gap=4 min-height=44 padding=0 color="signal.wait" font-size=15 font-weight=500 testId="all-bots"
+            text `All bots (${azBots.length})`
+            Icon(kind="chevron-right", size=12)
       column gap=(big ? 18 : 16)
         if searchTerm.length >= 2
           column gap=4 padding=(big ? "0 16px" : "0 4px") testId="search-results"
@@ -326,7 +308,7 @@ component HomeScreen
               for b, i in matchBots key=b.r.id
                 BotRow(b=b, tag="row", claim=b.r.phrase, tone="", stamp="", first=(i == 0), big=big)
         else
-          if not big and mainBots.length > 0
+          if mainBots.length > 0
             column testId="sidebar-main"
               for b in mainBots key=b.r.id
                 BotRow(b=b, tag="row", claim="", tone="", stamp="", first=true, big=big)
@@ -357,22 +339,71 @@ component HomeScreen
             Section(title="Recent", count=0, key="recent", big=big)
               for b, i in recentBots key=b.r.id
                 BotRow(b=b, tag="row", claim=(b.state == "new" ? b.r.phrase : ""), tone="", stamp=whenShort(max(b.at, b.opened), nowMs, time.utcOffset), first=(i == 0), big=big)
-    if big and searchTerm.length < 2
-      column flex-shrink=0 padding="6px 8px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="surface.page" testId="destinations"
-        row gap=4
-          if azBots.length > 1
-            NavTile(icon="chat", label="All bots", press=openBots, href="", ident="all-bots")
-          NavTile(icon="clock", label="Activity", press=openActivity, href="", ident="nav-activity")
-          NavTile(icon="book", label="Library", press=openLibrary, href="", ident="nav-library")
-          if live.computerUrl != ""
-            NavTile(icon="monitor", label="Screen", press=openLibrary, href=live.computerUrl, ident="nav-screen")
+    if big
+      WorkspaceNav(current="home")
     if not big
       column flex-shrink=0 padding="8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="surface.sidebar"
         NavRow(icon="gear", label="Settings", detail="", press=openSettings, selected=(paneDest == "settings"), ident="settings-button")
 
-// A destination on a phone's sheet: its icon over its name, an equal share of the row each.
+component WorkspaceScreen
+  inject
+    chooseSpace: action
+    back: action
+    disconnectDevice: action
+    newWorkspace: action
+    scopeId: string
+    spaceRepo: string
+    spaceRows: Workspace[]
+    token: string
+    workspaceMadePending: bool
+    workspaceOpenedPending: bool
+  view
+    BackBar(title="Workspaces", ident="spaces")
+    scroll flex=1 min-height=0 overflow-y="auto" padding="8px 16px 24px"
+      if spaceRepo != ""
+        text "Team" margin="16px 12px 6px" font-size=14 font-weight=600 color="text.secondary" testId="workspace-repo-kind"
+        if scopeId == ""
+          button press=back appearance="none" display="flex" box-sizing="border-box" width="100%" align-items="center" gap=12 min-height=56 padding="10px 12px" border-radius="radius.card" background-color="surface.selected" color="signal.wait" text-align="left" testId="workspace-repo"
+            text spaceRepo flex=1 min-width=0 overflow-wrap="anywhere" font-size=17 font-weight=600
+            row aria-label="Current workspace" testId="current-repo"
+              Icon(kind="check", size=18)
+        else
+          link href="/repo" display="flex" box-sizing="border-box" width="100%" align-items="center" min-height=56 padding="0 12px" color="text.primary" font-size=17 overflow-wrap="anywhere" testId="workspace-repo"
+            text spaceRepo
+      if spaceRows.length > 0
+        text "Personal" margin="20px 12px 6px" font-size=14 font-weight=600 color="text.secondary"
+        for w in spaceRows key=w.id
+          button press=chooseSpace(w.id) disabled=workspaceOpenedPending appearance="none" display="flex" box-sizing="border-box" width="100%" align-items="center" gap=12 min-height=56 padding="10px 12px" border-radius="radius.card" background-color=(scopeId == `ws:${w.id}` ? "surface.selected" : "transparent") color=(scopeId == `ws:${w.id}` ? "signal.wait" : "text.primary") text-align="left" testId=`menu-workspace-${w.id}`
+            text spaceLabel(w) flex=1 min-width=0 overflow-wrap="anywhere" font-size=17 font-weight=(scopeId == `ws:${w.id}` ? 600 : 400)
+            if scopeId == `ws:${w.id}`
+              row aria-label="Current workspace" testId=`current-${w.id}`
+                Icon(kind="check", size=18)
+      column margin-top=16 padding-top=12 border-top-width=1 border-top-style="solid" border-top-color="line.hair"
+        button press=newWorkspace disabled=workspaceMadePending appearance="none" display="flex" gap=8 align-items="center" min-height=44 padding="0 12px" font-size=17 font-weight=600 color="signal.wait" testId="menu-new-workspace"
+          Icon(kind="plus", size=18)
+          text "New workspace"
+        if token != ""
+          button press=disconnectDevice destructive=true min-height=44 testId="menu-disconnect"
+            text "Disconnect device"
+
+component WorkspaceNav
+  props
+    current: string
+  inject
+    live: Live
+    switchTab: action
+  view
+    column role="navigation" aria-label="Workspace" flex-shrink=0 padding="6px 8px 8px" border-top-width=1 border-top-style="solid" border-top-color="line.hair" background-color="surface.page" testId="destinations"
+      row gap=4
+        NavTile(icon="chat", label="Bots", press=switchTab("home"), selected=(current == "home"), href="", ident="nav-bots")
+        NavTile(icon="clock", label="Activity", press=switchTab("activity"), selected=(current == "activity"), href="", ident="nav-activity")
+        NavTile(icon="book", label="Library", press=switchTab("library"), selected=(current == "library"), href="", ident="nav-library")
+        if live.computerUrl != ""
+          NavTile(icon="monitor", label="Screen", press=switchTab("home"), selected=false, href=live.computerUrl, ident="nav-screen")
+
 component NavTile
   props
+    selected: bool
     icon: string
     label: string
     press: action
@@ -387,10 +418,8 @@ component NavTile
           Icon(kind=icon, size=19)
         text label font-size=12 line-clamp=1
     else
-      button press=press appearance="none" flex=1 min-width=0 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=4 min-height=56 padding=0 border-radius="radius.control" background-color="transparent" color="text.primary" testId=ident
-        :hover
-          background-color="surface.hover"
-        row color="text.secondary"
+      button press=press appearance="none" flex=1 min-width=0 display="flex" flex-direction="column" align-items="center" justify-content="center" gap=4 min-height=56 padding=0 border-radius="radius.control" aria-current=(selected ? "page" : "false") background-color=(selected ? "surface.selected" : "transparent") color=(selected ? "signal.wait" : "text.primary") testId=ident
+        row color=(selected ? "signal.wait" : "text.secondary")
           Icon(kind=icon, size=19)
         text label font-size=12 line-clamp=1
 
@@ -501,7 +530,7 @@ component BotRow
     shareBot: action
     wide: bool
   derive menu = tag == "row" ? `chat-menu-${b.r.id}` : `az-menu-${b.r.id}`
-  derive current = b.r.id == live.active and (tag == "az" or not wide or paneDest == "")
+  derive current = b.r.id == live.active and (tag == "az" or (wide and paneDest == ""))
   derive items = tag == "row" ? "chat" : "az-chat"
   view
     if b.r.manageable

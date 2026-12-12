@@ -14,7 +14,6 @@ test "a delayed settings reply cannot replace the open workspace's settings"
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-b"
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -48,7 +47,6 @@ test "a delayed pool save leaves the open workspace's unsaved pool in place"
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-b"
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -88,7 +86,6 @@ test "finishing a deletion leaves the workspace opened in the meantime in place"
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-b"
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -101,6 +98,7 @@ test "finishing a deletion leaves the workspace opened in the meantime in place"
   back
   back
   tap "header-title"
+  clock settle
   tap "menu-workspace-ws-a"
   clock until state scopeId == "ws:ws-a" within 15000
   clock until state live.status == "live" within 15000
@@ -108,6 +106,6 @@ test "finishing a deletion leaves the workspace opened in the meantime in place"
   clock data
   expect state scopeId == "ws:ws-a"
   expect state atEntry == false
-  tap "all-chip"
   tap "header-title"
+  clock settle
   expect tree missing "menu-workspace-ws-b"

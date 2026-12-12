@@ -1,4 +1,4 @@
-use SheetHeader, Icon, Spin, Stamp from "./parts.contract"
+use WorkspaceHeader, Icon, Spin, Stamp from "./parts.contract"
 use Live, Sched, Time, Work, scopePath, routineCadence from "./shapes.contract"
 
 shape HeldActivity
@@ -87,7 +87,7 @@ component ActivityScreen
     waitingWork: Work[]
     workingWork: Work[]
   view
-    SheetHeader(title="Activity & schedules", ident="activity", nested=false)
+    WorkspaceHeader(title="Activity & schedules", ident="activity")
     scroll id="activity-list" flex=1 min-height=0 padding="12px 16px 24px"
       column gap=16 max-width="38rem" width="100%" margin="0 auto"
         if not live.activityLoaded and not lostImmediate

@@ -1,4 +1,4 @@
-use SheetHeader, Icon, Stamp from "./parts.contract"
+use WorkspaceHeader, Icon, Stamp from "./parts.contract"
 use Ack, Live, Time from "./shapes.contract"
 
 members App
@@ -28,7 +28,7 @@ component LibraryScreen
     time: Time
     today: string
   view
-    SheetHeader(title="Library", ident="library", nested=false)
+    WorkspaceHeader(title="Library", ident="library")
     scroll id="library-list" flex=1 min-height=0 padding="12px 16px 24px"
       column gap=6 max-width="38rem" width="100%" margin="0 auto"
         if live.library.length == 0

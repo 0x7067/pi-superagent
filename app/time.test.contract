@@ -54,7 +54,6 @@ test "a sleeping task's wake time in the Activity sheet is told in the viewer's 
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  tap "all-chip"
   clock settle
   tap "nav-activity"
   clock settle

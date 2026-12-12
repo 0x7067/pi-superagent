@@ -258,6 +258,8 @@ test "an in-chat Connect card opens its provider and returns to the same draft a
   clock settle
   clock until state scopeId == "ws:ws-connect" within 15000
   clock until state live.loaded == true within 15000
+  tap "conversation-1"
+  clock settle
   expect tree has "connect-card-3-linear"
   expect layout "connect-card-3-linear" width <= 390
   type "composer" "Keep this draft."
@@ -300,6 +302,8 @@ test "the chat Connect card completes a catalog token connection in a personal w
   reload
   clock settle
   clock until state live.loaded == true within 15000
+  tap "conversation-1"
+  clock settle
   tap "connect-open-3-slack"
   clock settle
   clock data
@@ -323,7 +327,6 @@ test "a sign-in stays in the workspace that started it while someone visits anot
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-sign-in"
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -340,10 +343,10 @@ test "a sign-in stays in the workspace that started it while someone visits anot
   back
   back
   tap "header-title"
+  clock settle
   tap "menu-workspace-ws-other"
   clock until state scopeId == "ws:ws-other" within 15000
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   tap "settings-button"
   tap "settings-apps"
   expect tree missing "sign-in-waiting"
@@ -353,10 +356,10 @@ test "a sign-in stays in the workspace that started it while someone visits anot
   back
   back
   tap "header-title"
+  clock settle
   tap "menu-workspace-ws-sign-in"
   clock until state scopeId == "ws:ws-sign-in" within 15000
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   tap "settings-button"
   tap "settings-apps"
   clock data
@@ -378,7 +381,6 @@ test "installing an app in one workspace leaves the other workspace's catalog an
   clock settle
   clock until state live.status == "live" within 15000
   expect state scopeId == "ws:ws-install"
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -391,10 +393,10 @@ test "installing an app in one workspace leaves the other workspace's catalog an
   back
   back
   tap "header-title"
+  clock settle
   tap "menu-workspace-ws-other"
   clock until state scopeId == "ws:ws-other" within 15000
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   tap "settings-button"
   tap "settings-apps"
   clock +1

@@ -44,18 +44,21 @@ webhook addresses and keys.
 
 ## Screens
 
-- A phone opens into a conversation under a row of 44-point chips on `surface.page`: Main first, the ranked bots,
-  then `All`. The open bot is a `fill.ink` pill with its mark and name at 16/600, 156 points at most, and the ranked
+- On a phone an existing workspace opens on Bots. The bottom bar keeps Bots, Activity and Library available and
+  links to Screen when the workspace has a live browser. The selected destination uses `surface.selected`.
+  Tapping the workspace name opens Workspaces with Team and Personal sections, a check on the current workspace
+  and a separate creation action below a divider. A new workspace opens Main for onboarding.
+- A conversation fills the phone. A leading `‹ Bots` returns to the roster. Beside it sit 44-point chips on
+  `surface.page`, Main first, followed by ranked bots. The open bot is a `fill.ink` pill with its mark and name at 16/600, 156 points at most, and the ranked
   chips yield their places before its name is cut; another bot is
   its mark in a `surface.chip` circle with one state: a dot on its corner (`signal.wait` waiting, `signal.fail`
-  failed, `text.tertiary` a new result) or a turning ring while it runs. `All`'s `+N` is a small badge on its corner.
+  failed, `text.tertiary` a new result) or a turning ring while it runs. The Bots button's `+N` is a small badge on its corner.
   One quiet 13-point line under the chips names the work running elsewhere, and only while it runs. Swiping the
   conversation pages to the next chip's bot; the page passing in is shaped as its conversation (its last line, what it
   waits on, a composer's place). A long press on a chip opens its menu at the chip, naming the bot.
-- `All` is a sheet at medium and large detents (on the web, which draws no grabber of its own, a quiet grabber at its
-  top makes it tall and half height again), and on a wide window the same content is the 300-point sidebar, with Main
-  as its first row while no section lists it. Its
-  header holds the workspace's name with a chevron (24/700 in the sheet, 15/600 in the sidebar), a compose action and
+- Bots fills the phone and becomes a 300-point sidebar on wide windows. The primary bot keeps a row when
+  no section lists it. Its
+  header holds the workspace's name with a chevron (24/700 on mobile, 15/600 in the sidebar), a new bot action and
   the gear; then the filled search field; then sections titled in 17/600 (12/600 in the sidebar) with a count in
   `text.tertiary`. A row is the bot's mark with its state dot, the name, a time at the trailing edge, and one line
   beneath that claims what it is doing or waits on, in `signal.fail` when it failed; a waiting row's time is when the
@@ -63,7 +66,7 @@ webhook addresses and keys.
   name and last line. New results and waiting rows use a heavier name. The selected row uses `surface.selected`.
   `All bots` opens the A to Z list with a name filter above the scrolling rows. The current bot has a check,
   and each manageable row has a separate 44-point actions button at the trailing edge.
-- Settings and the A to Z list open at full height over the sheet, a `‹ Bots` back control at the leading edge and the
+- Settings and the A to Z list open as pages with a back control at the leading edge and the
   title centred.
 - Settings is a grouped list: 44-point rows on `surface.card` cards with `radius.card`, a group's label above in
   `text.tertiary` and sentence case, each row its icon, its label and what it holds at the trailing edge in `text.tertiary`, then a

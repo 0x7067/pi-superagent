@@ -80,9 +80,9 @@ test "a refused request asks for a device token in a welcome card, keeps it, and
   expect state token == "pst_fixture"
   clock until state live.status == "live" within 15000
   // Disconnect device clears the stored token.
-  tap "all-chip"
   clock settle
   tap "header-title"
+  clock settle
   tap "menu-disconnect"
   clock data
   expect state token == ""
@@ -733,7 +733,6 @@ test "the Display name sheet in the workspace menu renames the viewer"
   clock settle
   clock until state live.status == "live" within 15000
   expect state who == "kim"
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -754,7 +753,6 @@ test "the display name editor keeps all forty code points of a name containing e
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   tap "settings-button"
   clock settle
@@ -791,7 +789,6 @@ test "choosing a conversation switches the transcript on the same socket"
   expect tree has "new-bot"
   expect tree missing "new-conversation"
   // A bot this device has never opened is listed under All bots.
-  tap "all-chip"
   clock settle
   tap "all-bots"
   clock settle
@@ -1048,7 +1045,6 @@ test "Activity holds its rows through a momentary gap in the session's tasks"
   reload
   clock settle
   clock until state live.work.length == 6 within 15000
-  tap "all-chip"
   clock settle
   tap "nav-activity"
   clock settle
@@ -1498,7 +1494,7 @@ test "a settings sheet lists the settings and refuses a document it cannot parse
   expect text "config-error" == "settings: Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 10:\n\nrecord: [\n         ^\n"
   expect tree missing "config-in-force"
 
-test "the All sheet carries New bot and the settings in its header, above the search field and Needs you"
+test "The mobile home carries New bot and the settings in its header, above the search field and Needs you"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-chats"}
@@ -1506,10 +1502,7 @@ test "the All sheet carries New bot and the settings in its header, above the se
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  // A phone opens into Main's conversation; All opens the sheet, whose header holds the workspace, a new bot and the
-  // settings, with the search field on its own row beneath and Needs you below that.
-  expect state routed == "1"
-  tap "all-chip"
+  expect state routed == ""
   clock settle
   expect tree has "new-bot"
   expect tree has "settings-button"
@@ -1550,7 +1543,6 @@ test "a 20-character repository name ellipsizes in the header and leaves New bot
   clock +10
   // The sheet names the repository's short name as a large title beside the two actions, which take the 44-point
   // target a finger needs; the search field keeps its row beneath the header.
-  tap "all-chip"
   clock settle
   expect text "repo-name" == "pi-superagent"
   expect layout "header-title" height == 44
@@ -1561,7 +1553,6 @@ test "a 20-character repository name ellipsizes in the header and leaves New bot
   expect tree has "search-input"
   // The narrowest wide window with the whole owner/name in the view: the name's box is the width the row leaves it,
   // so the ellipsis falls inside that box and the compose action stays beside it and Settings spans the footer.
-  back
   clock settle
   resize 900x840
   clock settle
@@ -1597,7 +1588,6 @@ test "tapping New chat on a phone makes a conversation of its own and opens it w
   clock settle
   clock until state live.status == "live" within 15000
   clock +10
-  tap "all-chip"
   clock settle
   tap "new-bot"
   clock settle

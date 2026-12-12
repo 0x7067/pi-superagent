@@ -35,7 +35,6 @@ test "every item of the workspace switcher is a finger's 44 points on a phone"
   reload
   clock settle
   clock until state live.status == "live" within 15000
-  tap "all-chip"
   clock settle
   tap "header-title"
   clock settle
