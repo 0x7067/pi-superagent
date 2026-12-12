@@ -12,7 +12,7 @@
   "a brief reconnect resumes the held conversation from the first missed entry": 8195,
   "a busy session's Activity sheet keeps every row's place and height while the session updates": 30096,
   "a call with no result and no run to answer it reads No result": 6352,
-  "a chat a fork still reads cannot be removed, and the platform's own alert says why": 21429,
+  "a chat a fork still reads offers Hide and a link to the fork in place of Delete": 21429,
   "a chat is renamed where its row is, and the person's name wins over the agent's": 27182,
   "a command the server refuses shows its error and preserves the draft": 10164,
   "a completed turn ends in one quiet line: how long it took, its cost one tap inside": 10824,
