@@ -78,8 +78,6 @@ test "a person shares a page by link, copies the link, stops sharing another and
 test "an empty Library says what will appear there"
   at "/repo/library"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect tree has "library-screen"

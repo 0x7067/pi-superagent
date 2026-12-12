@@ -8,8 +8,6 @@ test "Devices lists each device and its use, and Connect another device mints a 
   locale "en-US"
   at "/repo"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   clock settle
@@ -59,8 +57,6 @@ test "revoking a device asks first, then signs out that device alone, and the ol
   locale "en-US"
   at "/repo"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   clock settle

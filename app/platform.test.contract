@@ -15,8 +15,6 @@
 test "a keyboard inset lifts the composer and the transcript's end above the keys, and hiding it restores the layout"
   at "/repo/chat/1"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   // The phone's whole height, less the chips above the transcript: 844 - 54.
@@ -43,8 +41,6 @@ test "a keyboard inset lifts the composer and the transcript's end above the key
 test "a rotation reflows the transcript and keeps its end in view"
   at "/repo/chat/1"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.entries.2.text == "The runner now keeps 40 GB free, and last night's export finished in 12 minutes." within 15000
   expect layout "transcript" height == 790

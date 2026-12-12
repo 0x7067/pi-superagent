@@ -374,12 +374,11 @@ describe("session recovery", () => {
 
   it("re-arms a persisted scheduled instruction after eviction and submits it from the alarm", async () => {
     const stub = env.SESSIONS.getByName(uniqueName("scheduled-instruction-recovery"));
-    // Start the Session first: loading the Worker takes seconds on a cold runner, and the deadline must still be
-    // ahead when the alarm is read.
-    await runInDurableObject(stub, async (_instance, state) => {
-      await state.blockConcurrencyWhile(async () => {});
-    });
-    const runAt = Date.now() + 3_000;
+    // The harness captures Date.now when it opens. Advance only that clock. The platform
+    // alarm stays well in the future until we explicitly deliver it through the Worker.
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const runAt = now + 60_000;
     await seed(stub, (harness) =>
       harness.commit(
         (tx) =>
@@ -403,22 +402,23 @@ describe("session recovery", () => {
 
     // The reopened Session resumes the delivery, which sleeps; `onWake` moves the alarm to its deadline.
     expect(await alarmOnceSettled(stub, runAt)).toBe(runAt);
-    // The live instance keeps no timer for the sleep: only its alarm handler can make the delivery runnable.
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, runAt - Date.now()) + 20));
-    // The alarm may already have fired by itself; running it again is harmless (alarms are at-least-once).
-    await runDurableObjectAlarm(stub);
-
-    let submission: SubmissionRecord | undefined;
-    for (let attempt = 0; attempt < 100 && submission === undefined; attempt++) {
-      submission = await runInDurableObject(stub, async (_instance, state) =>
+    const readSubmission = () =>
+      runInDurableObject(stub, async (_instance, state) =>
         (await openStorage(state)).submissionByRequest(
           ROOT_CONVERSATION_ID,
           "schedule:integration",
           context,
         ),
       );
-    }
-    expect(submission).toMatchObject({
+    // Even a platform alarm one millisecond early must re-arm without submitting.
+    now = runAt - 1;
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarmOnceSettled(stub, runAt)).toBe(runAt);
+    expect(await readSubmission()).toBeUndefined();
+    now = runAt;
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    await expect.poll(readSubmission, { timeout: 10_000 }).toMatchObject({
       conversationId: ROOT_CONVERSATION_ID,
       requestId: "schedule:integration",
       type: "input",

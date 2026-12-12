@@ -19,8 +19,6 @@ test "a bot's hand-over of the browser's screen shows a Take over button with wh
 test "the foot of the bot list opens the computer's screen"
   at "/repo"
   size 1280x840
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   expect text "nav-screen" == "Screen"
@@ -31,8 +29,6 @@ test "the foot of the bot list opens the computer's screen"
 test "every item of the workspace switcher is a finger's 44 points on a phone"
   at "/repo"
   size 390x844
-  request POST "/test/mode" {"scenario": "s-alpha"}
-  reload
   clock settle
   clock until state live.status == "live" within 15000
   clock settle
