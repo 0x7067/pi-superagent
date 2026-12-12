@@ -836,8 +836,6 @@ component App
     let landing = top(go(base, url))
     let into = landing.params.workspace != "" ? `ws:${landing.params.workspace}` : (landing.name.startsWith("repo") ? "" : "entry")
     let here = atEntry ? "entry" : scopeId
-    if into != here
-      clearSearch()
     nav = into != here ? open(nav, url) : (onDetail and url.startsWith(scopePath(scopeId, "/chat/")) ? replace(base, url) : go(base, url))
   action openRouted
     if canSend and routed != "" and routed != `${live.active}`
