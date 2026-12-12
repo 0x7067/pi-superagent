@@ -507,7 +507,7 @@ test "the foot of the bot list reaches Activity and the Library, which are place
   clock settle
   expect tree has "library-screen"
 
-test "on a wide window the settings and every bot are the sidebar's destinations: highlighted there, with no Back, one in the other's place"
+test "on a wide window the settings and every bot are the sidebar's destinations: highlighted and one step from chat"
   at "/repo"
   size 1280x840
   request POST "/test/mode" {"scenario": "s-many"}
@@ -517,15 +517,15 @@ test "on a wide window the settings and every bot are the sidebar's destinations
   tap "settings-button"
   clock settle
   expect tree has "settings-screen"
-  expect tree missing "settings-back"
+  expect tree has "settings-back"
   expect state paneDest == "settings"
   tap "all-bots"
   clock settle
   expect tree has "bots-screen"
-  expect tree missing "bots-back"
+  expect tree has "bots-back"
   expect state paneDest == "bots"
   // All bots took the settings' place: one step back leaves both.
-  back
+  tap "bots-back"
   clock settle
   expect tree missing "settings-screen"
   expect tree missing "bots-screen"
@@ -695,3 +695,21 @@ test "the deck pages through a conversation's waiting calls by its dots and by a
   tap "decision-dot-0"
   clock settle
   expect state decisionIndex == 0
+
+test "a wide settings link returns to chat and clearing a search restores navigation"
+  at "/repo/settings"
+  size 1280x840
+  request POST "/test/mode" {"scenario": "s-many"}
+  reload
+  clock settle
+  clock until state live.loaded == true within 15000
+  tap "settings-back"
+  clock settle
+  expect tree has "composer"
+  type "search-input" "disk"
+  expect tree has "search-results"
+  tap "clear-search"
+  expect state searchDraft == ""
+  expect tree missing "search-results"
+  expect tree has "nav-activity"
+  expect tree has "all-bots"

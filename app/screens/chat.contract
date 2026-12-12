@@ -431,28 +431,25 @@ component ChatScreen
     if chipsOn
       ChipBar()
     else
-      // The bot's name, quiet and centred, on the page's own fill, and its ⓘ at the trailing edge: the chat needs no
-      // rule under it.
-      header display="flex" align-items="center" gap=8 min-height=52 box-sizing="border-box" padding="0 12px 0 18px" background-color="surface.page" border-bottom-width=0
+      header display="flex" align-items="center" gap=8 min-height=60 box-sizing="border-box" padding="0 12px 0 18px" background-color="surface.page" border-bottom-width=1 border-bottom-style="solid" border-bottom-color="line.hair"
         if sidebarHidden
           SidebarToggle(folded=folded, press=toggleSidebar, ident="chat")
-        else
-          row width=32 flex-shrink=0
         // The bot's name opens its details, as the ⓘ does.
-        row flex=1 min-width=0 align-items="center" justify-content="center"
+        row flex=1 min-width=0 align-items="center"
           button press=toggleDetails appearance="none" display="flex" align-items="center" gap=8 min-width=0 min-height=32 padding="0 8px 0 6px" border-radius="radius.control" color="text.primary" transition="background-color 140ms ease" aria-label=`${live.activeTitle}: conversation details` aria-expanded=panelShown testId="details-toggle-name"
             :hover
               background-color="surface.hover"
             if activePicture != ""
-              BotMark(picture=activePicture, size=28, ident="conversation-picture")
+              BotMark(picture=activePicture, size=32, ident="conversation-picture")
             text live.activeTitle font-size=17 font-weight=600 letter-spacing="-0.015em" line-clamp=1 role="heading" aria-level=2 min-width=0 testId="conversation-heading"
         if lost and sidebarHidden
           LostPill(label=connectionLabel, retry=retryNow, ident="-chat")
-        button press=toggleDetails appearance="none" flex-shrink=0 width=32 height=32 padding=0 border-radius="radius.control" display="flex" align-items="center" justify-content="center" background-color=(panelShown ? "surface.selected" : "transparent") color=(panelShown ? "text.primary" : "text.tertiary") transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation details" aria-pressed=panelShown testId="info-toggle"
+        button press=toggleDetails appearance="none" flex-shrink=0 gap=6 height=34 padding="0 12px" border-radius="radius.control" display="flex" align-items="center" justify-content="center" background-color=(panelShown ? "surface.selected" : "surface.chip") color=(panelShown ? "signal.wait" : "text.secondary") transition="background-color 140ms ease, color 140ms ease" aria-label="Conversation details" aria-pressed=panelShown testId="info-toggle"
           :hover
             background-color="surface.hover"
             color="text.primary"
-          Icon(kind="info", size=16)
+          Icon(kind="info", size=15)
+          text "Details" font-size=14 font-weight=500
     // Slim secondary status strip only while a config override is in force.
     if statusStripOn
       row gap=12 flex-wrap="wrap" align-items="center" padding="6px 18px" background-color="surface.proof" font-size=13 animation="fadein 175ms ease both" testId="status-strip"

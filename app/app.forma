@@ -2,15 +2,15 @@ forma pi-superagent
 
 theme
   AccentColor = light-dark(#0a7c66, #13836c)
-  surface.page = light-dark(#fcfefd, #111312)
-  surface.sidebar = light-dark(#f2f5f4, #161918)
+  surface.page = light-dark(#ffffff, #111312)
+  surface.sidebar = light-dark(#f5f7f7, #161918)
   surface.card = light-dark(#ffffff, #1d2220)
   surface.card-hover = light-dark(#f7faf8, #232826)
   surface.well = light-dark(#f3f7f5, #171a19)
   surface.hover = light-dark(rgba(20, 40, 32, 0.05), rgba(220, 240, 232, 0.07))
-  surface.mine = light-dark(#ecf0ee, #232825)
+  surface.mine = light-dark(#e1f3ed, #1c3931)
   surface.chip = light-dark(rgba(20, 40, 32, 0.05), rgba(220, 240, 232, 0.07))
-  surface.selected = light-dark(rgba(15, 111, 90, 0.10), rgba(118, 208, 178, 0.12))
+  surface.selected = light-dark(#dcefe9, #203b33)
   surface.highlight = light-dark(rgba(10, 124, 102, 0.10), rgba(60, 194, 162, 0.14))
   surface.proof = light-dark(#f3f7f5, #171a19)
   scrim.modal = light-dark(rgba(12, 28, 22, 0.20), rgba(0, 0, 0, 0.48))
@@ -37,9 +37,9 @@ theme
   shade.lift = light-dark(rgba(16, 36, 28, 0.08), rgba(0, 0, 0, 0.50))
   shade.low = light-dark(rgba(16, 36, 28, 0.07), rgba(0, 0, 0, 0.35))
   shade.rim = light-dark(rgba(16, 36, 28, 0.06), rgba(255, 255, 255, 0.06))
-  shadow.lift: box-shadow = 0 0 0 1px shade.rim, 0 2px 4px shade.low, 0 12px 32px shade.lift
+  shadow.lift: box-shadow = 0 0 0 1px shade.rim, 0 2px 3px shade.low, 0 6px 20px shade.lift
   shadow.low: box-shadow = 0 1px 2px shade.low
-  shadow.focus: box-shadow = 0 0 0 2px focus.ring, 0 2px 4px shade.low, 0 12px 32px shade.lift
+  shadow.focus: box-shadow = 0 0 0 2px focus.ring, 0 2px 3px shade.low, 0 6px 20px shade.lift
   shadow.ring: box-shadow = 0 0 0 1px focus.ring
   radius.tag: length = 4px
   radius.row: length = 9px
