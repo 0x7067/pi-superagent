@@ -112,7 +112,7 @@ test "revoking the device the app signed in with forgets its token and asks for 
   tap "token-save"
   clock data
   clock until state live.status == "live" within 15000
-  // The phone opens into Main a tick after it signs in.
+  // The phone opens Bots after sign-in.
   clock settle
   tap "settings-button"
   clock settle

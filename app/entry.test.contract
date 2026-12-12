@@ -259,6 +259,9 @@ test "replacing the primary bot changes the workspace's default and keeps explic
   clock until state scopeId == "ws:ws-primary" within 15000
   clock until state live.status == "live" within 15000
   clock until state live.loaded == true within 15000
+  expect state routed == ""
+  tap "conversation-1"
+  clock settle
   tap "starter-bot"
   clock settle
   type "new-bot-input" "Daily notes"

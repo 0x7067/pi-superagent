@@ -1000,9 +1000,9 @@ component App
       else
         for e in stackEntries key=e.id
           if e.name == "repoHome" or e.name == "workspaceHome"
-            column navigationKey=`${e.id}` navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
-              // A legacy /all page owns the same rows as home. Render them only once.
-              if wide or not sheetOpen
+            column navigationKey=`${e.id}` navigationBar="none" navigationSplit=(sidebarHidden ? "none" : "300") navigationScroll="home-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.sidebar" backgroundMaterial=(mac ? "sidebar" : "none") border-right-width=(wide ? 1 : 0) border-right-style="solid" border-right-color="line.hair" testId="sidebar-pane"
+              // Only the visible mobile tab owns the bar and its scrolling list.
+              if wide or (not sheetOpen and routeView(top(nav).name) != "activity" and routeView(top(nav).name) != "library")
                 HomeScreen()
 
           if routeView(e.name) == "chat" or routeView(e.name) == "session"
@@ -1022,11 +1022,9 @@ component App
             column navigationKey=`${e.id}` navigationBar="none" navigationScroll="settings-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="settings-screen"
               SettingsScreen()
 
-
           if routeView(e.name) == "bots"
             column navigationKey=`${e.id}` navigationBar="none" navigationScroll="bots-scroll" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="bots-screen"
               BotsScreen()
-
 
           if routeView(e.name) == "activity"
             column navigationKey=`${e.id}` navigationPresentation=(wide ? "modal" : "push") navigationDetent="large" navigationScroll="activity-list" position="absolute" inset=0 display="flex" flex-direction="column" background-color="surface.page" testId="activity-screen"

@@ -76,7 +76,7 @@ everything else stays quiet and legible without competing for attention.
   each rewriting its line of the settings text, which stays editable below them. `Devices` lists every
   device signed in with a device token, each with `Revoke` after the platform's own confirmation, and `Connect another
   device`, which mints a one-time token with a 1-tap Copy button. `Replace primary bot` is in Main's details.
-- **Unified Search**: A search field sits under the header of `Menu` and of the sidebar (`Cmd+K` / `Ctrl+K` focuses it
+- **Unified Search**: A search field sits under the header of `Bots` and of the sidebar (`Cmd+K` / `Ctrl+K` focuses it
   from anywhere, with a quiet `⌘K` hint on wide windows; `Esc` clears it). Typing immediately filters the bots by
   title, issue or pull request number. Once the term has two characters, `250ms` after the last keystroke, full-text
   search runs across the main conversation and the person's own chats. Message matches render inline in
@@ -85,7 +85,7 @@ everything else stays quiet and legible without competing for attention.
 - **Connection resilience**: Connecting says nothing. When an open connection drops, a single calm status pill
   (`Reconnecting…` with `Retry`) appears in the chip row on a phone and the conversation header on a wide window after a `1.5s` grace period so momentary network
   blips never flash; a terminal failure shows immediately. It appears once per window, never duplicated across panes.
-- **Needs you and the deck**: What waits for the person leads `Menu` and the sidebar under `Needs you` and a count, and
+- **Needs you and the deck**: What waits for the person leads `Bots` and the sidebar under `Needs you` and a count, and
   takes no space when nothing waits: a bot per row, its mark with a green dot and what it waits on (`Draft · Post in
   #releases`, `Asks: Close 4 stale issues?`), or a red dot and what went wrong. The row opens the conversation, where
   the calls it waits on stand as a deck above the composer: `● N waiting`, a page dot per call, the call's title, its
@@ -97,13 +97,13 @@ everything else stays quiet and legible without competing for attention.
   when it has one: a dot on its mark (green waiting, red failed, grey a new result), a ring while it runs, the time of
   its next scheduled run. Stopped work with no row of its own (a subagent's) keeps a `Failed` line under `Stopped
   work`.
-- **Activity sheet**: `Activity`, from below the bot list, lists `Stuck`, `Working`, `Waiting` (with next-look
+- **Activity** lists `Stuck`, `Working`, `Waiting` (with next-look
   time), and `Scheduled` jobs in plain words, hiding engine plumbing: a stuck task says what an update did to it and what
   brings it back: asking again, or restoring what runs that kind of work. A busy session never makes it jump: every row is
   one height whatever it says (the next-look time takes no more room than the words it follows), a row keeps its
   place while the work it stands for stays in its section and only moves when that work moves to another one, an
   update that changes nothing a person sees draws nothing, and a graph that empties for a moment does not blank the
-  sheet — the empty line comes once the gap outlasts its grace. A scheduled row's long press (a right click on the
+  list — the empty line comes once the gap outlasts its grace. A scheduled row's long press (a right click on the
   web) opens the platform's own menu with `Pause instruction` (or `Resume instruction` on a paused row, which says
   `Paused` where its next time was) and `Cancel instruction`: each acts there and then, with no confirmation, because
   scheduling the instruction again undoes a cancel. A recurring row that has run folds its own `Recent runs (N)`

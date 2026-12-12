@@ -1,15 +1,15 @@
 use BotGlyph, Icon, LostPill from "./parts.contract"
 use Bot, Live, Row, Time, botName, botOf, markId, markOf, upgradeMark, legacyRead, ownerConv, ownerOf, phraseSig, heardNext, sinceNext, fadein, turn, whenShort from "./shapes.contract"
 
-// The switcher (conversation first): on a phone the open conversation fills the screen under a row of chips, Main
-// then the bots that matter now, ranked by the chip rules; All opens the sheet of every bot. The ranking is the app's
+// On a phone the open conversation fills the screen under a back button and a row of chips, Main
+// then the bots that matter now, ranked by the chip rules. The ranking is the app's
 // own: what a bot waits on, what failed and what runs come from the session, and what the person has not opened yet
 // from marks this device keeps.
 members App
   // Per bot, when this device last opened it and the line it had then: `<scope>|<id>|<opened at>|<signature>`. A bot
   // first seen gets 0 and its line, so only a line it says afterwards is a new result.
   state marks: string[] = [] persist
-  // The bot each workspace had open last, which the app opens again: `<scope>|<id>|`.
+  // The bot each workspace had open last, restored on a wide screen: `<scope>|<id>|`.
   state lastBots: string[] = [] persist
   // When each bot's line last changed while the app watched, and when work was first seen failed (`f|<id>|<at>|`) or
   // running (`r|…`): the newest result and failure first, the longest run first.

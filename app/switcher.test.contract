@@ -1,8 +1,6 @@
 // covers: home many-bots settings activity conversations approvals
-// Conversation first: a phone opens into a conversation under a row of chips (Main, then the bots that matter now by
-// the chip rules, then All); All opens the sheet of every bot in its sections; the gear opens the settings, which reach
-// everything the old workspace menu held. s-many holds thirty bots in every state a chip or a row can show.
-test "a phone opens into Main under its chips: the waiting oldest first, then a failure, and All counts the rest"
+// A workspace opens on Bots. Direct links open a conversation under its chips.
+test "a direct link opens Main under its chips: the waiting oldest first, then a failure, and All counts the rest"
   at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
@@ -271,7 +269,7 @@ test "leaving a bot other than Main opens the bot chosen, by chip, All row, All 
   request GET "/test/opened/3"
   expect state routed == "3"
 
-test "Back from a bot returns to the workspace list and reload stays there"
+test "Back from a bot returns to Bots and reload stays there"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
@@ -291,7 +289,6 @@ test "Back from a bot returns to the workspace list and reload stays there"
   clock until state live.loaded == true within 15000
   expect state routed == ""
   expect tree has "conversation-3"
-
 
 test "a legacy roster link and a reloaded settings page both reach Bots"
   at "/repo/all"
@@ -314,8 +311,7 @@ test "a legacy roster link and a reloaded settings page both reach Bots"
   expect tree has "nav-bots"
   expect state routed == ""
 
-
-test "a phone that turns wide with the sheet open closes it onto the conversation, beside the sidebar"
+test "widening Bots restores the last conversation beside the sidebar"
   at "/repo/chat/1"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
@@ -373,9 +369,11 @@ test "workspace tabs replace one another and Bots returns to the full list"
   tap "nav-activity"
   clock settle
   expect tree has "activity-screen"
+  expect tree missing "activity-close"
   tap "nav-library"
   clock settle
   expect tree has "library-screen"
+  expect tree missing "library-close"
   expect tree missing "activity-screen"
   tap "nav-bots"
   clock settle
@@ -389,8 +387,7 @@ test "workspace tabs replace one another and Bots returns to the full list"
   expect tree missing "workspaces-screen"
   expect tree has "nav-bots"
 
-
-test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned and Recent, and All bots lists every one"
+test "Bots shows each bot once, in Needs you, Working, Scheduled, Pinned and Recent, and All bots lists every one"
   at "/repo"
   size 390x844
   epoch "2023-11-15T08:12:00Z"
@@ -451,7 +448,7 @@ test "the sheet holds each bot once, in Needs you, Working, Scheduled, Pinned an
   expect tree missing "all-screen"
   expect tree missing "bots-screen"
 
-test "search filters the sheet to the bots that match"
+test "search filters the roster to the bots that match"
   at "/repo"
   size 390x844
   request POST "/test/mode" {"scenario": "s-many"}
@@ -506,7 +503,7 @@ test "on a wide window the settings and every bot are the sidebar's destinations
   expect tree missing "bots-screen"
   expect state paneDest == ""
 
-test "on a phone on its side All opens at full height, so the places a person goes leave room for the bots"
+test "a landscape phone keeps destinations in view and bot rows reachable"
   at "/repo"
   size 844x390
   request POST "/test/mode" {"scenario": "s-many"}
