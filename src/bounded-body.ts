@@ -14,10 +14,11 @@ export async function boundedBytes(
     if (done) break;
     size += value.byteLength;
     if (size > limit) {
-      await reader.cancel();
+      // Cleanup can fail after the peer disconnects. The size verdict is already final.
+      await reader.cancel().catch(() => undefined);
       return undefined;
     }
-    chunks.push(value);
+    if (value.byteLength > 0) chunks.push(value);
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
