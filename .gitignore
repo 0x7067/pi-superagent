@@ -12,3 +12,4 @@ dist-sandboxes/
 /app/dist.*
 /app/app.contract.d.ts
 /app/.shards/
+.tear-failures/
