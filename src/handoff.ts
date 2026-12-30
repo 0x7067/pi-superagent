@@ -11,6 +11,7 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { SandboxAssignment } from "./subagents.ts";
 import { runHop } from "./group.ts";
 import { chatName, createChat, listContactableBots, PersonChat } from "./person-chat.ts";
 import {
@@ -161,10 +162,19 @@ export function createHandoffTools(harness: HarnessAccess): ToolRegistration[] {
       const { hop } = refusal;
       const conversation = await api.conversation(to, context);
       if (conversation === undefined) return text(`Not sent: bot ${to} is gone.`);
-      await conversation.submit(
-        handoffInput(self?.name ?? `Chat ${api.conversationId}`, api, hop, args.message),
-        context,
-      );
+      // The contact list can predate an archive or close. Admit the input only while
+      // the destination is still active, in the same commit that queues it.
+      const admitted = await api.commit(async (tx) => {
+        if ((await tx.doc(SandboxAssignment, to)).historical === true) return false;
+        if (to !== ROOT_CONVERSATION_ID && (await tx.doc(PersonChat, to)).archived === true)
+          return false;
+        await conversation.submit(
+          tx,
+          handoffInput(self?.name ?? `Chat ${api.conversationId}`, api, hop, args.message),
+        );
+        return true;
+      }, context);
+      if (!admitted) return text(`Not sent: bot ${to} is inactive.`);
       return {
         ...text(`Sent to ${target.name} (id ${to}).`),
         details: {
