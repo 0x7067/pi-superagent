@@ -1,3 +1,4 @@
+import { TRIGGER_ID } from "./trigger-path.ts";
 import { copyDocumentValue } from "./document-draft.ts";
 import type { Context } from "@earendil-works/chord/context";
 import { int, nullable, obj, opt, str } from "@earendil-works/pi-schema";
@@ -138,8 +139,6 @@ const TriggerIntent = defineDoc<{ id?: string }>({
   initial: () => ({}),
   checkpointWhen: () => false,
 });
-
-const TRIGGER_ID = /^(\d{1,9})-([0-9a-f]{32})$/u;
 
 /** The conversation a trigger id names: the id carries it, so a call finds the bot's document without a lookup. */
 export const triggerConversation = (id: string): ConversationId | undefined => {
@@ -1045,11 +1044,19 @@ async function submitTo(
   const gathered = await eventGathered(harness, conversationId, requestId, context);
   for (;;) {
     const outcome = await harness.commit(async (tx): Promise<EventOutcome | "again"> => {
+      // Authentication, and a retry after flushing a batch, can both race a change or deletion.
+      if ((await tx.conversation(conversationId)) === undefined) return { kind: "unknown" };
+      const current = (await tx.doc(Triggers, conversationId)).triggers.find(
+        ({ id }) => id === trigger.id,
+      );
+      if (current === undefined) return { kind: "unknown" };
+      const reason = screenEvent(current, event, Date.now());
+      if (reason !== undefined) return { kind: "ignored", reason };
       if (await eventTaken(tx, conversationId, requestId, gathered))
         return { kind: "accepted", duplicate: true, conversationId };
       const paused = gate();
       if (paused !== undefined) return { kind: "paused", until: paused.until };
-      const admitted = await admitEvent(tx, conversation, trigger, event, requestId);
+      const admitted = await admitEvent(tx, conversation, current, event, requestId);
       if (admitted === "again") return "again";
       if (admitted === "full") return { kind: "busy" };
       return { kind: "accepted", duplicate: admitted === "taken", conversationId };

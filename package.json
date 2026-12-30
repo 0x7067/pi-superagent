@@ -20,6 +20,7 @@
     "sandboxes:deploy:verify": "CLOUDFLARE_ENV=verify node scripts/deploy-sandboxes.mjs",
     "preview": "vite preview",
     "test": "vitest --run",
+    "test:tear": "bun test/tear/triggers-recurrence.tear.ts && tear test test/tear/triggers-recurrence.tear.ts --test webhooks --concurrency 3 --replay tpbt1_VFBCVAEBSJdt-l4AfdQBAAAGAAAAAwIDAAAGAAQGAEJAMgU --twice && tear test test/tear/triggers-recurrence.tear.ts",
     "lint": "oxlint --deny-warnings && node scripts/size-guard.mjs && node scripts/source-boundaries.mjs",
     "test:repeat": "vitest run --repeats 20",
     "architecture:graph": "node scripts/architecture-graph.mjs",
@@ -48,6 +49,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@anomaly/tear": "^0.4.0",
     "@cloudflare/vite-plugin": "^1.68.0",
     "@cloudflare/vitest-plugin": "1.6.1",
     "@cloudflare/workers-types": "5.20261109.1",

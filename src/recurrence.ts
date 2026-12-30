@@ -240,16 +240,15 @@ const localDateTime = (timestamp: number, timezone: string): LocalDateTime => {
   };
 };
 
-const localEpoch = (value: LocalDateTime): number =>
-  Date.UTC(
-    value.year,
-    value.month - 1,
-    value.day,
-    value.hour,
-    value.minute,
-    value.second,
-    value.millisecond,
-  );
+// Date.UTC treats years 0–99 as 1900–1999. Preserve the full calendar year even across rollovers.
+const localEpoch = (value: LocalDateTime): number => {
+  const date = new Date(0);
+  date.setUTCFullYear(value.year, value.month - 1, value.day);
+  const epoch = date.setUTCHours(value.hour, value.minute, value.second, value.millisecond);
+  if (!Number.isSafeInteger(epoch))
+    throw new Error("recurrence deadline is outside the safe range");
+  return epoch;
+};
 
 const sameLocalDateTime = (left: LocalDateTime, right: LocalDateTime): boolean =>
   left.year === right.year &&
@@ -292,17 +291,7 @@ const localDateTimeToEpoch = (value: LocalDateTime, timezone: string): number =>
 };
 
 const addDays = (value: LocalDateTime, days: number): LocalDateTime => {
-  const date = new Date(
-    Date.UTC(
-      value.year,
-      value.month - 1,
-      value.day + days,
-      value.hour,
-      value.minute,
-      value.second,
-      value.millisecond,
-    ),
-  );
+  const date = new Date(localEpoch({ ...value, day: value.day + days }));
   return {
     year: date.getUTCFullYear(),
     month: date.getUTCMonth() + 1,
@@ -320,13 +309,13 @@ const wallTimeOf = (value: LocalDateTime): string =>
 
 /** The day of the week a local date falls on. */
 const weekdayOf = (value: LocalDateTime): Weekday =>
-  WEEKDAYS[(new Date(Date.UTC(value.year, value.month - 1, value.day)).getUTCDay() + 6) % 7]!;
+  WEEKDAYS[(new Date(localEpoch(value)).getUTCDay() + 6) % 7]!;
 
 const addMonths = (value: LocalDateTime, months: number): LocalDateTime => {
   const monthIndex = value.year * 12 + value.month - 1 + months;
   const year = Math.floor(monthIndex / 12);
   const month = (monthIndex % 12) + 1;
-  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const lastDay = new Date(localEpoch({ ...value, year, month: month + 1, day: 0 })).getUTCDate();
   return { ...value, year, month, day: Math.min(value.day, lastDay) };
 };
 
